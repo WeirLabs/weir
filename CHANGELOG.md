@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-04
+
 ### Added
 
 - **锚点编辑健壮性与往返优化（hashline-edit）**：在保持无状态 `N#XX|` 协议、零新增外部依赖及既有 `fs/observed` CAS 契约不变的前提下，全面加固 `hash_edit` 与受管 `write`：
