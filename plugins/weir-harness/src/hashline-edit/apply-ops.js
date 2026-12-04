@@ -15,14 +15,13 @@ import { normalizeToLF } from './line-endings.js'
  */
 
 /**
- * Split an edit's `text` into lines: split at '\n', drop at most one trailing
- * empty element, preserve interior empty lines. `''` yields `[]`, so a
- * split-join round-trip can never add or drop a blank line.
+ * Split normalized edit text, removing any residual line-final CR and at
+ * most one trailing empty element. Preserve interior empty lines.
  * @param {string} text
  * @returns {string[]}
  */
 export function splitText(text) {
-  const parts = normalizeToLF(text).split('\n')
+  const parts = normalizeToLF(text).split('\n').map((line) => line.replace(/\r$/, ''))
   if (parts.length > 0 && parts[parts.length - 1] === '') parts.pop()
   return parts
 }

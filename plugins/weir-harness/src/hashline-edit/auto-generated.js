@@ -22,7 +22,7 @@ const HTML = /^\s*(<!--)([\s\S]*?)(?:-->|$)/
 
 /** @param {string} basename */
 function headerSyntax(basename) {
-  if (/\.(?:c|cc|cpp|cs|css|dart|go|h|hpp|java|js|jsx|kt|kts|less|mjs|cjs|php|rs|scala|scss|swift|ts|tsx)$/.test(basename)) return SLASH
+  if (/\.(?:c|cc|cpp|cs|css|cts|dart|go|h|hpp|java|js|jsx|kt|kts|less|mjs|cjs|mts|php|rs|scala|scss|swift|ts|tsx)$/.test(basename)) return SLASH
   if (/\.(?:py|rb|sh|bash|zsh|yml|yaml|toml|ini|cfg|conf|env|pl|r)$/.test(basename) || /^(?:dockerfile|makefile|justfile)$/.test(basename)) return HASH
   if (basename.endsWith('.sql')) return SQL
   if (/\.(?:html|htm|xml|svg|xhtml)$/.test(basename)) return HTML

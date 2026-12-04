@@ -216,6 +216,11 @@ function apply(ctx, config = {}) {
         throw new Error('hash_edit: file_path must be a non-empty string')
       }
       if (!Array.isArray(args.edits) || args.edits.length === 0) {
+        // No target was resolved, so reset only this session's bounded history.
+        const prefix = `${lease.ownerOf(exec.agent).session}\0`
+        for (const key of noOps.keys()) {
+          if (key.startsWith(prefix)) noOps.delete(key)
+        }
         throw new Error('hash_edit: edits must be a non-empty array of edit objects — call again with the corrected shape')
       }
 
@@ -311,13 +316,16 @@ function apply(ctx, config = {}) {
       }
       // Do not emit fs/observed: managed write must still use its read-time CAS observation.
       const result = diffResult(target.displayPath, normalizedBefore, normalizedAfter)
+      const finalLogicalLines = splitLogicalLines(normalizedAfter).lines
       return {
         path: target.displayPath,
         ops: args.edits.length,
         diff: result.text,
         fragments: result.fragments,
         changed: true,
-        updatedAnchors: formatUpdatedAnchors(splitLogicalLines(normalizedAfter).lines, result.changedSpans),
+        updatedAnchors: finalLogicalLines.length === 0
+          ? '(file is empty; no anchors remain)'
+          : formatUpdatedAnchors(finalLogicalLines, result.changedSpans),
         version: String(outcome.version),
       }
     },
