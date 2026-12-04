@@ -1,6 +1,9 @@
 // Minimal line-based unified diff: changed regions with context lines.
 // No dependencies; deterministic; used for hash_edit result rendering.
+import { formatAnchorWindow } from './anchors.js'
+import { splitLogicalLines } from './line-endings.js'
 
+/** @typedef {import('./anchors.js').LineRange} LineRange */
 const CONTEXT_LINES = 3
 
 /**
@@ -33,11 +36,56 @@ export function diffFragments(path, before, after) {
  * @param {string} path
  * @param {string} before
  * @param {string} after
- * @returns {{ text: string, fragments: Array<{ path: string, oldText: string | null, newText: string }> }}
+ * @returns {{ text: string, fragments: Array<{ path: string, oldText: string | null, newText: string }>, changedSpans: LineRange[] }}
  */
 export function diffResult(path, before, after) {
   const hunks = hunksFor(before, after)
-  return { text: renderUnified(path, hunks), fragments: fragmentsFor(path, hunks) }
+  return { text: renderUnified(path, hunks), fragments: fragmentsFor(path, hunks), changedSpans: changedSpansFor(hunks, after) }
+}
+
+/** @param {string[]} afterLines @param {LineRange[]} changedSpans */
+export function formatUpdatedAnchors(afterLines, changedSpans) {
+  return formatAnchorWindow(afterLines, changedSpans.map(([from, to]) => [from - 2, to + 2]), {
+    maxLines: 40,
+    maxBytes: Infinity,
+  })
+}
+
+/**
+ * Walk each hunk's contiguous change runs on the new side. A deletion-only
+ * run has no added lines; seed its context at the first survivor after the
+ * deletion (or the last remaining line at EOF).
+ * @param {ReturnType<typeof computeHunks>} hunks
+ * @param {string} after
+ * @returns {LineRange[]}
+ */
+function changedSpansFor(hunks, after) {
+  if (!hunks.length) return []
+  const lineCount = splitLogicalLines(after).lines.length
+  if (lineCount === 0) return []
+  /** @type {LineRange[]} */
+  const spans = []
+  for (const hunk of hunks) {
+    let n = hunk.newStart
+    let start = 0
+    for (const row of hunk.lines) {
+      if (row[0] === ' ') {
+        if (start) addSpan(start, n - 1)
+        start = 0
+      } else if (!start) {
+        start = n
+      }
+      if (row[0] !== '-') n++
+    }
+    if (start) addSpan(start, n - 1)
+  }
+  return spans
+
+  // Diff hunks keep their legacy trailing sentinel for presentation. Clamp
+  // every changed run to lines that can actually be anchored in the file.
+  function addSpan(start, end) {
+    spans.push([Math.min(start, lineCount), Math.min(Math.max(start, end), lineCount)])
+  }
 }
 
 /** @param {string} before @param {string} after */
