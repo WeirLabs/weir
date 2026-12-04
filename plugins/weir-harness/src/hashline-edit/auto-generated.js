@@ -4,7 +4,7 @@
 const FILENAME_PATTERNS = [
   /^zz_generated\./, /\.pb\.(go|cc|h|c|js|ts)$/, /_pb2\.py$/, /_pb2_grpc\.py$/,
   /\.gen\.(go|ts|js|py)$/, /^generated\.(go|ts|js|py)$/, /\.swagger\.json$/,
-  /\.openapi\.json$/, /\.mock\.(go|ts)$/, /\.mocks?\.(go|ts|js)$/,
+  /\.openapi\.json$/, /\.mock\.(go|ts)$/, /\.mocks\.(go|ts|js)$/,
 ]
 const HEADER_MARKERS = [
   /@generated\b/i,
@@ -22,7 +22,7 @@ const HTML = /^\s*(<!--)([\s\S]*?)(?:-->|$)/
 
 /** @param {string} basename */
 function headerSyntax(basename) {
-  if (/\.(?:c|cc|cpp|cs|dart|go|h|hpp|java|js|jsx|kt|kts|mjs|cjs|php|rs|scala|swift|ts|tsx)$/.test(basename)) return SLASH
+  if (/\.(?:c|cc|cpp|cs|css|dart|go|h|hpp|java|js|jsx|kt|kts|less|mjs|cjs|php|rs|scala|scss|swift|ts|tsx)$/.test(basename)) return SLASH
   if (/\.(?:py|rb|sh|bash|zsh|yml|yaml|toml|ini|cfg|conf|env|pl|r)$/.test(basename) || /^(?:dockerfile|makefile|justfile)$/.test(basename)) return HASH
   if (basename.endsWith('.sql')) return SQL
   if (/\.(?:html|htm|xml|svg|xhtml)$/.test(basename)) return HTML

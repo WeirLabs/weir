@@ -40,6 +40,8 @@ export function validateOps(ops, lines) {
       mismatches.push(`${where(index)}: unknown op ${JSON.stringify(op?.op)}`)
     } else if (typeof op.text !== 'string') {
       mismatches.push(`${where(index)}: text must be a string (one string, \\n between lines) — call again with the corrected shape`)
+    } else if (op.op !== 'replace' && op.end !== undefined) {
+      mismatches.push(`${where(index)}: end anchor is only valid for replace ops`)
     }
   }
   if (mismatches.length) return { ok: false, mismatches }

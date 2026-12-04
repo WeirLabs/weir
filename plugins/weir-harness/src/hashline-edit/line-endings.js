@@ -18,3 +18,17 @@ export function normalizeToLF(text) {
 export function restoreLineEnding(text, eol) {
   return eol === '\r\n' ? text.replace(/\n/g, '\r\n') : text
 }
+
+/** @param {string} normalizedText LF-normalized text */
+export function splitLogicalLines(normalizedText) {
+  if (normalizedText === '') return { lines: [], trailingNewline: false }
+  const trailingNewline = normalizedText.endsWith('\n')
+  const lines = normalizedText.split('\n')
+  if (trailingNewline) lines.pop()
+  return { lines, trailingNewline }
+}
+
+/** @param {string[]} lines @param {boolean} trailingNewline */
+export function joinLogicalLines(lines, trailingNewline) {
+  return lines.length === 0 ? '' : lines.join('\n') + (trailingNewline ? '\n' : '')
+}

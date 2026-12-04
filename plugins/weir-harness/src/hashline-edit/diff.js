@@ -1,6 +1,7 @@
 // Minimal line-based unified diff: changed regions with context lines.
 // No dependencies; deterministic; used for hash_edit result rendering.
 import { formatAnchorWindow } from './anchors.js'
+import { splitLogicalLines } from './line-endings.js'
 
 /** @typedef {import('./anchors.js').LineRange} LineRange */
 const CONTEXT_LINES = 3
@@ -60,8 +61,8 @@ export function formatUpdatedAnchors(afterLines, changedSpans) {
  */
 function changedSpansFor(hunks, after) {
   if (!hunks.length) return []
-  let lineCount = 1
-  for (let i = after.indexOf('\n'); i !== -1; i = after.indexOf('\n', i + 1)) lineCount++
+  const lineCount = splitLogicalLines(after).lines.length
+  if (lineCount === 0) return []
   /** @type {LineRange[]} */
   const spans = []
   for (const hunk of hunks) {
@@ -69,16 +70,22 @@ function changedSpansFor(hunks, after) {
     let start = 0
     for (const row of hunk.lines) {
       if (row[0] === ' ') {
-        if (start) spans.push([start, Math.max(start, n - 1)])
+        if (start) addSpan(start, n - 1)
         start = 0
       } else if (!start) {
         start = n
       }
       if (row[0] !== '-') n++
     }
-    if (start) spans.push([Math.min(start, lineCount), Math.min(Math.max(start, n - 1), lineCount)])
+    if (start) addSpan(start, n - 1)
   }
   return spans
+
+  // Diff hunks keep their legacy trailing sentinel for presentation. Clamp
+  // every changed run to lines that can actually be anchored in the file.
+  function addSpan(start, end) {
+    spans.push([Math.min(start, lineCount), Math.min(Math.max(start, end), lineCount)])
+  }
 }
 
 /** @param {string} before @param {string} after */
