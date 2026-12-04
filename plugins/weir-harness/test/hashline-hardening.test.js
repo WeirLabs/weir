@@ -515,10 +515,10 @@ test('a rejected edit resets the no-op streak without claiming or writing', asyn
 })
 
 test('edit payloads drop terminal CR without introducing mixed line endings', async () => {
-  assert.deepEqual(splitText('A\r\r\nB\r'), ['A', 'B'])
+  assert.deepEqual(splitText('A\r\r\nB\r\r'), ['A', 'B'])
   assert.deepEqual(splitText('A\rB\r'), ['A\rB'])
   const h = mount({ initial: { a: 'a\nb\n' } })
-  const result = await h.edit('a', [opAt(['a', 'b'])('replace', 1, 'A\r')])
+  const result = await h.edit('a', [opAt(['a', 'b'])('replace', 1, 'A\r\r')])
   assert.equal(h.files.get('a'), 'A\nb\n')
   assert.match(result.updatedAnchors, new RegExp(`^${anchorFor(1, 'A')}\\| A\n`))
 })

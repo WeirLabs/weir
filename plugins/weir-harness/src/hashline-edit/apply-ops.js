@@ -21,7 +21,7 @@ import { normalizeToLF } from './line-endings.js'
  * @returns {string[]}
  */
 export function splitText(text) {
-  const parts = normalizeToLF(text).split('\n').map((line) => line.replace(/\r$/, ''))
+  const parts = normalizeToLF(text).split('\n').map((line) => line.replace(/\r+$/, ''))
   if (parts.length > 0 && parts[parts.length - 1] === '') parts.pop()
   return parts
 }
