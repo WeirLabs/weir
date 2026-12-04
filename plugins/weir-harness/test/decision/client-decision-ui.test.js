@@ -72,6 +72,7 @@ function makeModalReact(createElement) {
       return hooks[index].value
     },
   }
+  react.useLayoutEffect = react.useEffect
   const mount = tree => {
     for (const node of findAll(tree, item => item.ref && typeof item.ref === 'object')) {
       const element = node.ref.current ?? (createElement?.(node) || {
@@ -188,8 +189,8 @@ test('shared atoms use theme tokens, explicit action hierarchy, and readable sta
   assert.match(styles.children, /\.weir-da-button:hover/)
   assert.match(styles.children, /:focus-visible/)
   assert.match(styles.children, /@media \(max-width: 600px\)/)
-  // Dialog and selector surfaces use the menu material, not the mid-grey overlay fill.
-  assert.match(styles.children, /\.weir-da-overlay \{[^}]*background: var\(--dsw-specific-menu\)/)
+  // Dialog and selector content stays opaque independently of the scrim.
+  assert.match(styles.children, /\.weir-da-overlay \{[^}]*background: var\(--dsw-alias-bg-layer-2\)/)
   assert.match(styles.children, /\.weir-da-selector-option\[data-selected="true"\] \{[^}]*border-selected/)
   assert.match(styles.children, /\.weir-da-conversation-card \{ position: relative; \}/)
   assert.match(styles.children, /\.weir-da-candidate-review/)
@@ -248,6 +249,91 @@ test('ordinary narrow content reserves the host navigation strip while scaled co
   const ordinary = css.match(/@media \(max-width: 400px\) \{\s*\.weir-da-page-inner \{([^}]*)\}/)?.[1] ?? ''
   assert.match(ordinary, /padding:\s*52px 12px 12px/, 'the h1 starts below the native host open-sidebar and new-session controls')
   assert.match(css, /\.weir-da-page\[data-visual-viewport="compact"\] \.weir-da-page-inner \{ padding: 12px; gap: 16px; \}/, 'real page-scale containment keeps its proven compact padding')
+})
+
+test('shared menu flips and clamps to the visual viewport and follows scroll containers', async () => {
+  const view = new EventTarget()
+  Object.assign(view, { innerWidth: 900, innerHeight: 750, visualViewport: Object.assign(new EventTarget(), {
+    offsetLeft: 100, offsetTop: 50, width: 280, height: 200,
+  }) })
+  const ownerDocument = new EventTarget()
+  ownerDocument.defaultView = view
+  let rect = { left: 320, right: 372, top: 210, bottom: 230 }
+  const anchorRef = { current: { ownerDocument, getBoundingClientRect: () => rect } }
+  const menu = {
+    ownerDocument, style: {}, scrollHeight: 540,
+    get offsetWidth() { return Math.min(260, Number.parseInt(this.style.maxWidth)) },
+    querySelectorAll: () => [], focus() {},
+    showPopover() { this.inTopLayer = true }, hidePopover() { this.inTopLayer = false },
+  }
+  const kit = makeModalReact(() => menu)
+  const ui = await load(kit.react)
+  kit.render(ui.Menu, { open: true, anchorRef })
+  assert.equal(menu.inTopLayer, true)
+  assert.deepEqual(menu.style, { left: '112px', top: '58px', maxWidth: '264px', maxHeight: '148px' })
+  rect = { left: 70, right: 110, top: 40, bottom: 60 }
+  view.dispatchEvent(new Event('scroll'))
+  assert.deepEqual(menu.style, { left: '108px', top: '64px', maxWidth: '264px', maxHeight: '178px' })
+  view.visualViewport.width = 180
+  view.visualViewport.dispatchEvent(new Event('resize'))
+  assert.equal(menu.style.maxWidth, '164px')
+  kit.unmount()
+  assert.equal(menu.inTopLayer, false)
+  view.visualViewport.width = 170
+  view.visualViewport.dispatchEvent(new Event('resize'))
+  assert.equal(menu.style.maxWidth, '164px')
+})
+
+test('shared menu takes focus on each pane, wraps navigation, and handles Escape, click and Tab', async () => {
+  const calls = []
+  const view = new EventTarget()
+  Object.assign(view, { innerWidth: 600, innerHeight: 600 })
+  const ownerDocument = new EventTarget()
+  ownerDocument.defaultView = view
+  const target = name => ({ focus: options => calls.push([name, options.preventScroll]), scrollIntoView() {} })
+  const first = target('first')
+  const last = target('last')
+  let rows = [first, last]
+  const anchor = { ...target('trigger'), ownerDocument, contains: node => node === anchor, getBoundingClientRect: () => ({ left: 100, right: 200, top: 100, bottom: 130 }) }
+  const menu = { ...target('menu'), ownerDocument, style: {}, offsetWidth: 260, scrollHeight: 200, contains: node => rows.includes(node), querySelectorAll: () => rows }
+  const anchorRef = { current: anchor }
+  const kit = makeModalReact(() => menu)
+  const ui = await load(kit.react)
+  const props = { open: true, anchorRef, focusKey: 'model', onClose: reason => calls.push(reason) }
+  let tree = kit.render(ui.Menu, props)
+  const key = (name, target) => {
+    const event = { key: name, target, prevented: false, stopped: false,
+      preventDefault() { this.prevented = true }, stopPropagation() { this.stopped = true },
+    }
+    tree.onKeyDown(event)
+    return event
+  }
+  assert.equal(tree.className, 'weir-ui-menu')
+  assert.equal(ui.MenuItem({ checked: false })['aria-checked'], false)
+  assert.equal(ui.MenuItem({ checked: true }).role, 'menuitemradio')
+  assert.equal(ui.MenuItem({}).tabIndex, -1)
+  assert.equal(key('ArrowUp', first).prevented, true)
+  key('ArrowDown', last)
+  key('End', first)
+  key('Home', last)
+  assert.deepEqual(calls.splice(0), ['first', 'last', 'first', 'last', 'first'].map(name => [name, true]))
+  rows = []
+  tree = kit.render(ui.Menu, { ...props, focusKey: 'empty-effort' })
+  assert.deepEqual(calls.splice(0), [['menu', true]])
+  assert.equal(key('Escape', menu).stopped, true)
+  assert.deepEqual(calls.splice(0), [['trigger', true], 'escape'])
+  rows = [first]
+  tree = kit.render(ui.Menu, { ...props, focusKey: 'effort' })
+  assert.deepEqual(calls.splice(0), [['first', true]])
+  assert.equal(key('Tab', first).prevented, false)
+  assert.deepEqual(calls.splice(0), [['trigger', true], 'blur'])
+  for (const hit of [anchor, first, {}]) {
+    const event = new Event('click')
+    Object.defineProperty(event, 'target', { value: hit })
+    ownerDocument.dispatchEvent(event)
+  }
+  assert.deepEqual(calls.splice(0), [['trigger', true], 'outside'])
+  kit.unmount()
 })
 
 test('Disclosure closes with Escape and restores focus', async () => {

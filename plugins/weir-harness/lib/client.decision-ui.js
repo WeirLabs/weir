@@ -43,9 +43,9 @@ window.__ModuleLoader__.load({
   .weir-da-button:hover:not(:disabled) { background: var(--dsw-alias-button-elevated-fill); }
   .weir-da-button[data-variant="primary"]:hover:not(:disabled) { background: var(--dsw-alias-button-primary-hover); }
   .weir-da-button[data-variant="ghost"]:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
-  .weir-da-disclosure-trigger:hover, .weir-da-selector-trigger:hover:not(:disabled), .weir-da-selector-option:hover, .weir-da-choice:hover, .weir-da-record-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
+  .weir-da-disclosure-trigger:hover, .weir-da-selector-option:hover, .weir-da-choice:hover, .weir-da-record-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
 }
-.weir-da-button:focus-visible, .weir-da-disclosure-trigger:focus-visible, .weir-da-selector-trigger:focus-visible, .weir-da-page select:focus-visible, .weir-da-page input:focus-visible, .weir-da-page textarea:focus-visible, .weir-ui-menu-item:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
+.weir-da-button:focus-visible, .weir-da-disclosure-trigger:focus-visible, .weir-da-selector-trigger:focus-visible, .weir-ui-picker-trigger:focus-visible, .weir-da-page select:focus-visible, .weir-da-page input:focus-visible, .weir-da-page textarea:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
 .weir-da-field { min-width: 0; display: grid; gap: 6px; color: var(--dsw-alias-label-primary); font-size: var(--weir-font-body-size, 13px); line-height: var(--weir-font-body-line, 18px); }
 .weir-da-field-hint, .weir-da-caption { color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); overflow-wrap: anywhere; }
 .weir-da-field input, .weir-da-field textarea, .weir-da-answer-textarea, .weir-da-select { box-sizing: border-box; width: 100%; min-width: 0; min-height: 32px; padding: 5px 8px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font: inherit; }
@@ -55,9 +55,8 @@ window.__ModuleLoader__.load({
 .weir-da-badge[data-variant="error"] { color: var(--dsw-alias-state-error-primary); }
 .weir-da-state { min-width: 0; padding: 12px; border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-body-size, 13px); line-height: var(--weir-font-body-line, 18px); overflow-wrap: anywhere; }
 .weir-da-state[data-variant="error"] { color: var(--dsw-alias-state-error-primary); }
-/* Dialog and selector surfaces use the menu material: the overlay fill is a mid
-   grey in dark mode, which made the panel read as a light sheet. */
-.weir-da-overlay { min-width: 0; border: 0; border-radius: var(--dsw-radius-panel); background: var(--dsw-specific-menu); color: var(--dsw-alias-label-primary); box-shadow: var(--dsw-elevation-panel); }
+/* The content surface is opaque independently of its scrim. */
+.weir-da-overlay { min-width: 0; border: 0; border-radius: var(--dsw-radius-panel); background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); box-shadow: var(--dsw-elevation-panel); }
 .weir-da-answers { min-width: 0; display: grid; gap: 14px; margin: 0; padding: 0; }
 .weir-da-question { min-width: 0; margin: 0; padding: 0; border: 0; }
 .weir-da-question legend { max-width: 100%; padding: 0; color: var(--dsw-alias-label-primary); font-size: var(--weir-font-body-size, 13px); line-height: 19px; font-weight: 600; overflow-wrap: anywhere; }
@@ -78,9 +77,15 @@ window.__ModuleLoader__.load({
 .weir-da-dialog::backdrop { background: rgba(0, 0, 0, .32); }
 .weir-da-selector-panel::backdrop { background: transparent; }
 .weir-da-selector { position: relative; display: inline-flex; min-width: 0; max-width: 100%; }
-.weir-da-selector-trigger { box-sizing: border-box; min-width: 0; max-width: 280px; min-height: 32px; display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); cursor: pointer; }
-.weir-da-selector-trigger[data-unavailable="true"] { color: var(--dsw-alias-state-warn-label); border-color: var(--dsw-alias-state-warn-primary); }
-.weir-da-selector-trigger-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.weir-da-selector-trigger, .weir-ui-picker-trigger { box-sizing: border-box; min-width: 0; max-width: min(280px, 100%); min-height: 32px; display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-specific-input-major); color: var(--dsw-alias-label-secondary); font: inherit; font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); cursor: pointer; }
+.weir-da-selector-trigger[data-unavailable="true"] { color: var(--dsw-alias-state-warn-label); border: 1px solid var(--dsw-alias-state-warn-primary); }
+.weir-ui-picker-trigger { font-size: var(--dsw-font-xs-13-font-size); line-height: var(--dsw-font-xs-13-line-height); font-weight: 500; text-align: start; }
+.weir-da-selector-trigger:disabled, .weir-ui-picker-trigger:disabled { color: var(--dsw-alias-label-tertiary); cursor: not-allowed; }
+@media (hover: hover) {
+  .weir-da-selector-trigger:hover:not(:disabled):not([data-unavailable="true"]), .weir-ui-picker-trigger:hover:not(:disabled) { color: var(--dsw-alias-label-primary); }
+}
+.weir-ui-picker-chevron { flex: none; }
+.weir-da-selector-trigger-label, .weir-ui-picker-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .weir-da-selector-panel { margin: auto; position: fixed; width: min(360px, calc(100vw - 32px)); max-height: min(560px, calc(100dvh - 32px)); overflow: hidden; overscroll-behavior: contain; padding: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
 .weir-da-selector-header { min-width: 0; display: grid; gap: 4px; padding: 14px 16px; border-bottom: 0.5px solid var(--dsw-alias-border-l1); }
 .weir-da-selector-body { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px 8px; display: flex; flex-direction: column; gap: 2px; }
@@ -295,7 +300,14 @@ window.__ModuleLoader__.load({
 .weir-da-page[data-visual-viewport="compact"] .weir-da-button { min-height: 36px; }
 .weir-da-page[data-visual-viewport="compact"] .weir-da-actions { align-items: stretch; }
 .weir-da-page[data-visual-viewport="compact"] .weir-da-actions .weir-da-button { flex: 1 1 auto; }
-.weir-ui-menu { min-width: 200px; max-width: min(360px, calc(100vw - 16px)); display: grid; gap: 0; padding: 4px; border: 0; border-radius: var(--dsw-radius-lg); background: var(--dsw-specific-menu); box-shadow: var(--dsw-elevation-panel); color: var(--dsw-alias-label-primary); font-size: var(--weir-font-body-size, 13px); line-height: var(--weir-font-body-line, 18px); }
+.weir-ui-menu { position: fixed; inset: auto; z-index: 1200; margin: 0; width: 200px; max-width: min(360px, calc(100vw - 16px)); overflow: auto; overscroll-behavior: contain; padding: 4px; border: 0; border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-layer-2); box-shadow: var(--dsw-elevation-panel); color: var(--dsw-alias-label-primary); font-size: var(--weir-font-body-size, 13px); line-height: var(--weir-font-body-line, 18px); }
+.weir-ui-menu:popover-open, .weir-ui-menu:not([popover]) { display: flex; flex-direction: column; }
+.weir-ui-menu::backdrop { background: transparent; pointer-events: none; }
+.weir-ui-menu > * { flex: 0 0 auto; }
+.weir-ui-menu[data-model-picker] { width: 260px; }
+.weir-ui-menu-heading { padding: 8px 8px 2px; color: var(--dsw-alias-label-secondary); font-size: var(--dsw-font-xxxs-11-font-size); line-height: var(--dsw-font-xxxs-11-line-height); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; overflow-wrap: anywhere; }
+.weir-ui-menu-mark { margin-inline-start: auto; color: var(--dsw-alias-label-secondary); }
+.weir-ui-menu:focus-visible, .weir-ui-menu-item:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: -2px; }
 .weir-ui-menu-item { min-width: 0; min-height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border: 0; border-radius: var(--dsw-radius-md); background: transparent; color: var(--dsw-alias-label-primary); font: inherit; text-align: start; cursor: pointer; overflow-wrap: anywhere; }
 .weir-ui-menu-item[data-selected="true"] { background: var(--dsw-alias-bg-layer-3); }
 .weir-ui-menu-item[aria-disabled="true"] { color: var(--dsw-alias-label-tertiary); cursor: not-allowed; }
@@ -1084,51 +1096,39 @@ window.__ModuleLoader__.load({
     // clamps to the viewport; a vertical flip wins over losing horizontal
     // alignment, matching the official overlay rule.
 
-    function useAnchoredMenuPosition(open, anchorRef, menuRef) {
-      const [position, setPosition] = react.useState(null);
-      react.useEffect(() => {
-        if (!open) { setPosition(null); return undefined; }
-        const hostWindow = anchorRef?.current?.ownerDocument?.defaultView ?? globalThis;
-        const place = () => {
-          const anchor = anchorRef?.current;
-          const menu = menuRef?.current;
-          if (!anchor || !menu || typeof anchor.getBoundingClientRect !== "function") return;
-          const rect = anchor.getBoundingClientRect();
-          const viewportWidth = Number(hostWindow?.innerWidth) || 0;
-          const viewportHeight = Number(hostWindow?.innerHeight) || 0;
-          const margin = 8;
-          const gap = 4;
-          const menuWidth = menu.offsetWidth || Math.min(280, viewportWidth - margin * 2);
-          const menuHeight = menu.offsetHeight || 0;
-          let left = rect.left;
-          if (left + menuWidth > viewportWidth - margin) left = rect.right - menuWidth;
-          left = Math.max(margin, Math.min(left, Math.max(margin, viewportWidth - margin - menuWidth)));
-          let top = rect.bottom + gap;
-          let maxHeight = Math.max(120, viewportHeight - top - margin);
-          if (top + menuHeight > viewportHeight - margin) {
-            const above = rect.top - gap - margin;
-            if (above >= Math.min(menuHeight, 120)) {
-              maxHeight = Math.max(120, above);
-              top = Math.max(margin, rect.top - gap - Math.min(menuHeight, maxHeight));
-            }
-          }
-          setPosition({ left, top, maxHeight });
-        };
-        place();
-        hostWindow?.addEventListener?.("resize", place);
-        hostWindow?.addEventListener?.("scroll", place, true);
-        return () => {
-          hostWindow?.removeEventListener?.("resize", place);
-          hostWindow?.removeEventListener?.("scroll", place, true);
-        };
-      }, [open]);
-      return position;
+    function placeAnchoredMenu(anchor, menu) {
+      const view = anchor.ownerDocument.defaultView;
+      const viewport = view.visualViewport;
+      const margin = 8;
+      const gap = 4;
+      const leftEdge = (viewport?.offsetLeft ?? 0) + margin;
+      const topEdge = (viewport?.offsetTop ?? 0) + margin;
+      const width = Math.max(0, (viewport?.width ?? view.innerWidth) - margin * 2);
+      const height = Math.max(0, (viewport?.height ?? view.innerHeight) - margin * 2);
+      const rightEdge = leftEdge + width;
+      const bottomEdge = topEdge + height;
+      const rect = anchor.getBoundingClientRect();
+      const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
+      menu.style.maxWidth = `${Math.min(360, width)}px`;
+      const menuWidth = menu.offsetWidth;
+      const menuHeight = Math.min(320, menu.scrollHeight);
+      const below = clamp(rect.bottom + gap, topEdge, bottomEdge);
+      const above = clamp(rect.top - gap, topEdge, bottomEdge);
+      // Try below, then above, then clamp a scrollable panel to the larger side.
+      const flip = menuHeight > bottomEdge - below && above - topEdge > bottomEdge - below;
+      const maxHeight = Math.min(320, flip ? above - topEdge : bottomEdge - below);
+      const canAlignStart = rect.left + menuWidth <= rightEdge;
+      const left = clamp(canAlignStart ? rect.left : rect.right - menuWidth, leftEdge, Math.max(leftEdge, rightEdge - menuWidth));
+      menu.style.left = `${left}px`;
+      menu.style.top = `${flip ? above - Math.min(menuHeight, maxHeight) : below}px`;
+      menu.style.maxHeight = `${maxHeight}px`;
     }
 
     function MenuItem(props) {
       const disabled = props.disabled === true;
       return jsx.jsx("button", {
-        type: "button", role: "menuitem", className: "weir-ui-menu-item",
+        type: "button", role: props.checked === undefined ? "menuitem" : "menuitemradio", className: "weir-ui-menu-item", tabIndex: -1,
+        "aria-checked": props.checked,
         "data-selected": props.selected === true || undefined,
         "aria-disabled": disabled || undefined, disabled,
         "data-menu-value": props.value,
@@ -1141,53 +1141,88 @@ window.__ModuleLoader__.load({
       return jsx.jsx("div", { className: "weir-ui-menu-separator", role: "separator" });
     }
 
-    function Menu(props) {
+    function Menu({ open, anchorRef, onClose, focusKey, label, modelPicker, children }) {
       const menuRef = react.useRef(null);
-      const open = props.open === true;
-      const position = useAnchoredMenuPosition(open, props.anchorRef, menuRef);
-      react.useEffect(() => {
+      const items = () => Array.from(menuRef.current?.querySelectorAll('[role="menuitem"]:not([disabled]), [role="menuitemradio"]:not([disabled])') ?? []);
+      const close = reason => {
+        // For Tab, moving to the trigger BEFORE its default action preserves the
+        // native next/previous tab stop (the rows themselves are not tab stops).
+        anchorRef.current?.focus({ preventScroll: true });
+        onClose?.(reason);
+      };
+      react.useLayoutEffect(() => {
         if (!open) return undefined;
+        const anchor = anchorRef.current;
         const menu = menuRef.current;
-        if (!menu) return undefined;
-        const items = () => Array.from(menu.querySelectorAll?.('[role="menuitem"]:not([disabled])') ?? []);
-        items()[0]?.focus?.();
-        const onKeyDown = event => {
-          const list = items();
-          if (!list.length) return;
-          const index = list.indexOf(event.target);
-          if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); props.onClose?.("escape"); }
-          else if (event.key === "ArrowDown") { event.preventDefault(); list[(index + 1) % list.length]?.focus?.(); }
-          else if (event.key === "ArrowUp") { event.preventDefault(); list[(index - 1 + list.length) % list.length]?.focus?.(); }
-          else if (event.key === "Home") { event.preventDefault(); list[0]?.focus?.(); }
-          else if (event.key === "End") { event.preventDefault(); list[list.length - 1]?.focus?.(); }
-          else if (event.key === "Tab") props.onClose?.("blur");
-        };
-        const onPointerDown = event => {
-          if (menu.contains?.(event.target)) return;
-          if (props.anchorRef?.current?.contains?.(event.target)) return;
-          props.onClose?.("outside");
-        };
-        menu.addEventListener("keydown", onKeyDown);
-        const hostDocument = menu.ownerDocument ?? globalThis.document;
-        hostDocument?.addEventListener?.("pointerdown", onPointerDown, true);
+        if (!anchor || !menu) return undefined;
+        const view = anchor.ownerDocument.defaultView;
+        const viewport = view.visualViewport;
+        // A non-modal top-layer popover escapes clipping and containing blocks
+        // in the settings/assistant scrollers without moving the menu in the DOM.
+        menu.showPopover?.();
+        const place = event => { if (event?.target !== menu) placeAnchoredMenu(anchor, menu); };
+        place();
+        const resize = view.ResizeObserver ? new view.ResizeObserver(() => place()) : null;
+        resize?.observe(anchor);
+        resize?.observe(menu);
+        view.addEventListener("scroll", place, true);
+        view.addEventListener("resize", place);
+        viewport?.addEventListener("scroll", place);
+        viewport?.addEventListener("resize", place);
         return () => {
-          menu.removeEventListener("keydown", onKeyDown);
-          hostDocument?.removeEventListener?.("pointerdown", onPointerDown, true);
+          resize?.disconnect();
+          view.removeEventListener("scroll", place, true);
+          view.removeEventListener("resize", place);
+          viewport?.removeEventListener("scroll", place);
+          viewport?.removeEventListener("resize", place);
+          menu.hidePopover?.();
         };
-      }, [open]);
+      }, [open, anchorRef]);
+      react.useLayoutEffect(() => {
+        if (!open || !anchorRef.current || !menuRef.current) return;
+        const menu = menuRef.current;
+        menu.scrollTop = 0;
+        placeAnchoredMenu(anchorRef.current, menu);
+        (items()[0] ?? menu).focus({ preventScroll: true });
+      }, [open, anchorRef, focusKey]);
+      react.useLayoutEffect(() => {
+        const menu = menuRef.current;
+        if (!open || !menu) return undefined;
+        // Click (not pointerdown): the browser's pointer focus default has
+        // already run, so it cannot override restoration on a focusable target.
+        const onOutsideClick = event => {
+          if (!menu.contains(event.target) && !anchorRef.current?.contains(event.target)) close("outside");
+        };
+        menu.ownerDocument.addEventListener("click", onOutsideClick, true);
+        return () => menu.ownerDocument.removeEventListener("click", onOutsideClick, true);
+      }, [open, anchorRef, onClose]);
       if (!open) return null;
       return jsx.jsx("div", {
-        ref: menuRef, className: "weir-ui-menu", role: "menu", "aria-label": props.label, tabIndex: -1,
-        style: {
-          position: "fixed",
-          left: `${position?.left ?? 0}px`,
-          top: `${position?.top ?? 0}px`,
-          maxHeight: `${position?.maxHeight ?? 320}px`,
-          overflowY: "auto",
-          zIndex: 1200,
-          visibility: position ? "visible" : "hidden",
+        ref: menuRef, className: "weir-ui-menu", role: "menu", "aria-label": label, tabIndex: -1,
+        popover: typeof globalThis.HTMLElement?.prototype.showPopover === "function" ? "manual" : undefined,
+        "data-model-picker": modelPicker || undefined,
+        onKeyDown: event => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            close("escape");
+          } else if (event.key === "Tab") close("blur");
+          else {
+            const list = items();
+            if (!list.length) return;
+            const index = list.indexOf(event.target);
+            let next;
+            if (event.key === "ArrowDown") next = list[(index + 1) % list.length];
+            else if (event.key === "ArrowUp") next = list[(index < 0 ? list.length - 1 : (index - 1 + list.length) % list.length)];
+            else if (event.key === "Home") next = list[0];
+            else if (event.key === "End") next = list[list.length - 1];
+            else return;
+            event.preventDefault();
+            next.focus({ preventScroll: true });
+            next.scrollIntoView({ block: "nearest", container: "nearest" });
+          }
         },
-        children: props.children,
+        children,
       });
     }
 
