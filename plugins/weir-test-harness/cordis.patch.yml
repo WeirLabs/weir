@@ -137,6 +137,19 @@
         decisionAgentAnswerTimeoutMs: !!js Number(process.env.WEIR_IT_DECISION_TIMEOUT_MS ?? 60000)
         decisionAgentMaxAttemptsPerCase: !!js Number(process.env.WEIR_IT_DECISION_MAX_ATTEMPTS ?? 3)
         decisionAgentStorePath: !!js process.env.WEIR_IT_DECISION_STORE_PATH || ''
+        tasteLearningEnabled: !!js process.env.WEIR_IT_TASTE_DISABLED !== '1'
+    # The taste surface is opt-in; the rest of the integration matrix is unchanged.
+    - id: weir-taste-broker
+      name: 'weir-harness/taste-broker'
+      disabled: !!js process.env.WEIR_IT_TASTE !== '1'
+    - id: weir-taste-remote
+      name: 'weir-harness/taste-remote'
+      # Wait for the base profile's typert registry, as Desktop does.
+      disabled: !!js process.env.WEIR_IT_TASTE !== '1'
+      inject: [typert]
+    - id: taste
+      name: 'weir-harness/taste'
+      disabled: !!js process.env.WEIR_IT_TASTE !== '1'
     # Decision Agents: profile Broker + inert/self-healing Host remote.
     - id: weir-it-decision-broker
       name: 'weir-harness/decision-broker'
