@@ -53,7 +53,7 @@ describe('weir settings client half', () => {
       },
     }
   }
-  async function loadEntry() {
+  async function loadEntry({ realPicker = false } = {}) {
     const loaded = []
     // The entry's own listeners (window focus) are driven from the tests.
     const windowListeners = new Map()
@@ -155,7 +155,7 @@ describe('weir settings client half', () => {
       './client.blackboard-model.js': blackboardModelChunk,
       './client.blackboard-panel.js': blackboardPanelChunk,
       './client.settings-page.js': settingsPageChunk,
-      './client.model-picker.js': modelPickerChunk,
+      './client.model-picker.js': { createModelPicker: () => modelPickerChunk },
       './client.chain-editor.js': chainEditorChunk,
       './client.robash-editor.js': robashEditorChunk,
       './client.disabled-categories-editor.js': disabledCategoriesEditorChunk,
@@ -180,6 +180,12 @@ describe('weir settings client half', () => {
       './client.decision-card.js': decisionCardChunk,
       './client.decision-page.js': decisionPageChunk,
       './client.decision-learning.js': decisionLearningChunk,
+    }
+    if (realPicker) {
+      const { exports: ui } = await loadClientChunk('lib/client.decision-ui.js', requireStub)
+      chunkModules['./client.decision-ui.js'] = ui
+      const { exports: picker } = await loadClientChunk('lib/client.model-picker.js', requireStub)
+      chunkModules['./client.model-picker.js'] = picker
     }
     let asyncFailure = null
     // Per-spec failures: the picker chunk must be failable on its own, without
@@ -228,6 +234,7 @@ describe('weir settings client half', () => {
 
   function makeCtx() {
     const effects = []
+    const effectCleanups = new Map()
     const localeRegistrations = []
     const whileServedCalls = []
     const slotInjects = []
@@ -284,9 +291,10 @@ describe('weir settings client half', () => {
         bind: () => (key) => key,
         register: (ns, dicts) => localeRegistrations.push({ ns, dicts }),
       },
-      effect: (fn) => {
+      effect: (fn, label) => {
         effects.push(fn)
-        fn() // cordis effects run their setup synchronously at registration
+        const dispose = fn() // cordis effects run their setup synchronously at registration
+        if (typeof dispose === 'function') effectCleanups.set(label, dispose)
         return () => {}
       },
       configForms: {
@@ -311,7 +319,7 @@ describe('weir settings client half', () => {
         },
       },
     }
-    return { ctx, effects, localeRegistrations, whileServedCalls, slotInjects, slotRegistrations, scope, executed, rpcCalls, connection, eventSubscriptions, conversationDefinitions, sessionAccesses: () => sessionAccesses }
+    return { ctx, effects, effectCleanups, localeRegistrations, whileServedCalls, slotInjects, slotRegistrations, scope, executed, rpcCalls, connection, eventSubscriptions, conversationDefinitions, sessionAccesses: () => sessionAccesses }
   }
 
   const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -595,7 +603,7 @@ describe('weir settings client half', () => {
     const { first, settled } = await settle(formProps)
     expect(first.children).toBe('loading')
     // apply also starts web notification delivery, which pulls its own chunk first
-    expect(asyncCalls.filter((spec) => spec !== NOTIFY_WEB_SPEC)).toEqual([...SETTINGS_CHUNK_SPECS, MODEL_PICKER_SPEC])
+    expect(asyncCalls.filter((spec) => spec !== NOTIFY_WEB_SPEC)).toEqual([...SETTINGS_CHUNK_SPECS, MODEL_PICKER_SPEC, './client.decision-ui.js'])
 
     // arrived: the settings-page chunk's WeirCard with bound editors
     expect(settled.__type).toBe(settingsPageChunk.WeirCard)
@@ -743,6 +751,61 @@ describe('weir settings client half', () => {
     failChunk(MODEL_PICKER_SPEC, undefined)
     const retried = await settle(formProps)
     expect(retried.settled.modelPicker).toBe(modelPickerChunk)
+  })
+
+  it('installs the shared stylesheet before exposing the recovered settings-only picker', async (t) => {
+    const { surface, reactStub, asyncCalls, failChunk, settingsPageChunk } = await loadEntry({ realPicker: true })
+    const { ctx, effectCleanups, whileServedCalls, slotInjects, slotRegistrations } = makeCtx()
+    const styles = new Set()
+    const document = globalThis.document
+    globalThis.document = {
+      head: { appendChild: (node) => styles.add(node) },
+      createElement: (tag) => ({ tag, attributes: {}, textContent: '',
+        setAttribute(name, value) { this.attributes[name] = value },
+        remove() { styles.delete(this) },
+      }),
+    }
+    const dispose = () => effectCleanups.get('ui-weir-settings: design-system stylesheet')?.()
+    t.after(() => { dispose(); globalThis.document = document })
+    const uiSpec = './client.decision-ui.js'
+    failChunk(uiSpec, new Error('stylesheet preload unavailable'))
+    surface.apply(ctx)
+    await flush()
+    expect(asyncCalls.filter((spec) => spec === uiSpec)).toHaveLength(1)
+    expect([...styles].some((style) => style.textContent)).toBe(false)
+
+    failChunk(uiSpec, undefined)
+    whileServedCalls[0].register(new Set(['weir-settings']))
+    slotInjects.find((inject) => inject.name === 'settings.weir-routing.item').fn()
+    const { component } = slotRegistrations[0]
+    const render = () => {
+      reactStub.begin()
+      return component({ view: 'form', t: (key) => key })
+    }
+    render()
+    await flush()
+    const card = render()
+    expect(card.__type).toBe(settingsPageChunk.WeirCard)
+    expect(card.modelPicker.ModelPickerField.name).toBe('ModelPickerField')
+    expect(asyncCalls).not.toContain('./client.decision-page.js')
+    expect(asyncCalls.filter((spec) => spec === uiSpec)).toHaveLength(2)
+    expect(styles.size).toBe(1)
+    const [shared] = styles
+    expect(shared.attributes['data-weir-ui-kit']).toBe('')
+    expect(shared.textContent.includes('.weir-ui-picker-trigger'), 'shared stylesheet contains the picker trigger rule').toBe(true)
+    reactStub.reset()
+    render()
+    await flush()
+    expect([...styles]).toEqual([shared])
+    dispose()
+    expect(styles.size).toBe(0)
+
+    // A new application disposed before its preload settles cannot insert CSS.
+    const nextApp = makeCtx()
+    surface.apply(nextApp.ctx)
+    nextApp.effectCleanups.get('ui-weir-settings: design-system stylesheet')()
+    await flush()
+    expect(styles.size).toBe(0)
   })
 
   it('injects the composer-bar switch verbs, drives /lsp via commands, and reads the projection', async () => {

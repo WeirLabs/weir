@@ -5,7 +5,6 @@
 // resolve. These are the pre-move assertions of that package's client test,
 // kept verbatim as behaviour pins, plus the registration contract that now
 // binds the chunk to its owning package.
-import { rejects } from 'node:assert/strict'
 import { describe, expect, it } from './helpers.js'
 import { loadClientChunk } from './helpers/load-client-chunk.js'
 
@@ -14,7 +13,7 @@ const CATALOG_GROUPS = [
 ]
 
 function makeRequireStub(states = {}) {
-  return Object.assign((name) => {
+  return (name) => {
     if (name === 'react') {
       return {
         useState: (initial) => {
@@ -37,10 +36,13 @@ function makeRequireStub(states = {}) {
     }
     if (name === 'react/jsx-runtime') return { jsx: (type, props) => ({ __type: type, ...(props ?? {}) }), jsxs: (type, props) => ({ __type: type, ...(props ?? {}) }) }
     throw new Error(`unexpected require ${name}`)
-  }, { async: states.loadUi ?? (async name => {
-    expect(name).toBe('./client.decision-ui.js')
-    return (await loadClientChunk('lib/client.decision-ui.js', makeRequireStub())).exports
-  }) })
+  }
+}
+
+async function loadPicker(states) {
+  const { exports: ui } = await loadClientChunk('lib/client.decision-ui.js', makeRequireStub())
+  const { definition, exports } = await loadClientChunk('lib/client.model-picker.js', makeRequireStub(states))
+  return { definition, picker: exports.createModelPicker(ui) }
 }
 
 /**
@@ -48,20 +50,17 @@ function makeRequireStub(states = {}) {
  * format, executed under Node with a stubbed loader and stub React/baseline
  * requires. Guards the crash that motivated the split: model-pane entries must
  * read their {id, name} shape directly (never entry.model.name). The chunk
- * only synchronously requires react and react/jsx-runtime; it awaits the
- * shared UI before publishing the component.
+ * only requires react and react/jsx-runtime; the entry injects the shared UI.
  */
 describe('weir model picker client chunk', () => {
   it('registers under its owning package with its chunk name and exports the picker surface', async () => {
-    const { definition, exports } = await loadClientChunk('lib/client.model-picker.js', makeRequireStub())
+    const { definition, picker } = await loadPicker()
     // A package-local chunk registers under the package id plus its `chunk`
     // field; it is NOT a package client plugin, so it carries no inject/apply.
     expect(definition.id).toBe('weir-harness')
     expect(definition.chunk).toBe('client.model-picker.js')
-    expect(exports.inject).toBeUndefined()
-    expect(exports.apply).toBeUndefined()
-    expect(typeof (await exports).ModelPickerField).toBe('function')
-    expect(typeof (await exports).ModelPickerBoundary).toBe('function')
+    expect(typeof picker.ModelPickerField).toBe('function')
+    expect(typeof picker.ModelPickerBoundary).toBe('function')
   })
 
   it('loads and renders the trigger for every catalog state', async () => {
@@ -69,26 +68,26 @@ describe('weir model picker client chunk', () => {
     const empty = { provider: '', model: '', reasoningEffort: '' }
     const base = { value: { provider: 'p', model: 'm', reasoningEffort: 'low' }, onChange: () => {}, getSession: () => undefined, t, disabled: false }
     // catalog ready via the stub: trigger shows "model · effort"
-    const { exports: ready } = await loadClientChunk('lib/client.model-picker.js', makeRequireStub())
-    const rendered = (await ready).ModelPickerField(base)
+    const { picker: ready } = await loadPicker()
+    const rendered = ready.ModelPickerField(base)
     expect(rendered.children[0].className).toBe('weir-ui-picker-trigger')
     expect(rendered.children[0]['aria-haspopup']).toBe('menu')
     expect(rendered.children[0].children[1].children.stroke).toBe('currentColor')
     expect(rendered.children[0].children[0].children).toBe('M Name · Low')
     // catalog loading: the trigger names the state
-    const { exports: loading } = await loadClientChunk('lib/client.model-picker.js', makeRequireStub({ catalog: { status: 'loading', groups: [] } }))
-    expect((await loading).ModelPickerField({ ...base, value: empty }).children[0].children[0].children).toBe('catalogLoading')
+    const { picker: loading } = await loadPicker({ catalog: { status: 'loading', groups: [] } })
+    expect(loading.ModelPickerField({ ...base, value: empty }).children[0].children[0].children).toBe('catalogLoading')
     // catalog failed: the failure text with nothing selected, the stored
     // selection while one exists (manual entry stays usable)
-    const { exports: failed } = await loadClientChunk('lib/client.model-picker.js', makeRequireStub({ catalog: { status: 'error', groups: [] } }))
-    expect((await failed).ModelPickerField({ ...base, value: empty }).children[0].children[0].children).toBe('catalogFailed')
-    expect((await failed).ModelPickerField(base).children[0].children[0].children).toBe('p/m')
+    const { picker: failed } = await loadPicker({ catalog: { status: 'error', groups: [] } })
+    expect(failed.ModelPickerField({ ...base, value: empty }).children[0].children[0].children).toBe('catalogFailed')
+    expect(failed.ModelPickerField(base).children[0].children[0].children).toBe('p/m')
   })
 
   it('model-pane entries read their own name shape (regression guard)', async () => {
-    const { exports: surface } = await loadClientChunk('lib/client.model-picker.js', makeRequireStub({ open: true, pane: 'model' }))
+    const { picker: surface } = await loadPicker({ open: true, pane: 'model' })
     const t = (key) => key
-    const rendered = (await surface).ModelPickerField({
+    const rendered = surface.ModelPickerField({
       value: { provider: '', model: '', reasoningEffort: '' },
       onChange: () => {},
       getSession: () => undefined,
@@ -109,7 +108,7 @@ describe('weir model picker client chunk', () => {
     expect(row.children[1]).toBeNull()
     // selection commits the full selection with the default effort
     let selected = null
-    const clickable = (await surface).ModelPickerField({
+    const clickable = surface.ModelPickerField({
       value: { provider: '', model: '', reasoningEffort: '' },
       onChange: (selection) => {
         selected = selection
@@ -124,26 +123,13 @@ describe('weir model picker client chunk', () => {
     expect(selected).toEqual({ provider: 'p', model: 'm', reasoningEffort: 'low' })
   })
 
-  it('waits for the shared UI, retries an arrival failure, and preserves component identity', async () => {
-    let tries = 0
-    const { exports } = await loadClientChunk('lib/client.model-picker.js', makeRequireStub({
-      loadUi: async () => {
-        if (++tries === 1) throw new Error('UI transport')
-        return { Menu() {}, MenuItem() {} }
-      },
-    }))
-    await rejects(Promise.resolve(exports), /UI transport/)
-    const recovered = await exports
-    expect((await exports).ModelPickerField).toBe(recovered.ModelPickerField)
-  })
-
   it('preserves provider-default effort and restores focus when choosing reasoning', async () => {
     const catalog = { status: 'ready', groups: [{ id: 'p', models: [
       { id: 'n', name: 'N Name', reasoning: { efforts: [{ id: 'high', name: 'High' }] } },
     ] }] }
-    const { exports } = await loadClientChunk('lib/client.model-picker.js', makeRequireStub({ open: true, pane: 'effort', catalog }))
+    const { picker } = await loadPicker({ open: true, pane: 'effort', catalog })
     const events = []
-    const rendered = (await exports).ModelPickerField({ value: { provider: 'p', model: 'n', reasoningEffort: 'high' }, onChange: value => events.push(value), t: key => key })
+    const rendered = picker.ModelPickerField({ value: { provider: 'p', model: 'n', reasoningEffort: 'high' }, onChange: value => events.push(value), t: key => key })
     const [trigger, menu] = rendered.children
     trigger.ref.current = { focus: options => events.push(options) }
     expect(trigger.children[0].children).toBe('N Name · High')
@@ -156,18 +142,18 @@ describe('weir model picker client chunk', () => {
 
   it('makes a failed catalog retryable without replacing the stored selection', async () => {
     const updates = []
-    const { exports } = await loadClientChunk('lib/client.model-picker.js', makeRequireStub({
+    const { picker } = await loadPicker({
       catalog: { status: 'error', groups: [] }, setCatalog: update => updates.push(update),
-    }))
-    const [trigger] = (await exports).ModelPickerField({ value: { provider: 'p', model: 'm' }, t: key => key }).children
+    })
+    const [trigger] = picker.ModelPickerField({ value: { provider: 'p', model: 'm' }, t: key => key }).children
     expect(trigger.children[0].children).toBe('p/m')
     trigger.onClick()
     expect(updates).toEqual([{ status: 'idle', groups: [] }])
   })
 
   it('the boundary renders the caller fallback only after the picker throws', async () => {
-    const { exports: surface } = await loadClientChunk('lib/client.model-picker.js', makeRequireStub())
-    const boundary = new (await surface).ModelPickerBoundary({ fallback: 'fallback-node', children: 'picker-node' })
+    const { picker: surface } = await loadPicker()
+    const boundary = new surface.ModelPickerBoundary({ fallback: 'fallback-node', children: 'picker-node' })
     expect(boundary.state.failed).toBe(false)
     expect(boundary.render()).toBe('picker-node')
     boundary.state = { failed: true }
