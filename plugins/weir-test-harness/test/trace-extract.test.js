@@ -315,12 +315,13 @@ describe('planRequest single extraction', () => {
 })
 
 describe('trace record key migration', () => {
-  it('the union keeps the pre-migration superset and declared lifecycle/preset keys', () => {
+  it('the union keeps the pre-migration superset and declared scenario keys', () => {
     const union = new Set(GENERIC_KEYS)
     for (const scenario of SCENARIOS) {
       for (const key of Object.keys(scenario.observe?.(syntheticObs()) ?? {})) union.add(key)
     }
-    assert.deepEqual([...union].sort(), [...PRE_MIGRATION_KEYS, 'oneShotResultSeen', 'retiredGuidance', 'plannedSummaryRead', 'plannedResumeRead', 'plannedCheckpointIds', 'replyToolOffered', 'sessionId', 'managementComplete', 'aiApproved', 'incarnationRebound', 'decisionLearning', ...(process.env.WEIR_IT_CAPABILITY_DUAL === '1' || process.env.WEIR_IT_CAPABILITY_LIFECYCLE_DUAL === '1' || process.env.WEIR_IT_CAPABILITY_LIFECYCLE_RETAINED === '1' || process.env.WEIR_IT_MCP_SCOPED_CANARY === '1' ? ['probeServed'] : [])].sort())
+    const tasteKeys = ['hasDoctrine', 'hasTasteHeading', 'recallResults', 'tasteCard', 'tasteChild', 'tasteProse', 'tasteSlice', 'tasteTurn']
+    assert.deepEqual([...union].sort(), [...PRE_MIGRATION_KEYS, 'oneShotResultSeen', 'retiredGuidance', 'plannedSummaryRead', 'plannedResumeRead', 'plannedCheckpointIds', 'replyToolOffered', 'sessionId', 'managementComplete', 'aiApproved', 'incarnationRebound', 'decisionLearning', ...tasteKeys, ...(process.env.WEIR_IT_CAPABILITY_DUAL === '1' || process.env.WEIR_IT_CAPABILITY_LIFECYCLE_DUAL === '1' || process.env.WEIR_IT_CAPABILITY_LIFECYCLE_RETAINED === '1' || process.env.WEIR_IT_MCP_SCOPED_CANARY === '1' ? ['probeServed'] : [])].sort())
   })
 
   it('every scenario emits at least one observation key (no silent gap)', () => {

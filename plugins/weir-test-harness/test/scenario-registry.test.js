@@ -86,6 +86,7 @@ EXPECTED_ORDER.push('decision-learning')
 EXPECTED_ORDER.push('decision-auto-route')
 if (process.env.WEIR_IT_DECISION_CROSS_WORKSPACE === '1') EXPECTED_ORDER.push('decision-cross-workspace')
 if (process.env.WEIR_IT_DECISION_GUI === '1') EXPECTED_ORDER.push('decision-gui')
+EXPECTED_ORDER.push('taste-injection')
 
 describe('scenario registry', () => {
   it('holds exactly the registered scenarios, in the historical order (append-only)', () => {
@@ -215,6 +216,7 @@ RUN_OVERRIDE.push('filelease-release-watch', 'filelease-watch-reset')
   RUN_OVERRIDE.push('decision-recovery')
   RUN_OVERRIDE.push('decision-memory')
 RUN_OVERRIDE.push('decision-learning')
+  RUN_OVERRIDE.push('taste-injection')
 
   it('exactly the declared scenarios carry a run override', () => {
     for (const scenario of SCENARIOS) {
