@@ -7,6 +7,24 @@
 
 ## [Unreleased]
 
+### Added
+
+- **偏好与品味（Preferences & Taste）**：以单一用户视角的「偏好与品味」系统全面取代旧版多助手 Decision Agent，实现自然对话沉淀、上游双层生效、轻量化自动代答与完整掌控：
+  - **Sync-ready 本地存储与旧库一键导入**：采用无外部依赖的 `node:sqlite` + FTS5 权威存储（`weirTasteBroker` + `weirTasteRemote`），严格分离可同步表（UUID / `revision` / 软删墓碑 / 规范化 `repo_key`，零本机绝对路径）与本机运行表；支持只读无损导入旧 `<profile>/decisions/decision.db` 中的用户描述与已发布原则。
+  - **多源自然捕获与反事实提炼**：零成本确定性触发器监听打断纠偏（`aborted{user}` 后修正）、显式立规、多轮方案拍板、反悔卡改选与非一次性问答，按持久化扫描水位线空闲去抖截取局部窗口，经无状态侧车反事实提炼（`when`/`prefer`/`over`/`because` + `exceptions`）过滤废话与抑制指纹；高置信或跨会话独立印证 ≥2 次自动进入 `trial` 试运行并推送轻量通知与侧栏徽标；用户手改即加 `user_locked` 保护正文不被覆写。
+  - **上游双层生效与子代理切片**：主 Agent 按硬预算稳定注入 Tier 1 核心品味卡（`{{weir_taste_card}}`，按 `storeVersion` 缓存保护 Prompt Cache），配合 Tier 2 `taste_recall` 毫秒级检索与显式沉淀 `taste_remember` / `/remember`；`delegate` 委派子代理按任务类别接收定向 `<User_Taste_Slice>` 切片并在冷恢复时完整重放。
+  - **轻量化自动代答与 3–10s 动态阅读反悔卡**：确定性安全底线严格旁路审批（`approval`）、计划评审（`plan-review`）与高危不可逆/外发/凭据请求，不再误杀架构与配置取舍；软推理产出拟定答案后由 Host 权威持有 3–10 秒自适应阅读倒计时并在回合层（`groupTree: 'turn'`）展示反悔卡，提供两个显眼按钮「立即应用」与「停下，由我决定」（永久停止倒计时、原地展开预填可编辑手动表单），无人值守归零自动应用，已应用后支持「认可 / 认可并转正」与「事后纠正」（安全注入会话并生长例外）；未接管的原生提问完全保持原样。
+  - **双默认开全局配置与逐会话小开关**：全局设置新增独立分区「偏好与品味」（`weir-taste`），提供彼此独立且默认开启的 `tasteLearningEnabled` 与 `tasteAutoAnswerDefault` 及折叠高级区；会话输入框下方（`conversation.composer.dock`）提供逐会话即时切换小开关，不相互覆盖。
+  - **四视图掌控管理页与跨设备同步导出/导入**：左侧栏「偏好与品味」主面板提供「生效中 / 待确认 / 已停用与抑制 / 代答记录」四视图、完整 CRUD 与修订回滚、静默衰减提醒，以及原子写入（0700/0600）的 Markdown 导出、版本化 JSON 备份与跨设备增量 JSONL ops 导出/确定性导入合并引擎。详见 [偏好与品味](docs/features/preferences-and-taste.md)。
+
+### Changed
+
+- **共享客户端设计系统收敛为 `lib/client.weir-ui.js`**：原 `lib/client.decision-ui.js` 中的通用样式表与 UI 原语收敛为独立共享 chunk `lib/client.weir-ui.js`（保持单一呈现来源与 `--dsw-*` 令牌契约不变）。
+
+### Removed
+
+- **退役旧版 Decision Agent 子系统（BREAKING）**：移除 `src/decision/`、`lib/client.decision-*.js`、`decision_consult` 工具、`weirDecision/*` 远程服务、`decisionAgent*` 设置键、`weir-decision` 设置分区与旧 `decision-agent` 集成场景；保留独立只读的 `src/taste/migration/legacy-decision.js` 迁移读取器以支持历史 `decision.db` 一次性导入。
+
 ### Fixed
 
 - **Weir 控件跨平台可读性**：模型选择器、共用菜单和弹窗改用 DSH 的不透明主题底色，浅色与深色主题下都不再透出底层内容；模型和推理强度的设置方式不变。
