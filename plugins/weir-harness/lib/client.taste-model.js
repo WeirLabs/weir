@@ -74,8 +74,14 @@ window.__ModuleLoader__.load({
       const counts = overview?.counts;
       if (!counts || typeof counts !== "object") return 0;
       const num = (value) => (Number.isInteger(value) && value > 0 ? value : 0);
-      return num(counts.trial) + num(counts.candidate) + num(counts.pendingSuggestions);
+      return num(counts.trial) + num(counts.candidate) + num(counts.pendingSuggestions) + num(counts.docSuggestions);
     }
+
+    const NOTICE_KEYS = Object.freeze({
+      trial_created: "tasteNoticeTrialCreated",
+      trial_promoted: "tasteNoticeTrialPromoted",
+      locked_suggestion: "tasteNoticeLockedSuggestion",
+    });
 
     function validateEntryDraft(draft = {}, options = {}) {
       const errors = {};
@@ -206,6 +212,15 @@ window.__ModuleLoader__.load({
         tasteLegacyResult: "Imported {imported} preference(s) ({skipped} already present).",
         tasteTrialNoticeTitle: "New preferences in trial",
         tasteTrialNoticeBody: "These preferences are active in trial mode. Keep the ones that fit or withdraw any that do not.",
+        tasteNoticeTitle: "Preference updates",
+        tasteNoticeTrialCreated: "New trial preference: {summary}",
+        tasteNoticeTrialPromoted: "Repeated preference now in trial: {summary}",
+        tasteNoticeLockedSuggestion: "Suggested change to a protected preference: {summary}",
+        tasteNoticeAck: "Dismiss notification",
+        tasteSourceExcerpts: "Source excerpts",
+        tasteSourcesLoading: "Loading excerpts…",
+        tasteSourcesFailed: "Source excerpts could not be loaded.",
+        tasteNoSources: "No source excerpts for this preference.",
         tasteKeepAndPromote: "Keep & promote",
         tasteWithdrawAndSuppress: "Withdraw & suppress",
         tasteSuppressConfirmBody: "Weir will stop applying this preference and avoid suggesting it again. You can lift the suppression later.",
@@ -304,6 +319,10 @@ window.__ModuleLoader__.load({
         tasteErrWorkspaceUnavailable: "Open a workspace session to save a workspace preference.",
         tastePendingCandidatesTitle: "Suggested preferences",
         tastePendingSuggestionsTitle: "Suggested updates for locked preferences",
+        tasteDocSuggestionsTitle: "Suggested repository documentation",
+        tasteDocTargetLabel: "Suggested file",
+        tasteDocMarkHandled: "Mark handled",
+        tasteDocCopy: "Copy Markdown",
         tasteAdopt: "Adopt",
         tasteEditAndAdopt: "Edit & adopt",
         tasteDismissAndSuppress: "Dismiss & suppress",
@@ -340,6 +359,15 @@ window.__ModuleLoader__.load({
         tasteLegacyResult: "已导入 {imported} 条偏好（跳过 {skipped} 条已存在记录）。",
         tasteTrialNoticeTitle: "试运行中的新偏好",
         tasteTrialNoticeBody: "这些偏好正在试运行并已生效。你可以保留转正、编辑，或撤回并抑制。",
+        tasteNoticeTitle: "偏好更新",
+        tasteNoticeTrialCreated: "新偏好开始试运行：{summary}",
+        tasteNoticeTrialPromoted: "反复确认的偏好开始试运行：{summary}",
+        tasteNoticeLockedSuggestion: "受保护偏好有更新建议：{summary}",
+        tasteNoticeAck: "关闭通知",
+        tasteSourceExcerpts: "来源摘录",
+        tasteSourcesLoading: "正在加载摘录…",
+        tasteSourcesFailed: "来源摘录加载失败。",
+        tasteNoSources: "这条偏好暂无来源摘录。",
         tasteKeepAndPromote: "保留转正",
         tasteWithdrawAndSuppress: "撤回并抑制",
         tasteSuppressConfirmBody: "这条偏好将不再生效，Weir 也不会再次建议它。你可以之后解除抑制。",
@@ -438,6 +466,10 @@ window.__ModuleLoader__.load({
         tasteErrWorkspaceUnavailable: "请先在工作区会话中打开，才能保存当前仓库偏好。",
         tastePendingCandidatesTitle: "待确认的偏好候选",
         tastePendingSuggestionsTitle: "针对已锁定偏好的更新建议",
+        tasteDocSuggestionsTitle: "建议写入仓库文档",
+        tasteDocTargetLabel: "建议文件",
+        tasteDocMarkHandled: "已处理",
+        tasteDocCopy: "复制 Markdown",
         tasteAdopt: "采纳",
         tasteEditAndAdopt: "编辑后采纳",
         tasteDismissAndSuppress: "忽略并抑制",
@@ -461,6 +493,7 @@ window.__ModuleLoader__.load({
     exports.tasteRpc = tasteRpc;
     exports.filterEntries = filterEntries;
     exports.badgeCountOf = badgeCountOf;
+    exports.NOTICE_KEYS = NOTICE_KEYS;
     exports.validateEntryDraft = validateEntryDraft;
     exports.formatPromotionSnippet = formatPromotionSnippet;
     exports.parseSidecarChain = parseSidecarChain;

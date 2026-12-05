@@ -1688,9 +1688,11 @@ describe('weir settings client half', () => {
     globalThis.setInterval = (fn, delay) => { polls.push({ fn, delay }); return 42 }
     globalThis.clearInterval = id => cleared.push(id)
     t.after(() => { [globalThis.document, globalThis.setInterval, globalThis.clearInterval] = previous })
-    base.ctx.locale.bind = ns => key => base.localeRegistrations.find(item => item.ns === ns)?.dicts.en[key] ?? key
-    let counts = { trial: 1, candidate: 1, pendingSuggestions: 1 }
-    base.connection.rpcBehavior = () => ({ ok: true, value: { ok: true, value: { counts } } })
+    base.ctx.locale.bind = ns => (key, values = {}) => (base.localeRegistrations.find(item => item.ns === ns)?.dicts.en[key] ?? key)
+      .replace(/\{(\w+)\}/g, (token, name) => values[name] ?? token)
+    let counts = { trial: 1, candidate: 1, pendingSuggestions: 1, docSuggestions: 1 }
+    let notifications = []
+    base.connection.rpcBehavior = (_channel, endpoint) => ({ ok: true, value: { ok: true, value: endpoint === 'weirTaste/listNotifications' ? notifications : { counts } } })
     surface.apply(base.ctx)
     for (const inject of base.slotInjects) inject.fn()
     const panel = base.slotRegistrations.find(item => item.definition.name === 'sidebar.panellist' && item.definition.id === 'weir-taste')
@@ -1705,28 +1707,35 @@ describe('weir settings client half', () => {
     expect(icon.width).toBe(16)
     expect(icon.stroke).toBe('currentColor')
     await flush()
-    expect(base.rpcCalls).toEqual([{ channel: '/api', endpoint: 'weirTaste/overview', payload: { args: { args: { sessionId: 'current-session' } } } }])
+    expect(base.rpcCalls).toEqual([
+      { channel: '/api', endpoint: 'weirTaste/overview', payload: { args: { args: { sessionId: 'current-session' } } } },
+      { channel: '/api', endpoint: 'weirTaste/listNotifications', payload: { args: { args: { unacknowledgedOnly: true } } } },
+    ])
     expect(polls.map(poll => poll.delay)).toEqual([30_000])
     reactStub.begin()
     const badge = panel.component({ size: 16 }).children[1]
     expect(badge.__type(badge)['data-weir-taste-bubble']).toBe('true')
-    expect(badge.count).toBe(3)
+    expect(badge.count).toBe(4)
     expect(live[0].attributes['aria-live']).toBe('polite')
-    expect(live[0].textContent).toBe('Preferences & Taste: 3 to review')
+    expect(live[0].textContent).toBe('Preferences & Taste: 4 to review')
     expect(asyncCalls.includes('./client.taste-page.js')).toBe(false)
     doc.visibilityState = 'hidden'
     polls[0].fn()
     dispatchWindowEvent('focus')
     await flush()
-    expect(base.rpcCalls).toHaveLength(1)
+    expect(base.rpcCalls).toHaveLength(2)
     doc.visibilityState = 'visible'
-    counts = { candidate: 4 }
+    counts = { trial: 1, candidate: 2, docSuggestions: 1 }
+    notifications = [{ notificationId: 'trial-1', kind: 'trial_promoted', summary: 'Keep reviews focused' }]
     listeners.get('visibilitychange')()
     await flush()
-    expect(live[0].textContent).toBe('Preferences & Taste: 4 to review')
+    expect(live[0].textContent).toBe('Repeated preference now in trial: Keep reviews focused')
+    let announcements = 0
+    Object.defineProperty(live[0], 'textContent', { configurable: true, set: () => announcements++ })
     dispatchWindowEvent('focus')
     await flush()
-    expect(base.rpcCalls).toHaveLength(3)
+    expect(base.rpcCalls).toHaveLength(6)
+    expect(announcements).toBe(0)
     expect(live).toHaveLength(1)
 
     // Use the plug-in effect cleanup, leaving no interval or orphaned live region.
@@ -1739,10 +1748,11 @@ describe('weir settings client half', () => {
     expect(arrived.__type.name).toBe('TastePage')
     expect(arrived.getSessionId()).toBe('current-session')
     arrived.publishPendingCount(6, 'current-session')
-    expect(live[0].textContent).toBe('Preferences & Taste: 6 to review')
+    expect(announcements).toBe(1)
     arrived.refreshPending()
     await flush()
-    expect(base.rpcCalls).toHaveLength(4)
+    expect(base.rpcCalls).toHaveLength(8)
+    expect(announcements).toBe(1)
     expect(asyncCalls.filter(spec => spec === './client.taste-model.js')).toHaveLength(1)
     base.effectCleanups.get('ui-weir-settings: pending preferences')()
     expect(cleared).toEqual([42])
@@ -2944,6 +2954,9 @@ describe('weir settings client half', () => {
     'tasteTabActive', 'tasteTabPending', 'tasteTabInactive', 'tasteLegacyBannerTitle',
     'tasteLegacyBannerBody', 'tasteLegacyImportButton', 'tasteLegacyConfirmTitle', 'tasteLegacyConfirmBody',
     'tasteLegacyConfirmAction', 'tasteLegacyResult', 'tasteTrialNoticeTitle', 'tasteTrialNoticeBody',
+    'tasteNoticeTitle', 'tasteNoticeTrialCreated', 'tasteNoticeTrialPromoted', 'tasteNoticeLockedSuggestion', 'tasteNoticeAck',
+    'tasteSourceExcerpts', 'tasteSourcesLoading', 'tasteSourcesFailed', 'tasteNoSources',
+    'tasteDocSuggestionsTitle', 'tasteDocTargetLabel', 'tasteDocMarkHandled', 'tasteDocCopy',
     'tasteKeepAndPromote', 'tasteWithdrawAndSuppress', 'tasteSuppressConfirmBody', 'tasteEdit',
     'tasteFilterScope', 'tasteFilterScopeAll', 'tasteFilterScopeGlobal', 'tasteFilterScopeWorkspace',
     'tasteFilterCategory', 'tasteFilterCategoryAll', 'tasteFilterTier', 'tasteFilterTierAll',

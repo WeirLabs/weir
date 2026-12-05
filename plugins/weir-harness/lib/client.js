@@ -1,4 +1,4 @@
-// Weir client chunks: {"client.blackboard-model.js":"2e5abdd44edb599d10d9d547fa07133e84250d6007161c2c8704b58151896f93","client.blackboard-panel.js":"6f6cbeb83d23c30bf68810572e932a6ef1c9aac3fdaa0c845bf5a7fd01eb2c94","client.capability-badge.js":"9d7d0564dc10378e44b1c90095055a9dc0ff787073029dad68d98d0f3c250e7b","client.capability-manager.js":"8bac2944eb109a8d88e554934f84e791065eda158f9bcf02065fbfc72cc9a5f3","client.capability-model.js":"6bc91433669cfe62b2018a2cfd241a72470d4edaa8bb5830edcc309fca2b695e","client.capability-presets.js":"11898f8b4d1827e77184a02cee989d10a74e07f07960a0f5f3c4482ad4b01852","client.chain-editor.js":"d2dbd7d873a91aa3c2b72b8e4922314a23e67b1c89de6e7b8f0b9e42f0d0cfc1","client.chain-model.js":"2e885922cf8c2972725c6eef8bf20c7d1202d961edfb8ad41574dac062d74371","client.decision-actions.js":"20a59bb49b8e18bd246f3e76a54f349a10fc2cb83011f73333a78fce4596ef2b","client.decision-card.js":"2b1c261409c576fc79452a432a9eae602a02840152fd6979ea69579e19c98a66","client.decision-learning.js":"30814fabba8589a1c3ac3000112f71f5efbc88ca9fd6f899b62747098e332514","client.decision-model.js":"3504b6799985c494aa8fb0b28aaaba0c5fd6c57164631e3273dc321c8b72e8db","client.decision-page.js":"0279fe870afe99f36ca63b3938075a7dadb8fa7234a595e061df6a19a0574b9c","client.decision-selector.js":"41adfdd972d31bb9bbf6b8229f81066c25d8f158d845e6e819c58063b595d5c5","client.decision-ui.js":"1ce2c21358878203040f4e15e01c078866dfef2fa52658808541be485e0ec891","client.disabled-categories-editor.js":"e41783d740be5f444e03572fc42e8e5336ff459a2a7d0e3415cfbd5fc7b2a2e9","client.file-lease-badge.js":"b48b77c28d55fa7f5072201c1f50372ab957609c835122db23edca740ee36533","client.file-lease-tool-model.js":"f72d87b049454ec489b4dffac1f32dabc273947b8a4c55fe07c91ddf320bd899","client.file-lease-tool-view.js":"04364925aff70be05cc21276e81974e778f1e73ae9a426231b5187266d18198f","client.hash-edit-model.js":"71727d47a6ef32ebd2abfb063fa93499a5e607d6716e3ec8983ae056c4fb317f","client.hash-edit-view.js":"a005c1c5bd3c918ffb5014d7f626ce3de4bc28136a40ccddafe7abbee6a472b5","client.lsp-model.js":"30943ed1ed11c1f2770a724da855ea2417c11566c2778c79e17cfc2de499cd80","client.lsp-panel.js":"269fa95270d7b37f740db031e9357faa4ff79871014ea174a925319b7cd05ac1","client.lsp-toggle.js":"ff0b09643a5dda934093821ddbb5c3978709e5fe01cf0a65c1beeea05eaec907","client.mcp-manager.js":"570572c1cdc6d2dff81846a80a1ff5e69e11ee53d186b1f789d2bc51fd57d03b","client.model-picker.js":"e53645a5859bc3bff6468be8c9d2291cba927ac3e90b7fe2589e250398d76f13","client.notify-permissions.js":"c2fdfbc57de06ac943bcc5cd554ba3c2fd61c8715b5ade9646900bdf55f06b85","client.notify-web.js":"0943f67d5526ff0fb7cb4f69580e0a9ea54ed06465c513afc51a5a7fb1c55ccf","client.robash-editor.js":"4304e1b27b62563ddef083fc049c1b919cb531364c3c4104d1f99321d13bb7a8","client.robash-model.js":"f4395338a773e8bb48e4f96aeb737cd634edcca0b90af992a7dbbe47be42e451","client.settings-page.js":"3183a8201a8059261a9a73856a74927d6b7de97e3ac2e05b9460b5f2becdd340","client.taste-model.js":"0723d0b4f40ed17422d84c9688db51b6f71739efa4e2995bca5428e2010ace81","client.taste-page.js":"b810904c10e9d37bb2a8fb19c8cfb16d3fcd8f557b560ca6e41783788451f973","client.worktree-model.js":"38530670aa6eedd5a8123007705b9a618da2fa01e3b03a5c8e6118c971280e8f","client.worktree-view.js":"3ec739ed42890efe3130b9fa8810b8e00e54ab323891c88fd074c7e92d1c09dd"}
+// Weir client chunks: {"client.blackboard-model.js":"2e5abdd44edb599d10d9d547fa07133e84250d6007161c2c8704b58151896f93","client.blackboard-panel.js":"6f6cbeb83d23c30bf68810572e932a6ef1c9aac3fdaa0c845bf5a7fd01eb2c94","client.capability-badge.js":"9d7d0564dc10378e44b1c90095055a9dc0ff787073029dad68d98d0f3c250e7b","client.capability-manager.js":"8bac2944eb109a8d88e554934f84e791065eda158f9bcf02065fbfc72cc9a5f3","client.capability-model.js":"6bc91433669cfe62b2018a2cfd241a72470d4edaa8bb5830edcc309fca2b695e","client.capability-presets.js":"11898f8b4d1827e77184a02cee989d10a74e07f07960a0f5f3c4482ad4b01852","client.chain-editor.js":"d2dbd7d873a91aa3c2b72b8e4922314a23e67b1c89de6e7b8f0b9e42f0d0cfc1","client.chain-model.js":"2e885922cf8c2972725c6eef8bf20c7d1202d961edfb8ad41574dac062d74371","client.decision-actions.js":"20a59bb49b8e18bd246f3e76a54f349a10fc2cb83011f73333a78fce4596ef2b","client.decision-card.js":"2b1c261409c576fc79452a432a9eae602a02840152fd6979ea69579e19c98a66","client.decision-learning.js":"30814fabba8589a1c3ac3000112f71f5efbc88ca9fd6f899b62747098e332514","client.decision-model.js":"3504b6799985c494aa8fb0b28aaaba0c5fd6c57164631e3273dc321c8b72e8db","client.decision-page.js":"0279fe870afe99f36ca63b3938075a7dadb8fa7234a595e061df6a19a0574b9c","client.decision-selector.js":"41adfdd972d31bb9bbf6b8229f81066c25d8f158d845e6e819c58063b595d5c5","client.decision-ui.js":"c3a1eb1dbc06e78ac1be40c272fa76f66b57f661d4e9b3636db3c5a3ef9ef731","client.disabled-categories-editor.js":"e41783d740be5f444e03572fc42e8e5336ff459a2a7d0e3415cfbd5fc7b2a2e9","client.file-lease-badge.js":"b48b77c28d55fa7f5072201c1f50372ab957609c835122db23edca740ee36533","client.file-lease-tool-model.js":"f72d87b049454ec489b4dffac1f32dabc273947b8a4c55fe07c91ddf320bd899","client.file-lease-tool-view.js":"04364925aff70be05cc21276e81974e778f1e73ae9a426231b5187266d18198f","client.hash-edit-model.js":"71727d47a6ef32ebd2abfb063fa93499a5e607d6716e3ec8983ae056c4fb317f","client.hash-edit-view.js":"a005c1c5bd3c918ffb5014d7f626ce3de4bc28136a40ccddafe7abbee6a472b5","client.lsp-model.js":"30943ed1ed11c1f2770a724da855ea2417c11566c2778c79e17cfc2de499cd80","client.lsp-panel.js":"269fa95270d7b37f740db031e9357faa4ff79871014ea174a925319b7cd05ac1","client.lsp-toggle.js":"ff0b09643a5dda934093821ddbb5c3978709e5fe01cf0a65c1beeea05eaec907","client.mcp-manager.js":"570572c1cdc6d2dff81846a80a1ff5e69e11ee53d186b1f789d2bc51fd57d03b","client.model-picker.js":"e53645a5859bc3bff6468be8c9d2291cba927ac3e90b7fe2589e250398d76f13","client.notify-permissions.js":"c2fdfbc57de06ac943bcc5cd554ba3c2fd61c8715b5ade9646900bdf55f06b85","client.notify-web.js":"0943f67d5526ff0fb7cb4f69580e0a9ea54ed06465c513afc51a5a7fb1c55ccf","client.robash-editor.js":"4304e1b27b62563ddef083fc049c1b919cb531364c3c4104d1f99321d13bb7a8","client.robash-model.js":"f4395338a773e8bb48e4f96aeb737cd634edcca0b90af992a7dbbe47be42e451","client.settings-page.js":"3183a8201a8059261a9a73856a74927d6b7de97e3ac2e05b9460b5f2becdd340","client.taste-model.js":"e584d13ffe11d172fadf99e972d6648b6fbc04cf437c780e3d1e0eae271a6319","client.taste-page.js":"1dd08eeb15ed4fedfa2ecf368f3ce456ed615ff97eec2a5d435c6e79fb86fcba","client.worktree-model.js":"38530670aa6eedd5a8123007705b9a618da2fa01e3b03a5c8e6118c971280e8f","client.worktree-view.js":"3ec739ed42890efe3130b9fa8810b8e00e54ab323891c88fd074c7e92d1c09dd"}
 window.__ModuleLoader__.load({
 	id: "weir-harness",
 	factory: (require) => {
@@ -1184,8 +1184,10 @@ window.__ModuleLoader__.load({
 				}, fileLeaseToolView(toolName))), `ui-weir-settings: ${toolName} toolview`);
 			}
 			const tasteT = ctx.locale.bind("settings.weir.taste");
+			let tasteNoticeKeys;
 			const loadTasteModel = lazyChunks(() => require.async("./client.taste-model.js").then(model => {
 				registerChunkDictionaries("settings.weir.taste", model.dictionaries);
+				tasteNoticeKeys = model.NOTICE_KEYS;
 				return model;
 			}));
 			// Top-level Settings section (same place as dsh-web-kimi and the
@@ -1773,19 +1775,33 @@ window.__ModuleLoader__.load({
 			const tasteConnection = { rpc: { call: (...args) => ctx.get?.("connection")?.rpc?.call(...args) } };
 			const loadTasteChunks = lazyChunks(() => Promise.all([loadTasteModel(), require.async("./client.taste-page.js"), loadSharedUi()]));
 			const tastePendingStore = (() => {
-				const listeners = new Set();
+				const listeners = new Set(), changeListeners = new Set();
 				let count = 0, queued = false, flight = null, stopPolling = null, live = null;
-				let version = 0;
+				let version = 0, storeVersion, scope;
+				let unreadIds = new Set();
 				const visible = () => globalThis.document?.visibilityState !== "hidden";
-				const publish = (next, sessionId) => {
+				const publish = (next, sessionId, notifications, nextStoreVersion, fromRefresh = false) => {
 					if (sessionId !== (decisionSession.current || undefined)) return;
 					version++;
-					if (next === count) return;
 					const grew = next > count;
-					count = next;
-					for (const listener of listeners) listener(count);
+					let changed = next !== count || scope !== sessionId || storeVersion !== nextStoreVersion;
+					scope = sessionId;
+					storeVersion = nextStoreVersion;
+					if (next !== count) {
+						count = next;
+						for (const listener of listeners) listener(count);
+					}
+					let arrivals = [];
+					if (Array.isArray(notifications)) {
+						const ids = new Set(notifications.map(item => item.notificationId));
+						arrivals = notifications.filter(item => !unreadIds.has(item.notificationId) &&
+							tasteNoticeKeys && Object.hasOwn(tasteNoticeKeys, item.kind));
+						changed ||= ids.size !== unreadIds.size || [...ids].some(id => !unreadIds.has(id));
+						unreadIds = ids;
+					}
+					if (fromRefresh && changed) for (const listener of changeListeners) listener();
 					const doc = globalThis.document;
-					if (!grew || !doc?.body || typeof doc.createElement !== "function") return;
+					if ((!grew && !arrivals.length) || !doc?.body || typeof doc.createElement !== "function") return;
 					// The host hides sidebar icon children from assistive technology.
 					if (!live || live.isConnected === false) {
 						live = doc.createElement("div");
@@ -1796,7 +1812,8 @@ window.__ModuleLoader__.load({
 						live.setAttribute("style", DECISION_LIVE_STYLE);
 						doc.body.appendChild(live);
 					}
-					live.textContent = String(t("tastePendingAnnounce")).replace(/\{count\}/g, String(count));
+					const pending = grew ? String(t("tastePendingAnnounce")).replace(/\{count\}/g, String(count)) : "";
+					live.textContent = [...arrivals.map(item => tasteT(tasteNoticeKeys[item.kind], { summary: item.summary })), pending].filter(Boolean).join(". ");
 				};
 				const refresh = () => {
 					if (!listeners.size || !visible()) return;
@@ -1804,8 +1821,11 @@ window.__ModuleLoader__.load({
 					const sessionId = decisionSession.current || undefined;
 					const observed = version;
 					flight = loadTasteModel().then(async model => {
-						const overview = await model.tasteRpc(tasteConnection, "overview", sessionId ? { sessionId } : {});
-						if (listeners.size && version === observed && overview?.counts) publish(model.badgeCountOf(overview), sessionId);
+						const [overview, notifications] = await Promise.all([
+							model.tasteRpc(tasteConnection, "overview", sessionId ? { sessionId } : {}),
+							model.tasteRpc(tasteConnection, "listNotifications", { unacknowledgedOnly: true }).catch(() => undefined),
+						]);
+						if (listeners.size && version === observed && overview?.counts) publish(model.badgeCountOf(overview), sessionId, notifications, overview.storeVersion, true);
 					}).catch(() => { /* Keep the last count on read failure. */ }).finally(() => {
 						flight = null;
 						if (queued) { queued = false; refresh(); }
@@ -1819,7 +1839,10 @@ window.__ModuleLoader__.load({
 					live?.remove?.();
 					live = null;
 				};
-				return { getSnapshot: () => count, publish, refresh, stop, subscribe(listener) {
+				return { getSnapshot: () => count, publish, refresh, stop, subscribeChanges(listener) {
+					changeListeners.add(listener);
+					return () => changeListeners.delete(listener);
+				}, subscribe(listener) {
 					listeners.add(listener);
 					listener(count);
 					if (!stopPolling) {
@@ -1863,7 +1886,7 @@ window.__ModuleLoader__.load({
 				if (!arrival?.chunks) return react_jsx_runtime.jsx("div", { role: arrival?.error ? "alert" : "status", style: settingsLoadingStyle, children: t(arrival?.error ? "tasteReadFailed" : "tasteLoading") });
 				const [model, page, ui] = arrival.chunks;
 				return react_jsx_runtime.jsx(page.TastePage, { ...props, model, ui, t: tasteT, connection: tasteConnection, getSessionId: getTasteSessionId,
-					publishPendingCount: tastePendingStore.publish, refreshPending: refreshTastePending });
+					publishPendingCount: tastePendingStore.publish, refreshPending: refreshTastePending, subscribePendingChanges: tastePendingStore.subscribeChanges });
 			}
 			ctx.effect(() => ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({ name: "sidebar.panellist", id: "weir-taste", order: 11, label: () => t("tastePanelLabel") }, TastePanelIcon)), "ui-weir-settings: taste panel entry");
 			ctx.effect(() => ctx.slots.inject("main", () => ctx.slots.register({ name: "main", key: "weir-taste", children: { "weir-taste.tab": { kind: "list", scope: "root" } } }, TastePageWrapper)), "ui-weir-settings: taste page");
