@@ -47,6 +47,7 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
  * @property {string} [lane] - one of 'one-shot' | 'continuable' | 'supervised'
  * @property {string} [label]
  * @property {string} persona - full persona text applied as the child's prefix section
+ * @property {string} [tasteSlice] - private spawn-time text, never included in audit data
  * @property {{ allow?: string[], deny?: string[] }} [toolFilter] - requested child tool filter
  */
 
@@ -58,9 +59,10 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
  * @param {{ warn?: (message: string) => void }} [deps.logger]
  * @param {() => Set<string> | undefined} [deps.restrictableNames] - fallback composition view
  * @param {(fact: { session?: object | null, childId: string, lane?: string }) => void} [deps.onSpawn] - live spawn-fact sink (supervision catalog cross-check)
+ * @param {(childId: string) => string | undefined} [deps.readTasteSlice] - device-local cold replay reader
  * @returns {{ beginSpawn: (composition: SpawnComposition & { session?: object | null }) => { outcome: () => { ok: boolean, error?: Error }, forget: () => void }, dispose: () => void }}
  */
-export function createChildComposition({ ctx, audit, logger, restrictableNames, onSpawn }) {
+export function createChildComposition({ ctx, audit, logger, restrictableNames, onSpawn, readTasteSlice }) {
   /** @type {Map<string, { session: object | null, childId: string, lane: string, label: string, persona: string, toolFilter?: object, applied: boolean, error?: Error }>} */
   const pending = new Map()
 
@@ -76,7 +78,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       childId: composition.childId,
       lane: composition.lane ?? 'one-shot',
       label: composition.label ?? '',
-      persona: composition.persona ?? '',
+      persona: withTasteSlice(composition.persona ?? '', composition.tasteSlice),
       toolFilter: composition.toolFilter,
       applied: false,
       error: undefined,
@@ -88,7 +90,10 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       childId: entry.childId,
       lane: entry.lane,
       label: entry.label,
-      persona: entry.persona,
+      persona: composition.persona ?? '',
+      // The private snapshot is durable before this fact is written. Only its ID
+      // is mirrored into the workspace audit channel, never its taste prose.
+      ...(composition.tasteSlice ? { tasteSliceId: entry.childId } : {}),
       ...(entry.toolFilter ? { toolFilter: entry.toolFilter } : {}),
     }
     audit(entry.session, SPAWN_FACT_TYPE, fact)
@@ -193,7 +198,11 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       return
     }
     try {
-      apply(agent, fact)
+      let slice
+      if (fact.tasteSliceId === agent.id) {
+        try { slice = readTasteSlice?.(agent.id) } catch { /* The base composition still replays. */ }
+      }
+      apply(agent, { ...fact, persona: withTasteSlice(fact.persona ?? '', slice) })
     } catch (error) {
       logger?.warn?.(`weir-delegate: child "${agent.id}" composition replay failed (fail-open): ${String(error?.message ?? error)}`)
       applyDenyFloor(agent)
@@ -248,6 +257,10 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       off?.()
     },
   }
+}
+
+function withTasteSlice(persona, slice) {
+  return slice ? `${persona}\n\n${slice}` : persona
 }
 
 /** Wrap one composition failure with the delegate-facing cause. */

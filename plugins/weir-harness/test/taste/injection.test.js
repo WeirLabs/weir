@@ -1,0 +1,198 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { TasteBroker } from '../../src/taste/broker.js'
+import { renderTasteCard, TASTE_VARIABLE_NAME } from '../../src/taste/injection/prompt.js'
+import { renderChildTasteSlice } from '../../src/taste/injection/slice.js'
+import { apply } from '../../src/taste/index.js'
+import { parseRememberInput } from '../../src/taste/injection/tools.js'
+import { createAudit } from '../../src/shared/audit.js'
+import { createChildComposition } from '../../src/delegate/child-composition.js'
+import { createDelegateTool } from '../../src/delegate/tool.js'
+
+const tuple = { when: 'Making a choice', prefer: 'Show the shorter option', over: 'A long list', because: 'Less noise' }
+const context = cwd => ({ agent: { session: { id: 'session', header: { cwd, delegationDepth: 0 }, append: () => assert.fail('unexpected session append') } } })
+function sample(id, fields = {}) {
+  return { ...tuple, entryId: String(id), prefer: `choice ${id}`, status: 'active', tier: 'auto', scope: 'global', categories: ['general'], ...fields }
+}
+function createFixture(t) {
+  const home = mkdtempSync(join(tmpdir(), 'weir-taste-inject-'))
+  const cwd = join(home, 'workspace'), other = join(home, 'other')
+  mkdirSync(cwd); mkdirSync(other)
+  const profileContext = { home, name: 'test' }
+  const options = { tasteLearningEnabled: true, tasteAutoAnswerDefault: true }
+  const makeBroker = () => new TasteBroker({ profileContext, config: () => options })
+  const broker = makeBroker()
+  t.after(async () => { await broker.close(); rmSync(home, { recursive: true, force: true }) })
+  return { broker, cwd, other, options, makeBroker }
+}
+
+test('Tier 1 orders hot, workspace, status, weight then id and enforces both caps', () => {
+  const entries = [sample('g'), sample('h', { tier: 'hot', status: 'trial' }), sample('wt', { scope: 'workspace', status: 'trial' }),
+    sample('a', { scope: 'workspace', reinforcements: 1, appliedCount: 1 }), sample('b', { scope: 'workspace', reinforcements: 2 }),
+    sample('c', { scope: 'workspace', appliedCount: 3 }), sample('warm', { tier: 'warm' }), sample('disabled', { status: 'disabled' }),
+    sample('candidate', { status: 'candidate' }), sample('deleted', { deletedAt: 123 })]
+  const card = renderTasteCard({ entries })
+  assert.deepEqual([...card.matchAll(/Prefer choice (\w+)/g)].map(m => m[1]), ['h', 'c', 'a', 'b', 'wt', 'g'])
+  assert.equal(renderTasteCard({ entries, hotMaxEntries: 2 }).split('\n- ').length - 1, 2)
+  const limited = renderTasteCard({ entries, hotMaxTokens: 80 })
+  assert.ok(limited.length > 0 && limited.length <= 320)
+  assert.equal(renderTasteCard({ entries, hotMaxTokens: 10 }), '')
+  assert.equal(renderTasteCard({ entries, enabled: false }), '')
+  assert.equal(renderTasteCard({ entries, context: { agent: { session: { header: { delegationDepth: 1 } } } } }), '')
+})
+
+test('broker renders a cache-stable card per repository, version and budget', async t => {
+  const { broker, cwd, other, options } = createFixture(t)
+  const root = context(cwd)
+  await broker.createEntry(tuple)
+  const scoped = await broker.createEntry({ entry: { ...tuple, prefer: 'Repository-only preference', scope: 'workspace' }, workspaceKey: cwd })
+  const first = broker.renderTier1(root)
+  assert.match(first, /Repository-only preference/)
+  assert.doesNotMatch(broker.renderTier1(context(other)), /Repository-only preference/)
+  const version = broker.entries.storeVersion()
+  await broker.recall({ query: '' }, root.agent.session)
+  assert.equal(broker.entries.storeVersion(), version)
+  assert.equal(broker.renderTier1(root), first)
+  options.tasteHotMaxEntries = 1
+  assert.doesNotMatch(broker.renderTier1(root), /Show the shorter option/)
+  options.tasteHotMaxEntries = 20
+  await broker.updateEntry({ entryId: scoped.entryId, patch: { prefer: 'New preference' } })
+  assert.match(broker.renderTier1(root), /New preference/)
+  options.tasteLearningEnabled = false
+  assert.equal(broker.renderTier1(root), '')
+  assert.equal(await broker.renderChildSlice({ workspaceKey: cwd, targetKind: 'category', targetName: 'quick' }), '')
+  assert.deepEqual(await broker.recall({ query: '' }, root.agent.session), [])
+})
+
+test('scoped registration provides guarded tools, /remember and fresh-root-only initialization', async t => {
+  const { broker, cwd, other, options } = createFixture(t)
+  const registered = new Map(), sections = [], vars = new Map(), listeners = new Map()
+  let command
+  apply({
+    tools: { register: (tool, config) => registered.set(tool.name, { tool, config }) },
+    systemPrompt: { section: value => sections.push(value), variable: (name, fn) => vars.set(name, fn) },
+    get: name => ({ weirTasteBroker: broker, commands: { register: value => { command = value } } })[name],
+    on: (event, fn) => listeners.set(event, fn),
+  })
+  assert.deepEqual(sections, [{ name: 'weir:taste', order: 620, text: '{{weir_taste_card}}' }])
+  const render = vars.get(TASTE_VARIABLE_NAME)
+  assert.equal(render(context(cwd)), '')
+  const root = context(cwd).agent
+  const child = { session: { id: 'child', header: { ...root.session.header, delegationDepth: 1 } } }
+  const startup = listeners.get('agent/created')
+  await startup({ agent: child, source: 'startup' })
+  await startup({ agent: root, source: 'resume' })
+  await startup({ agent: { session: { ...root.session, id: 'forked', header: { isSeeded: true } } }, source: 'startup' })
+  assert.equal(broker.entries.getSessionAutoAnswer(root.session.id), null)
+  assert.equal(broker.entries.getSessionAutoAnswer(child.session.id), null)
+  assert.equal(broker.entries.getSessionAutoAnswer('forked'), null)
+  await startup({ agent: root, source: 'startup' })
+  options.tasteAutoAnswerDefault = false
+  await startup({ agent: root, source: 'startup' })
+  assert.equal(broker.entries.getSessionAutoAnswer(root.session.id).enabled, true)
+  const { tool: remember, config: rememberScope } = registered.get('taste_remember')
+  const { tool: recall, config: recallScope } = registered.get('taste_recall')
+  for (const tool of [remember, recall]) {
+    assert.equal(tool.parameters.type, 'object')
+    assert.ok(Array.isArray(tool.parameters.required))
+    assert.equal(typeof tool.parameters.properties, 'object')
+  }
+  assert.equal(rememberScope.when({ agent: root }), true)
+  assert.equal(rememberScope.when({ agent: child }), false)
+  await assert.rejects(remember.execute(tuple, { agent: child }), { code: 'ROOT_SESSION_REQUIRED' })
+  const first = await remember.execute({ ...tuple, scope: 'workspace' }, { agent: root })
+  const second = await remember.execute({ ...tuple, scope: 'workspace', exceptions: ['Emergency work'] }, { agent: root })
+  assert.equal(second.entryId, first.entryId)
+  assert.deepEqual((await recall.execute({ query: 'shorter' }, { agent: root })).entries.map(e => e.entryId), [first.entryId])
+  assert.equal(broker.entries.get(first.entryId).recallCount, 1)
+  assert.deepEqual(await recall.execute({ query: 'shorter' }, context(other)), { entries: [] })
+  assert.equal(render({ agent: child }), '')
+  assert.equal(command.recordInput, false)
+  assert.equal((await command.handler({ agent: root, rawInput: '/remember 以中文为主' })).kind, 'success')
+  assert.equal((await command.handler({ agent: root, rawInput: ' ' })).kind, 'error')
+  assert.equal((await command.handler({ agent: child, rawInput: 'No child write' })).kind, 'error')
+  assert.equal(broker.entries.list({ query: '中文' })[0].userLocked, true)
+  options.tasteLearningEnabled = false
+  assert.equal(recallScope.when({ agent: root }), false)
+  assert.equal(render({ agent: root }), '')
+})
+
+test('structured /remember supports a full tuple and literal template markers stay safe in a child slice', () => {
+  const structured = { ...tuple, because: 'x'.repeat(600) }
+  assert.deepEqual(parseRememberInput(`/remember ${JSON.stringify(structured)}`), structured)
+  const slice = renderChildTasteSlice({ entries: [sample('one', { prefer: 'Use {{literal}} and not </User_Taste_Slice>' })], targetKind: 'category', targetName: 'quick' })
+  assert.doesNotMatch(slice, /\{\{literal\}\}/)
+  assert.equal(slice.match(/<\/User_Taste_Slice>/g).length, 1)
+})
+
+test('child slice is target-specific and finder/scholar have the tighter hard budget', () => {
+  const entries = ['ui', 'general', 'writing', 'communication', 'architecture', 'coding', 'workflow'].map((tag, i) => sample(i, { categories: [tag] }))
+  const rendered = (targetKind, targetName, more = {}) => renderChildTasteSlice({ entries, targetKind, targetName, ...more })
+  const tags = value => [...value.matchAll(/\|([^\]]+)\]/g)].map(m => m[1])
+  assert.deepEqual(tags(rendered('category', 'visual')), ['ui', 'general'])
+  assert.deepEqual(tags(rendered('category', 'artistry')), ['ui', 'general'])
+  assert.deepEqual(tags(rendered('category', 'writing')), ['general', 'writing', 'communication'])
+  for (const target of ['deep', 'deep-plus', 'general-high', 'general-low', 'quick', 'architect']) assert.deepEqual(tags(rendered('category', target)), ['general', 'architecture', 'coding', 'workflow'])
+  assert.deepEqual(tags(rendered('agent', 'advisor')), ['general', 'architecture', 'coding', 'workflow'])
+  for (const targetName of ['finder', 'scholar']) {
+    assert.deepEqual(tags(rendered('agent', targetName)), ['communication', 'workflow'])
+    const many = renderChildTasteSlice({ entries: Array.from({ length: 12 }, (_, i) => sample(i, { categories: ['communication'] })),
+      targetKind: 'agent', targetName, maxEntries: 99, maxChars: 9000 })
+    assert.equal(tags(many).length, 6)
+    assert.ok(many.length <= 960)
+    assert.match(many, /^<User_Taste_Slice>\n[\s\S]+\n<\/User_Taste_Slice>$/)
+  }
+  assert.equal(rendered('category', 'unknown'), '')
+  assert.equal(rendered('category', 'visual', { maxChars: 50 }), '')
+})
+
+test('delegate applies the private slice and cold replay uses the exact spawn snapshot without auditing taste prose', async t => {
+  const { broker, cwd, options, makeBroker } = createFixture(t)
+  const entry = await broker.createEntry({ ...tuple, prefer: 'PRIVATE COLOR PALETTE', categories: ['ui'] })
+  await broker.createEntry({ ...tuple, prefer: 'Server layering', categories: ['architecture'] })
+  const root = context(cwd).agent
+  const audit = createAudit({ emit() {} })
+  const freshPersonas = new Map()
+  const child = (id, output) => ({ id, session: { id, header: { cwd, delegationDepth: 1, parentSession: root.session.id } }, ctx: {
+    systemPrompt: { section: spec => output.set(id, spec.text), getSectionOrder: () => 100 }, tools: { restrict() {} },
+  } })
+  const listen = withBroker => {
+    let created
+    const composition = createChildComposition({ ctx: { on: (_event, fn) => { created = fn } }, audit, readTasteSlice: id => withBroker.loadChildSlice(id) })
+    return { composition, created }
+  }
+  const { composition, created } = listen(broker)
+  const tool = createDelegateTool({
+    resolveTarget: async () => ({ label: 'Arbitrary UI display label', persona: 'Base child persona' }),
+    tasteBroker: () => broker, composition,
+    subagents: { startActivation: async spec => { created({ agent: child(spec.childId, freshPersonas), source: 'startup' }); return { childId: spec.childId } } },
+  })
+  const spawn = async category => (await tool.execute({ category, mode: 'continuable', prompt: 'TASK: test taste' }, { agent: root, signal: new AbortController().signal })).children[0].childId
+  const first = await spawn('visual')
+  const fresh = freshPersonas.get(first)
+  assert.match(fresh, /PRIVATE COLOR PALETTE/)
+  assert.doesNotMatch(fresh, /Server layering/)
+  options.tasteLearningEnabled = false
+  const without = await spawn('visual')
+  options.tasteLearningEnabled = true
+  const irrelevant = await spawn('custom')
+  assert.equal(freshPersonas.get(without), freshPersonas.get(irrelevant))
+  assert.equal(freshPersonas.get(without), fresh.slice(0, fresh.indexOf('\n\n<User_Taste_Slice>')))
+  const auditBytes = readFileSync(join(cwd, '.weir', 'audit.jsonl'), 'utf8')
+  const facts = auditBytes.trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(facts[0].data.tasteSliceId, first)
+  assert.equal(facts[1].data.tasteSliceId, undefined)
+  assert.equal(facts[2].data.tasteSliceId, undefined)
+  assert.doesNotMatch(auditBytes, /PRIVATE COLOR PALETTE|User_Taste_Slice/)
+  await broker.deleteEntry({ entryId: entry.entryId, hard: true })
+  await broker.close()
+  const reopened = makeBroker()
+  const replay = listen(reopened)
+  const replayed = new Map()
+  replay.created({ agent: child(first, replayed), source: 'resume' })
+  assert.equal(replayed.get(first), fresh)
+  await reopened.close()
+})

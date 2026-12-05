@@ -62,18 +62,18 @@ describe('settings field-key parity (FIELDS ↔ patch row ↔ settings page)', (
 })
 
 describe('CONFIG_FACE_ONLY_KEYS (config-face-only settings declaration)', () => {
-  // 10 把高级/调试旋钮只在配置面出现：todo 退避两项、决策助手的全局模型链与
+  // 11 把高级/调试旋钮只在配置面出现：todo 退避两项、决策助手的全局模型链与
   // 存储目录、两个 robash defaults 键、LSP 三个计时器、黑板写入权 TTL。唯一声明
   // 是 FIELDS 的 page:false 标记；本清单是全量对拍，增删即红。
   const EXPECTED = [
     'todoErrorBackoffBaseMs', 'todoErrorBackoffCapMs',
-    'decisionAgentChains', 'decisionAgentStorePath',
+    'decisionAgentChains', 'decisionAgentStorePath', 'tasteStorePath',
     'robashDefaultsPath', 'robashDefaultsReload',
     'lspIdleMs', 'lspRequestTimeoutMs', 'lspDiagnosticsWaitMs',
     'blackboardWriteTokenTtlMinutes',
   ]
 
-  it('contains exactly the 10 config-face-only keys in declaration order', () => {
+  it('contains exactly the 11 config-face-only keys in declaration order', () => {
     expect([...CONFIG_FACE_ONLY_KEYS]).toEqual(EXPECTED)
   })
 
@@ -87,7 +87,7 @@ describe('CONFIG_FACE_ONLY_KEYS (config-face-only settings declaration)', () => 
 })
 
 // FIELD_DEFAULTS（产品默认值的唯一声明，sections.js）：四层对拍——
-// ① 声明本体（46 键、冻结、unset 有语义的键无条目）；② ↔ 可导入的模块
+// ① 声明本体（54 键、冻结、unset 有语义的键无条目）；② ↔ 可导入的模块
 // 常量（源头）；③ ↔ 客户端 chunk 手维护镜像（ModuleLoader 同包同步
 // require 不可能的既定代价，raw 文本提取）；④ ↔ cordis.patch.yml
 // weir-settings 行（raw 文本提取，不引入 yaml 依赖）。
@@ -97,7 +97,7 @@ const NO_DEFAULT_KEYS = [
   'jevEndpoint', 'jevApiKeyEnv',
   'delegateCategoryChains', 'delegateAgentChains', 'delegateDisabledCategories',
   'robashAllow', 'robashGitAllow', 'robashDeny', 'robashPwshAllow', 'robashPwshDeny',
-  'robashDefaultsPath', 'robashDefaultsReload', 'lspServers',
+  'robashDefaultsPath', 'robashDefaultsReload', 'lspServers', 'tasteSidecarChain',
 ]
 
 function coerceRowValue(raw) {
@@ -132,9 +132,9 @@ function chunkFieldDefaults() {
 }
 
 describe('FIELD_DEFAULTS (canonical product-default declaration)', () => {
-  it('declares exactly the 46 concrete defaults, frozen, with no entry where unset is meaningful', () => {
+  it('declares exactly the 54 concrete defaults, frozen, with no entry where unset is meaningful', () => {
     expect(Object.isFrozen(FIELD_DEFAULTS)).toBe(true)
-    expect(Object.keys(FIELD_DEFAULTS)).toHaveLength(46)
+    expect(Object.keys(FIELD_DEFAULTS)).toHaveLength(54)
     for (const key of NO_DEFAULT_KEYS) {
       expect(Object.hasOwn(FIELD_DEFAULTS, key), `${key} must stay unset-meaningful (no default entry)`).toBe(false)
     }
@@ -186,19 +186,19 @@ describe('FIELD_DEFAULTS (canonical product-default declaration)', () => {
 
   it('the patch row mirrors it: every row key is a FIELD_DEFAULTS key with the same value', () => {
     const entries = patchRowEntries()
-    // the 42 row keys are a subset of FIELD_DEFAULTS keys; the deliberate
+    // the 50 row keys are a subset of FIELD_DEFAULTS keys; the deliberate
     // absences (whitelist tables, defaultsPath/Reload) are covered by the
     // dedicated tests above, not required here
-    expect(entries.size).toBe(42)
+    expect(entries.size).toBe(50)
     for (const [key, raw] of entries) {
       expect(Object.hasOwn(FIELD_DEFAULTS, key), `patch row key ${key} has no FIELD_DEFAULTS entry`).toBe(true)
       expect(FIELD_DEFAULTS[key], `patch row value of ${key} drifted from FIELD_DEFAULTS`).toEqual(coerceRowValue(raw))
     }
   })
 
-  it('the boolean subset is exactly the 15 switch defaults the patch row declares', () => {
+  it('the boolean subset is exactly the 17 switch defaults the patch row declares', () => {
     const booleans = Object.entries(FIELD_DEFAULTS).filter(([, value]) => typeof value === 'boolean')
-    expect(booleans).toHaveLength(15)
+    expect(booleans).toHaveLength(17)
     const row = patchRowEntries()
     for (const [key, value] of booleans) {
       expect(row.get(key), `${key} must ride the patch row as a boolean product default`).toBe(String(value))
@@ -220,7 +220,7 @@ describe('RESTART_KEYS (restart-required settings declaration)', () => {
     'intentGateClassifier', 'intentGateProvider', 'intentGateModel', 'intentGateReasoningEffort',
     'intentGateTimeoutMs', 'jevEndpoint', 'jevModel', 'jevApiKeyEnv',
     'todoEnabled', 'todoMaxConsecutive', 'todoErrorRetryMax', 'todoErrorBackoffBaseMs', 'todoErrorBackoffCapMs',
-    'decisionAgentStorePath',
+    'decisionAgentStorePath', 'tasteStorePath',
     'hashlineHideStockEdit',
   ]
 

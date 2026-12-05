@@ -1,0 +1,168 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { TasteBroker, TASTE_DEFAULTS } from '../../src/taste/broker.js'
+import { apply as applyBroker } from '../../src/taste/broker-plugin.js'
+import { createTasteAudit } from '../../src/taste/audit.js'
+import { apply as applyRemote } from '../../src/taste/remote-plugin.js'
+import { TASTE_REMOTE_METHODS, createTasteRemoteService, tasteRemoteContribution } from '../../src/taste/remote.js'
+import { Config, FIELD_DEFAULTS, computeSections } from '../../src/settings/sections.js'
+import { AUDIT_SUBTYPES, AUDIT_TYPES } from '../../src/shared/audit.js'
+
+const tuple = { when: 'During planning', prefer: 'Private preference prose', over: 'An alternate route', because: 'Private reasoning' }
+function fixture(t, options) {
+  const home = mkdtempSync(join(tmpdir(), 'weir-taste-broker-'))
+  const profileContext = { home, name: 'testing' }
+  const broker = new TasteBroker({ profileContext, ...options })
+  t.after(async () => { await broker.close(); rmSync(home, { recursive: true, force: true }) })
+  return { broker, home, profileContext }
+}
+
+test('broker mounts one lazy profile authority with live settings and a restart-only path', async t => {
+  const { home, profileContext } = fixture(t)
+  let config = { storePath: join(home, 'override'), learningEnabled: false }
+  const services = new Map([['profileContext', profileContext], ['weirSettings', { get: key => key === 'taste' ? config : undefined }]])
+  let dispose
+  const ctx = { get: name => services.get(name), reflect: { provide: (name, value) => services.set(name, value) }, effect: factory => { dispose = factory() } }
+  const broker = applyBroker(ctx)
+  t.after(() => broker.close())
+  assert.equal(services.get('weirTasteBroker'), broker)
+  const originalPath = join(config.storePath, 'taste.db')
+  assert.equal(broker.databasePath(), originalPath)
+  assert.equal(existsSync(originalPath), false)
+  assert.equal(broker.renderTier1({}), '')
+  assert.equal(existsSync(originalPath), false)
+  config = { storePath: join(home, 'changed'), learningEnabled: true, hotMaxEntries: 1 }
+  assert.equal(broker.config().tasteHotMaxEntries, 1)
+  assert.equal(broker.config().tasteAutoAnswerDefault, true)
+  assert.equal(broker.databasePath(), originalPath)
+  await broker.createEntry(tuple)
+  assert.equal(existsSync(originalPath), true)
+  await dispose()
+  assert.throws(() => broker.entries, { code: 'STORE_CLOSED' })
+})
+
+test('BEGIN IMMEDIATE queues concurrent writes, rolls back, and rejects asynchronous callbacks', async t => {
+  const { broker } = fixture(t)
+  const store = broker.entries
+  const db = store.database
+  const first = await broker.createEntry(tuple)
+  const updates = await Promise.all(Array.from({ length: 8 }, (_, n) => store.update(first.entryId, { because: `Reason ${n}` })))
+  assert.deepEqual(updates.map(entry => entry.revision), [2, 3, 4, 5, 6, 7, 8, 9])
+  assert.equal(store.get(first.entryId).because, 'Reason 7')
+  const revision = store.storeVersion()
+  const write = sql => sql.exec("UPDATE meta SET value=999 WHERE key='store_version'")
+  await assert.rejects(db.write(sql => { write(sql); throw new Error('abort transaction') }), /abort transaction/)
+  await assert.rejects(db.write(sql => { write(sql); return Promise.resolve() }), { code: 'ASYNC_TRANSACTION' })
+  let invoked = false
+  await assert.rejects(db.write(async () => { invoked = true }), { code: 'ASYNC_TRANSACTION' })
+  assert.equal(invoked, false)
+  assert.equal(store.storeVersion(), revision)
+  assert.equal((await store.update(first.entryId, { because: 'One more revision' })).revision, 10)
+})
+
+test('taste audit mirrors only ids, actions, enums and counts, not prose, paths or custom events', async t => {
+  const events = []
+  const audit = createTasteAudit({ emit: (type, record) => events.push({ type, record }) })
+  const { broker, home } = fixture(t, { audit })
+  const session = { id: 'session-1', header: { cwd: home }, append: () => assert.fail('unexpected session.append') }
+  const entry = await broker.remember({ ...tuple, scope: 'workspace' }, session)
+  await broker.recall({ query: 'preference' }, session)
+  await broker.setStatus({ entryId: entry.entryId, status: 'rejected', summary: 'DO NOT LOG THIS' })
+  await broker.setSessionAutoAnswer({ rootSessionId: session.id, enabled: false })
+  assert.equal(AUDIT_TYPES.taste, 'taste')
+  assert.deepEqual(AUDIT_SUBTYPES.taste, ['entry', 'migration', 'recall', 'remember', 'session-toggle', 'capture', 'auto-answer', 'sync', 'recover'])
+  audit('entry', { entryId: home, prefer: tuple.prefer, workspaceKey: home, status: tuple.because, count: 2 }, { session })
+  assert.deepEqual(events.map(x => x.type), ['weir/taste/remember', 'weir/taste/recall', 'weir/taste/entry', 'weir/taste/session-toggle', 'weir/taste/entry'])
+  assert.deepEqual(events.at(-1).record.data, { count: 2 })
+  const mirror = readFileSync(join(home, '.weir', 'audit.jsonl'), 'utf8')
+  const records = JSON.stringify(events) + mirror + readFileSync(join(broker.databasePath(), '..', '.weir', 'audit.jsonl'), 'utf8')
+  for (const secret of [tuple.prefer, tuple.because, home, 'DO NOT LOG THIS', 'preference']) assert.ok(!records.includes(secret), secret)
+  assert.ok(mirror.includes(entry.entryId))
+})
+
+test('remote registers all 19 methods with bare JSON args and no agent lookup', async t => {
+  const { broker } = fixture(t)
+  const serviceKey = 'weirTasteRemote'
+  const endpoints = new Map()
+  const services = new Map([['weirTasteBroker', broker]])
+  const registration = []
+  const typert = { local: endpoints, register(contribution) {
+    registration.push(contribution)
+    for (const item of contribution.invocations) endpoints.set(`${item.namespace}/${item.method}`, item)
+  } }
+  services.set('typert', typert)
+  const ctx = { get: name => { assert.notEqual(name, 'agents'); return services.get(name) }, root: { reflect: { provide: (name, value) => services.set(name, value) } } }
+  const service = applyRemote(ctx)
+  assert.equal(applyRemote(ctx), service)
+  assert.equal(registration.length, 1)
+  assert.deepEqual(registration[0], tasteRemoteContribution())
+  assert.equal(endpoints.size, 19)
+  for (const method of TASTE_REMOTE_METHODS) {
+    const descriptor = endpoints.get(`weirTaste/${method}`)
+    assert.equal(descriptor.service, serviceKey)
+    assert.deepEqual(descriptor.invocation, { kind: 'direct' })
+    assert.deepEqual(descriptor.parameters, [{ name: 'args', wire: 'args', source: 'json', codec: { mode: 'src-json' } }])
+    assert.equal(typeof service[method], 'function')
+  }
+  assert.equal(service.typertRemote.serviceKey, serviceKey)
+  assert.equal(service.typertRemote.service, service)
+  const { value: created } = await service.createEntry({ ...tuple, actor: 'auto_extract', status: 'disabled', userLocked: false })
+  assert.equal(created.status, 'active')
+  assert.equal(created.userLocked, true)
+  const { entryId } = created
+  assert.deepEqual((await service.getEntry({ entryId })).value, created)
+  assert.equal((await service.listEntries({ query: 'reasoning' })).value[0].entryId, entryId)
+  assert.equal((await service.updateEntry({ entryId, patch: { prefer: 'Edited' }, expectedRevision: 1 })).value.revision, 2)
+  assert.equal((await service.updateEntry({ entryId, patch: { prefer: 'Stale' }, expectedRevision: 1 })).error.code, 'REVISION_CONFLICT')
+  assert.equal((await service.setTier({ entryId, tier: 'hot' })).value.tier, 'hot')
+  assert.equal((await service.setStatus({ entryId, status: 'disabled' })).value.status, 'disabled')
+  assert.equal((await service.rollbackEntry({ entryId, targetRevision: 1 })).value.prefer, tuple.prefer)
+  assert.equal((await service.revisions({ entryId })).value.length, 5)
+  assert.equal((await service.deleteEntry({ entryId, hard: true })).value.deleted, true)
+  assert.deepEqual(await service.getEntry({ entryId }), { ok: true, value: null })
+  assert.deepEqual(await service.autoAnswerHistory({}), { ok: true, value: [] })
+  assert.equal((await service.inspectLegacyDecision({ dbPath: 'not accepted' })).value.error.code, 'LEGACY_MISSING')
+  assert.equal((await service.overview([])).error.code, 'INVALID_INPUT')
+  endpoints.clear()
+  assert.equal((await service.overview({})).ok, true)
+  assert.equal(registration.length, 2)
+  assert.equal((await createTasteRemoteService({ broker: () => undefined }).overview()).error.code, 'TASTE_UNAVAILABLE')
+})
+
+test('session initialization never overwrites a saved choice and remote resolves child lineage cold', async t => {
+  let enabled = true
+  const { broker } = fixture(t, { config: () => ({ tasteAutoAnswerDefault: enabled, tasteLearningEnabled: false }),
+    sessionQuery: { traceSession: async id => id === 'child' ? { complete: true, root: { header: { id: 'parent' } } } : { complete: false } },
+  })
+  assert.equal((await broker.initSessionAutoAnswerDefault({ id: 'parent' })).enabled, true)
+  assert.equal((await broker.setSessionAutoAnswer({ sessionId: 'child', rootSessionId: 'wrong', enabled: false })).rootSessionId, 'parent')
+  assert.equal((await broker.initSessionAutoAnswerDefault({ id: 'parent' })).enabled, false)
+  assert.equal(broker.entries.getSessionAutoAnswer('child'), null)
+  assert.equal((await broker.sessionAutoAnswer({ rootSessionId: 'historical' })).source, 'fallback')
+  await assert.rejects(broker.setSessionAutoAnswer({ sessionId: 'unresolved', enabled: true }), { code: 'SESSION_UNAVAILABLE' })
+  enabled = false
+  assert.deepEqual(await broker.sessionAutoAnswer({ sessionId: 'child' }), broker.entries.getSessionAutoAnswer('parent'))
+  assert.equal((await broker.initSessionAutoAnswerDefault({ id: 'new' })).enabled, false)
+  assert.equal(broker.entries.getSessionAutoAnswer('historical'), null)
+})
+
+test('settings validate sidecar rungs and grace constraints on both faces', () => {
+  for (const [key, value] of Object.entries(TASTE_DEFAULTS)) assert.equal(FIELD_DEFAULTS[key], value, key)
+  assert.equal(FIELD_DEFAULTS.tasteSidecarChain, undefined)
+  const chain = [{ provider: 'test', model: 'small', reasoningEffort: 'low' }]
+  const input = { tasteSidecarChain: JSON.stringify(chain), tasteGraceMinMs: 5000, tasteGraceMaxMs: 5000, tasteLearningEnabled: false, tasteAutoAnswerDefault: true, decisionAgentsEnabled: true }
+  assert.equal(Config['~standard'].validate(input).issues, undefined)
+  assert.deepEqual(computeSections(input).taste, { sidecarChain: chain, graceMinMs: 5000, graceMaxMs: 5000, learningEnabled: false, autoAnswerDefault: true })
+  assert.equal(computeSections(input).decisionAgent.enabled, true)
+  for (const raw of ['', '  ', '[]']) assert.equal(computeSections({ tasteSidecarChain: raw }).taste, undefined)
+  for (const [key, value] of [['tasteGraceMinMs', 10001], ['tasteGraceMaxMs', 2999], ['tasteTimeoutMs', -1],
+    ['tasteSidecarChain', '[{}]'], ['tasteSidecarChain', 'true'], ['tasteSidecarChain', '[[1]]'], ['tasteSidecarChain', '['],
+    ['tasteSidecarChain', '[{"provider":"p","model":"m","reasoningEffort":2}]']]) {
+    const invalid = { [key]: value }
+    assert.ok(Config['~standard'].validate(invalid).issues.length, key)
+    assert.throws(() => computeSections(invalid), /taste/)
+  }
+})
