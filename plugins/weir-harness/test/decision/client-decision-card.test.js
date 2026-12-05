@@ -126,13 +126,10 @@ async function mount(detail = answeredDetail, options = {}) {
   }
 }
 
-test('production registers both toolview keys at priority -10 as empty yields to the turn-layer card', async () => {
+test('production registers decision_consult toolview key at priority -10 as empty yield while leaving ask_user_question native toolview intact', async () => {
   const production = readFileSync(new URL('../../lib/client.js', import.meta.url), 'utf8')
-  assert.match(production, /for \(const toolName of \["ask_user_question", "decision_consult"\]\)/)
+  assert.match(production, /for \(const toolName of \["decision_consult"\]\)/)
   assert.match(production, /key: toolName, priority: -10/)
-  // The card is owned by the Turn-layer node; the keyed tool view only keeps the
-  // key occupied (an unregistered key would restore the generic tool row or the
-  // host's own question row), so the registered component renders nothing.
   assert.match(production, /const DecisionToolSlotYield = \(\) => null/)
   assert.match(production, /ui-weir-settings: \$\{toolName\} decision card yields to the turn node/)
   assert.equal(/key: toolName, priority: -10 \}, DecisionCardWrapper/.test(production), false, 'the tool slot no longer renders the card')
