@@ -8,6 +8,8 @@ const enums = {
 }
 const captureEnums = { action: ['extract'], triggerKind: CAPTURE_TRIGGER_KINDS, outcome: CAPTURE_OUTCOMES }
 const captureCounts = ['created', 'reinforced', 'refined', 'docSuggested', 'filtered']
+const syncEnums = { action: ['export-markdown', 'export-json', 'export-ops', 'import-ops'] }
+const syncCounts = ['count', 'created', 'merged', 'skipped', 'protectedCount']
 const answerEnums = {
   action: ['bypass', 'evaluate', 'start', 'apply-now', 'expire', 'hold', 'submit-held', 'cancel', 'interrupt', 'acknowledge', 'correct'],
   reason: ['approval', 'plan-review', 'high-risk'], outcome: ['propose', 'ask_user'],
@@ -24,10 +26,11 @@ export function createTasteAudit(ctx) {
     if (!AUDIT_SUBTYPES.taste.includes(kind)) return
     const facts = {}
     const capture = kind === 'capture'
-    if (!capture) for (const key of ids) if (safeId(data[key])) facts[key] = data[key]
-    for (const key of capture ? captureCounts : counts) if (Number.isSafeInteger(data[key]) && data[key] >= 0) facts[key] = data[key]
-    const allowed = capture ? captureEnums : kind === 'auto-answer' || kind === 'recover' ? answerEnums : enums
+    const sync = kind === 'sync'
+    if (!capture && !sync) for (const key of ids) if (safeId(data[key])) facts[key] = data[key]
+    for (const key of capture ? captureCounts : sync ? syncCounts : counts) if (Number.isSafeInteger(data[key]) && data[key] >= 0) facts[key] = data[key]
+    const allowed = capture ? captureEnums : sync ? syncEnums : kind === 'auto-answer' || kind === 'recover' ? answerEnums : enums
     for (const [key, values] of Object.entries(allowed)) if (values.includes(data[key])) facts[key] = data[key]
-    emit(safeId(session?.id) ? session : null, `${AUDIT_TYPES.taste}/${kind}`, facts, { root })
+    emit(!sync && safeId(session?.id) ? session : null, `${AUDIT_TYPES.taste}/${kind}`, facts, { root })
   }
 }

@@ -361,6 +361,11 @@ window.__ModuleLoader__.load({
 .weir-taste-chip:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
 .weir-taste-field-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .weir-taste-snippet { box-sizing: border-box; max-width: 100%; max-height: 280px; margin: 0; overflow: auto; padding: 12px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); font-family: var(--dsw-font-mono); font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); white-space: pre-wrap; overflow-wrap: anywhere; }
+.weir-taste-sync { min-width: 0; padding-top: 12px; border-top: 0.5px solid var(--dsw-alias-border-l1); }
+.weir-taste-sync-form { min-width: 0; display: grid; gap: 12px; }
+.weir-taste-sync-form input[type="file"] { max-width: 100%; }
+.weir-taste-sync [role="status"] { overflow-wrap: anywhere; }
+.weir-taste-sync [role="status"]:empty { display: none; }
 .weir-taste-revisions { min-width: 0; display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .weir-taste-revisions li { min-width: 0; display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); }
 .weir-taste-danger-row { margin-top: 12px; padding-top: 12px; border-top: 0.5px solid var(--dsw-alias-border-l1); display: flex; justify-content: flex-end; }

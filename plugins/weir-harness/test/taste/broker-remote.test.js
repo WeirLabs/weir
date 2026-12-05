@@ -83,7 +83,7 @@ test('taste audit mirrors only ids, actions, enums and counts, not prose, paths 
   assert.ok(mirror.includes(entry.entryId))
 })
 
-test('remote registers all 32 methods with bare JSON args and no agent lookup', async t => {
+test('remote registers all 36 methods with bare JSON args and no agent lookup', async t => {
   const { broker } = fixture(t)
   const serviceKey = 'weirTasteRemote'
   const endpoints = new Map()
@@ -99,8 +99,9 @@ test('remote registers all 32 methods with bare JSON args and no agent lookup', 
   assert.equal(applyRemote(ctx), service)
   assert.equal(registration.length, 1)
   assert.deepEqual(registration[0], tasteRemoteContribution())
-  assert.equal(endpoints.size, 32)
-  for (const method of ['listNotifications', 'ackNotification', 'listDocSuggestions', 'dismissDocSuggestion', 'listEvidence']) {
+  assert.equal(endpoints.size, 36)
+  for (const method of ['listNotifications', 'ackNotification', 'listDocSuggestions', 'dismissDocSuggestion', 'listEvidence',
+    'exportMarkdown', 'exportJsonBackup', 'exportSyncOps', 'importSyncOps']) {
     assert.ok(endpoints.has(`weirTaste/${method}`), method)
   }
   for (const method of TASTE_REMOTE_METHODS) {

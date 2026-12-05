@@ -513,6 +513,116 @@ window.__ModuleLoader__.load({
         ] }, item.notificationId)) }),
       ] }) });
     }
+
+    function DecayHints({ ui, t, hints, entries, busy, edit, status, writeDisabled }) {
+      const byId = new Map(entries.map(entry => [entry.entryId, entry]));
+      const grouped = new Map();
+      for (const hint of hints) {
+        if (!byId.has(hint.entryId)) continue;
+        const reasons = grouped.get(hint.entryId) ?? [];
+        if (hint.reason === "frequently_overridden") reasons.push(t("tasteDecayOverridden", { count: hint.overriddenCount }));
+        if (hint.reason === "stale_unused") reasons.push(t("tasteDecayUnused", { days: hint.daysSinceUpdate }));
+        if (reasons.length) grouped.set(hint.entryId, reasons);
+      }
+      if (!grouped.size) return null;
+      return h(ui.Disclosure, { label: t("tasteDecayTitle", { count: grouped.size }), children: h("div", {
+        className: "weir-taste-trial-list", children: [...grouped].map(([id, reasons]) => {
+          const entry = byId.get(id);
+          return hs("article", { className: "weir-taste-trial-item", children: [
+            hs("div", { className: "weir-taste-trial-copy", children: [h("strong", { children: entry.prefer }),
+              h("span", { className: "weir-da-caption", children: reasons.join(" · ") })] }),
+            hs("div", { className: "weir-da-actions", children: [
+              h(ui.Button, { disabled: busy, onClick: event => edit(event, entry), children: t("tasteEdit") }),
+              h(ui.Button, { disabled: writeDisabled, onClick: () => status(entry, "disabled"), children: t("tasteDisable") }),
+            ] }),
+          ] }, id);
+        }),
+      }) });
+    }
+
+    function DataSync({ ui, model, t, disabled, run }) {
+      const id = react.useId();
+      const [openImport, setOpenImport] = react.useState(false);
+      const [jsonl, setJsonl] = react.useState("");
+      const [feedback, setFeedback] = react.useState(null);
+      const [preview, setPreview] = react.useState(null);
+      const [reading, setReading] = react.useState(false);
+      const fileGeneration = react.useRef(0);
+      const report = (key, values = {}) => setFeedback({ key, values });
+      const fail = reason => setFeedback({ error: true, key: ({
+        INVALID_SYNC_OPS: "tasteSyncInvalid", EXPORT_TOO_LARGE: "tasteSyncExportTooLarge", EXPORT_WRITE_FAILED: "tasteSyncWriteFailed",
+      })[reason?.code] ?? "tasteActionFailed" });
+      const readFile = async event => {
+        const input = event.currentTarget;
+        const file = input.files?.[0];
+        if (!file) return;
+        input.value = ""; // Allow selecting the same file again.
+        const generation = ++fileGeneration.current;
+        setJsonl("");
+        setFeedback(null);
+        if (file.size > model.SYNC_MAX_BYTES) {
+          setReading(false);
+          setFeedback({ error: true, key: "tasteSyncTooLarge" });
+          return;
+        }
+        setReading(true);
+        try {
+          const text = await file.text();
+          if (fileGeneration.current === generation) setJsonl(text);
+        } catch {
+          if (fileGeneration.current === generation) setFeedback({ error: true, key: "tasteSyncFileFailed" });
+        } finally {
+          if (fileGeneration.current === generation) setReading(false);
+        }
+      };
+      const submit = event => {
+        event.preventDefault();
+        if (disabled || reading || !jsonl.trim()) return;
+        setFeedback(null);
+        return run("importSyncOps", { jsonl }, result => {
+          setJsonl("");
+          setOpenImport(false);
+          setPreview(null);
+          report("tasteSyncImported", result);
+        }, { onError: fail });
+      };
+      return h("div", { className: "weir-taste-sync", children: h(ui.Disclosure, { label: t("tasteSyncTitle"), children: hs("div", {
+        className: "weir-taste-banner", children: [
+          h("div", { className: "weir-da-actions", children: [
+            ...model.SYNC_EXPORTS.map(item => h(ui.Button, { disabled, "data-action": item.action, onClick: () => {
+              setFeedback(null);
+              setPreview(null);
+              return run(item.method, {}, result => {
+                const content = result[item.field];
+                const downloaded = model.downloadTasteExport(result.fileName, content, item.mime);
+                if (!downloaded || item.action === "export-ops") setPreview({ content });
+                report(item.summary, { ...result.counts, fileName: result.fileName, entryCount: result.entryCount, opCount: result.opCount });
+              }, { refresh: false, onError: fail });
+            }, children: t(item.label) }, item.action)),
+            h(ui.Button, { disabled, "data-action": "open-import-ops", "aria-expanded": openImport, "aria-controls": `${id}-import`,
+              onClick: () => { setOpenImport(!openImport); setFeedback(null); }, children: t("tasteSyncOpenImport") }, "import-toggle"),
+          ] }),
+          openImport ? hs("form", { id: `${id}-import`, className: "weir-taste-sync-form", onSubmit: submit, children: [
+            h(ui.Field, { id: `${id}-file`, label: t("tasteSyncFile"), children: h("input", {
+              id: `${id}-file`, type: "file", accept: ".jsonl,.txt,application/x-ndjson", disabled, onChange: readFile,
+            }) }),
+            h(ui.Field, { id: `${id}-jsonl`, label: t("tasteSyncPaste"), children: h("textarea", {
+              id: `${id}-jsonl`, rows: 5, value: jsonl, disabled, spellCheck: false, onChange: event => {
+                fileGeneration.current++;
+                setReading(false);
+                setJsonl(event.target.value);
+                setFeedback(null);
+              },
+            }) }),
+            h("div", { className: "weir-da-actions", children: h(ui.Button, { type: "submit", "data-action": "import-ops",
+              disabled: disabled || reading || !jsonl.trim(), children: t("tasteSyncSubmit") }) }),
+          ] }) : null,
+          h("div", { role: "status", className: "weir-da-caption", children: feedback && !feedback.error ? t(feedback.key, feedback.values) : null }),
+          feedback?.error ? h(ui.ErrorState, { children: t(feedback.key) }) : null,
+          preview ? h(ui.Disclosure, { label: t("tasteSyncPreview"), children: h(MarkdownSnippet, { ui, t, snippet: preview.content || "", copyLabel: "tasteSyncCopy" }) }) : null,
+        ],
+      }) }) });
+    }
     function TastePage({ ui, model, t, connection, getSessionId, consumeOpenEntry, publishPendingCount, refreshPending, subscribePendingChanges }) {
       const visual = useVisualPage();
       const sessionId = getSessionId?.() || undefined;
@@ -642,7 +752,7 @@ window.__ModuleLoader__.load({
         if (tab === "active" && editor.entry && selected) setFocus("detail");
         else setFocus("origin");
       });
-      const mutate = async (method, args, onSaved, afterFocus) => {
+      const mutate = async (method, args, onSaved, afterFocus, { refresh = true, onError } = {}) => {
         if (busyRef.current) return;
         busyRef.current = true;
         setBusy(true);
@@ -651,11 +761,11 @@ window.__ModuleLoader__.load({
           const result = await rpc(method, args);
           if (method === "importLegacyDecision" && result?.ok !== true) throw new Error("Legacy import unavailable");
           onSaved?.(result);
-          await load();
+          if (refresh) { await load(); refreshPending?.(); }
           if (afterFocus) setFocus(afterFocus);
-          refreshPending?.();
         } catch (reason) {
-          setActionError(reason?.code === "REVISION_CONFLICT" ? "tasteRevisionConflict" : "tasteActionFailed");
+          if (onError) onError(reason);
+          else setActionError(reason?.code === "REVISION_CONFLICT" ? "tasteRevisionConflict" : "tasteActionFailed");
         } finally {
           busyRef.current = false;
           setBusy(false);
@@ -720,6 +830,7 @@ window.__ModuleLoader__.load({
               data ? (tab === "active" ? hs("div", { className: "weir-da-records-layout weir-taste-layout", "data-drill-in": Boolean(selected || editorPane), children: [
                 hs("div", { className: "weir-da-record-list", children: [
                   trialEntries.length ? h(TrialNotice, { ...actions, trials: trialEntries, select, writeDisabled: busy || editorIsCurrent }, "trial") : null,
+                  data.overview.decayHints?.length ? h(DecayHints, { ...actions, hints: data.overview.decayHints, entries: active, writeDisabled: busy || editorIsCurrent }, "decay") : null,
                   filters,
                   ...matching.filter(entry => entry.status !== "trial").map(entry => hs("button", {
                     type: "button", className: "weir-da-record-row", "aria-pressed": entry.entryId === selectedId, disabled: busy,
@@ -732,6 +843,8 @@ window.__ModuleLoader__.load({
                   editorPane ?? (selected ? h(ActiveDetail, { ...actions, entry: selected, rpc, confirm, titleRef: detailRef }, selected.entryId) : h(ui.EmptyState, { children: t("tasteSelectPrompt") })),
                 ] }),
               ] }, "active") : editorPane ?? (tab === "pending" ? h(PendingView, { ...actions, entries: pending, docSuggestions, rpc }, "pending") : tab === "inactive" ? h(InactiveView, { ...actions, entries: inactive, suppressions }, "inactive") : h(HistoryView, { ...actions, history, sessionId, jumpToEntry }, "history"))) : null,
+              data ? h(DataSync, { ui, model, t, disabled: busy || editorIsCurrent,
+                run: (method, args, done, options) => mutate(method, args, done, undefined, options) }, "data-sync") : null,
             ] }, "scroll"),
             dialog ? h(ui.ConfirmDialog, {
               id: `${pageId}-confirm`, title: t(dialog.title), body: t(dialog.body, dialog.values), confirmLabel: t(dialog.label), cancelLabel: t("tasteCancel"),

@@ -77,6 +77,31 @@ window.__ModuleLoader__.load({
       return num(counts.trial) + num(counts.candidate) + num(counts.pendingSuggestions) + num(counts.docSuggestions);
     }
 
+    const SYNC_EXPORTS = Object.freeze([
+      { action: "export-markdown", method: "exportMarkdown", field: "markdown", mime: "text/markdown", label: "tasteSyncMarkdown", summary: "tasteSyncMarkdownSaved" },
+      { action: "export-json", method: "exportJsonBackup", field: "json", mime: "application/json", label: "tasteSyncBackup", summary: "tasteSyncBackupSaved" },
+      { action: "export-ops", method: "exportSyncOps", field: "jsonl", mime: "application/x-ndjson", label: "tasteSyncOps", summary: "tasteSyncOpsSaved" },
+    ]);
+    const SYNC_MAX_BYTES = 32 * 1024 * 1024;
+
+    function downloadTasteExport(fileName, content, mime) {
+      if (!globalThis.document?.body || typeof globalThis.Blob !== "function" || typeof globalThis.URL?.createObjectURL !== "function" || !fileName) return false;
+      let href, link;
+      try {
+        href = globalThis.URL.createObjectURL(new globalThis.Blob([content], { type: `${mime};charset=utf-8` }));
+        link = globalThis.document.createElement("a");
+        link.href = href;
+        link.download = fileName;
+        globalThis.document.body.append(link);
+        link.click();
+        return true;
+      } catch { return false; }
+      finally {
+        link?.remove?.();
+        if (href) setTimeout(() => globalThis.URL.revokeObjectURL?.(href), 0);
+      }
+    }
+
     const NOTICE_KEYS = Object.freeze({
       trial_created: "tasteNoticeTrialCreated",
       trial_promoted: "tasteNoticeTrialPromoted",
@@ -241,6 +266,28 @@ window.__ModuleLoader__.load({
         tasteLegacyConfirmBody: "Weir will read your previous Decision Assistant database in read-only mode and add matching preferences here. The original database file is left untouched, and importing again will not create duplicates.",
         tasteLegacyConfirmAction: "Import now",
         tasteLegacyResult: "Imported {imported} preference(s) ({skipped} already present).",
+        tasteDecayTitle: "Preferences to review ({count})",
+        tasteDecayOverridden: "Overridden {count} times",
+        tasteDecayUnused: "Not used in {days} days",
+        tasteSyncTitle: "Data & Sync",
+        tasteSyncMarkdown: "Export Markdown",
+        tasteSyncBackup: "Export JSON backup",
+        tasteSyncOps: "Export sync ops (JSONL)",
+        tasteSyncMarkdownSaved: "Saved {fileName} ({entryCount} preferences).",
+        tasteSyncBackupSaved: "Saved {fileName} ({entries} preferences, {revisions} revisions, {suppressions} suppressions).",
+        tasteSyncOpsSaved: "Saved {fileName} ({opCount} operations).",
+        tasteSyncPreview: "Export preview",
+        tasteSyncCopy: "Copy export",
+        tasteSyncOpenImport: "Import sync ops (JSONL)",
+        tasteSyncSubmit: "Confirm import",
+        tasteSyncFile: "Choose a sync file",
+        tasteSyncPaste: "Or paste a sync package (JSONL)",
+        tasteSyncImported: "Created {created}, merged {merged}, skipped {skipped}, protected by user lock {protectedCount}.",
+        tasteSyncInvalid: "This sync package is invalid. No preferences were changed.",
+        tasteSyncFileFailed: "Couldn't read the selected file.",
+        tasteSyncTooLarge: "The sync package must be 32 MiB or smaller.",
+        tasteSyncExportTooLarge: "The export exceeds 32 MiB.",
+        tasteSyncWriteFailed: "Couldn't save the export. Check that the export folder is writable.",
         tasteTrialNoticeTitle: "New preferences in trial",
         tasteTrialNoticeBody: "These preferences are active in trial mode. Keep the ones that fit or withdraw any that do not.",
         tasteNoticeTitle: "Preference updates",
@@ -436,6 +483,28 @@ window.__ModuleLoader__.load({
         tasteLegacyConfirmBody: "Weir 将以只读方式读取旧版决策助手数据库，并将符合条件的偏好导入此处。原数据库文件保持完整不变，重复导入不会产生重复条目。",
         tasteLegacyConfirmAction: "开始导入",
         tasteLegacyResult: "已导入 {imported} 条偏好（跳过 {skipped} 条已存在记录）。",
+        tasteDecayTitle: "建议检视的偏好（{count} 条）",
+        tasteDecayOverridden: "已被纠正 {count} 次",
+        tasteDecayUnused: "已有 {days} 天未使用",
+        tasteSyncTitle: "数据与同步",
+        tasteSyncMarkdown: "导出 Markdown",
+        tasteSyncBackup: "导出 JSON 备份",
+        tasteSyncOps: "导出同步变更包 (JSONL)",
+        tasteSyncMarkdownSaved: "已保存 {fileName}（{entryCount} 条偏好）。",
+        tasteSyncBackupSaved: "已保存 {fileName}（{entries} 条偏好、{revisions} 条修订、{suppressions} 条抑制）。",
+        tasteSyncOpsSaved: "已保存 {fileName}（{opCount} 条变更）。",
+        tasteSyncPreview: "导出预览",
+        tasteSyncCopy: "复制导出内容",
+        tasteSyncOpenImport: "导入同步变更包 (JSONL)",
+        tasteSyncSubmit: "确认导入",
+        tasteSyncFile: "选择同步文件",
+        tasteSyncPaste: "或粘贴同步变更包 (JSONL)",
+        tasteSyncImported: "已新建 {created}、合并 {merged}、跳过 {skipped}、用户锁保护 {protectedCount}。",
+        tasteSyncInvalid: "同步变更包无效，未修改任何偏好。",
+        tasteSyncFileFailed: "无法读取所选文件。",
+        tasteSyncTooLarge: "同步变更包不能超过 32 MiB。",
+        tasteSyncExportTooLarge: "导出内容超过 32 MiB。",
+        tasteSyncWriteFailed: "无法保存导出文件，请检查导出文件夹是否可写。",
         tasteTrialNoticeTitle: "试运行中的新偏好",
         tasteTrialNoticeBody: "这些偏好正在试运行并已生效。你可以保留转正、编辑，或撤回并抑制。",
         tasteNoticeTitle: "偏好更新",
@@ -621,6 +690,9 @@ window.__ModuleLoader__.load({
     exports.filterEntries = filterEntries;
     exports.badgeCountOf = badgeCountOf;
     exports.NOTICE_KEYS = NOTICE_KEYS;
+    exports.SYNC_EXPORTS = SYNC_EXPORTS;
+    exports.SYNC_MAX_BYTES = SYNC_MAX_BYTES;
+    exports.downloadTasteExport = downloadTasteExport;
     exports.validateEntryDraft = validateEntryDraft;
     exports.formatPromotionSnippet = formatPromotionSnippet;
     exports.parseSidecarChain = parseSidecarChain;
