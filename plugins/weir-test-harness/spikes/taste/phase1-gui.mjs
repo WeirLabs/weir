@@ -9,8 +9,8 @@ import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
-import { connectCdp, waitFor } from '../decision/cdp.mjs'
-import { MIGRATIONS } from '../../../weir-harness/src/decision/store/schema.js'
+import { connectCdp, waitFor } from './cdp.mjs'
+import { createLegacyDecisionSchema } from '../../../weir-harness/test/helpers/legacy-decision-fixture.js'
 
 const lane = fileURLToPath(new URL('../../../..', import.meta.url))
 const contents = '/Applications/DeepSeek Harness.app/Contents'
@@ -76,8 +76,7 @@ function prepare() {
   assert.equal(realpathSync(join(profile, 'node_modules/weir-harness')), weir)
   const db = new DatabaseSync(legacyPath)
   try {
-    for (const statement of MIGRATIONS[0]) db.exec(statement)
-    db.exec('PRAGMA user_version=1')
+    createLegacyDecisionSchema(db, 1)
     db.prepare(`INSERT INTO agent_profiles (agent_id, workspace_key, name, state, scope_json, user_desc_rev, chain_json, created_at, updated_at)
       VALUES ('taste-legacy', ?, 'Legacy fixture', 'enabled', '{}', 1, '[]', 0, 1)`).run(workspace)
     db.prepare("INSERT INTO agent_profile_revisions VALUES ('taste-legacy', 'user', 1, ?, 0)").run(description)
@@ -250,9 +249,9 @@ async function settings() {
 }
 
 const pageButtons = `${management} button`
-const detail = `${management} .weir-da-record-detail-pane article`
+const detail = `${management} .weir-ui-record-detail-pane article`
 const detailButtons = `${detail} button`
-const recordRows = `${management} button.weir-da-record-row`
+const recordRows = `${management} button.weir-ui-record-row`
 const dialog = `${management} dialog[open]`
 
 async function ordinaryLanguage() {

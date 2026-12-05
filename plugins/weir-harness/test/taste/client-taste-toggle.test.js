@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { TasteBroker } from '../../src/taste/broker.js'
 import { createTasteRemoteService } from '../../src/taste/remote.js'
 import { loadClientChunk } from '../helpers/load-client-chunk.js'
-import { makeReactRuntime, textOf } from '../decision/page-test-helpers.js'
+import { makeReactRuntime, textOf } from '../helpers/react-test-helpers.js'
 
 const node = (elementType, props, key) => ({ elementType, props: props ?? {}, key })
 const load = async (url, scope) => (await loadClientChunk(`lib/client.${url}.js`, scope)).exports
@@ -21,7 +21,7 @@ async function mountToggle(t, { defaultEnabled = true, language = 'zh', initialS
     if (name === 'react/jsx-runtime') return { jsx: node, jsxs: node }
     throw new Error(`Unexpected require: ${name}`)
   }
-  const ui = await load('decision-ui', requireStub)
+  const ui = await load('weir-ui', requireStub)
   const chunk = await load('taste-toggle', requireStub)
   assert.equal(chunk.TOGGLE_ID, 'weir-taste-auto-answer')
 

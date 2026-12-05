@@ -209,10 +209,9 @@ test('settings validate sidecar rungs and grace constraints on both faces', () =
   for (const [key, value] of Object.entries(TASTE_DEFAULTS)) assert.equal(FIELD_DEFAULTS[key], value, key)
   assert.equal(FIELD_DEFAULTS.tasteSidecarChain, undefined)
   const chain = [{ provider: 'test', model: 'small', reasoningEffort: 'low' }]
-  const input = { tasteSidecarChain: JSON.stringify(chain), tasteGraceMinMs: 5000, tasteGraceMaxMs: 5000, tasteLearningEnabled: false, tasteAutoAnswerDefault: true, decisionAgentsEnabled: true }
+  const input = { tasteSidecarChain: JSON.stringify(chain), tasteGraceMinMs: 5000, tasteGraceMaxMs: 5000, tasteLearningEnabled: false, tasteAutoAnswerDefault: true }
   assert.equal(Config['~standard'].validate(input).issues, undefined)
   assert.deepEqual(computeSections(input).taste, { sidecarChain: chain, graceMinMs: 5000, graceMaxMs: 5000, learningEnabled: false, autoAnswerDefault: true })
-  assert.equal(computeSections(input).decisionAgent.enabled, true)
   for (const raw of ['', '  ', '[]']) assert.equal(computeSections({ tasteSidecarChain: raw }).taste, undefined)
   for (const [key, value] of [['tasteGraceMinMs', 10001], ['tasteGraceMaxMs', 2999], ['tasteTimeoutMs', -1],
     ['tasteSidecarChain', '[{}]'], ['tasteSidecarChain', 'true'], ['tasteSidecarChain', '[[1]]'], ['tasteSidecarChain', '['],

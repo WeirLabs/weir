@@ -3,7 +3,7 @@
 // scenario registry (env WEIR_IT_SCENARIO selects the entry), tracing each
 // call as one JSON line to WEIR_IT_TRACE for the driver to assert on.
 // Dev-only: never install into a real profile.
-import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { IT_ROOT, extract, textChunks } from './mock-kit.js'
 import { SCENARIOS, byId } from './scenarios/index.js'
@@ -69,19 +69,6 @@ function decide(options, obs) {
     if (typeof scenario.decideTasteAutoAnswer !== 'function') throw new Error(`${scenario.id} has no Taste auto-answer brain`)
     return scenario.decideTasteAutoAnswer(options, obs)
   }
-  if (contract === 'Auto candidate router contract: router-contract/1') {
-    if (typeof scenario.decideRouterRoute !== 'function') throw new Error(`${scenario.id} has no Auto Router brain`)
-    return scenario.decideRouterRoute(options, obs)
-  }
-  if (contract === 'Decision consolidation contract v1') {
-    if (typeof scenario.decideConsolidation !== 'function') throw new Error(`${scenario.id} has no consolidation Decision brain`)
-    return scenario.decideConsolidation(options, obs)
-  }
-  // Exact first-line dispatch keeps historical fixtures working without
-  // confusing evaluator v3 with the independent consolidation v1 contract.
-  if (['Decision evaluator contract v1', 'Decision evaluator contract v2', 'Decision evaluator contract v3'].includes(contract)) {
-    return (scenario.decideDecision ?? scenario.decide)(options, obs)
-  }
   // Intent-gate semantic-classifier sidecar: scripted answer per scenario.
   if (obs.system.includes('You classify a user prompt')) {
     return textChunks(scenario.id === 'semantic' ? 'deep-work' : 'none')
@@ -130,68 +117,6 @@ async function* streamScenario(options) {
   }
   const { out, record } = planRequest(options)
   trace(record)
-  if (scenario.id === 'decision-learning' && record.decisionLearning?.kind === 'consolidation' && process.env.WEIR_IT_LEARNING_HOLD === '1') {
-    const ready = process.env.WEIR_IT_LEARNING_READY
-    const release = process.env.WEIR_IT_LEARNING_RELEASE
-    if (ready) writeFileSync(ready, JSON.stringify({ pid: process.pid, at: Date.now() }) + '\n')
-    const deadline = Date.now() + 60_000
-    while (!options.signal?.aborted && (!release || !existsSync(release))) {
-      if (Date.now() >= deadline) throw new Error('decision-learning consolidation hold timed out')
-      await new Promise(resolve => setTimeout(resolve, 10))
-    }
-    if (options.signal?.aborted) {
-      yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'MOCK_ABORT', message: 'learning stream aborted' } } }
-      return
-    }
-  }
-  if (record.autoRouterHold === 'singleflight') {
-    const ready = join(IT_ROOT, 'decision-auto-singleflight.ready')
-    const release = join(IT_ROOT, 'decision-auto-singleflight.release')
-    writeFileSync(ready, JSON.stringify({ pid: process.pid, at: Date.now() }) + '\n')
-    const deadline = Date.now() + 10_000
-    while (!options.signal?.aborted && !existsSync(release)) {
-      if (Date.now() >= deadline) throw new Error('decision-auto-route single-flight hold timed out')
-      await new Promise(resolve => setTimeout(resolve, 5))
-    }
-    if (options.signal?.aborted) {
-      yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'MOCK_ABORT', message: 'single-flight Router stream aborted' } } }
-      return
-    }
-  }
-  if (record.autoRouterHold === 'flush' || record.autoRouterHold === 'interruption') {
-    const kind = record.autoRouterHold
-    const ready = join(IT_ROOT, `decision-auto-${kind}.ready`)
-    const release = join(IT_ROOT, `decision-auto-${kind}.release`)
-    writeFileSync(ready, JSON.stringify({ pid: process.pid, at: Date.now() }) + '\n')
-    const deadline = Date.now() + 30_000
-    while (!options.signal?.aborted && !existsSync(release)) {
-      if (Date.now() >= deadline) throw new Error(`decision-auto ${kind} hold timed out`)
-      await new Promise(resolve => setTimeout(resolve, 5))
-    }
-    if (options.signal?.aborted) {
-      yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'MOCK_ABORT', message: `${kind} Router stream aborted` } } }
-      return
-    }
-  }
-  if (record.autoRouterHold === 'timeout') {
-    await new Promise((resolve) => {
-      if (options.signal?.aborted) return resolve()
-      options.signal?.addEventListener('abort', resolve, { once: true })
-    })
-    yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'MOCK_ABORT', message: 'Router stream held until abort' } } }
-    return
-  }
-  if (scenario.id === 'decision-spike-cancel' && record.s6Fixture === 'hang') {
-    const events = process.env.WEIR_DECISION_SPIKE_EVENTS
-    if (events) appendFileSync(events, JSON.stringify({ time: Date.now(), spike: 'S6', listener: 'llm-hang' }) + '\n')
-    yield { type: 'block-start', index: 0, blockType: 'text' }
-    await new Promise((resolve) => {
-      if (options.signal?.aborted) return resolve()
-      options.signal?.addEventListener('abort', resolve, { once: true })
-    })
-    yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'MOCK_ABORT', message: 'mock stream aborted' } } }
-    return
-  }
   yield* out
 }
 

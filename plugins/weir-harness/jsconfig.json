@@ -30,7 +30,6 @@
     "src/context-guard/pressure.js",
     "src/context-guard/compaction-outcome.js",
     "src/settings/index.js",
-    "src/decision/router.js",
     "src/taste/store/contracts.js",
     "src/taste/json.js",
     "src/taste/auto-answer/safety.js",

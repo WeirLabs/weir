@@ -77,7 +77,7 @@ window.__ModuleLoader__.load({
       };
 
       return hs("form", {
-        className: "weir-da-answers",
+        className: "weir-ui-answers",
         "data-taste-held-form": "true",
         "aria-busy": pending || undefined,
         noValidate: true,
@@ -92,7 +92,7 @@ window.__ModuleLoader__.load({
                 label: question.question,
                 children: h("textarea", {
                   id: `weir-taste-answer-${instanceId}-${question.id}`,
-                  className: "weir-da-answer-textarea",
+                  className: "weir-ui-answer-textarea",
                   rows: 3,
                   value: answer.custom ?? "",
                   disabled: pending,
@@ -107,18 +107,18 @@ window.__ModuleLoader__.load({
             const selected = Array.isArray(answer.selected) ? answer.selected : [];
             const customActive = typeof answer.custom === "string";
             return hs("fieldset", {
-              className: "weir-da-question",
+              className: "weir-ui-question",
               disabled: pending,
               "data-question-id": question.id,
               "aria-describedby": !isAnswered(question) ? incompleteId : undefined,
               children: [
                 h("legend", { children: question.question }, "legend"),
                 h("div", {
-                  className: "weir-da-choices",
+                  className: "weir-ui-choices",
                   children: question.options.map((option, index) => {
                     const value = typeof option?.label === "string" ? option.label : String(option?.value ?? "");
                     return hs("label", {
-                      className: "weir-da-choice",
+                      className: "weir-ui-choice",
                       children: [
                         h("input", {
                           type: multiple ? "checkbox" : "radio",
@@ -135,10 +135,10 @@ window.__ModuleLoader__.load({
                           },
                         }, "input"),
                         hs("span", {
-                          className: "weir-da-choice-copy",
+                          className: "weir-ui-choice-copy",
                           children: [
                             h("span", { children: value }, "label"),
-                            option?.description ? h("span", { className: "weir-da-choice-description", children: option.description }, "description") : null,
+                            option?.description ? h("span", { className: "weir-ui-choice-description", children: option.description }, "description") : null,
                           ],
                         }, "copy"),
                       ],
@@ -146,7 +146,7 @@ window.__ModuleLoader__.load({
                   }),
                 }, "choices"),
                 hs("div", {
-                  className: "weir-da-choice weir-da-choice-custom",
+                  className: "weir-ui-choice weir-ui-choice-custom",
                   children: [
                     hs("label", {
                       children: [
@@ -168,7 +168,7 @@ window.__ModuleLoader__.load({
                       ],
                     }, "toggle-label"),
                     customActive ? h("textarea", {
-                      className: "weir-da-answer-textarea",
+                      className: "weir-ui-answer-textarea",
                       rows: 2,
                       disabled: pending,
                       "data-custom-input": question.id,
@@ -196,7 +196,7 @@ window.__ModuleLoader__.load({
             ],
           }, "update-taste"),
           h("div", {
-            className: "weir-da-actions",
+            className: "weir-ui-actions",
             children: h(ui.Button, {
               type: "submit",
               variant: "primary",
@@ -207,7 +207,7 @@ window.__ModuleLoader__.load({
               children: t(pending ? "tasteCardSubmitting" : "tasteCardSubmitHeld"),
             }, "submit"),
           }, "actions"),
-          !complete ? h("div", { id: incompleteId, role: "alert", className: "weir-da-caption", children: t("tasteCardAnswersIncomplete") }, "incomplete") : null,
+          !complete ? h("div", { id: incompleteId, role: "alert", className: "weir-ui-caption", children: t("tasteCardAnswersIncomplete") }, "incomplete") : null,
         ],
       });
     }
@@ -401,15 +401,15 @@ window.__ModuleLoader__.load({
         : null;
 
       return hs("section", {
-        className: "weir-da-card weir-da-conversation-card weir-taste-card",
+        className: "weir-ui-card weir-ui-conversation-card weir-taste-card",
         "data-weir-taste-card": caseRow.caseId,
         "data-taste-card-state": state,
         "data-call-id": callId,
         "aria-busy": isPending || undefined,
         children: [
-          h(ui.DecisionStyles, {}, "styles"),
+          h(ui.WeirStyles, {}, "styles"),
           hs("header", {
-            className: "weir-da-card-header",
+            className: "weir-ui-card-header",
             children: [
               h("h2", { children: headerTitle }, "title"),
               hs("div", {
@@ -434,7 +434,7 @@ window.__ModuleLoader__.load({
             }, "fill"),
           }, "progress") : null,
           state === "held" ? h("p", {
-            className: "weir-da-caption",
+            className: "weir-ui-caption",
             role: "status",
             "aria-live": "polite",
             children: t("tasteCardHeldCaption"),
@@ -448,11 +448,11 @@ window.__ModuleLoader__.load({
             pending: isPending,
             onSubmit: (answers, updateTaste) => runAction("submit-held", "submitHeldCase", { caseId: caseRow.caseId, answers, updateTaste }),
           }, `held-form-${caseRow.caseId}`) : h("div", {
-            className: "weir-da-record-answers",
+            className: "weir-ui-record-answers",
             children: questions.map((question, index) => {
               const answer = displayedAnswers.find((item) => item?.id === question.id);
               return hs("div", {
-                className: "weir-da-answer-summary",
+                className: "weir-ui-answer-summary",
                 children: [
                   h("strong", { children: question.question }, "question"),
                   h("div", { children: model.formatAnswerText(answer) || t("tasteCardNoAnswer") }, "answer"),
@@ -463,7 +463,7 @@ window.__ModuleLoader__.load({
           caseRow.rationale ? hs("div", {
             className: "weir-taste-tuple-row",
             children: [
-              h("span", { className: "weir-da-caption", children: t("tasteCardRationale") }, "label"),
+              h("span", { className: "weir-ui-caption", children: t("tasteCardRationale") }, "label"),
               h("p", { children: caseRow.rationale }, "text"),
             ],
           }, "rationale") : null,
@@ -471,7 +471,7 @@ window.__ModuleLoader__.load({
             className: "weir-taste-cited-chips",
             "aria-label": t("tasteCardCited"),
             children: [
-              h("span", { className: "weir-da-caption", children: t("tasteCardCited") }, "label"),
+              h("span", { className: "weir-ui-caption", children: t("tasteCardCited") }, "label"),
               ...citedEntries.map((entry) => h("button", {
                 type: "button",
                 className: "weir-taste-cited-chip",
@@ -504,10 +504,10 @@ window.__ModuleLoader__.load({
             ],
           }, "grace-actions") : null,
           state === "applied" ? hs("div", {
-            className: "weir-da-feedback-editor",
+            className: "weir-ui-feedback-editor",
             children: [
               hs("div", {
-                className: "weir-da-actions",
+                className: "weir-ui-actions",
                 children: [
                   caseRow.feedbackState === "none" ? h(ui.Button, {
                     variant: "secondary",
@@ -533,7 +533,7 @@ window.__ModuleLoader__.load({
                 ],
               }, "applied-actions"),
               correctOpen && caseRow.feedbackState !== "corrected" ? hs("div", {
-                className: "weir-da-feedback-editor",
+                className: "weir-ui-feedback-editor",
                 "data-correct-editor": "true",
                 children: [
                   h(ui.Field, {
@@ -541,7 +541,7 @@ window.__ModuleLoader__.load({
                     label: t("tasteCardCorrectLabel"),
                     children: h("textarea", {
                       id: `weir-taste-correct-${caseRow.caseId}`,
-                      className: "weir-da-answer-textarea",
+                      className: "weir-ui-answer-textarea",
                       rows: 2,
                       disabled: isPending,
                       "data-draft": "correction-note",
@@ -551,7 +551,7 @@ window.__ModuleLoader__.load({
                     }),
                   }, "field"),
                   h("div", {
-                    className: "weir-da-actions",
+                    className: "weir-ui-actions",
                     children: h(ui.Button, {
                       variant: "primary",
                       "data-action": "submit-correct",
@@ -562,7 +562,7 @@ window.__ModuleLoader__.load({
                   }, "submit-row"),
                 ],
               }, "correct-editor") : null,
-              correctStatus ? h("p", { className: "weir-da-caption", role: "status", "aria-live": "polite", children: t(correctStatus) }, "correct-status") : null,
+              correctStatus ? h("p", { className: "weir-ui-caption", role: "status", "aria-live": "polite", children: t(correctStatus) }, "correct-status") : null,
             ],
           }, "applied-feedback") : null,
           errorText ? h(ui.ErrorState, { children: errorText }, "error") : null,

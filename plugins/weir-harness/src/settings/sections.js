@@ -42,18 +42,6 @@ const FIELDS = [
   { key: 'guardEnabled', section: 'contextGuard', field: 'enabled', type: 'boolean', description: 'Context pressure guard switch (live)' },
   { key: 'guardSoftThreshold', section: 'contextGuard', field: 'softThreshold', type: 'number', description: 'Soft pressure threshold (live advisory; 0 < soft < hard < 1)' },
   { key: 'guardHardThreshold', section: 'contextGuard', field: 'hardThreshold', type: 'number', description: 'Hard pressure threshold (live maintenance request; not a completion guarantee)' },
-  { key: 'decisionAgentsEnabled', section: 'decisionAgent', field: 'enabled', type: 'boolean', description: 'Decision Agents master switch; Off performs no interception, consultation, sampling, or database creation' },
-  { key: 'decisionAgentSelectorDefault', section: 'decisionAgent', field: 'selectorDefault', type: { union: ['off', 'auto'] }, description: 'Default selector only for genuinely new root sessions; existing and resumed sessions without a selector stay Off' },
-  { key: 'decisionAgentAutoShadow', section: 'decisionAgent', field: 'autoShadow', type: 'boolean', description: 'Observe eligible pinned Cases with non-authoritative Auto Shadow routing; never changes the real answer' },
-  { key: 'decisionAgentAutoAnswer', section: 'decisionAgent', field: 'autoAnswer', type: 'boolean', description: 'Let Auto adopt its conclusion when every evidence and authority gate passes; off keeps the selected assistant and hands the conclusion to you' },
-  { key: 'decisionAgentAnswerTimeoutMs', section: 'decisionAgent', field: 'answerTimeoutMs', type: 'number', description: 'Hard timeout for one Decision Attempt (ms)' },
-  { key: 'decisionAgentMaxAttemptsPerCase', section: 'decisionAgent', field: 'maxAttemptsPerCase', type: 'number', description: 'Combined evaluation, revision, and retry budget per Case' },
-  { key: 'decisionAgentContextBudgetTokens', section: 'decisionAgent', field: 'contextBudgetTokens', type: 'number', description: 'Bounded evaluator context budget; four characters approximate one token' },
-  { key: 'decisionAgentMaxOutputTokens', section: 'decisionAgent', field: 'maxOutputTokens', type: 'number', description: 'Maximum evaluator output tokens per Attempt' },
-  { key: 'decisionAgentMaxConcurrentAttempts', section: 'decisionAgent', field: 'maxConcurrentAttempts', type: 'number', description: 'Maximum concurrent Decision Attempts; excess Hook requests use the native question path' },
-  { key: 'decisionAgentChains', section: 'decisionAgent', field: 'chains', type: 'string', description: 'JSON map of Agent id to ordered [{provider, model, reasoningEffort?}] rungs; an empty chain inherits the session route', page: false },
-  { key: 'decisionAgentRetentionDays', section: 'decisionAgent', field: 'retentionDays', type: 'number', description: 'Startup-only retention for closed unreviewed records; 0 keeps them permanently' },
-  { key: 'decisionAgentStorePath', section: 'decisionAgent', field: 'storePath', type: 'string', description: 'Absolute override directory for the local Decision database; empty uses the profile-private store', restart: true, page: false },
   { key: 'tasteLearningEnabled', section: 'taste', field: 'learningEnabled', type: 'boolean', description: 'Enable preference learning, prompt injection, and recall' },
   { key: 'tasteAutoAnswerDefault', section: 'taste', field: 'autoAnswerDefault', type: 'boolean', description: 'Enable automatic answers by default in new root sessions' },
   { key: 'tasteSidecarChain', section: 'taste', field: 'sidecarChain', type: 'string', description: 'Ordered sidecar model rungs; empty inherits the session route' },
@@ -131,18 +119,6 @@ export const FIELD_DEFAULTS = Object.freeze({
   guardEnabled: true,
   guardSoftThreshold: 0.72,
   guardHardThreshold: 0.88,
-  decisionAgentsEnabled: false,
-  decisionAgentSelectorDefault: 'off',
-  decisionAgentAutoShadow: false,
-  decisionAgentAutoAnswer: false,
-  decisionAgentAnswerTimeoutMs: 60000,
-  decisionAgentMaxAttemptsPerCase: 3,
-  decisionAgentContextBudgetTokens: 24000,
-  decisionAgentMaxOutputTokens: 4096,
-  decisionAgentMaxConcurrentAttempts: 4,
-  decisionAgentChains: '',
-  decisionAgentRetentionDays: 0,
-  decisionAgentStorePath: '',
   tasteLearningEnabled: true,
   tasteAutoAnswerDefault: true,
   tasteHotMaxEntries: 20,
@@ -420,16 +396,6 @@ export function computeSections(config, { readDefaults } = {}) {
           const parsed = parseJsonField(jsonStringListValidator('delegateDisabledCategories'), out.disabledCategories)
           if (parsed.length === 0) delete out.disabledCategories
           else out.disabledCategories = parsed
-        }
-      }
-    }
-    if (key === 'decisionAgent') {
-      if (typeof out.chains === 'string') {
-        if (out.chains.trim().length === 0) delete out.chains
-        else {
-          const parsed = parseJsonField(chainsValidator('decisionAgentChains'), out.chains)
-          if (Object.keys(parsed).length === 0) delete out.chains
-          else out.chains = parsed
         }
       }
     }

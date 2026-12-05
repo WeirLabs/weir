@@ -50,25 +50,6 @@ describe('settings Config schema', () => {
     expect(validate({ hashlineHideStockEdit: 'yes' }).issues).not.toBe(undefined)
   })
 
-  it('validates Auto selector, Shadow, and the answer switch at save time', () => {
-    expect(validate({
-      decisionAgentSelectorDefault: 'auto', decisionAgentAutoShadow: true, decisionAgentAutoAnswer: true,
-    }).issues).toBe(undefined)
-    for (const fields of [
-      { decisionAgentSelectorDefault: 'agent' },
-      { decisionAgentSelectorDefault: 'AUTO' },
-      { decisionAgentAutoShadow: 'true' },
-      { decisionAgentAutoAnswer: 'true' },
-      { decisionAgentAutoAnswer: '["A"]' },
-    ]) expect(validate(fields).issues?.length > 0).toBe(true)
-  })
-
-  it('projects the answer switch as one boolean and never as a class array', () => {
-    expect(computeSections({ decisionAgentAutoAnswer: true }).decisionAgent.autoAnswer).toBe(true)
-    // A retired class array is inert: it is not projected and never re-opens the switch.
-    expect(computeSections({ decisionAgentAutoAnswerClasses: '["A"]' }).decisionAgent).toBe(undefined)
-  })
-
   it('rejects invalid guard threshold saves through the Loader standard validator', () => {
     for (const fields of [
       { guardSoftThreshold: 0 }, { guardHardThreshold: 1 },

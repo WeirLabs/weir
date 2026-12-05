@@ -67,13 +67,13 @@ describe('CONFIG_FACE_ONLY_KEYS (config-face-only settings declaration)', () => 
   // 是 FIELDS 的 page:false 标记；本清单是全量对拍，增删即红。
   const EXPECTED = [
     'todoErrorBackoffBaseMs', 'todoErrorBackoffCapMs',
-    'decisionAgentChains', 'decisionAgentStorePath', 'tasteStorePath',
+    'tasteStorePath',
     'robashDefaultsPath', 'robashDefaultsReload',
     'lspIdleMs', 'lspRequestTimeoutMs', 'lspDiagnosticsWaitMs',
     'blackboardWriteTokenTtlMinutes',
   ]
 
-  it('contains exactly the 11 config-face-only keys in declaration order', () => {
+  it('contains exactly the 9 config-face-only keys in declaration order', () => {
     expect([...CONFIG_FACE_ONLY_KEYS]).toEqual(EXPECTED)
   })
 
@@ -132,9 +132,9 @@ function chunkFieldDefaults() {
 }
 
 describe('FIELD_DEFAULTS (canonical product-default declaration)', () => {
-  it('declares exactly the 54 concrete defaults, frozen, with no entry where unset is meaningful', () => {
+  it('declares exactly the 42 concrete defaults, frozen, with no entry where unset is meaningful', () => {
     expect(Object.isFrozen(FIELD_DEFAULTS)).toBe(true)
-    expect(Object.keys(FIELD_DEFAULTS)).toHaveLength(54)
+    expect(Object.keys(FIELD_DEFAULTS)).toHaveLength(42)
     for (const key of NO_DEFAULT_KEYS) {
       expect(Object.hasOwn(FIELD_DEFAULTS, key), `${key} must stay unset-meaningful (no default entry)`).toBe(false)
     }
@@ -186,19 +186,19 @@ describe('FIELD_DEFAULTS (canonical product-default declaration)', () => {
 
   it('the patch row mirrors it: every row key is a FIELD_DEFAULTS key with the same value', () => {
     const entries = patchRowEntries()
-    // the 50 row keys are a subset of FIELD_DEFAULTS keys; the deliberate
+    // the 38 row keys are a subset of FIELD_DEFAULTS keys; the deliberate
     // absences (whitelist tables, defaultsPath/Reload) are covered by the
     // dedicated tests above, not required here
-    expect(entries.size).toBe(50)
+    expect(entries.size).toBe(38)
     for (const [key, raw] of entries) {
       expect(Object.hasOwn(FIELD_DEFAULTS, key), `patch row key ${key} has no FIELD_DEFAULTS entry`).toBe(true)
       expect(FIELD_DEFAULTS[key], `patch row value of ${key} drifted from FIELD_DEFAULTS`).toEqual(coerceRowValue(raw))
     }
   })
 
-  it('the boolean subset is exactly the 17 switch defaults the patch row declares', () => {
+  it('the boolean subset is exactly the 14 switch defaults the patch row declares', () => {
     const booleans = Object.entries(FIELD_DEFAULTS).filter(([, value]) => typeof value === 'boolean')
-    expect(booleans).toHaveLength(17)
+    expect(booleans).toHaveLength(14)
     const row = patchRowEntries()
     for (const [key, value] of booleans) {
       expect(row.get(key), `${key} must ride the patch row as a boolean product default`).toBe(String(value))
@@ -220,7 +220,7 @@ describe('RESTART_KEYS (restart-required settings declaration)', () => {
     'intentGateClassifier', 'intentGateProvider', 'intentGateModel', 'intentGateReasoningEffort',
     'intentGateTimeoutMs', 'jevEndpoint', 'jevModel', 'jevApiKeyEnv',
     'todoEnabled', 'todoMaxConsecutive', 'todoErrorRetryMax', 'todoErrorBackoffBaseMs', 'todoErrorBackoffCapMs',
-    'decisionAgentStorePath', 'tasteStorePath',
+    'tasteStorePath',
     'hashlineHideStockEdit',
   ]
 
@@ -297,34 +297,5 @@ describe('worktreeAutoApprove (worktree auto-approve mode)', () => {
     expect(resolveApproveMode('sometimes', 'auto-keep')).toBe('auto-keep')
     expect(resolveApproveMode(undefined, 'sometimes')).toBe('auto-clean')
     expect(resolveApproveMode(null, undefined)).toBe('auto-clean')
-  })
-})
-
-describe('Decision Agent Auto settings boundary', () => {
-  it('declares exactly the three conservative Auto keys and keeps unrelated future knobs absent', () => {
-    const selector = FIELDS.find(row => row.key === 'decisionAgentSelectorDefault')
-    const shadow = FIELDS.find(row => row.key === 'decisionAgentAutoShadow')
-    const autoAnswer = FIELDS.find(row => row.key === 'decisionAgentAutoAnswer')
-    expect(selector?.section).toBe('decisionAgent')
-    expect(selector?.field).toBe('selectorDefault')
-    expect(selector?.type).toEqual({ union: ['off', 'auto'] })
-    expect(shadow?.section).toBe('decisionAgent')
-    expect(shadow?.field).toBe('autoShadow')
-    expect(shadow?.type).toBe('boolean')
-    expect(autoAnswer?.section).toBe('decisionAgent')
-    expect(autoAnswer?.field).toBe('autoAnswer')
-    expect(autoAnswer?.type).toBe('boolean')
-    expect(FIELD_DEFAULTS.decisionAgentSelectorDefault).toBe('off')
-    expect(FIELD_DEFAULTS.decisionAgentAutoShadow).toBe(false)
-    expect(FIELD_DEFAULTS.decisionAgentAutoAnswer).toBe(false)
-    for (const key of ['decisionAgentDefaultMode', 'decisionAgentConsolidationSchedule', 'decisionAgentCrossWorkspace', 'decisionAgentExport']) {
-      expect(FIELDS.some(row => row.key === key)).toBe(false)
-      expect(Object.hasOwn(FIELD_DEFAULTS, key)).toBe(false)
-    }
-  })
-
-  it('parses configured chains and drops an empty chain map', () => {
-    expect(computeSections({ decisionAgentChains: '{"agent-a":[{"provider":"p","model":"m"}]}' }).decisionAgent.chains['agent-a'][0].model).toBe('m')
-    expect(computeSections({ decisionAgentChains: '{}' }).decisionAgent).toBe(undefined)
   })
 })

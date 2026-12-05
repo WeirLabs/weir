@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { MIGRATIONS } from '../../src/decision/store/schema.js'
+import { createLegacyDecisionSchema } from '../helpers/legacy-decision-fixture.js'
 import { inspectLegacyDecisionDb, importLegacyDecisionDb } from '../../src/taste/migration/legacy-decision.js'
 import { openTasteDatabase } from '../../src/taste/store/db.js'
 import { TasteEntriesStore } from '../../src/taste/store/entries.js'
@@ -24,12 +24,13 @@ const principle = (principleId, text, state = 'active') => ({ principleId, text,
 function legacyFixture(dbPath, a, b, version) {
   const db = new DatabaseSync(dbPath)
   db.exec('PRAGMA journal_mode=WAL;')
-  for (const stmt of MIGRATIONS[0]) db.exec(stmt)
-  const profile = db.prepare(`INSERT INTO agent_profiles (agent_id, workspace_key, name, state, scope_json, user_desc_rev, chain_json, archived_at, created_at, updated_at)
+  createLegacyDecisionSchema(db, version)
+  const profileNamespace = version === 1 ? 'workspace_key' : 'legacy_origin_alias'
+  const profile = db.prepare(`INSERT INTO agent_profiles (agent_id, ${profileNamespace}, name, state, scope_json, user_desc_rev, chain_json, archived_at, created_at, updated_at)
     VALUES (?, ?, ?, ?, '{}', 2, '[]', ?, 0, 1)`)
-  profile.run('profile-1', a, 'One', 'enabled', null)
-  profile.run('profile-2', b, 'Two', 'archived', 1)
-  profile.run('profile-3', b, 'Three', 'disabled', null)
+  profile.run('profile-1', version === 1 ? a : null, 'One', 'enabled', null)
+  profile.run('profile-2', version === 1 ? b : null, 'Two', 'archived', 1)
+  profile.run('profile-3', version === 1 ? b : null, 'Three', 'disabled', null)
   for (const [agentId, kind, rev, text] of [
     ['profile-1', 'user', 1, 'Obsolete user description'], ['profile-1', 'user', 2, '当前偏好'], ['profile-1', 'generated', 9, 'Speculative text'],
     ['profile-2', 'user', 2, 'Archived text'], ['profile-3', 'user', 1, 'Cleared text'], ['profile-3', 'user', 2, '   '],
@@ -44,13 +45,12 @@ function legacyFixture(dbPath, a, b, version) {
     ['archived', 'profile-2', 1, 'published', [principle('archived', 'Archived guidance')]],
   ]) snapshots.run(snapshot, profile, version, state, JSON.stringify(principles))
   if (version === 2) {
-    for (const stmt of MIGRATIONS[1]) typeof stmt === 'function' ? stmt(db) : db.exec(stmt)
+    db.prepare("UPDATE memory_snapshots SET namespace_workspace_key = CASE agent_id WHEN 'profile-1' THEN ? ELSE ? END").run(a, b)
     const add = db.prepare(`INSERT INTO memory_snapshots (snapshot_id, agent_id, version, zone, namespace_workspace_key, state, principles_json, generated_description_json, created_at, updated_at)
       VALUES (?, 'profile-1', ?, ?, ?, 'published', ?, '{}', 0, 1)`)
     add.run('public', 1, 'public', null, JSON.stringify([principle('published', 'Public guidance')]))
     add.run('another', 1, 'workspace', b, JSON.stringify([principle('current', 'Other workspace guidance')]))
   }
-  db.exec(`PRAGMA user_version=${version}`)
   db.close()
 }
 

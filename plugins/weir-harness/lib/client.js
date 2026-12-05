@@ -1,4 +1,4 @@
-// Weir client chunks: {"client.blackboard-model.js":"2e5abdd44edb599d10d9d547fa07133e84250d6007161c2c8704b58151896f93","client.blackboard-panel.js":"6f6cbeb83d23c30bf68810572e932a6ef1c9aac3fdaa0c845bf5a7fd01eb2c94","client.capability-badge.js":"9d7d0564dc10378e44b1c90095055a9dc0ff787073029dad68d98d0f3c250e7b","client.capability-manager.js":"8bac2944eb109a8d88e554934f84e791065eda158f9bcf02065fbfc72cc9a5f3","client.capability-model.js":"6bc91433669cfe62b2018a2cfd241a72470d4edaa8bb5830edcc309fca2b695e","client.capability-presets.js":"11898f8b4d1827e77184a02cee989d10a74e07f07960a0f5f3c4482ad4b01852","client.chain-editor.js":"d2dbd7d873a91aa3c2b72b8e4922314a23e67b1c89de6e7b8f0b9e42f0d0cfc1","client.chain-model.js":"2e885922cf8c2972725c6eef8bf20c7d1202d961edfb8ad41574dac062d74371","client.decision-actions.js":"20a59bb49b8e18bd246f3e76a54f349a10fc2cb83011f73333a78fce4596ef2b","client.decision-card.js":"2b1c261409c576fc79452a432a9eae602a02840152fd6979ea69579e19c98a66","client.decision-learning.js":"30814fabba8589a1c3ac3000112f71f5efbc88ca9fd6f899b62747098e332514","client.decision-model.js":"3504b6799985c494aa8fb0b28aaaba0c5fd6c57164631e3273dc321c8b72e8db","client.decision-page.js":"0279fe870afe99f36ca63b3938075a7dadb8fa7234a595e061df6a19a0574b9c","client.decision-selector.js":"41adfdd972d31bb9bbf6b8229f81066c25d8f158d845e6e819c58063b595d5c5","client.decision-ui.js":"ccefe05da8058a8ab3a3a90de18ec7bd09f75a8f4f186eda7ab95300d1169260","client.disabled-categories-editor.js":"e41783d740be5f444e03572fc42e8e5336ff459a2a7d0e3415cfbd5fc7b2a2e9","client.file-lease-badge.js":"b48b77c28d55fa7f5072201c1f50372ab957609c835122db23edca740ee36533","client.file-lease-tool-model.js":"f72d87b049454ec489b4dffac1f32dabc273947b8a4c55fe07c91ddf320bd899","client.file-lease-tool-view.js":"04364925aff70be05cc21276e81974e778f1e73ae9a426231b5187266d18198f","client.hash-edit-model.js":"71727d47a6ef32ebd2abfb063fa93499a5e607d6716e3ec8983ae056c4fb317f","client.hash-edit-view.js":"a005c1c5bd3c918ffb5014d7f626ce3de4bc28136a40ccddafe7abbee6a472b5","client.lsp-model.js":"30943ed1ed11c1f2770a724da855ea2417c11566c2778c79e17cfc2de499cd80","client.lsp-panel.js":"269fa95270d7b37f740db031e9357faa4ff79871014ea174a925319b7cd05ac1","client.lsp-toggle.js":"ff0b09643a5dda934093821ddbb5c3978709e5fe01cf0a65c1beeea05eaec907","client.mcp-manager.js":"570572c1cdc6d2dff81846a80a1ff5e69e11ee53d186b1f789d2bc51fd57d03b","client.model-picker.js":"e53645a5859bc3bff6468be8c9d2291cba927ac3e90b7fe2589e250398d76f13","client.notify-permissions.js":"c2fdfbc57de06ac943bcc5cd554ba3c2fd61c8715b5ade9646900bdf55f06b85","client.notify-web.js":"0943f67d5526ff0fb7cb4f69580e0a9ea54ed06465c513afc51a5a7fb1c55ccf","client.robash-editor.js":"4304e1b27b62563ddef083fc049c1b919cb531364c3c4104d1f99321d13bb7a8","client.robash-model.js":"f4395338a773e8bb48e4f96aeb737cd634edcca0b90af992a7dbbe47be42e451","client.settings-page.js":"3183a8201a8059261a9a73856a74927d6b7de97e3ac2e05b9460b5f2becdd340","client.taste-card.js":"576c5e257e5ab9b9f4ac269cc858cdf76a38afb765350066bf195d16c06bb9ec","client.taste-model.js":"1c741b95f11be6bd8e7531ac63691eea7e8940e267ca2393db9aa36d445a8648","client.taste-page.js":"26fddcd65b4a5871e7e909b9843e4ac04ebc3e23ae3f9e3830f64add14893fc6","client.taste-toggle.js":"fa84f916de03ffef10ad9cb20329c4e9aaa63ecaf62e2f860c3d06528e06617f","client.worktree-model.js":"38530670aa6eedd5a8123007705b9a618da2fa01e3b03a5c8e6118c971280e8f","client.worktree-view.js":"3ec739ed42890efe3130b9fa8810b8e00e54ab323891c88fd074c7e92d1c09dd"}
+// Weir client chunks: {"client.blackboard-model.js":"2e5abdd44edb599d10d9d547fa07133e84250d6007161c2c8704b58151896f93","client.blackboard-panel.js":"6f6cbeb83d23c30bf68810572e932a6ef1c9aac3fdaa0c845bf5a7fd01eb2c94","client.capability-badge.js":"9d7d0564dc10378e44b1c90095055a9dc0ff787073029dad68d98d0f3c250e7b","client.capability-manager.js":"8bac2944eb109a8d88e554934f84e791065eda158f9bcf02065fbfc72cc9a5f3","client.capability-model.js":"6bc91433669cfe62b2018a2cfd241a72470d4edaa8bb5830edcc309fca2b695e","client.capability-presets.js":"11898f8b4d1827e77184a02cee989d10a74e07f07960a0f5f3c4482ad4b01852","client.chain-editor.js":"2092a503922c43353cb155961ab50945d1f981ed8dea057c2d16a67a3e932268","client.chain-model.js":"2e885922cf8c2972725c6eef8bf20c7d1202d961edfb8ad41574dac062d74371","client.disabled-categories-editor.js":"e41783d740be5f444e03572fc42e8e5336ff459a2a7d0e3415cfbd5fc7b2a2e9","client.file-lease-badge.js":"b48b77c28d55fa7f5072201c1f50372ab957609c835122db23edca740ee36533","client.file-lease-tool-model.js":"f72d87b049454ec489b4dffac1f32dabc273947b8a4c55fe07c91ddf320bd899","client.file-lease-tool-view.js":"04364925aff70be05cc21276e81974e778f1e73ae9a426231b5187266d18198f","client.hash-edit-model.js":"71727d47a6ef32ebd2abfb063fa93499a5e607d6716e3ec8983ae056c4fb317f","client.hash-edit-view.js":"a005c1c5bd3c918ffb5014d7f626ce3de4bc28136a40ccddafe7abbee6a472b5","client.lsp-model.js":"30943ed1ed11c1f2770a724da855ea2417c11566c2778c79e17cfc2de499cd80","client.lsp-panel.js":"269fa95270d7b37f740db031e9357faa4ff79871014ea174a925319b7cd05ac1","client.lsp-toggle.js":"ff0b09643a5dda934093821ddbb5c3978709e5fe01cf0a65c1beeea05eaec907","client.mcp-manager.js":"570572c1cdc6d2dff81846a80a1ff5e69e11ee53d186b1f789d2bc51fd57d03b","client.model-picker.js":"243bbf5895d814e32b1bb6c9cf7237957de06e2cf3ae6e8f888009721f2bae18","client.notify-permissions.js":"c2fdfbc57de06ac943bcc5cd554ba3c2fd61c8715b5ade9646900bdf55f06b85","client.notify-web.js":"0943f67d5526ff0fb7cb4f69580e0a9ea54ed06465c513afc51a5a7fb1c55ccf","client.robash-editor.js":"4304e1b27b62563ddef083fc049c1b919cb531364c3c4104d1f99321d13bb7a8","client.robash-model.js":"f4395338a773e8bb48e4f96aeb737cd634edcca0b90af992a7dbbe47be42e451","client.settings-page.js":"3fd09ccd479b133f3f809fbef8078dfc4598015efec04663c3b13df69e985b28","client.taste-card.js":"31054d5f97c411b7ba278af90c77b6a72f7a91ceb49d8a743d6b05e67acc7a3d","client.taste-model.js":"1c741b95f11be6bd8e7531ac63691eea7e8940e267ca2393db9aa36d445a8648","client.taste-page.js":"10f5cc8fbd641e7d94415255d80a24cc44e6bf8c5e9e8853432373f4e0a0d44d","client.taste-toggle.js":"4ca655974c17432b330a15968fbe6d454c99b11b6c46350eed530cd7ab6cfed2","client.weir-ui.js":"04bc740a0a7c0a5548ee3cf90bc570ed831e80344efe246be7603e2d5590d7ef","client.worktree-model.js":"38530670aa6eedd5a8123007705b9a618da2fa01e3b03a5c8e6118c971280e8f","client.worktree-view.js":"3ec739ed42890efe3130b9fa8810b8e00e54ab323891c88fd074c7e92d1c09dd"}
 window.__ModuleLoader__.load({
 	id: "weir-harness",
 	factory: (require) => {
@@ -32,18 +32,8 @@ window.__ModuleLoader__.load({
 		const en = {
 			title: "Weir",
 			routingTitle: "Weir Model Routing",
-			decisionTitle: "Decision assistant",
 			loading: "Loading Weir settings…",
 			loadFailed: "Weir settings could not be loaded:",
-			decisionSelector: "Decision assistant",
-			decisionLoading: "Loading decisions…",
-			decisionLoadingShort: "Loading…",
-			decisionReadFailed: "Decision records could not be loaded. Retry the read.",
-			// The sidebar entry's pending bubble and its polite live region render
-			// synchronously, so their two strings live here, next to the other
-			// decision shells.
-			decisionPendingBubbleTitle: "{count} need your decision",
-			decisionPendingAnnounce: "Decision assistant: {count} need your decision",
 			tasteTitle: "Preferences & Taste",
 			tastePanelLabel: "Preferences & Taste",
 			tasteLoading: "Loading preferences…",
@@ -96,15 +86,8 @@ window.__ModuleLoader__.load({
 		const zh = {
 			title: "Weir",
 			routingTitle: "Weir 模型路由",
-			decisionTitle: "决策助手",
 			loading: "正在加载 Weir 设置…",
 			loadFailed: "Weir 设置加载失败：",
-			decisionSelector: "决策助手",
-			decisionLoading: "正在加载判断记录…",
-			decisionLoadingShort: "读取中…",
-			decisionReadFailed: "判断记录读取失败，请重试。",
-			decisionPendingBubbleTitle: "{count} 项待你决定",
-			decisionPendingAnnounce: "决策助手：{count} 项待你决定",
 			tasteTitle: "偏好与品味",
 			tastePanelLabel: "偏好与品味",
 			tasteLoading: "正在加载偏好与品味…",
@@ -156,11 +139,6 @@ window.__ModuleLoader__.load({
 		// settings-page chunk.
 		const ROUTING_SECTION_ID = "weir-model-routing";
 		const ROUTING_ITEM_SLOT = "settings.weir-routing.item";
-		// The decision assistant settings are the third page of the same form
-		// mechanism (order 42): same chunk, same controller class with the
-		// "decision" page, its own section and item slot.
-		const DECISION_SECTION_ID = "weir-decision";
-		const DECISION_ITEM_SLOT = "settings.weir-decision.item";
 		const TASTE_SECTION_ID = "weir-taste";
 		const TASTE_ITEM_SLOT = "settings.weir-taste.item";
 		// ---- Chunk-carried dictionaries ----
@@ -677,11 +655,11 @@ window.__ModuleLoader__.load({
 			const canInstallStyles = hostDocument?.head && typeof hostDocument.createElement === "function";
 			let style;
 			let live = true;
-			const loadSharedUi = lazyChunks(() => require.async("./client.decision-ui.js").then((ui) => {
+			const loadSharedUi = lazyChunks(() => require.async("./client.weir-ui.js").then((ui) => {
 				if (live && canInstallStyles) {
 					style = hostDocument.createElement("style");
-					style.setAttribute("data-weir-ui-kit", "");
-					style.textContent = ui.DECISION_UI_CSS;
+					style.setAttribute("data-weir-ui-styles", "");
+					style.textContent = ui.WEIR_UI_CSS;
 					hostDocument.head.appendChild(style);
 				}
 				return ui;
@@ -1207,12 +1185,10 @@ window.__ModuleLoader__.load({
 				// stable deferred store plus delegating actions.
 				let controller = null;
 				let routingController = null;
-				let decisionController = null;
 				let tasteController = null;
 				let serving = true;
 				const deferredStore = createDeferredStore();
 				const routingDeferredStore = createDeferredStore();
-				const decisionDeferredStore = createDeferredStore();
 				const tasteDeferredStore = createDeferredStore();
 				const routingCardFace = {
 					hooks: { weirSettingsCard: routingDeferredStore },
@@ -1221,15 +1197,6 @@ window.__ModuleLoader__.load({
 					save: (...args) => routingController?.inject().save(...args),
 					discard: () => routingController?.inject().discard(),
 					dismissRestartReminder: () => routingController?.inject().dismissRestartReminder(),
-					getSession: () => ctx.remote.session
-				};
-				const decisionCardFace = {
-					hooks: { weirSettingsCard: decisionDeferredStore },
-					edit: (field, text) => decisionController?.inject().edit(field, text),
-					resetField: (field) => decisionController?.inject().resetField(field),
-					save: (...args) => decisionController?.inject().save(...args),
-					discard: () => decisionController?.inject().discard(),
-					dismissRestartReminder: () => decisionController?.inject().dismissRestartReminder(),
 					getSession: () => ctx.remote.session
 				};
 				const tasteCardFace = {
@@ -1282,8 +1249,6 @@ window.__ModuleLoader__.load({
 								deferredStore.attach(controller.store);
 								routingController = new settingsPage.WeirCardController(scope, { settingsBus, getSession: () => ctx.remote.session, fetchEnv: fetchEnvFacts }, "routing");
 								routingDeferredStore.attach(routingController.store);
-								decisionController = new settingsPage.WeirCardController(scope, { settingsBus, getSession: () => ctx.remote.session, fetchEnv: fetchEnvFacts }, "decision");
-								decisionDeferredStore.attach(decisionController.store);
 								tasteController = new settingsPage.WeirCardController(scope, { settingsBus, getSession: () => ctx.remote.session, fetchEnv: fetchEnvFacts }, "taste");
 								tasteDeferredStore.attach(tasteController.store);
 							}
@@ -1330,16 +1295,6 @@ window.__ModuleLoader__.load({
 					}
 					return react_jsx_runtime.jsx("div", { style: settingsLoadingStyle, children: props.t("loading") });
 				}
-				function DecisionSectionWrapper(props) {
-					const sectionArrival = useChunkArrival(ensureSettingsChunks);
-					if (sectionArrival?.chunks) {
-						return react_jsx_runtime.jsx(sectionArrival.chunks.settingsPage.WeirSection, { renderSlot: props.renderSlot, slot: DECISION_ITEM_SLOT });
-					}
-					if (sectionArrival?.error) {
-						return react_jsx_runtime.jsx("div", { style: settingsLoadFailedStyle, children: `${props.t("loadFailed")} ${describeChunkError(sectionArrival.error)}` });
-					}
-					return react_jsx_runtime.jsx("div", { style: settingsLoadingStyle, children: props.t("loading") });
-				}
 				function TasteSectionWrapper(props) {
 					const sectionArrival = useChunkArrival(ensureSettingsChunks);
 					if (sectionArrival?.chunks) {
@@ -1355,17 +1310,6 @@ window.__ModuleLoader__.load({
 					const pickerArrival = useChunkArrival(loadModelPickerChunk);
 					if (cardArrival?.chunks) {
 						return react_jsx_runtime.jsx(cardArrival.chunks.settingsPage.WeirCard, { ...props, t: pageT, page: "routing", editors: cardArrival.chunks.editors, modelPicker: pickerArrival?.chunks });
-					}
-					if (cardArrival?.error) {
-						return react_jsx_runtime.jsx("div", { style: settingsLoadFailedStyle, children: `${props.t("loadFailed")} ${describeChunkError(cardArrival.error)}` });
-					}
-					return react_jsx_runtime.jsx("div", { style: settingsLoadingStyle, children: props.t("loading") });
-				}
-				function DecisionCardWrapper(props) {
-					const cardArrival = useChunkArrival(ensureSettingsChunks);
-					const pickerArrival = useChunkArrival(loadModelPickerChunk);
-					if (cardArrival?.chunks) {
-						return react_jsx_runtime.jsx(cardArrival.chunks.settingsPage.WeirCard, { ...props, t: pageT, page: "decision", editors: cardArrival.chunks.editors, modelPicker: pickerArrival?.chunks });
 					}
 					if (cardArrival?.error) {
 						return react_jsx_runtime.jsx("div", { style: settingsLoadFailedStyle, children: `${props.t("loadFailed")} ${describeChunkError(cardArrival.error)}` });
@@ -1430,28 +1374,10 @@ window.__ModuleLoader__.load({
 					locale: NS,
 					inject: () => routingCardFace
 				}, RoutingCardWrapper));
-				const offDecisionSection = ctx.slots.inject("settings.section", () => ctx.slots.register({
-					name: "settings.section",
-					id: DECISION_SECTION_ID,
-					order: 42,
-					label: () => t("decisionTitle"),
-					locale: NS,
-					children: { [DECISION_ITEM_SLOT]: {
-						kind: "list",
-						scope: "root"
-					} }
-				}, DecisionSectionWrapper));
-				const offDecisionItem = ctx.slots.inject(DECISION_ITEM_SLOT, () => ctx.slots.register({
-					name: DECISION_ITEM_SLOT,
-					id: "weir-decision-config",
-					order: 0,
-					locale: NS,
-					inject: () => decisionCardFace
-				}, DecisionCardWrapper));
 				const offTasteSection = ctx.slots.inject("settings.section", () => ctx.slots.register({
 					name: "settings.section",
 					id: TASTE_SECTION_ID,
-					order: 43,
+					order: 42,
 					label: () => t("tasteTitle"),
 					locale: NS,
 					children: { [TASTE_ITEM_SLOT]: {
@@ -1470,239 +1396,20 @@ window.__ModuleLoader__.load({
 					serving = false;
 					controller?.dispose();
 					routingController?.dispose();
-					decisionController?.dispose();
 					tasteController?.dispose();
 					offSection();
 					offItem();
 					offRoutingSection();
 					offRoutingItem();
-					offDecisionSection();
-					offDecisionItem();
 					offTasteSection();
 					offTasteItem();
 				};
 			}), "ui-weir-settings: page");
-			// Decision Agents: synchronous slot shells; chunks load only on first render.
-			const decisionT = ctx.locale.bind("settings.weir.decision");
-			const decisionSession = { current: null, openCaseId: null, agentDestination: null };
-			const decisionConnection = { rpc: { call: (...args) => {
-				const connection = ctx.get?.("connection");
-				if (typeof connection?.rpc?.call !== "function") throw new Error("Decision remote connection is unavailable");
-				return connection.rpc.call(...args);
-			} } };
-			const waitForDecisionCase = async (sessionId, callId, signal) => {
-				const transport = await decisionConnection.rpc.call("/api", "weirDecision/waitForToolCall", { args: { args: { sessionId, toolCallId: callId } } }, signal);
-				const service = transport?.value;
-				const failure = transport?.ok === false ? transport.error : service?.ok === false ? service.error : null;
-				if (!transport || transport.ok !== true || failure) {
-					const error = new Error(typeof failure?.message === "string" ? failure.message : "Decision wait failed");
-					error.code = typeof failure?.code === "string" ? failure.code : "DECISION_REMOTE_FAILED";
-					throw error;
-				}
-				return service?.ok === true ? service.value : service;
-			};
-			const loadDecisionChunks = lazyChunks(() => Promise.all([
-				require.async("./client.decision-model.js"),
-				require.async("./client.decision-actions.js"),
-				require.async("./client.decision-selector.js"),
-				require.async("./client.decision-card.js"),
-				require.async("./client.decision-page.js"),
-				loadSharedUi(),
-				require.async("./client.decision-learning.js"),
-			]).then(chunks => {
-				registerChunkDictionaries("settings.weir.decision", chunks[0].dictionaries);
-				return chunks;
-			}));
-			// The assistant editor's ordered model rungs use the same composer-style
-			// picker as the settings page. Its own arrival state keeps a picker
-			// failure local: the route editor degrades to three plain inputs instead
-			// of losing the assistant editor.
-			// One metadata-only read of the model chunk: the pending count needs the
-			// same envelope unfolding and the same registered data face as every
-			// other decision surface, without waiting for the page to mount.
-			let decisionModelPromise = null;
-			const loadDecisionModel = () => {
-				if (decisionModelPromise) return decisionModelPromise;
-				decisionModelPromise = require.async("./client.decision-model.js").then((module) => {
-					registerChunkDictionaries("settings.weir.decision", module.dictionaries);
-					return module;
-				}, (error) => { decisionModelPromise = null; throw error; });
-				return decisionModelPromise;
-			};
-			// The polite live region the bubble announces through. The host marks the
-			// icon container aria-hidden, so the number alone can never carry state.
-			const DECISION_LIVE_STYLE = "position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0";
-			let decisionLiveNode = null;
-			const announceDecisionPending = (text) => {
-				const hostDocument = globalThis.document;
-				if (!hostDocument?.body || typeof hostDocument.createElement !== "function") return;
-				if (!decisionLiveNode || decisionLiveNode.isConnected === false) {
-					decisionLiveNode = hostDocument.createElement("div");
-					decisionLiveNode.setAttribute("role", "status");
-					decisionLiveNode.setAttribute("aria-live", "polite");
-					decisionLiveNode.setAttribute("data-weir-decision-live", "");
-					decisionLiveNode.setAttribute("style", DECISION_LIVE_STYLE);
-					hostDocument.body.appendChild(decisionLiveNode);
-				}
-				decisionLiveNode.textContent = text;
-			};
-			// Local bus: any decision surface that completes an action bumps it so the
-			// entry's count converges immediately instead of on the next poll.
-			const decisionPendingBus = (() => {
-				const listeners = new Set();
-				return {
-					subscribe(callback) {
-						listeners.add(callback);
-						return () => listeners.delete(callback);
-					},
-					notify() {
-						for (const callback of listeners) callback();
-					}
-				};
-			})();
-			// The pending count store. The page publishes every inbox read it makes,
-			// so the bubble, the navigation count and the list total are one number;
-			// the entry's own reads (mount, focus, visibility, 30s poll) only keep it
-			// converged. A failed read keeps the last known value and says nothing.
-			const decisionPendingStore = (() => {
-				const POLL_INTERVAL_MS = 30_000;
-				const listeners = new Set();
-				let count = 0;
-				let inFlight = null;
-				let queued = false;
-				let started = false;
-				let pollTimer = null;
-				let onFocus = null;
-				let onVisibility = null;
-				const format = (key, value) => String(t(key)).replace(/\{count\}/g, String(value));
-				const apply = (next) => {
-					const value = Number.isInteger(next) && next > 0 ? next : 0;
-					if (value === count) return;
-					const grew = value > count;
-					count = value;
-					for (const listener of listeners) listener(count);
-					if (grew) announceDecisionPending(format("decisionPendingAnnounce", value));
-				};
-				const read = () => {
-					inFlight = loadDecisionModel()
-						.then((module) => module.decisionRpc(decisionConnection, "inbox", {}))
-						.then((payload) => {
-							// A malformed payload is a failed read, not an empty inbox.
-							if (Array.isArray(payload)) apply(payload.length);
-						})
-						.catch(() => {})
-						.then(() => {
-							inFlight = null;
-							if (queued) { queued = false; read(); }
-						});
-				};
-				const refresh = () => {
-					if (inFlight) { queued = true; return; }
-					read();
-				};
-				const visible = () => {
-					const hostDocument = globalThis.document;
-					return !hostDocument || hostDocument.visibilityState === undefined || hostDocument.visibilityState === "visible";
-				};
-				return {
-					getSnapshot: () => count,
-					subscribe(callback) {
-						listeners.add(callback);
-						return () => listeners.delete(callback);
-					},
-					publish(value) { apply(value); },
-					refresh,
-					start() {
-						if (started) return;
-						started = true;
-						refresh();
-						onFocus = () => refresh();
-						onVisibility = () => { if (visible()) refresh(); };
-						globalThis.window?.addEventListener?.("focus", onFocus);
-						const hostDocument = globalThis.document;
-						if (hostDocument?.addEventListener) hostDocument.addEventListener("visibilitychange", onVisibility);
-						if (hostDocument?.addEventListener && typeof globalThis.setInterval === "function") {
-							pollTimer = globalThis.setInterval(() => { if (visible()) refresh(); }, POLL_INTERVAL_MS);
-						}
-					},
-					stop() {
-						if (!started) return;
-						started = false;
-						globalThis.window?.removeEventListener?.("focus", onFocus);
-						const hostDocument = globalThis.document;
-						if (onVisibility) hostDocument?.removeEventListener?.("visibilitychange", onVisibility);
-						if (pollTimer !== null) globalThis.clearInterval?.(pollTimer);
-						pollTimer = null;
-					}
-				};
-			})();
-			const refreshDecisionPending = () => decisionPendingBus.notify();
-			decisionPendingBus.subscribe(() => decisionPendingStore.refresh());
-			ctx.effect(() => () => decisionPendingStore.stop(), "ui-weir-settings: pending decisions");
-			function DecisionSelectorWrapper(props) {
-				const arrival = useChunkArrival(loadDecisionChunks, typeof props.sessionId === "string" && props.sessionId !== "");
-				if (!arrival?.chunks) return react_jsx_runtime.jsx("button", { type: "button", disabled: true, role: arrival?.error ? "alert" : "status", className: "weir-da-selector-trigger", "aria-label": t("decisionSelector"), style: { color: "var(--dsw-alias-label-secondary)", background: "var(--dsw-alias-bg-layer-1)", border: "0.5px solid var(--dsw-alias-border-l2)" }, children: t(arrival?.error ? "decisionReadFailed" : "decisionLoadingShort") });
-				const [model, , selector, , , ui] = arrival.chunks;
-				const selectAgents = create => { decisionSession.agentDestination = create ? "create" : "manage"; ctx.layout.selectPanel("weir-decisions"); };
-				return react_jsx_runtime.jsx(selector.DecisionSelector, { ...props, connection: decisionConnection, decisionRpc: model.decisionRpc, selectorOptions: model.selectorOptions, selectorView: model.selectorView, ui, onManage: () => selectAgents(false), onCreate: () => selectAgents(true), t: decisionT });
-			}
-			ctx.effect(() => ctx.slots.inject("conversation.input.right", () => ctx.slots.register({
-				name: "conversation.input.right", id: "weir-decision-selector", order: 90, label: () => "Off",
-				inject: sessionId => { if (sessionId) decisionSession.current = sessionId; return sessionId ? { sessionId } : {}; },
-			}, DecisionSelectorWrapper)), "ui-weir-settings: decision selector");
-			function DecisionCardWrapper(props) {
-				const arrival = useChunkArrival(loadDecisionChunks, true);
-				if (!arrival?.chunks) return null;
-				const [model, actions, , cards, , ui] = arrival.chunks;
-				const sessionId = props.sessionId ?? decisionSession.current ?? undefined;
-				const baseProps = { ...props, sessionId };
-				const conversation = props.node?.data?.callId ? props.node.data : null;
-				const cardProps = conversation ? { ...baseProps, toolName: conversation.toolName, callId: conversation.callId, questions: conversation.questions, refreshKey: conversation.settledSeq } : baseProps;
-				return react_jsx_runtime.jsx(cards.DecisionCard, { ...cardProps, connection: decisionConnection, decisionRpc: model.decisionRpc, waitForDecisionCase, createDecisionActions: actions.createDecisionActions, errorBanner: actions.errorBanner, cardView: model.cardView, decisionModel: model, ui, t: decisionT, refreshPending: refreshDecisionPending, openRecord: caseId => { decisionSession.openCaseId = caseId; ctx.layout.selectPanel("weir-decisions"); } });
-			}
-			// The card is owned by the Turn-layer chat node registered below
-			// (`groupTree: "turn"` keeps it outside the Turn's process disclosure, so a
-			// folded Turn still shows it). The tool slot yields to that node: both keys
-			// stay registered because a keyed slot falls back to the generic tool row —
-			// or to the host's own question row — only when NO entry carries the key,
-			// and an entry that renders null keeps that fallback suppressed. Unregistering
-			// would therefore restore the second surface this node replaces.
-			for (const toolName of ["decision_consult"]) {
-				const DecisionToolSlotYield = () => null;
-				ctx.effect(() => ctx.slots.inject("tool.call.toolview", () => ctx.slots.register({ name: "tool.call.toolview", key: toolName, priority: -10 }, DecisionToolSlotYield)), `ui-weir-settings: ${toolName} decision card yields to the turn node`);
-			}
-			// Explicit decision_consult publishes its Turn-layer node; ask_user_question
-			// is owned by the Taste grace-card Turn node below so un-intercepted native
-			// questions keep their native tool row and composer panel untouched.
-			const decisionConversationDefinition = {
-				kind: "weir-decision", target: "chat",
-				match(event) {
-					if (event.type === "tool/result" && typeof event.data.message?.source?.callId === "string") return { id: event.data.message.source.callId, role: "update" };
-					if (event.type !== "tool/call" || event.data.name !== "decision_consult") return null;
-					return { id: String(event.data.callId), role: "start" };
-				},
-				start(_context, match) {
-					const event = match.event;
-					let input = {};
-					try { input = JSON.parse(event.data.arguments || "{}"); } catch { /* The card can still resolve consult by callId. */ }
-					return { seq: event.seq, callId: String(event.data.callId), toolName: event.data.name, questions: Array.isArray(input.questions) ? input.questions : [] };
-				},
-				update: (context, match) => ({ ...context.state, settledSeq: match.event.seq }),
-				buildViewNode(context) {
-					const state = context.state;
-					if (!state) return null;
-					return { key: context.key, id: context.id, kind: "weir-decision", target: "chat", anchorSeq: state.settledSeq ?? state.seq, location: context.start?.location ?? { kind: "unresolved" }, groupTree: "turn", visibility: "visible", data: { callId: state.callId, toolName: state.toolName, questions: state.questions, ...(state.settledSeq === undefined ? {} : { settledSeq: state.settledSeq }) } };
-				},
-			};
-			ctx.effect(() => ctx.uiConversation.events.register(decisionConversationDefinition), "ui-weir-settings: decision conversation definition");
-			ctx.effect(() => ctx.slots.inject("conversation.chat.node", () => ctx.slots.register({
-				name: "conversation.chat.node", key: "weir-decision",
-				inject: sessionId => { if (sessionId) decisionSession.current = sessionId; return sessionId ? { sessionId } : {}; },
-			}, DecisionCardWrapper)), "ui-weir-settings: decision chat card");
+			const TASTE_LIVE_STYLE = "position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0";
 			// The entry's icon plus its pending bubble. The host wraps this icon surface
 			// in an aria-hidden container, so the number is decoration: the polite live
-			// region above carries the state, and the title serves mouse users.
-			function DecisionPendingBadge(props) {
+			// region carries the state, and the title serves mouse users.
+			function TastePendingBadge(props) {
 				const count = Number.isInteger(props.count) && props.count > 0 ? props.count : 0;
 				if (count === 0) return null;
 				// The labelled row renders a real count badge, not an icon corner dot:
@@ -1729,55 +1436,14 @@ window.__ModuleLoader__.load({
 						textAlign: "center", pointerEvents: "none",
 					};
 				return react_jsx_runtime.jsx("span", {
-					[props.taste ? "data-weir-taste-bubble" : "data-weir-decision-bubble"]: "true", "aria-hidden": "true",
-					title: String(t(props.taste ? "tastePendingBubbleTitle" : "decisionPendingBubbleTitle")).replace(/\{count\}/g, String(count)),
+					"data-weir-taste-bubble": "true", "aria-hidden": "true",
+					title: String(t("tastePendingBubbleTitle")).replace(/\{count\}/g, String(count)),
 					style,
 					children: count > 9 ? "9+" : String(count),
 				});
 			}
-			function DecisionPanelIcon(props) {
-				const size = props.size ?? 16;
-				const [pending, setPending] = react.useState(decisionPendingStore.getSnapshot());
-				// The entry's own mount is the store's mount: the count is read, kept
-				// fresh while the page is visible, and released with the component.
-				react.useEffect(() => {
-					const unsubscribe = decisionPendingStore.subscribe(setPending);
-					decisionPendingStore.start();
-					return () => { unsubscribe(); decisionPendingStore.stop(); };
-				}, []);
-				// The shell renders 16px in the labelled row and 18px in the icon-only rail;
-				// only the rail needs its own positioning context for the corner chip.
-				const wide = size < 18;
-				return react_jsx_runtime.jsxs("span", {
-					"data-decision-entry": "true",
-					style: { position: wide ? "static" : "relative", display: "inline-flex", width: size, height: size, flex: "none" },
-					children: [
-						react_jsx_runtime.jsxs("svg", {
-							width: size, height: size, viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true",
-							className: props.className, style: props.style, stroke: "currentColor", strokeLinecap: "round", strokeLinejoin: "round",
-							"data-active": props.active === true, "data-decision-icon": "branch-check",
-							children: [
-								react_jsx_runtime.jsx("circle", { cx: 3.2, cy: 3, r: 1.3 }, "branch-top"),
-								react_jsx_runtime.jsx("circle", { cx: 3.2, cy: 13, r: 1.3 }, "branch-bottom"),
-								react_jsx_runtime.jsx("path", { d: "M3.2 4.3v7.4M3.2 7.8h2.5c1.6 0 2.2-.8 2.2-2.1v-.4" }, "branch"),
-								react_jsx_runtime.jsx("path", { d: "m8.5 10.7 1.8 1.8 3.2-4" }, "check"),
-							],
-						}, "icon"),
-						react_jsx_runtime.jsx(DecisionPendingBadge, { count: pending, wide }, "pending"),
-					],
-				});
-			}
-			function DecisionPageWrapper(props) {
-				const arrival = useChunkArrival(loadDecisionChunks, true);
-				const pickerArrival = useChunkArrival(loadModelPickerChunk, true);
-				if (!arrival?.chunks) return react_jsx_runtime.jsx("div", { role: arrival?.error ? "alert" : "status", style: settingsLoadingStyle, children: t(arrival?.error ? "decisionReadFailed" : "decisionLoading") });
-				const [model, actions, , , page, ui, learning] = arrival.chunks;
-				return react_jsx_runtime.jsx(page.DecisionPage, { ...props, connection: decisionConnection, decisionRpc: model.decisionRpc, createDecisionActions: actions.createDecisionActions, errorBanner: actions.errorBanner, decisionModel: model, pageView: model.pageView, narrowRecords: model.narrowRecords, narrowInbox: model.narrowInbox, ui, learning, t: decisionT, getSessionId: () => decisionSession.current, modelPicker: pickerArrival?.chunks, getSession: () => ctx.remote.session, consumeOpenCase: () => { const caseId = decisionSession.openCaseId; decisionSession.openCaseId = null; return caseId; }, consumeAgentDestination: () => { const destination = decisionSession.agentDestination; decisionSession.agentDestination = null; return destination; }, panelInfo: ctx.layout.panelInfo, publishPendingCount: count => decisionPendingStore.publish(count), refreshPending: refreshDecisionPending, openSession: sessionId => ctx.get?.("uiWorkspace")?.openSession?.(sessionId) });
-			}
-			ctx.effect(() => ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({ name: "sidebar.panellist", id: "weir-decisions", order: 12, label: () => t("decisionSelector") }, DecisionPanelIcon)), "ui-weir-settings: decision panel entry");
-			ctx.effect(() => ctx.slots.inject("main", () => ctx.slots.register({ name: "main", key: "weir-decisions", children: { "weir-decisions.tab": { kind: "list", scope: "root" } } }, DecisionPageWrapper)), "ui-weir-settings: decision page");
 			const tasteConnection = { rpc: { call: (...args) => ctx.get?.("connection")?.rpc?.call(...args) } };
-			const tasteSession = { openEntryId: null };
+			const tasteSession = { current: null, openEntryId: null };
 			const loadTasteChunks = lazyChunks(() => Promise.all([loadTasteModel(), require.async("./client.taste-page.js"), loadSharedUi()]));
 			const loadTasteToggleChunks = lazyChunks(() => Promise.all([loadTasteModel(), require.async("./client.taste-toggle.js"), loadSharedUi()]));
 			const loadTasteCardChunks = lazyChunks(() => Promise.all([loadTasteModel(), require.async("./client.taste-card.js"), loadSharedUi()]));
@@ -1788,7 +1454,7 @@ window.__ModuleLoader__.load({
 				let unreadIds = new Set();
 				const visible = () => globalThis.document?.visibilityState !== "hidden";
 				const publish = (next, sessionId, notifications, nextStoreVersion, fromRefresh = false) => {
-					if (sessionId !== (decisionSession.current || undefined)) return;
+					if (sessionId !== (tasteSession.current || undefined)) return;
 					version++;
 					const grew = next > count;
 					let changed = next !== count || scope !== sessionId || storeVersion !== nextStoreVersion;
@@ -1816,7 +1482,7 @@ window.__ModuleLoader__.load({
 						live.setAttribute("aria-live", "polite");
 						live.setAttribute("aria-atomic", "true");
 						live.setAttribute("data-weir-taste-live", "");
-						live.setAttribute("style", DECISION_LIVE_STYLE);
+						live.setAttribute("style", TASTE_LIVE_STYLE);
 						doc.body.appendChild(live);
 					}
 					const pending = grew ? String(t("tastePendingAnnounce")).replace(/\{count\}/g, String(count)) : "";
@@ -1825,7 +1491,7 @@ window.__ModuleLoader__.load({
 				const refresh = () => {
 					if (!listeners.size || !visible()) return;
 					if (flight) { queued = true; return; }
-					const sessionId = decisionSession.current || undefined;
+					const sessionId = tasteSession.current || undefined;
 					const observed = version;
 					flight = loadTasteModel().then(async model => {
 						const [overview, notifications] = await Promise.all([
@@ -1884,10 +1550,10 @@ window.__ModuleLoader__.load({
 						"aria-hidden": "true", className: props.className, style: props.style,
 						children: react_jsx_runtime.jsx("path", { d: "M2.5 4.5h4m3 0h4m-7-2v4m-4 5h7m3 0h1m-4-2v4" }),
 					}, "icon"),
-					react_jsx_runtime.jsx(DecisionPendingBadge, { count: pending, wide, taste: true }, "pending"),
+					react_jsx_runtime.jsx(TastePendingBadge, { count: pending, wide }, "pending"),
 				] });
 			}
-			const getTasteSessionId = () => decisionSession.current;
+			const getTasteSessionId = () => tasteSession.current;
 			function TastePageWrapper(props) {
 				const arrival = useChunkArrival(loadTasteChunks);
 				if (!arrival?.chunks) return react_jsx_runtime.jsx("div", { role: arrival?.error ? "alert" : "status", style: settingsLoadingStyle, children: t(arrival?.error ? "tasteReadFailed" : "tasteLoading") });
@@ -1896,17 +1562,26 @@ window.__ModuleLoader__.load({
 					consumeOpenEntry: () => { const id = tasteSession.openEntryId; tasteSession.openEntryId = null; return id; },
 					publishPendingCount: tastePendingStore.publish, refreshPending: refreshTastePending, subscribePendingChanges: tastePendingStore.subscribeChanges });
 			}
+			const trackTasteSession = sessionId => {
+				if (typeof sessionId === "string" && sessionId && sessionId !== tasteSession.current) {
+					tasteSession.current = sessionId;
+					refreshTastePending();
+				}
+				return sessionId ? { sessionId } : {};
+			};
 			function TasteToggleWrapper(props) {
+				trackTasteSession(props.sessionId);
 				const arrival = useChunkArrival(loadTasteToggleChunks, typeof props.sessionId === "string" && props.sessionId !== "");
 				if (!arrival?.chunks) return null;
 				const [model, toggle, ui] = arrival.chunks;
 				return react_jsx_runtime.jsx(toggle.TasteSessionToggle, { ...props, model, ui, t: tasteT, connection: tasteConnection, settingsBus });
 			}
-			function TasteCardWrapper(props) {
+			function TasteGraceCardWrapper(props) {
+				trackTasteSession(props.sessionId);
 				const arrival = useChunkArrival(loadTasteCardChunks, true);
 				if (!arrival?.chunks) return null;
 				const [model, cards, ui] = arrival.chunks;
-				const sessionId = props.sessionId ?? decisionSession.current ?? undefined;
+				const sessionId = props.sessionId ?? tasteSession.current ?? undefined;
 				const conversation = props.node?.data?.callId ? props.node.data : null;
 				const cardProps = conversation
 					? { ...props, sessionId, callId: conversation.callId, questions: conversation.questions, settledSeq: conversation.settledSeq, refreshKey: conversation.settledSeq }
@@ -1952,13 +1627,13 @@ window.__ModuleLoader__.load({
 			};
 			ctx.effect(() => ctx.slots.inject("conversation.composer.dock", () => ctx.slots.register({
 				name: "conversation.composer.dock", id: "weir-taste-auto-answer", order: 30, locale: NS,
-				inject: sessionId => { if (sessionId) decisionSession.current = sessionId; return sessionId ? { sessionId } : {}; },
+				inject: trackTasteSession,
 			}, TasteToggleWrapper)), "ui-weir-settings: taste auto-answer toggle");
 			ctx.effect(() => ctx.uiConversation.events.register(tasteConversationDefinition), "ui-weir-settings: taste conversation definition");
 			ctx.effect(() => ctx.slots.inject("conversation.chat.node", () => ctx.slots.register({
 				name: "conversation.chat.node", key: "weir-taste-card",
-				inject: sessionId => { if (sessionId) decisionSession.current = sessionId; return sessionId ? { sessionId } : {}; },
-			}, TasteCardWrapper)), "ui-weir-settings: taste grace card");
+				inject: trackTasteSession,
+			}, TasteGraceCardWrapper)), "ui-weir-settings: taste grace card");
 			ctx.effect(() => ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({ name: "sidebar.panellist", id: "weir-taste", order: 11, label: () => t("tastePanelLabel") }, TastePanelIcon)), "ui-weir-settings: taste panel entry");
 			ctx.effect(() => ctx.slots.inject("main", () => ctx.slots.register({ name: "main", key: "weir-taste", children: { "weir-taste.tab": { kind: "list", scope: "root" } } }, TastePageWrapper)), "ui-weir-settings: taste page");
 		}

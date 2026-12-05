@@ -40,7 +40,7 @@ function makeRequireStub(states = {}) {
 }
 
 async function loadPicker(states) {
-  const { exports: ui } = await loadClientChunk('lib/client.decision-ui.js', makeRequireStub())
+  const { exports: ui } = await loadClientChunk('lib/client.weir-ui.js', makeRequireStub())
   const { definition, exports } = await loadClientChunk('lib/client.model-picker.js', makeRequireStub(states))
   return { definition, picker: exports.createModelPicker(ui) }
 }

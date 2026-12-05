@@ -8,7 +8,7 @@ import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
-import { connectCdp, waitFor } from '../decision/cdp.mjs'
+import { connectCdp, waitFor } from './cdp.mjs'
 import { isDeepStrictEqual } from 'node:util'
 import { phases, preference, proposal, manual, rationale, promptFor, receipt } from '../../src/scenarios/taste-auto-answer.js'
 import { TasteBroker } from '../../../weir-harness/src/taste/broker.js'
@@ -316,7 +316,7 @@ async function review() {
     if (rows.length !== 2) return null;
     return rows.map(row => ({ state: row.dataset.historyState, time: row.querySelector('time')?.dateTime,
       title: row.querySelector('strong')?.innerText, text: row.innerText,
-      answers: [...row.querySelectorAll('.weir-da-answer-summary > div')].map(el => el.innerText),
+      answers: [...row.querySelectorAll('.weir-ui-answer-summary > div')].map(el => el.innerText),
       chips: [...row.querySelectorAll('.weir-taste-cited-chips button')].map(el => el.innerText) }));
   })()`))
   check('fourth tab shows newest-first cases, applied states, answers, rationale and cited preference chips',
