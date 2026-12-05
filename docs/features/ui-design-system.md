@@ -6,7 +6,7 @@ Weir 的浏览器半区（`plugins/weir-harness/lib/client.*.js`）不是一堆�
 
 ## 1. 单一呈现来源
 
-- 样式表与 UI 原语只在 `lib/client.decision-ui.js` 定义一次。客户端入口在启动时将共享样式表插入文档；模型选择器复用同一套触发器与菜单样式和菜单行为。
+- 样式表与 UI 原语只在 `lib/client.weir-ui.js` 定义一次。客户端入口在启动时将共享样式表插入文档；模型选择器、偏好与品味管理页、宽限卡（`weir-taste-card`）与会话代答开关（`weir-taste-auto-answer`）均复用同一套令牌、圆角、发丝线与菜单行为契约。
 - 其他 chunk 不得自行定义颜色、圆角、阴影、遮罩或菜单材质。
 - 呈现规则写在 CSS；React 只传语义属性（`data-variant`、`data-size`、`data-selected`）。内联 style 仅用于几何量（按测量计算的定位/尺寸）。
 
@@ -31,7 +31,7 @@ Weir 的浏览器半区（`plugins/weir-harness/lib/client.*.js`）不是一堆�
 - 中性边框与分隔线一律 **0.5px**；浮层使用 `border: 0` + `--dsw-elevation-panel|prominent|soft`，不得在 elevation 上再叠中性边框。
 - 状态色（warn/error）边框保留真实 1px 边框。
 - 设置表单本身是**扁平分区**（标题 + 发丝线行），不在宿主任内再套卡片；卡片材质留给真正独立的卡片（决策记录、插件/预设列表卡）。
-- 模型选择器等有填充的表单入口使用 `--dsw-specific-input-major`、H32/R12 和中性发丝线；悬停或禁用改变前景，不让底面透出。模型路由、Weir 主设置和决策助手保持「模型 · 推理强度」单行入口及两级菜单。
+- 模型选择器等有填充的表单入口使用 `--dsw-specific-input-major`、H32/R12 和中性发丝线；悬停或禁用改变前景，不让底面透出。模型路由、Weir 主设置和偏好与品味高级设置保持「模型 · 推理强度」单行入口及两级菜单。
 
 ## 4. 遮罩与浮层
 
@@ -48,12 +48,12 @@ Weir 的浏览器半区（`plugins/weir-harness/lib/client.*.js`）不是一堆�
 
 ## 6. 原语
 
-`PageHeader`、`Section`、`Row`、`Button`（`sm`/`md`，`primary|secondary|ghost|danger`）、`Field`、`Badge`、`Notice`、`Skeleton`、`Tabs`、`Menu`/`MenuItem`/`MenuSeparator`、`Disclosure`、`ConfirmDialog`、`DecisionModalFrame`、`LoadingState`/`EmptyState`/`ErrorState`。
+`PageHeader`、`Section`、`Row`、`Button`（`sm`/`md`，`primary|secondary|ghost|danger`）、`Field`、`Badge`、`Notice`、`Skeleton`、`Tabs`、`Menu`/`MenuItem`/`MenuSeparator`、`Disclosure`、`ConfirmDialog`、`ModalFrame`、`LoadingState`/`EmptyState`/`ErrorState`。
 层级纪律：
 
 - **重点提醒**（需要用户行动或知情确认的状态，如升级原因、首次确认门）一律 `Notice` 的 `warn`/`error` 档，两档都带左侧重点条，禁止用普通段落呈现。
 - **内容分割**靠主色小节标题加 0.5px 细分隔线（`section + section`），不靠盒中盒卡片。
-- **重复信息折叠**：当辅助标签与已展示的标题完全重复（如单题卡片的题干 legend），用 `.weir-da-sr-only` 保留读屏语义、视觉上去重；`Field` 支持 `labelClassName`、`DecisionAnswers` 支持 `collapseTitle`。
+- **重复信息折叠**：当辅助标签与已展示的标题完全重复（如单题卡片的题干 legend），用 `.weir-da-sr-only` 保留读屏语义、视觉上去重；`Field` 支持 `labelClassName`。
 
 ## 7. 契约测试
 
