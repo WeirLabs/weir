@@ -387,8 +387,7 @@ describe('client channel adapters (composition root)', () => {
     reactStub.begin()
     item.component({ view: 'form', t: (key) => key })
     await flush()
-    // Four page controllers share the arrival (main, routing, decision, taste).
-    expect(controllerConstructed).toHaveLength(4)
+    expect(controllerConstructed.map(controller => controller.page)).toEqual(['main', 'routing', 'taste'])
     const fetchEnv = controllerConstructed[0].deps.fetchEnv
     expect(typeof fetchEnv).toBe('function')
 

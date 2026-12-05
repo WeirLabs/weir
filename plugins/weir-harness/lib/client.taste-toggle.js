@@ -106,7 +106,7 @@ window.__ModuleLoader__.load({
       return hs("span", {
         className: "weir-taste-toggle-wrap",
         children: [
-          ui?.DecisionStyles ? h(ui.DecisionStyles, {}, "styles") : null,
+          ui?.WeirStyles ? h(ui.WeirStyles, {}, "styles") : null,
           hs("button", {
             type: "button",
             role: "switch",
@@ -125,7 +125,7 @@ window.__ModuleLoader__.load({
               h("span", { children: label }, "label"),
             ],
           }, "switch"),
-          hasError ? h("span", { className: "weir-da-sr-only", role: "status", "aria-live": "polite", children: t("tasteToggleError") }, "error-status") : null,
+          hasError ? h("span", { className: "weir-ui-sr-only", role: "status", "aria-live": "polite", children: t("tasteToggleError") }, "error-status") : null,
         ],
       });
     }

@@ -1,17 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { loadClientChunk } from '../helpers/load-client-chunk.js'
+import { loadClientChunk } from './helpers/load-client-chunk.js'
+import { findAll } from './helpers/react-test-helpers.js'
 
-function findAll(node, predicate, found = []) {
-  if (!node || typeof node !== 'object') return found
-  if (predicate(node)) found.push(node)
-  for (const value of Object.values(node)) {
-    if (Array.isArray(value)) for (const item of value) findAll(item, predicate, found)
-    else if (value && typeof value === 'object') findAll(value, predicate, found)
-  }
-  return found
-}
 
 function makeReact() {
   const hooks = []
@@ -127,7 +119,7 @@ function makeScrollFixture() {
   }
   const document = {
     documentElement: root, body, activeElement: origin, defaultView: view,
-    querySelectorAll(selector) { return selector === '.weir-da-page' ? [page] : [] },
+    querySelectorAll(selector) { return selector === '.weir-ui-page' ? [page] : [] },
   }
   return { document, view, root, body, page, session, composer, origin, targets: [root, body, page, session, composer] }
 }
@@ -161,7 +153,7 @@ function assertScrollRestored(fixture) {
 async function load(react = {}) {
   const jsx = (type, props) => ({ ...props, type, inputType: props?.type })
   const runtime = { cloneElement: (element, props) => ({ ...element, ...props }), ...react }
-  const { exports } = await loadClientChunk('lib/client.decision-ui.js', name => name === 'react' ? runtime : { jsx, jsxs: jsx })
+  const { exports } = await loadClientChunk('lib/client.weir-ui.js', name => name === 'react' ? runtime : { jsx, jsxs: jsx })
   return exports
 }
 
@@ -170,85 +162,95 @@ test('shared atoms use theme tokens, explicit action hierarchy, and readable sta
   const button = ui.Button({ variant: 'primary', children: 'Save' })
   assert.equal(button.type, 'button')
   assert.equal(button['data-variant'], 'primary')
-  assert.equal(button.className, 'weir-da-button')
+  assert.equal(button.className, 'weir-ui-button')
   const badge = ui.Badge({ variant: 'warn', children: 'Needs attention' })
   assert.equal(badge.role, 'status')
-  assert.ok(findAll(badge, node => node.type === ui.DecisionIcon).length > 0)
-  const field = ui.Field({ id: 'preference', label: 'Decision preference', hint: 'Optional', children: { type: 'textarea', id: 'preference', 'aria-describedby': 'existing-help' } })
+  assert.ok(findAll(badge, node => node.type === ui.WeirIcon).length > 0)
+  const field = ui.Field({ id: 'preference', label: 'Preference', hint: 'Optional', children: { type: 'textarea', id: 'preference', 'aria-describedby': 'existing-help' } })
   const control = findAll(field, node => node.type === 'textarea')[0]
   assert.equal(control['aria-describedby'], 'existing-help preference-hint')
   assert.equal(findAll(field, node => node.id === 'preference-hint')[0].children, 'Optional')
   const label = findAll(field, node => node.type === 'label')[0]
   assert.equal(label.htmlFor, 'preference')
-  assert.equal(label.children, 'Decision preference')
+  assert.equal(label.children, 'Preference')
   assert.equal(ui.LoadingState({ children: 'Loading…' })['aria-busy'], true)
-  assert.equal(ui.EmptyState({ children: 'No assistants' }).role, 'status')
+  assert.equal(ui.EmptyState({ children: 'No items' }).role, 'status')
   assert.equal(ui.ErrorState({ children: 'Try again' }).role, 'alert')
-  const styles = ui.DecisionStyles()
+  const styles = ui.WeirStyles()
   assert.equal(styles.type, 'style')
-  assert.match(styles.children, /\.weir-da-button:hover/)
+  assert.equal(styles['data-weir-ui-styles'], '')
+  assert.equal(styles.children, ui.WEIR_UI_CSS)
+  assert.match(styles.children, /\.weir-ui-button:hover/)
   assert.match(styles.children, /:focus-visible/)
   assert.match(styles.children, /@media \(max-width: 600px\)/)
-  // Dialog and selector content stays opaque independently of the scrim.
-  assert.match(styles.children, /\.weir-da-overlay \{[^}]*background: var\(--dsw-alias-bg-layer-2\)/)
-  assert.match(styles.children, /\.weir-da-selector-option\[data-selected="true"\] \{[^}]*border-selected/)
-  assert.match(styles.children, /\.weir-da-conversation-card \{ position: relative; \}/)
-  assert.match(styles.children, /\.weir-da-candidate-review/)
-  assert.match(styles.children, /\.weir-da-learning-diagnostics pre/)
-  assert.match(styles.children, /\.weir-da-source-excerpt/)
-  const source = readFileSync(new URL('../../lib/client.decision-ui.js', import.meta.url), 'utf8')
+  assert.match(styles.children, /\.weir-ui-overlay \{[^}]*background: var\(--dsw-alias-bg-layer-2\)/)
+  const source = readFileSync(new URL('../lib/client.weir-ui.js', import.meta.url), 'utf8')
   assert.equal(/#[\da-f]{3,8}\b/i.test(source), false)
   assert.equal(source.includes('document.body'), false)
   assert.equal(source.includes('@deepseek-ai/'), false)
 })
 
+test('layout primitives preserve headings, actions, and accessible states', async () => {
+  const ui = await load()
+  const action = ui.Button({ children: 'Save' })
+  const header = ui.PageHeader({ title: 'Preferences', description: 'For this workspace', actions: action })
+  assert.equal(findAll(header, node => node.type === 'h1')[0].children, 'Preferences')
+  assert.equal(findAll(header, node => node['data-page-actions'])[0].children, action)
+  const row = ui.Row({ id: 'example', title: 'Item', description: 'Details', actions: action })
+  const section = ui.Section({ id: 'review', title: 'Review', children: row })
+  assert.equal(section['aria-labelledby'], findAll(section, node => node.type === 'h2')[0].id)
+  assert.equal(findAll(section, node => node['data-row'] === 'example')[0], row)
+  assert.equal(findAll(row, node => node.className === 'weir-ui-row-actions')[0].children, action)
+  assert.equal(ui.Notice({ tone: 'warn' }).role, 'status')
+  assert.equal(ui.Notice({ tone: 'error' }).role, 'alert')
+  assert.equal(ui.Skeleton({})['aria-hidden'], 'true')
+  assert.equal(ui.MenuSeparator().role, 'separator')
+})
+
+test('Tabs expose one selected tab and forward each tab identity to the owner', async () => {
+  const ui = await load()
+  const changes = []
+  const tabs = ui.Tabs({ value: 'active', tabs: [
+    { id: 'active', label: 'Active', controls: 'active-pane' },
+    { id: 'pending', label: 'Pending', controls: 'pending-pane' },
+  ], onChange: id => changes.push(id) })
+  assert.equal(tabs.role, 'tablist')
+  const buttons = findAll(tabs, node => node.role === 'tab')
+  assert.deepEqual(buttons.map(node => [node.id, node['aria-controls'], node['aria-selected']]), [
+    ['active', 'active-pane', true], ['pending', 'pending-pane', false],
+  ])
+  buttons[1].onClick()
+  assert.deepEqual(changes, ['pending'])
+})
+
 test('master-detail panes own their scrolling instead of sharing the page scroller', async () => {
-  const css = (await load()).DecisionStyles().children
+  const css = (await load()).WeirStyles().children
   // The page is a fixed shell: header/nav stay put and the view fills the rest.
-  assert.match(css, /\.weir-da-page-inner \{[^}]*display: flex;[^}]*flex-direction: column;[^}]*height: 100%;/)
-  // Both master-detail layouts stretch to that height and let each pane scroll.
-  assert.match(css, /\.weir-da-records-layout \{[^}]*align-items: stretch;[^}]*min-height: 0;/)
-  assert.match(css, /\.weir-da-agents-layout \{[^}]*align-items: stretch;[^}]*min-height: 0;/)
-  assert.match(css, /\.weir-da-record-list, \.weir-da-record-detail-pane \{[^}]*overflow-y: auto;/)
-  assert.match(css, /\.weir-da-agent-list, \.weir-da-agent-detail-pane \{[^}]*overflow-y: auto;/)
+  assert.match(css, /\.weir-ui-page-inner \{[^}]*display: flex;[^}]*flex-direction: column;[^}]*height: 100%;/)
+  assert.match(css, /\.weir-ui-records-layout \{[^}]*align-items: stretch;[^}]*min-height: 0;/)
+  assert.match(css, /\.weir-ui-record-list, \.weir-ui-record-detail-pane \{[^}]*overflow-y: auto;/)
   // Scrolling stacks are flex columns with unshrinkable children: a
   // single-column grid collapses its auto tracks to min-height once the
   // content overflows the scroll container, and default flex children
   // shrink — both measured as rows painting over each other (68px steps).
-  assert.match(css, /\.weir-da-record-list, \.weir-da-record-detail-pane \{[^}]*display: flex;[^}]*flex-direction: column;/)
-  assert.match(css, /\.weir-da-agent-list, \.weir-da-agent-detail-pane \{[^}]*display: flex;[^}]*flex-direction: column;/)
-  assert.match(css, /\.weir-da-selector-body \{[^}]*display: flex;[^}]*flex-direction: column;/)
-  assert.match(css, /\.weir-da-view\[data-view="inbox"\], \.weir-da-view\[data-view="metrics"\] \{[^}]*display: flex;[^}]*flex-direction: column;/)
-  assert.match(css, /\.weir-da-record-list > \*, \.weir-da-record-detail-pane > \*, \.weir-da-agent-list > \*, \.weir-da-agent-detail-pane > \*, \.weir-da-selector-body > \*[^}]*flex: 0 0 auto;/)
-  assert.doesNotMatch(css, /\.weir-da-record-list, \.weir-da-record-detail-pane \{[^}]*display: grid;/)
-  // The records/agents views must not add a second page-level scroller.
-  assert.match(css, /\.weir-da-view\[data-view="records"\], \.weir-da-view\[data-view="agents"\] \{[^}]*overflow: hidden;/)
+  assert.match(css, /\.weir-ui-record-list, \.weir-ui-record-detail-pane \{[^}]*display: flex;[^}]*flex-direction: column;/)
+  assert.match(css, /\.weir-ui-record-list > \*, \.weir-ui-record-detail-pane > \*[^}]*flex: 0 0 auto;/)
+  assert.doesNotMatch(css, /\.weir-ui-record-list, \.weir-ui-record-detail-pane \{[^}]*display: grid;/)
 })
 
 test('record rows size to their content instead of a pinned height', async () => {
-  const css = (await load()).DecisionStyles().children
-  assert.match(css, /\.weir-da-record-row \{[^}]*display: block;/)
-  assert.match(css, /\.weir-da-record-row > strong \{ display: block;/)
-  assert.doesNotMatch(css, /\.weir-da-record-row \{[^}]*[;{]\s*height: 64px/)
-  assert.match(css, /\.weir-da-disclosure-trigger::after/)
-})
-
-test('assistant master-detail styles keep compact summaries, independent regions, and narrow drill-in', async () => {
-  const css = (await load()).DecisionStyles().children
-  assert.match(css, /\.weir-da-agents-layout \{[^}]*display: grid;[^}]*grid-template-columns:/)
-  assert.match(css, /\.weir-da-agent-list, \.weir-da-agent-detail-pane \{[^}]*min-width: 0;/)
-  assert.match(css, /\.weir-da-agent-summary-preference \{[^}]*-webkit-line-clamp: 2;[^}]*overflow: hidden;/)
-  assert.match(css, /\.weir-da-agent-summary\[data-selected="true"\]/)
-  assert.match(css, /\.weir-da-agent-back \{ display: none; \}/)
-  assert.match(css, /\.weir-da-agents-layout\[data-agent-drill-in="true"\] \.weir-da-agent-list \{ display: none; \}/)
-  assert.match(css, /\.weir-da-agents-layout\[data-agent-drill-in="false"\] \.weir-da-agent-detail-pane \{ display: none; \}/)
+  const css = (await load()).WeirStyles().children
+  assert.match(css, /\.weir-ui-record-row \{[^}]*display: block;/)
+  assert.match(css, /\.weir-ui-record-row > strong \{ display: block;/)
+  assert.doesNotMatch(css, /\.weir-ui-record-row \{[^}]*[;{]\s*height: 64px/)
+  assert.match(css, /\.weir-ui-disclosure-trigger::after/)
 })
 
 test('ordinary narrow content reserves the host navigation strip while scaled containment stays unchanged', async () => {
-  const css = (await load()).DecisionStyles().children
-  const ordinary = css.match(/@media \(max-width: 400px\) \{\s*\.weir-da-page-inner \{([^}]*)\}/)?.[1] ?? ''
+  const css = (await load()).WeirStyles().children
+  const ordinary = css.match(/@media \(max-width: 400px\) \{\s*\.weir-ui-page-inner \{([^}]*)\}/)?.[1] ?? ''
   assert.match(ordinary, /padding:\s*52px 12px 12px/, 'the h1 starts below the native host open-sidebar and new-session controls')
-  assert.match(css, /\.weir-da-page\[data-visual-viewport="compact"\] \.weir-da-page-inner \{ padding: 12px; gap: 16px; \}/, 'real page-scale containment keeps its proven compact padding')
+  assert.match(css, /\.weir-ui-page\[data-visual-viewport="compact"\] \.weir-ui-page-inner \{ padding: 12px; gap: 16px; \}/, 'real page-scale containment keeps its proven compact padding')
 })
 
 test('shared menu flips and clamps to the visual viewport and follows scroll containers', async () => {
@@ -391,7 +393,7 @@ test('ConfirmDialog mounts a native modal, focuses Cancel, handles native Escape
     assert.equal(buttons.filter(button => button.variant === 'primary').length, 1)
     dialog.onKeyDown({ key: 'Tab', target: confirm, preventDefault() {} })
     assert.equal(cancel.focused, 2)
-    assert.equal(findAll(tree, node => node.className === 'weir-da-dialog-shade').length, 0)
+    assert.equal(findAll(tree, node => node.className === 'weir-ui-dialog-shade').length, 0)
     dialog.onCancel({ preventDefault() {} })
     assert.equal(cancellations, 1)
     runtime.unmount()
@@ -427,7 +429,7 @@ test('ConfirmDialog reports native opening failure inline without a fake modal a
     assert.equal(failures.length, 1)
     assert.equal(failures[0].message, 'top layer unavailable')
     assert.equal(findAll(tree, node => node.type === 'dialog').length, 0)
-    assert.equal(findAll(tree, node => node.className === 'weir-da-dialog-shade').length, 0)
+    assert.equal(findAll(tree, node => node.className === 'weir-ui-dialog-shade').length, 0)
     const alert = findAll(tree, node => node.role === 'alert')[0]
     assert.ok(alert)
     assert.equal(JSON.stringify(alert).includes('The confirmation could not be opened.'), true)
@@ -443,7 +445,7 @@ test('ConfirmDialog reports native opening failure inline without a fake modal a
   }
 })
 
-test('native modal locks and restores root, Decision page, session, and composer scrollers without touching panel scroll', async () => {
+test('native modal locks and restores root, shared page, session, and composer scrollers without touching panel scroll', async () => {
   const fixture = makeScrollFixture()
   const native = { open: false, style: {}, showModal() { this.open = true }, close() { this.open = false } }
   const runtime = makeModalReact(node => node.type === 'dialog' ? native : undefined)
@@ -691,7 +693,7 @@ test('native opening failure leaves every background scroll position and inline 
   }
 })
 
-test('DecisionModalFrame closes only for real backdrop clicks and blocks Escape/backdrop while pending', async () => {
+test('ModalFrame closes only for real backdrop clicks and blocks Escape/backdrop while pending', async () => {
   const native = {
     open: false, showModal() { this.open = true }, close() { this.open = false },
     getBoundingClientRect: () => ({ left: 10, right: 110, top: 10, bottom: 110 }),
@@ -699,8 +701,8 @@ test('DecisionModalFrame closes only for real backdrop clicks and blocks Escape/
   const runtime = makeModalReact(node => node.type === 'dialog' ? native : undefined)
   const ui = await load(runtime.react)
   let closes = 0
-  const props = { id: 'frame-close', className: 'weir-da-overlay', closeOnBackdrop: true, onRequestClose: () => { closes += 1 }, children: 'Body' }
-  let tree = runtime.render(ui.DecisionModalFrame, props)
+  const props = { id: 'frame-close', className: 'weir-ui-overlay', closeOnBackdrop: true, onRequestClose: () => { closes += 1 }, children: 'Body' }
+  let tree = runtime.render(ui.ModalFrame, props)
   let dialog = findAll(tree, node => node.type === 'dialog')[0]
   dialog.onClick({ target: {}, clientX: 0, clientY: 0 })
   dialog.onClick({ target: native, clientX: 50, clientY: 50 })
@@ -709,7 +711,7 @@ test('DecisionModalFrame closes only for real backdrop clicks and blocks Escape/
   dialog.onCancel({ preventDefault() {} })
   assert.equal(closes, 2)
   props.pending = true
-  tree = runtime.render(ui.DecisionModalFrame, props)
+  tree = runtime.render(ui.ModalFrame, props)
   dialog = findAll(tree, node => node.type === 'dialog')[0]
   dialog.onClick({ target: native, clientX: 0, clientY: 0 })
   dialog.onCancel({ preventDefault() {} })
@@ -717,7 +719,7 @@ test('DecisionModalFrame closes only for real backdrop clicks and blocks Escape/
   runtime.unmount()
 })
 
-test('DecisionModalFrame contains a scaled native dialog within the offset visual viewport and cleans listeners exactly', async () => {
+test('ModalFrame contains a scaled native dialog within the offset visual viewport and cleans listeners exactly', async () => {
   const listeners = new Map([['resize', new Set()], ['scroll', new Set()]])
   const visualViewport = {
     width: 180, height: 450, scale: 2, offsetLeft: 0, offsetTop: 221,
@@ -758,9 +760,9 @@ test('DecisionModalFrame contains a scaled native dialog within the offset visua
   }
   try {
     const ui = await load(runtime.react)
-    runtime.render(ui.DecisionModalFrame, {
-      id: 'visual-viewport', className: 'weir-da-overlay weir-da-selector-panel',
-      returnFocus: origin, children: 'Selector',
+    runtime.render(ui.ModalFrame, {
+      id: 'visual-viewport', className: 'weir-ui-overlay weir-ui-dialog',
+      returnFocus: origin, children: 'Dialog',
     })
     assert.deepEqual(native.getBoundingClientRect(), { left: 8, top: 229, width: 164, height: 434, right: 172, bottom: 663 })
     assert.equal(native.open, true)
@@ -909,12 +911,9 @@ test('ConfirmDialog chooses fallback focus after confirmation layout removes the
   }
 })
 
-test('ConfirmDialog returns focus without scrolling the Decision page after a confirmed content shrink', async () => {
-  // Real regression (task 7.3, run d1XWW0): after a confirmed publish the
-  // candidate region shrinks, the origin trigger is removed and the product
-  // falls back to the page navigation. A plain focus() scrolls the
-  // `main.weir-da-page` scroller to the top, losing the user's reading position
-  // the driver measures as clamp(811.5, 193) = 193.
+test('ConfirmDialog returns focus without scrolling the shared page after a confirmed content shrink', async () => {
+  // After content shrinks and the origin is removed, focusing the page
+  // navigation must not reset the already-clamped scroll position.
   const restoreAfterConfirm = async ({ engine, targetConnected }) => {
     const page = {
       name: 'page', scrollTop: 193, scrollLeft: 0, parentElement: null,
@@ -944,7 +943,7 @@ test('ConfirmDialog returns focus without scrolling the Decision page after a co
     }
     globalThis.document = {
       activeElement: previous, defaultView: view, documentElement: null, body: null,
-      querySelectorAll: selector => selector === '.weir-da-page' ? [page] : [],
+      querySelectorAll: selector => selector === '.weir-ui-page' ? [page] : [],
     }
     globalThis.requestAnimationFrame = callback => { frames.push(callback); return frames.length }
     try {
@@ -961,7 +960,7 @@ test('ConfirmDialog returns focus without scrolling the Decision page after a co
       assert.equal(previous.focused, targetConnected ? 1 : 0, `${engine}: the connected origin wins`)
       assert.equal(fallback.focused, targetConnected ? 0 : 1, `${engine}: the fallback only receives focus when the origin is gone`)
       assert.equal(destination.focusOptions?.preventScroll, true, `${engine}: focus return never scrolls the page`)
-      assert.equal(page.scrollTop, 193, `${engine}: the Decision page keeps its clamped position`)
+      assert.equal(page.scrollTop, 193, `${engine}: the shared page keeps its clamped position`)
       assert.equal(page.scrollLeft, 0, engine)
     } finally {
       runtime.unmount()
@@ -976,229 +975,10 @@ test('ConfirmDialog returns focus without scrolling the Decision page after a co
   }
 })
 
-test('DecisionAnswers collapses a single legend that repeats the card title, keeping it for assistive technology', async () => {
-  const runtime = makeReact()
-  const ui = await load(runtime.react)
-  const base = { suggestions: [], onChange: () => {}, onSubmit: () => {}, t: key => key }
-  // Single question identical to the card title: legend is sr-only.
-  runtime.begin()
-  let tree = ui.DecisionAnswers({ ...base, questions: [{ id: 'q', question: 'Ship it?', options: [{ label: 'Yes' }, { label: 'No' }] }], collapseTitle: 'Ship it?' })
-  const hidden = findAll(tree, node => node.type === 'legend')
-  assert.equal(hidden.length, 1)
-  assert.equal(hidden[0].className, 'weir-da-sr-only')
-  assert.equal(hidden[0].children, 'Ship it?')
-  // Same setup without a matching title keeps the visible legend.
-  runtime.begin()
-  tree = ui.DecisionAnswers({ ...base, questions: [{ id: 'q', question: 'Ship it?', options: [{ label: 'Yes' }, { label: 'No' }] }] })
-  assert.equal(findAll(tree, node => node.type === 'legend')[0].className, undefined)
-  // Multiple questions never collapse, even when one matches.
-  runtime.begin()
-  tree = ui.DecisionAnswers({ ...base, questions: [{ id: 'q', question: 'Ship it?', options: [{ label: 'Yes' }] }, { id: 'q2', question: 'Why?', options: [{ label: 'Fast' }] }], collapseTitle: 'Ship it?' })
-  assert.ok(findAll(tree, node => node.type === 'legend').every(node => node.className === undefined))
-})
-
 test('warn and error notices carry an accent bar so key alerts stand out', async () => {
-  const css = (await load()).DecisionStyles().children
+  const css = (await load()).WeirStyles().children
   assert.match(css, /\.weir-ui-notice\[data-tone="warn"\] \{[^}]*box-shadow: inset 2px 0 0 var\(--dsw-alias-state-warn-label\);/)
   assert.match(css, /\.weir-ui-notice\[data-tone="error"\] \{[^}]*box-shadow: inset 2px 0 0 var\(--dsw-alias-state-error-primary\);/)
-})
-
-test('DecisionAnswers fills suggestions locally and submits one complete original-shaped batch', async () => {
-  const runtime = makeReact()
-  const ui = await load(runtime.react)
-  const submissions = []
-  const changes = []
-  let release
-  const questions = [
-    { id: 'single', question: 'Choose one', options: [{ label: 'Alpha', description: 'First choice' }, { label: 'Beta' }] },
-    { id: 'multi', question: 'Choose many', multiSelect: true, options: [{ label: 'One' }, { label: 'Two' }] },
-    { id: 'free', question: 'Explain why' },
-  ]
-  const props = {
-    questions,
-    suggestions: [{ id: 'single', selected: ['Alpha'] }, { id: 'multi', selected: ['One', 'Two'] }, { id: 'free', custom: 'Because' }],
-    onChange: value => changes.push(value),
-    onSubmit: value => { submissions.push(value); return new Promise(resolve => { release = resolve }) },
-    t: key => key,
-  }
-  const render = () => { runtime.begin(); return ui.DecisionAnswers(props) }
-  let tree = render()
-  assert.equal(findAll(tree, node => node.type === 'select').length, 0)
-  assert.deepEqual(findAll(tree, node => node.type === 'legend').map(node => node.children), ['Choose one', 'Choose many'])
-  // Option controls only: the custom-answer toggle is a separate entry.
-  const actualRadios = findAll(tree, node => node.type === 'input' && node.inputType === 'radio' && node['data-question-id'] === 'single')
-  assert.equal(actualRadios.length, 2)
-  assert.equal(findAll(tree, node => node.type === 'input' && node['data-question-id'] === 'single' && node['aria-label'] === 'decisionCustomAnswer').length, 1)
-  assert.ok(actualRadios.every(node => node.inputType === 'radio' && node.name === 'weir-da-answer-single'))
-  const checkboxes = findAll(tree, node => node.type === 'input' && node.name === 'weir-da-answer-multi')
-  assert.equal(checkboxes.length, 2)
-  assert.ok(checkboxes.every(node => node.inputType === 'checkbox'))
-  const textarea = findAll(tree, node => node.type === 'textarea')[0]
-  const incomplete = findAll(tree, node => node.role === 'alert' && node.children === 'decisionAnswersIncomplete')[0]
-  assert.equal(textarea['aria-describedby'], incomplete.id)
-  for (const questionId of ['single', 'multi']) {
-    const group = findAll(tree, node => node.type === 'fieldset' && node['data-question-id'] === questionId)[0]
-    assert.equal(group['aria-describedby'], incomplete.id)
-  }
-  assert.equal(textarea['aria-label'], 'Explain why')
-  assert.ok(findAll(tree, node => node.type === 'label').some(node => JSON.stringify(node.children).includes('First choice')))
-  let submit = findAll(tree, node => node.type === ui.Button && node.children === 'decisionDecide')[0]
-  assert.equal(submit.disabled, true)
-  assert.ok(findAll(tree, node => node.role === 'alert').some(node => node.children === 'decisionAnswersIncomplete'))
-
-  // The fill action lives inside the tentative-suggestion block, never in the
-  // submit row: it must never read as a second way to submit the decision.
-  const suggestionBlock = findAll(tree, node => node.className === 'weir-da-suggestion-review')[0]
-  assert.ok(suggestionBlock, 'the form renders its tentative-suggestion block')
-  const actionsRow = findAll(tree, node => node.className === 'weir-da-actions')[0]
-  const fill = findAll(tree, node => node.type === ui.Button && node.children === 'decisionUseSuggestions')[0]
-  assert.equal(findAll(suggestionBlock, node => node === fill).length, 1, 'the fill action sits inside the suggestion block')
-  assert.equal(findAll(actionsRow, node => node === fill).length, 0, 'the fill action is not a submit-row button')
-  assert.deepEqual(actionsRow.children.filter(Boolean).map(node => [node.children, node.inputType]), [['decisionDecide', 'submit']], 'the submit row holds only the submit button')
-  fill.onClick()
-  assert.equal(submissions.length, 0)
-  assert.deepEqual(changes.at(-1), { single: { selected: ['Alpha'] }, multi: { selected: ['One', 'Two'] }, free: { selected: [], custom: 'Because' } })
-  tree = render()
-  assert.equal(findAll(tree, node => node.role === 'alert' && node.children === 'decisionAnswersIncomplete').length, 0)
-  assert.equal(findAll(tree, node => node.type === 'textarea')[0]['aria-describedby'], undefined)
-  assert.ok(findAll(tree, node => node.type === 'fieldset').every(node => node['aria-describedby'] === undefined))
-  submit = findAll(tree, node => node.type === ui.Button && node.children === 'decisionDecide')[0]
-  assert.equal(submit.disabled, false)
-  assert.equal(tree['aria-busy'], false)
-  findAll(tree, node => node.type === 'input' && node['data-question-id'] === 'single' && node.value === 'Beta')[0].onChange({ target: { checked: true } })
-  tree = render()
-  findAll(tree, node => node.type === 'input' && node['data-question-id'] === 'multi' && node.value === 'Two')[0].onChange({ target: { checked: false } })
-  tree = render()
-  findAll(tree, node => node.type === 'textarea')[0].onChange({ target: { value: 'Edited reason' } })
-  tree = render()
-  const formSubmit = tree.onSubmit
-  formSubmit({ preventDefault() {} })
-  formSubmit({ preventDefault() {} })
-  assert.equal(submissions.length, 1)
-  assert.deepEqual(submissions[0], [
-    { id: 'single', selected: ['Beta'] },
-    { id: 'multi', selected: ['One'] },
-    { id: 'free', selected: [], custom: 'Edited reason' },
-  ])
-  tree = render()
-  assert.equal(tree['aria-busy'], true)
-  assert.ok(findAll(tree, node => node.type === 'input' || node.type === 'textarea').every(node => node.disabled))
-  release()
-  await Promise.resolve()
-  await Promise.resolve()
-  tree = render()
-  assert.equal(tree['aria-busy'], false)
-})
-
-test('DecisionAnswers keeps tentative suggestions in one labeled block between the questions and the submit row', async () => {
-  const runtime = makeReact()
-  const ui = await load(runtime.react)
-  const questions = [
-    { id: 'q1', question: 'Choose a title', options: [{ label: 'Short' }, { label: 'Long' }] },
-    { id: 'q2', question: 'Explain the choice' },
-  ]
-  const render = overrides => {
-    runtime.begin()
-    return ui.DecisionAnswers({
-      questions, onChange: () => {}, onSubmit: () => {}, t: key => key,
-      suggestions: [{ id: 'q1', selected: ['Short'] }, { id: 'q2', custom: 'Because' }],
-      perQuestion: [{ id: 'q2', reason: 'decisionReasonMissingContext' }],
-      ...overrides,
-    })
-  }
-  const tree = render()
-  const children = tree.children.filter(Boolean)
-  const blocks = findAll(tree, node => node.className === 'weir-da-suggestion-review')
-  assert.equal(blocks.length, 1, 'the form renders exactly one tentative-suggestion block')
-  const block = blocks[0]
-  assert.equal(block.type, 'section')
-  assert.equal(block['data-suggestion-review'], true)
-  assert.equal(children.filter(node => node === block).length, 1, 'the block is a direct child of the form')
-  // Order inside the form: questions, block, submit row, incompleteness note.
-  const blockIndex = children.indexOf(block)
-  const actionsIndex = children.findIndex(node => node.className === 'weir-da-actions')
-  assert.equal(blockIndex, actionsIndex - 1, 'the block sits directly before the submit row')
-  assert.ok(children.slice(0, blockIndex).some(node => node.type === 'fieldset'), 'the questions stay above the block')
-  // Heading: the short title owns the row and the fill action sits on its right side.
-  const header = findAll(block, node => node.className === 'weir-da-suggestion-header')[0]
-  assert.ok(header, 'the block has a heading row')
-  assert.equal(header.type, 'div')
-  assert.equal(block.children.filter(Boolean)[0], header, 'the heading row leads the block')
-  const title = findAll(header, node => node.type === 'strong')[0]
-  assert.equal(title.children, 'decisionSuggestions', 'the title is the short label, with no long suffix')
-  assert.equal(typeof title.children, 'string')
-  const fill = findAll(header, node => node.type === ui.Button)
-  assert.deepEqual(fill.map(node => node.children), ['decisionUseSuggestions'], 'the fill action is the only action in the block')
-  assert.equal(fill[0].inputType, undefined, 'the fill action never passes a submit type')
-  assert.equal(fill[0].variant, 'secondary')
-  // Both suggestion sources are listed with their question text.
-  const lists = findAll(block, node => node.type === 'ul')
-  assert.deepEqual(lists.map(list => list.children.map(item => item.children)), [
-    ['Choose a title: Short', 'Explain the choice: Because'],
-    ['Explain the choice: decisionReasonMissingContext'],
-  ])
-  // The submit row keeps only the primary submit control.
-  const actionsRow = children[actionsIndex]
-  assert.deepEqual(actionsRow.children.filter(Boolean).map(node => [node.children, node.inputType]), [['decisionDecide', 'submit']])
-  // A read-only block (per-question reasons only) still renders, with no fill action.
-  const readOnly = render({ suggestions: [] })
-  const readOnlyHeader = findAll(readOnly, node => node.className === 'weir-da-suggestion-header')[0]
-  assert.ok(readOnlyHeader, 'the block also renders without fillable suggestions')
-  assert.equal(findAll(readOnlyHeader, node => node.type === ui.Button).length, 0, 'a read-only block offers no fill action')
-  assert.equal(findAll(readOnly, node => node.className === 'weir-da-suggestion-review').length, 1)
-  // No suggestions at all means no block.
-  const empty = render({ suggestions: [], perQuestion: [] })
-  assert.equal(findAll(empty, node => node.className === 'weir-da-suggestion-review').length, 0, 'an empty block is not rendered')
-})
-
-test('option questions accept a custom ruling that replaces the selection', async () => {
-  const runtime = makeReact()
-  const ui = await load(runtime.react)
-  const submissions = []
-  const questions = [{ id: 'single', question: 'Choose one', options: [{ label: 'Alpha' }, { label: 'Beta' }] }]
-  const props = {
-    questions,
-    onChange: () => {},
-    onSubmit: value => { submissions.push(value); return Promise.resolve() },
-    t: key => key,
-  }
-  let tree
-  const render = () => { runtime.begin(); tree = ui.DecisionAnswers(props) }
-  render()
-  // Picking an option is the ordinary path…
-  findAll(tree, node => node.type === 'input' && node.inputType === 'radio')[0].onChange({ target: { checked: true } })
-  render()
-  assert.equal(findAll(tree, node => node.type === 'textarea' && node['aria-label'] === 'decisionCustomAnswer').length, 0)
-  // …and the custom entry replaces that selection once toggled on.
-  const toggle = findAll(tree, node => node.type === 'input' && node['aria-label'] === 'decisionCustomAnswer')[0]
-  assert.ok(toggle)
-  toggle.onChange({ target: { checked: true } })
-  render()
-  const textarea = findAll(tree, node => node.type === 'textarea' && node['aria-label'] === 'decisionCustomAnswer')[0]
-  assert.ok(textarea, 'toggling the custom entry reveals its textarea')
-  textarea.onChange({ target: { value: 'Neither; use a shorter label' } })
-  render()
-  assert.equal(findAll(tree, node => node.children === 'decisionDecide')[0].disabled, false)
-  await tree.onSubmit({ preventDefault() {} })
-  await Promise.resolve()
-  assert.deepEqual(submissions, [[{ id: 'single', selected: [], custom: 'Neither; use a shorter label' }]])
-})
-
-test('DecisionAnswers scopes accessible ids per form instance', async () => {
-  const runtime = makeReact()
-  const ui = await load(runtime.react)
-  const props = { questions: [{ id: 'shared', question: 'Same question' }], t: key => key }
-  runtime.begin()
-  const first = ui.DecisionAnswers(props)
-  const second = ui.DecisionAnswers(props)
-  const firstInput = findAll(first, node => node.type === 'textarea')[0]
-  const secondInput = findAll(second, node => node.type === 'textarea')[0]
-  assert.notEqual(firstInput.id, secondInput.id)
-  const firstError = findAll(first, node => node.id?.endsWith('-incomplete'))[0]
-  const secondError = findAll(second, node => node.id?.endsWith('-incomplete'))[0]
-  assert.notEqual(firstError.id, secondError.id)
-  assert.equal(firstInput['aria-describedby'], firstError.id)
-  assert.equal(secondInput['aria-describedby'], secondError.id)
 })
 
 test('Disclosure opens lazily and notifies the owner without rendering hidden diagnostic content', async () => {
@@ -1326,22 +1106,4 @@ test('Disclosure reveal frames cancel on close and unmount while ordinary disclo
     if (oldCancel === undefined) delete globalThis.cancelAnimationFrame
     else globalThis.cancelAnimationFrame = oldCancel
   }
-})
-
-
-test('RouteDecision history is named, readable, and read-only with a truthful empty state', async () => {
-  const ui = await load()
-  const tree = ui.DecisionRouteHistory({ t: key => key, history: [
-    { routeDecisionId: 'rd-auto', mode: 'auto', modeKey: 'decisionRouteModeAuto', statusKey: 'decisionRouteStatusNone', createdAt: '2026-01-02T03:04:05.000Z' },
-    { routeDecisionId: 'rd-manual', mode: 'manual_reassign', modeKey: 'decisionRouteModeManual', statusKey: 'decisionRouteStatusSelected', fromName: 'No assistant selected', toName: 'Tone', createdAt: '2026-01-02T03:05:05.000Z' },
-  ] })
-  const list = findAll(tree, node => node.type === 'ol' && node['aria-label'] === 'decisionRouteHistory')[0]
-  assert.ok(list)
-  assert.equal(findAll(list, node => node.type === 'li').length, 2)
-  const text = JSON.stringify(tree)
-  for (const key of ['decisionRouteModeAuto', 'decisionRouteStatusNone', 'decisionRouteModeManual', 'decisionRoutingDirection', 'No assistant selected', 'Tone']) assert.equal(text.includes(key), true, key)
-  assert.equal(findAll(tree, node => ['button', 'input', 'select', 'textarea'].includes(node.type)).length, 0)
-  const empty = ui.DecisionRouteHistory({ t: key => key, history: [] })
-  assert.equal(empty.role, 'status')
-  assert.equal(empty.children, 'decisionNoRouteHistory')
 })

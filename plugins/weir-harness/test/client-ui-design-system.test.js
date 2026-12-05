@@ -136,9 +136,9 @@ test('design system: radii come from the shared scale', () => {
 // Token wiring contract for the verified DSH 0.2.2-rc.5 theme, not OS QA:
 // the old menu token has a Darwin override; these semantic fills do not.
 test('design system: filled selectors and elevated content use opaque tokens without platform branching', () => {
-  const css = readFileSync(new URL('client.decision-ui.js', LIB), 'utf8')
+  const css = readFileSync(new URL('client.weir-ui.js', LIB), 'utf8')
   const rule = selector => css.match(new RegExp(`^${selector} \\{([^}]*)\\}`, 'm'))?.[1] ?? ''
-  const trigger = rule(String.raw`\.weir-da-selector-trigger, \.weir-ui-picker-trigger`)
+  const trigger = rule(String.raw`\.weir-ui-picker-trigger`)
   assert.match(trigger, /background: var\(--dsw-specific-input-major\)/)
   assert.match(trigger, /min-height: 32px/)
   assert.match(trigger, /border: 0\.5px solid/)
@@ -148,14 +148,14 @@ test('design system: filled selectors and elevated content use opaque tokens wit
   assert.match(menu, /padding: 4px;.*border-radius: var\(--dsw-radius-lg\)/)
   assert.match(css, /\.weir-ui-menu:popover-open[^}]+display: flex; flex-direction: column/)
   assert.match(css, /\.weir-ui-menu > \* \{ flex: 0 0 auto/)
-  for (const panel of [menu, rule(String.raw`\.weir-da-overlay`)]) {
+  for (const panel of [menu, rule(String.raw`\.weir-ui-overlay`)]) {
     assert.match(panel, /background: var\(--dsw-alias-bg-layer-2\)/)
     assert.match(panel, /border: 0;/)
     assert.match(panel, /box-shadow: var\(--dsw-elevation-panel\)/)
     assert.doesNotMatch(panel, /opacity:/)
   }
-  assert.match(rule(String.raw`\.weir-da-dialog::backdrop`), /background: rgba\(0, 0, 0, \.32\)/)
-  assert.match(rule(String.raw`\.weir-da-selector-panel::backdrop`), /background: transparent/)
+  assert.match(rule(String.raw`\.weir-ui-dialog::backdrop`), /background: rgba\(0, 0, 0, \.32\)/)
+  assert.match(rule(String.raw`\.weir-ui-menu::backdrop`), /background: transparent/)
   assert.doesNotMatch(css, /data-platform|overrideTokens|^\s*--dsw-[\w-]+\s*:/m)
   eachFile((name, source) => assert.doesNotMatch(source, /--dsw-specific-menu|backdrop-?filter/i, name))
 })

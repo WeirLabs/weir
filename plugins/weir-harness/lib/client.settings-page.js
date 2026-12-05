@@ -47,7 +47,7 @@ window.__ModuleLoader__.load({
 		// scatter). test/client-settings-page.test.js pins this list to
 		// RESTART_KEYS from src/settings/sections.js, so a declaration
 		// change on either side cannot drift the two sides.
-		const RESTART_FIELDS = ["intentGateClassifier", "intentGateProvider", "intentGateModel", "intentGateReasoningEffort", "intentGateTimeoutMs", "jevEndpoint", "jevModel", "jevApiKeyEnv", "todoEnabled", "todoMaxConsecutive", "todoErrorRetryMax", "todoErrorBackoffBaseMs", "todoErrorBackoffCapMs", "decisionAgentStorePath", "tasteStorePath", "hashlineHideStockEdit"];
+		const RESTART_FIELDS = ["intentGateClassifier", "intentGateProvider", "intentGateModel", "intentGateReasoningEffort", "intentGateTimeoutMs", "jevEndpoint", "jevModel", "jevApiKeyEnv", "todoEnabled", "todoMaxConsecutive", "todoErrorRetryMax", "todoErrorBackoffBaseMs", "todoErrorBackoffCapMs", "tasteStorePath", "hashlineHideStockEdit"];
 		// ---- condition declaration shorthands (frozen pure data, D2) ----
 		const enabledWhen = (key) => Object.freeze({ key, equals: true });
 		const CLASSIFIER_LLM = Object.freeze({ key: "intentGateClassifier", equals: "llm" });
@@ -104,30 +104,6 @@ window.__ModuleLoader__.load({
 				{ field: "guardEnabled", kind: "boolean" },
 				{ field: "guardSoftThreshold", kind: "number", parent: "guardEnabled", when: enabledWhen("guardEnabled") },
 				{ field: "guardHardThreshold", kind: "number", parent: "guardEnabled", when: enabledWhen("guardEnabled") }
-			] },
-			// The decision page's two halves (D3): the everyday policy stays visible,
-			// the runtime knobs live behind one group-level fold. The advanced rows
-			// condition on the master switch instead of parenting to it — a parent
-			// would have to cross the group boundary, which validation forbids. The
-			// global chain map and the store directory are config-face-only
-			// (src/settings/sections.js page:false): the per-assistant route in the
-			// decision page is the visible routing entry, and neither page offers a
-			// substitute JSON box for either key.
-			{ id: "decisionBasics", page: "decision", fields: [
-				{ field: "decisionAgentsEnabled", kind: "boolean" },
-				{ field: "decisionAgentSelectorDefault", kind: "enum", values: ["off", "auto"], parent: "decisionAgentsEnabled", when: enabledWhen("decisionAgentsEnabled") },
-				{ field: "decisionAgentAutoAnswer", kind: "boolean", parent: "decisionAgentsEnabled", when: enabledWhen("decisionAgentsEnabled") }
-			] },
-			{ id: "decisionAdvanced", page: "decision", advanced: true, fields: [
-				{ field: "decisionAgentAnswerTimeoutMs", kind: "number", when: enabledWhen("decisionAgentsEnabled") },
-				{ field: "decisionAgentMaxAttemptsPerCase", kind: "number", when: enabledWhen("decisionAgentsEnabled") },
-				{ field: "decisionAgentContextBudgetTokens", kind: "number", when: enabledWhen("decisionAgentsEnabled") },
-				{ field: "decisionAgentMaxOutputTokens", kind: "number", when: enabledWhen("decisionAgentsEnabled") },
-				{ field: "decisionAgentMaxConcurrentAttempts", kind: "number", when: enabledWhen("decisionAgentsEnabled") },
-				{ field: "decisionAgentRetentionDays", kind: "number", when: enabledWhen("decisionAgentsEnabled") },
-				// Kept in the fold on purpose: a live diagnostic switch stays
-				// reachable in the real settings page, out of the everyday view.
-				{ field: "decisionAgentAutoShadow", kind: "boolean", when: enabledWhen("decisionAgentsEnabled") }
 			] },
 			// The taste settings surface is mounted by the taste client composition.
 			{ id: "tasteBasics", page: "taste", fields: [
@@ -229,18 +205,7 @@ window.__ModuleLoader__.load({
 			guardEnabled: true,
 			guardSoftThreshold: 0.72,
 			guardHardThreshold: 0.88,
-			decisionAgentsEnabled: false,
-			decisionAgentSelectorDefault: "off",
-			decisionAgentAutoShadow: false,
-			decisionAgentAutoAnswer: false,
-			decisionAgentAnswerTimeoutMs: 60000,
-			decisionAgentMaxAttemptsPerCase: 3,
-			decisionAgentContextBudgetTokens: 24000,
-			decisionAgentMaxOutputTokens: 4096,
-			decisionAgentMaxConcurrentAttempts: 4,
-			decisionAgentChains: "",
-			decisionAgentRetentionDays: 0,
-			decisionAgentStorePath: "",
+
 			tasteLearningEnabled: true,
 			tasteAutoAnswerDefault: true,
 			tasteHotMaxEntries: 20,
@@ -412,7 +377,7 @@ window.__ModuleLoader__.load({
 		 * offending key or group. */
 		function validateLayout(groups) {
 			for (const group of groups) {
-				if (group.page !== void 0 && !["main", "routing", "decision", "taste"].includes(group.page)) {
+				if (group.page !== void 0 && !["main", "routing", "taste"].includes(group.page)) {
 					throw settingsLayoutError(`group '${String(group.id)}' declares an invalid page '${String(group.page)}'`);
 				}
 			}
@@ -536,10 +501,10 @@ window.__ModuleLoader__.load({
 			form;
 			store;
 			constructor(scope, deps, page) {
-				// page: "main" (default), "routing" or "decision" — the form model
+				// page: "main" (default), "routing" or "taste" — the form model
 				// tracks only that page's fields, so one scope hosts three independent
 				// forms (every page edits the same namespace, disjoint key sets).
-				this.page = ["routing", "decision", "taste"].includes(page) ? page : "main";
+				this.page = ["routing", "taste"].includes(page) ? page : "main";
 				this.fields = fieldsForPage(this.page);
 				// Prop-injected dependencies: the entry-owned settings bus (save →
 				// toggle re-check) and a getSession closure resolving the
@@ -894,11 +859,11 @@ window.__ModuleLoader__.load({
 			const [advancedOpen, setAdvancedOpen] = react.useState({});
 			const state = props.useWeirSettingsCard((snapshot) => snapshot);
 			const { t } = props;
-			// Multi-page card: props.page ("main" default, "routing", "decision", "taste")
+			// Multi-page card: props.page ("main" default, "routing", "taste")
 			// selects the summary text and the rendered group subset; conditions/
 			// restartTag/displayText are page-independent.
-			const page = ["routing", "decision", "taste"].includes(props.page) ? props.page : "main";
-			if (props.view === "summary") return t(page === "routing" ? "routingDescription" : page === "decision" ? "decisionDescription" : page === "taste" ? "tasteDescription" : "description");
+			const page = ["routing", "taste"].includes(props.page) ? props.page : "main";
+			if (props.view === "summary") return t(page === "routing" ? "routingDescription" : page === "taste" ? "tasteDescription" : "description");
 			const disabled = !state.writable;
 			// env three-state (D6): pending/failed hide env-gated rows only.
 			const env = state.env ?? { status: "ready", facts: {} };
@@ -1153,7 +1118,7 @@ window.__ModuleLoader__.load({
 			en: {
 				description: "One-stop configuration for the Weir preset: intent classification, auto-continuation, context pressure, file editing, worktree lanes, read-only shell, LSP, and notifications; model routing is a separate page.",
 				routingDescription: "Which models delegated children run on: per task category or curated agent, with ordered fallbacks.",
-				decisionDescription: "The decision assistant's everyday policy: the master switch, the default for new root sessions, and whether Auto may adopt its conclusion; runtime limits and the Auto Shadow diagnostic live in the collapsed advanced section.",
+
 				unavailable: "This plugin is not loaded, so it cannot be configured right now.",
 				readOnly: "This deployment stores settings read-only.",
 				saveFailed: "The deployment did not accept these values; they were left for you to correct.",
@@ -1180,9 +1145,7 @@ window.__ModuleLoader__.load({
 				groupIntent: "Intent",
 				groupTodo: "Auto-continuation",
 				groupGuard: "Context pressure",
-				groupDecisionBasics: "Basics",
-				groupDecisionAdvanced: "Advanced",
-				decisionAdvancedHint: "Runtime limits and diagnostics; rarely changed.",
+
 				tasteDescription: "Configure how Weir learns and applies your preferences.",
 				groupTasteBasics: "Basic settings",
 				groupTasteAdvanced: "Advanced settings",
@@ -1258,28 +1221,7 @@ window.__ModuleLoader__.load({
 				guardSoftThresholdHint: "Above this fill ratio the assistant is asked to wrap up (default 0.72; must stay below the compaction threshold).",
 				guardHardThreshold: "Compaction threshold",
 				guardHardThresholdHint: "Above this fill ratio compaction is requested (default 0.88; not a completion guarantee).",
-				decisionAgentsEnabled: "Decision Agents",
-				decisionAgentsEnabledHint: "Off performs no interception, consultation, sampling, or database creation (default off).",
-				decisionAgentSelectorDefault: "Default for new root sessions",
-				decisionAgentSelectorDefaultHint: "Off by default. Auto applies only to genuinely new root sessions; existing or resumed sessions without a selector stay Off.",
-				decisionAgentSelectorDefaultOptionOff: "Off",
-				decisionAgentSelectorDefaultOptionAuto: "Auto",
-				decisionAgentAutoShadow: "Auto Shadow diagnostics",
-				decisionAgentAutoShadowHint: "Observe eligible pinned Cases without changing their Agent, answer, evidence, Attempts, or delivery (default off).",
-				decisionAgentAutoAnswer: "Allow automatic answers",
-				decisionAgentAutoAnswerHint: "When on, an Auto conclusion is adopted only after every evidence and authority gate passes. When off (the default), Auto still chooses the assistant and pins the case to it; the conclusion waits for you and no evaluation is spent; a stored value that is not a boolean opens as off.",
-				decisionAgentAnswerTimeoutMs: "Attempt timeout (ms)",
-				decisionAgentAnswerTimeoutMsHint: "Hard deadline for one evaluation before native user escalation (default 60000).",
-				decisionAgentMaxAttemptsPerCase: "Attempt budget",
-				decisionAgentMaxAttemptsPerCaseHint: "Combined evaluation, revision, and retry limit per Case (default 3).",
-				decisionAgentContextBudgetTokens: "Context budget (tokens)",
-				decisionAgentContextBudgetTokensHint: "Bounded Case and evidence pack size (default 24000).",
-				decisionAgentMaxOutputTokens: "Output token limit",
-				decisionAgentMaxOutputTokensHint: "Maximum evaluator output per Attempt (default 4096).",
-				decisionAgentMaxConcurrentAttempts: "Concurrent Attempt limit",
-				decisionAgentMaxConcurrentAttemptsHint: "Excess Hook requests use the native question path instead of queueing (default 4).",
-				decisionAgentRetentionDays: "Retention days",
-				decisionAgentRetentionDaysHint: "Startup-only cleanup of closed records without user decisions or feedback; 0 keeps them permanently.",
+
 				hashlineHideStockEdit: "Anchor editing only",
 				hashlineHideStockEditHint: "Hides the built-in edit tool; file edits go through hash_edit anchors only.",
 				hashlineBlockAutoGenerated: "Protect auto-generated files",
@@ -1333,7 +1275,7 @@ window.__ModuleLoader__.load({
 			zh: {
 				description: "Weir 预设的一站式配置：意图分类、自动续推、上下文压力、文件编辑、Worktree 车道、只读命令行、LSP 与系统通知；模型路由为独立页面。",
 				routingDescription: "委派给子代理的模型：按任务类别或精选代理指定，可设备选按序回退。",
-				decisionDescription: "决策助手的日常策略：总开关、新根会话的默认选择，以及 Auto 可自动回答的授权类别；运行参数与 Auto Shadow 诊断收在默认折叠的高级设置里。",
+
 				unavailable: "此插件未加载，当前无法配置。",
 				readOnly: "此部署的设置为只读。",
 				saveFailed: "部署未接受这些值，已保留供你修正。",
@@ -1360,9 +1302,7 @@ window.__ModuleLoader__.load({
 				groupIntent: "意图分类",
 				groupTodo: "自动续推",
 				groupGuard: "上下文压力",
-				groupDecisionBasics: "基本设置",
-				groupDecisionAdvanced: "高级设置",
-				decisionAdvancedHint: "运行参数与诊断，平时很少改动。",
+
 				tasteDescription: "配置 Weir 如何学习和应用你的偏好。",
 				groupTasteBasics: "基本设置",
 				groupTasteAdvanced: "高级设置",
@@ -1438,28 +1378,7 @@ window.__ModuleLoader__.load({
 				guardSoftThresholdHint: "上下文用量超过该比例时提醒助手收尾（默认 0.72，须小于压缩阈值）。",
 				guardHardThreshold: "压缩阈值",
 				guardHardThresholdHint: "上下文用量超过该比例时请求立即压缩（默认 0.88，不保证压缩完成）。",
-				decisionAgentsEnabled: "决策 Agent",
-				decisionAgentsEnabledHint: "Off 时不拦截、不咨询、不采样，也不创建数据库（默认关闭）。",
-				decisionAgentSelectorDefault: "新根会话的默认选择",
-				decisionAgentSelectorDefaultHint: "默认 Off。Auto 只初始化之后真正新建的根会话；既有或恢复的无选择器会话保持 Off。",
-				decisionAgentSelectorDefaultOptionOff: "Off",
-				decisionAgentSelectorDefaultOptionAuto: "Auto",
-				decisionAgentAutoShadow: "Auto Shadow 诊断",
-				decisionAgentAutoShadowHint: "只观察合格的钉选 Case，不改变其 Agent、答案、证据、Attempt 或投递（默认关闭）。",
-				decisionAgentAutoAnswer: "允许自动回答",
-				decisionAgentAutoAnswerHint: "打开后，Auto 的结论只有通过全部证据与授权闸门才会被采纳。关闭（默认）时 Auto 仍会选择助手并把该判断固定给它，结论交给你，且不消耗评估；存储值不是布尔时以关闭打开。",
-				decisionAgentAnswerTimeoutMs: "Attempt 超时（毫秒）",
-				decisionAgentAnswerTimeoutMsHint: "单次评估的硬期限，超时后走原生用户升级（默认 60000）。",
-				decisionAgentMaxAttemptsPerCase: "Attempt 次数上限",
-				decisionAgentMaxAttemptsPerCaseHint: "每个 Case 的评估、修订与重试合计上限（默认 3）。",
-				decisionAgentContextBudgetTokens: "上下文预算（token）",
-				decisionAgentContextBudgetTokensHint: "当前 Case 与证据包的有界大小（默认 24000）。",
-				decisionAgentMaxOutputTokens: "输出 token 上限",
-				decisionAgentMaxOutputTokensHint: "每次 Attempt 的评估器输出上限（默认 4096）。",
-				decisionAgentMaxConcurrentAttempts: "并发 Attempt 上限",
-				decisionAgentMaxConcurrentAttemptsHint: "超限 Hook 直接走原生提问，不排队（默认 4）。",
-				decisionAgentRetentionDays: "保留天数",
-				decisionAgentRetentionDaysHint: "仅在启动时清理无用户裁决或反馈的已关闭记录；0 表示永久保留。",
+
 				hashlineHideStockEdit: "仅用锚点编辑",
 				hashlineHideStockEditHint: "隐藏内置 edit 工具，文件修改一律走 hash_edit 锚点编辑。",
 				hashlineBlockAutoGenerated: "保护自动生成的文件",

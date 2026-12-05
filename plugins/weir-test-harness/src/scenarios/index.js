@@ -61,29 +61,6 @@ import blackboardFork from './blackboard-fork.js'
 import presetDelegationSurface from './preset-delegation-surface.js'
 import customSkillPaths from './custom-skill-paths.js'
 import delegateParallel from './delegate-parallel.js'
-import decisionSpikeOrder from './decision-spike-order.js'
-import decisionSpikeDelegated from './decision-spike-delegated.js'
-import decisionSpikeJson from './decision-spike-json.js'
-import decisionSpikeMultiMount from './decision-spike-multi-mount.js'
-import decisionSpikeCancel from './decision-spike-cancel.js'
-import decisionSpikeSlots from './decision-spike-slots.js'
-import decisionSpikeCurrent from './decision-spike-current.js'
-import decisionHook from './decision-hook.js'
-import decisionConsult from './decision-consult.js'
-import decisionBatch from './decision-batch.js'
-import decisionRoute from './decision-route.js'
-import decisionRecovery from './decision-recovery.js'
-import decisionFeedback from './decision-feedback.js'
-import decisionIsolation from './decision-isolation.js'
-import decisionUiRemote from './decision-ui-remote.js'
-import decisionMemory from './decision-memory.js'
-import decisionLearning from './decision-learning.js'
-import decisionAutoRoute from './decision-auto-route.js'
-// Opt-in real two-workspace cross-workspace memory matrix: the module is
-// booted one phase at a time by spikes/decision/headless-cross-workspace.mjs, so
-// the default run list and its order stay byte-for-byte unchanged.
-import decisionCrossWorkspace from './decision-cross-workspace.js'
-import decisionGui from './decision-gui.js'
 import tasteInjection from './taste-injection.js'
 import tasteCapture from './taste-capture.js'
 import tasteAutoAnswer from './taste-auto-answer.js'
@@ -159,20 +136,6 @@ SCENARIOS.push(fileleaseWatchReset)
 SCENARIOS.push(customSkillPaths)
 // Parallel foreground delegation: real two-child overlap by causal handshake.
 SCENARIOS.push(delegateParallel)
-if (process.env.WEIR_IT_DECISION_SPIKES === '1') SCENARIOS.push(decisionSpikeOrder, decisionSpikeDelegated, decisionSpikeJson, decisionSpikeMultiMount, decisionSpikeCancel, decisionSpikeSlots, decisionSpikeCurrent)
-SCENARIOS.push(decisionHook)
-SCENARIOS.push(decisionConsult)
-SCENARIOS.push(decisionBatch)
-SCENARIOS.push(decisionRoute)
-SCENARIOS.push(decisionRecovery)
-SCENARIOS.push(decisionFeedback)
-SCENARIOS.push(decisionIsolation)
-SCENARIOS.push(decisionUiRemote)
-SCENARIOS.push(decisionMemory)
-SCENARIOS.push(decisionLearning)
-SCENARIOS.push(decisionAutoRoute)
-if (process.env.WEIR_IT_DECISION_CROSS_WORKSPACE === '1') SCENARIOS.push(decisionCrossWorkspace)
-if (process.env.WEIR_IT_DECISION_GUI === '1') SCENARIOS.push(decisionGui)
 SCENARIOS.push(tasteInjection, tasteCapture, tasteAutoAnswer)
 
 /**

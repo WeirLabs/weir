@@ -122,7 +122,7 @@ window.__ModuleLoader__.load({
 					]
 				}, key);
 				const label = catalog.status === "ready" ? `${modelLabel}${effortLabel ? ` · ${effortLabel}` : ""}` : catalog.status === "error" ? (provider || model ? modelLabel : t("catalogFailed")) : t("catalogLoading");
-				return react_jsx_runtime.jsxs("div", { className: "weir-da-selector", children: [
+				return react_jsx_runtime.jsxs("div", { className: "weir-ui-picker", children: [
 					react_jsx_runtime.jsxs("button", {
 						ref: triggerRef,
 						type: "button",

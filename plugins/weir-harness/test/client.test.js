@@ -139,17 +139,11 @@ describe('weir settings client half', () => {
     const mcpManagerChunk = { McpManagerView: () => null, McpManagerBoundary: () => null }
     const blackboardModelChunk = { marker: 'blackboard-model', dictionaries: { en: { 'blackboard.sentinel': 'board en' }, zh: { 'blackboard.sentinel': 'board zh' } } }
     const blackboardPanelChunk = { BlackboardPanel: (props) => ({ __blackboardPanel: props }) }
-    const decisionModelChunk = { decisionRpc: 'decision-rpc', selectorOptions: 'selector-options', selectorView: 'selector-view', cardView: 'card-view', pageView: 'page-view', narrowRecords: 'narrow-records', narrowInbox: 'narrow-inbox', dictionaries: markerDict('decision') }
-    const decisionActionsChunk = { createDecisionActions: 'create-actions', errorBanner: 'error-banner' }
-    const decisionUiChunk = { DecisionStyles: () => null }
-    const decisionSelectorChunk = { DecisionSelector: (props) => ({ __decisionSelector: props }) }
-    const decisionCardChunk = { DecisionCard: (props) => ({ __decisionCard: props }) }
-    const decisionPageChunk = { DecisionPage: (props) => ({ __decisionPage: props }) }
+    const weirUiChunk = { WeirStyles: () => null }
     const entryWindow = globalThis.window
     const { exports: tasteModelChunk } = await loadClientChunk('lib/client.taste-model.js')
     globalThis.window = entryWindow
     const tastePageChunk = { TastePage: (props) => ({ __tastePage: props }) }
-    const decisionLearningChunk = { revision: () => 1, status: () => 'status' }
     const chunkModules = {
       './client.capability-presets.js': presetChunk,
       './client.capability-badge.js': capabilityBadgeChunk,
@@ -177,19 +171,13 @@ describe('weir settings client half', () => {
       './client.worktree-model.js': worktreeModelChunk,
       './client.file-lease-tool-view.js': fileLeaseToolViewChunk,
       './client.file-lease-tool-model.js': fileLeaseToolModelChunk,
-      './client.decision-model.js': decisionModelChunk,
-      './client.decision-actions.js': decisionActionsChunk,
-      './client.decision-ui.js': decisionUiChunk,
-      './client.decision-selector.js': decisionSelectorChunk,
-      './client.decision-card.js': decisionCardChunk,
-      './client.decision-page.js': decisionPageChunk,
-      './client.decision-learning.js': decisionLearningChunk,
+      './client.weir-ui.js': weirUiChunk,
       './client.taste-model.js': tasteModelChunk,
       './client.taste-page.js': tastePageChunk,
     }
     if (realPicker) {
-      const { exports: ui } = await loadClientChunk('lib/client.decision-ui.js', requireStub)
-      chunkModules['./client.decision-ui.js'] = ui
+      const { exports: ui } = await loadClientChunk('lib/client.weir-ui.js', requireStub)
+      chunkModules['./client.weir-ui.js'] = ui
       const { exports: picker } = await loadClientChunk('lib/client.model-picker.js', requireStub)
       chunkModules['./client.model-picker.js'] = picker
     }
@@ -213,7 +201,6 @@ describe('weir settings client half', () => {
       notifyWebStops,
       controllerConstructed,
       sentinelSnapshot,
-      decisionModelChunk,
       dispatchWindowEvent: (event) => { for (const listener of [...(windowListeners.get(event) ?? [])]) listener() },
       settingsPageChunk,
       modelPickerChunk,
@@ -372,8 +359,6 @@ describe('weir settings client half', () => {
     expect(localeRegistrations[0].dicts.en.title).toBe('Weir')
     expect(localeRegistrations[0].dicts.zh.title).toBe('Weir')
     // the third settings page carries its own navigation label
-    expect(localeRegistrations[0].dicts.en.decisionTitle).toBe('Decision assistant')
-    expect(localeRegistrations[0].dicts.zh.decisionTitle).toBe('决策助手')
     // the chunk arrival states carry dictionary entries (templates in English)
     expect(localeRegistrations[0].dicts.en.loading).toBe('Loading Weir settings…')
     expect(localeRegistrations[0].dicts.en.loadFailed).toBe('Weir settings could not be loaded:')
@@ -427,40 +412,25 @@ describe('weir settings client half', () => {
       'conversation.session.header.utilities',
       // the seven read-only edit-lock conversation cards (edit-lock-tool-cards D2)
       'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview',
-      'conversation.input.right', 'tool.call.toolview', 'conversation.chat.node', 'sidebar.panellist', 'main', 'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main',
+      'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main',
       'settings.section', 'settings.weir.item',
       // the model-routing page: its own section + item slot registrations
       'settings.section', 'settings.weir-routing.item',
-      // the decision page: its own section + item slot registrations
-      'settings.section', 'settings.weir-decision.item',
       'settings.section', 'settings.weir-taste.item',
     ])
-    expect(conversationDefinitions).toHaveLength(2)
-    const decisionDefinition = conversationDefinitions.find(def => def.kind === 'weir-decision')
+    expect(conversationDefinitions).toHaveLength(1)
     const tasteDefinition = conversationDefinitions.find(def => def.kind === 'weir-taste-card')
-    const decisionCall = { type: 'tool/call', seq: 42, data: { name: 'decision_consult', callId: 'call-a', arguments: JSON.stringify({ questions: [{ id: 'q', question: 'Choose' }] }) } }
-    const match = decisionDefinition.match(decisionCall)
-    expect(match).toEqual({ id: 'call-a', role: 'start' })
-    const state = decisionDefinition.start(null, { event: decisionCall })
-    const node = decisionDefinition.buildViewNode({ key: 'decision-node', id: match.id, state, start: { location: { kind: 'unresolved' } } })
-    expect(node.kind).toBe('weir-decision')
-    expect(node.data).toEqual({ callId: 'call-a', toolName: 'decision_consult', questions: [{ id: 'q', question: 'Choose' }] })
-    const decisionResult = { type: 'tool/result', seq: 43, data: { message: { source: { callId: 'call-a' } } } }
-    expect(decisionDefinition.match(decisionResult)).toEqual({ id: 'call-a', role: 'update' })
-    const settledState = decisionDefinition.update({ state }, { event: decisionResult })
-    const settledNode = decisionDefinition.buildViewNode({ key: 'decision-node', id: match.id, state: settledState, start: { location: { kind: 'unresolved' } } })
-    expect(settledNode.data.settledSeq).toBe(43)
-    expect(settledNode.anchorSeq).toBe(43)
-    expect(decisionDefinition.match({ ...decisionCall, data: { ...decisionCall.data, name: 'bash' } })).toBe(null)
-    expect(decisionDefinition.match({ ...decisionCall, data: { ...decisionCall.data, name: 'ask_user_question' } })).toBe(null)
-
     const askCall = { type: 'tool/call', seq: 50, data: { name: 'ask_user_question', callId: 'call-t', arguments: JSON.stringify({ questions: [{ id: 'q', question: 'Choose' }] }) } }
     expect(tasteDefinition.match(askCall)).toEqual({ id: 'call-t', role: 'start' })
     const tasteState = tasteDefinition.start(null, { event: askCall })
     const tasteNode = tasteDefinition.buildViewNode({ key: 'taste-node', id: 'call-t', state: tasteState, start: { location: { kind: 'unresolved' } } })
     expect(tasteNode).toMatchObject({ kind: 'weir-taste-card', groupTree: 'turn', visibility: 'visible', anchorSeq: 50 })
     expect(tasteNode.data).toEqual({ callId: 'call-t', questions: [{ id: 'q', question: 'Choose' }] })
-    expect(tasteDefinition.match({ ...askCall, data: { ...askCall.data, name: 'decision_consult' } })).toBe(null)
+    const result = { type: 'tool/result', seq: 51, data: { message: { source: { callId: 'call-t' } } } }
+    expect(tasteDefinition.match(result)).toEqual({ id: 'call-t', role: 'update' })
+    const settled = tasteDefinition.buildViewNode({ key: tasteNode.key, id: tasteNode.id, state: tasteDefinition.update({ state: tasteState }, { event: result }) })
+    expect(settled).toMatchObject({ key: tasteNode.key, id: tasteNode.id, groupTree: 'turn', visibility: 'visible', anchorSeq: 51, data: { ...tasteNode.data, settledSeq: 51 } })
+    expect(tasteDefinition.match({ ...askCall, data: { ...askCall.data, name: 'bash' } })).toBe(null)
     // the per-session LSP toggle in the conversation composer bar slot
     slotInjects[0].fn()
     expect(slotRegistrations).toHaveLength(1)
@@ -515,33 +485,26 @@ describe('weir settings client half', () => {
     }
 
     // the top-level settings section registrations: the main page (order 40),
-    // the model-routing page (order 41) and the decision page (order 42)
+    // the model-routing page (order 41) and the Taste page (order 42)
     slotInjects.filter(inject => inject.name === 'settings.section').forEach(inject => inject.fn())
     const sectionEntries = slotRegistrations.filter((registration) => registration.definition.name === 'settings.section')
-    expect(sectionEntries).toHaveLength(4)
+    expect(sectionEntries).toHaveLength(3)
     const { definition: sectionDef, component: sectionComponent } = sectionEntries.find((registration) => registration.definition.id === 'weir-settings')
     const routingSectionEntry = sectionEntries.find((registration) => registration.definition.id === 'weir-model-routing')
     expect(routingSectionEntry).toBeTruthy()
     expect(routingSectionEntry.definition.order).toBe(41)
     expect(routingSectionEntry.definition.children['settings.weir-routing.item']).toEqual({ kind: 'list', scope: 'root' })
     expect(routingSectionEntry.definition.label()).toBe('routingTitle')
-    const decisionSectionEntry = sectionEntries.find((registration) => registration.definition.id === 'weir-decision')
-    expect(decisionSectionEntry).toBeTruthy()
-    expect(decisionSectionEntry.definition.order).toBe(42)
-    expect(decisionSectionEntry.definition.children['settings.weir-decision.item']).toEqual({ kind: 'list', scope: 'root' })
-    expect(decisionSectionEntry.definition.locale).toBe('settings.weir')
-    expect(decisionSectionEntry.definition.label()).toBe('decisionTitle')
     const tasteSectionEntry = sectionEntries.find(registration => registration.definition.id === 'weir-taste')
-    expect(tasteSectionEntry.definition.order).toBe(43)
+    expect(tasteSectionEntry.definition.order).toBe(42)
     expect(tasteSectionEntry.definition.label()).toBe('tasteTitle')
     expect(tasteSectionEntry.definition.children['settings.weir-taste.item']).toEqual({ kind: 'list', scope: 'root' })
     reactStub.begin()
-    decisionSectionEntry.component({ renderSlot: (slot) => slot, t: (key) => key })
+    tasteSectionEntry.component({ renderSlot: (slot) => slot, t: (key) => key })
     await flush()
     reactStub.begin()
-    const decisionSectionRendered = decisionSectionEntry.component({ renderSlot: (slot) => slot, t: (key) => key })
-    expect(decisionSectionRendered.slot).toBe('settings.weir-decision.item')
-    expect(typeof decisionSectionRendered.renderSlot).toBe('function')
+    const tasteSection = tasteSectionEntry.component({ renderSlot: (slot) => slot, t: (key) => key })
+    expect(tasteSection.slot).toBe('settings.weir-taste.item')
     reactStub.begin()
     expect(routingSectionEntry.component({ renderSlot: (slot) => slot, t: (key) => key })).toBeTruthy()
     expect(sectionDef.name).toBe('settings.section')
@@ -556,18 +519,12 @@ describe('weir settings client half', () => {
     // per page: no plugins.item registration anymore)
     slotInjects.find(inject => inject.name === 'settings.weir.item').fn()
     slotInjects.find(inject => inject.name === 'settings.weir-routing.item').fn()
-    slotInjects.find(inject => inject.name === 'settings.weir-decision.item').fn()
     const itemEntry = slotRegistrations.find((registration) => registration.definition.name === 'settings.weir.item')
     const routingItemEntry = slotRegistrations.find((registration) => registration.definition.name === 'settings.weir-routing.item')
     expect(routingItemEntry).toBeTruthy()
     expect(routingItemEntry.definition.id).toBe('weir-routing-config')
     expect(routingItemEntry.definition.order).toBe(0)
     expect(itemEntry.definition.id).toBe('weir-config')
-    const decisionItemEntry = slotRegistrations.find((registration) => registration.definition.name === 'settings.weir-decision.item')
-    expect(decisionItemEntry).toBeTruthy()
-    expect(decisionItemEntry.definition.id).toBe('weir-decision-config')
-    expect(decisionItemEntry.definition.order).toBe(0)
-    expect(decisionItemEntry.definition.locale).toBe('settings.weir')
     expect(slotRegistrations.find((registration) => registration.definition.name === 'plugins.item')).toBeUndefined()
 
     // the session capability Badge slot registration (12.1)
@@ -599,7 +556,7 @@ describe('weir settings client half', () => {
     expect(sessionAccesses()).toBe(0)
   })
 
-  it('fans out the settings chunks plus the picker, constructs all four page controllers on arrival, and renders loading/arrived states', async () => {
+  it('fans out the settings chunks plus the picker, constructs all three page controllers on arrival, and renders loading/arrived states', async () => {
     const { surface, reactStub, asyncCalls, controllerConstructed, sentinelSnapshot, settingsPageChunk, modelPickerChunk, chainEditorChunk, chainModelChunk, lspToggleChunk, disabledCategoriesEditorChunk } = await loadEntry()
     const { ctx, whileServedCalls, slotInjects, slotRegistrations, scope, sessionAccesses } = makeCtx()
     surface.apply(ctx)
@@ -622,7 +579,7 @@ describe('weir settings client half', () => {
     const { first, settled } = await settle(formProps)
     expect(first.children).toBe('loading')
     // apply also starts web notification delivery, which pulls its own chunk first
-    expect(asyncCalls.filter((spec) => spec !== NOTIFY_WEB_SPEC)).toEqual([...SETTINGS_CHUNK_SPECS, MODEL_PICKER_SPEC, './client.decision-ui.js'])
+    expect(asyncCalls.filter((spec) => spec !== NOTIFY_WEB_SPEC)).toEqual([...SETTINGS_CHUNK_SPECS, MODEL_PICKER_SPEC, './client.weir-ui.js'])
 
     // arrived: the settings-page chunk's WeirCard with bound editors
     expect(settled.__type).toBe(settingsPageChunk.WeirCard)
@@ -649,15 +606,14 @@ describe('weir settings client half', () => {
     // a prop — never through the settings-chunk Promise.all
     expect(settled.modelPicker).toBe(modelPickerChunk)
 
-    // all four page controllers were constructed on arrival with the served
+    // all three page controllers were constructed on arrival with the served
     // scope and the prop-injected deps; each deferred store now serves its
     // controller's snapshot
-    expect(controllerConstructed).toHaveLength(4)
-    expect(controllerConstructed.map((c) => c.page)).toEqual(['main', 'routing', 'decision', 'taste'])
+    expect(controllerConstructed).toHaveLength(3)
+    expect(controllerConstructed.map((c) => c.page)).toEqual(['main', 'routing', 'taste'])
     expect(controllerConstructed[0].scope).toBe(scope)
     expect(controllerConstructed[1].scope).toBe(scope)
     expect(controllerConstructed[2].scope).toBe(scope)
-    expect(controllerConstructed[3].scope).toBe(scope)
     expect(typeof controllerConstructed[0].deps.getSession).toBe('function')
     expect(typeof controllerConstructed[0].deps.settingsBus.notify).toBe('function')
     expect(injected.hooks.weirSettingsCard.getSnapshot()).toBe(sentinelSnapshot)
@@ -676,21 +632,6 @@ describe('weir settings client half', () => {
     expect(routingSettled.__type).toBe(settingsPageChunk.WeirCard)
     expect(routingSettled.page).toBe('routing')
     expect(routingSettled.modelPicker).toBe(modelPickerChunk)
-
-    // the decision item renders WeirCard on the decision page against the third
-    // controller's store (its own section, same scope)
-    slotInjects.find(inject => inject.name === 'settings.weir-decision.item').fn()
-    const decisionItem = slotRegistrations.find((registration) => registration.definition.name === 'settings.weir-decision.item')
-    expect(decisionItem.definition.inject().hooks.weirSettingsCard.getSnapshot()).toBe(sentinelSnapshot)
-    reactStub.reset()
-    reactStub.begin()
-    decisionItem.component(formProps)
-    await flush()
-    reactStub.begin()
-    const decisionSettled = decisionItem.component(formProps)
-    expect(decisionSettled.__type).toBe(settingsPageChunk.WeirCard)
-    expect(decisionSettled.page).toBe('decision')
-    expect(decisionSettled.modelPicker).toBe(modelPickerChunk)
 
     slotInjects.find(inject => inject.name === 'settings.weir-taste.item').fn()
     const tasteItem = slotRegistrations.find(registration => registration.definition.name === 'settings.weir-taste.item')
@@ -805,7 +746,7 @@ describe('weir settings client half', () => {
     }
     const dispose = () => effectCleanups.get('ui-weir-settings: design-system stylesheet')?.()
     t.after(() => { dispose(); globalThis.document = document })
-    const uiSpec = './client.decision-ui.js'
+    const uiSpec = './client.weir-ui.js'
     failChunk(uiSpec, new Error('stylesheet preload unavailable'))
     surface.apply(ctx)
     await flush()
@@ -825,11 +766,11 @@ describe('weir settings client half', () => {
     const card = render()
     expect(card.__type).toBe(settingsPageChunk.WeirCard)
     expect(card.modelPicker.ModelPickerField.name).toBe('ModelPickerField')
-    expect(asyncCalls).not.toContain('./client.decision-page.js')
+    expect(asyncCalls).not.toContain('./client.taste-page.js')
     expect(asyncCalls.filter((spec) => spec === uiSpec)).toHaveLength(2)
     expect(styles.size).toBe(1)
     const [shared] = styles
-    expect(shared.attributes['data-weir-ui-kit']).toBe('')
+    expect(shared.attributes['data-weir-ui-styles']).toBe('')
     expect(shared.textContent.includes('.weir-ui-picker-trigger'), 'shared stylesheet contains the picker trigger rule').toBe(true)
     reactStub.reset()
     render()
@@ -851,7 +792,7 @@ describe('weir settings client half', () => {
     expect(surface.inject).toContain('remote.commands')
     const { ctx, slotInjects, slotRegistrations, executed } = makeCtx()
     surface.apply(ctx)
-    expect(slotInjects.map((inject) => inject.name)).toEqual(['conversation.input.right', 'tool.call.toolview', 'conversation.input.right', 'sidebar.session.row.leading', 'conversation.session.header.utilities', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'conversation.input.right', 'conversation.session.header.utilities', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'conversation.input.right', 'tool.call.toolview', 'conversation.chat.node', 'sidebar.panellist', 'main', 'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main'])
+    expect(slotInjects.map((inject) => inject.name)).toEqual(['conversation.input.right', 'tool.call.toolview', 'conversation.input.right', 'sidebar.session.row.leading', 'conversation.session.header.utilities', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'conversation.input.right', 'conversation.session.header.utilities', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main'])
     slotInjects[0].fn()
     const { definition } = slotRegistrations[0]
     expect(definition.id).toBe('weir-lsp-toggle')
@@ -1440,249 +1381,6 @@ describe('weir settings client half', () => {
     expect(capabilityModel.dictionaries.en['capability.serverSameName']).toContain('{names}')
     expect(capabilityModel.dictionaries.zh['capability.serverMissing']).toContain('{names}')
   })
-  it('loads Decision UI, selector, cards, page, and learning helpers in one parallel batch with themed slot shells', async () => {
-    const { surface, reactStub, asyncCalls } = await loadEntry()
-    const { ctx, slotInjects, slotRegistrations, localeRegistrations, connection } = makeCtx()
-    const selectedPanels = []
-    ctx.layout.selectPanel = id => { selectedPanels.push(id) }
-    surface.apply(ctx)
-    for (const inject of slotInjects) inject.fn()
-    const selector = slotRegistrations.find(item => item.definition.id === 'weir-decision-selector')
-    const panel = slotRegistrations.find(item => item.definition.id === 'weir-decisions')
-    const main = slotRegistrations.find(item => item.definition.name === 'main' && item.definition.key === 'weir-decisions')
-    expect(selector.definition.name).toBe('conversation.input.right')
-    expect(selector.definition.order).toBe(90)
-    expect(panel.definition.name).toBe('sidebar.panellist')
-    expect(main.definition.children).toEqual({ 'weir-decisions.tab': { kind: 'list', scope: 'root' } })
-
-    const icon = panel.component({ size: 20, active: true })
-    // The entry is the icon plus its pending bubble inside one relative box.
-    expect(icon.__type).toBe('span')
-    expect(icon['data-decision-entry']).toBe('true')
-    expect(icon.style.position).toBe('relative')
-    const glyph = icon.children[0]
-    expect(glyph.__type).toBe('svg')
-    expect(glyph.width).toBe(20)
-    expect(glyph['data-active']).toBe(true)
-    expect(glyph['data-decision-icon']).toBe('branch-check')
-    expect(glyph.children).not.toBe('DA')
-    // Nothing pending: the bubble component renders nothing and the entry has
-    // already pulled the model chunk for its own count read.
-    const badge = icon.children[1]
-    expect(badge.count).toBe(0)
-    expect(badge.__type(badge)).toBe(null)
-    expect(asyncCalls.filter(spec => spec.startsWith('./client.decision-'))).toEqual(['./client.decision-model.js'])
-
-    reactStub.reset()
-    reactStub.begin()
-    const loading = selector.component({ sessionId: 'root', t: key => key })
-    expect(loading.__type).toBe('button')
-    expect(loading.disabled).toBe(true)
-    expect(loading.children).toBe('decisionLoadingShort')
-    expect(loading.role).toBe('status')
-    expect(asyncCalls.filter(spec => spec.startsWith('./client.decision-'))).toEqual([
-      './client.decision-model.js', './client.decision-model.js', './client.decision-actions.js', './client.decision-selector.js',
-      './client.decision-card.js', './client.decision-page.js', './client.decision-ui.js', './client.decision-learning.js',
-    ])
-    await flush()
-    reactStub.begin()
-    const arrived = selector.component({ sessionId: 'root', t: key => key })
-    expect(typeof arrived.__type).toBe('function')
-    expect(arrived.selectorOptions).toBe('selector-options')
-    expect(arrived.selectorView).toBe('selector-view')
-    expect(arrived.ui).toBeTruthy()
-    expect(typeof arrived.onManage).toBe('function')
-    expect(typeof arrived.onCreate).toBe('function')
-    expect(localeRegistrations.filter(item => item.ns === 'settings.weir.decision')).toHaveLength(1)
-
-    reactStub.reset()
-    reactStub.begin()
-    const pageLoading = main.component({})
-    expect(pageLoading.children).toBe('decisionLoading')
-    await flush()
-    reactStub.begin()
-    const page = main.component({})
-    expect(page.ui).toBeTruthy()
-    expect(page.learning).toBeTruthy()
-    expect(page.pageView).toBe('page-view')
-    // The assistant editor's route rungs reuse the composer-style picker: the
-    // page gets the picker chunk on its own arrival state plus a lazy session
-    // accessor (S17: apply never dereferences remote.session).
-    expect(page.modelPicker).toBeTruthy()
-    expect(typeof page.modelPicker.ModelPickerField).toBe('function')
-    expect(typeof page.getSession).toBe('function')
-    expect(page.decisionModel.decisionRpc).toBe('decision-rpc')
-    // One pull from the entry's pending-count read and one from the page batch;
-    // the ModuleLoader hands back the same module and registers its data face once.
-    expect(asyncCalls.filter(spec => spec === './client.decision-model.js')).toHaveLength(2)
-    // The card is rendered by the Turn-layer chat node only: the keyed tool view
-    // for the same call renders nothing, so the node is the single card surface.
-    const decisionToolview = slotRegistrations.find(item => item.definition.name === 'tool.call.toolview' && item.definition.key === 'decision_consult')
-    const cardProps = { sessionId: 'root', callId: 'call-consult', toolName: 'decision_consult' }
-    expect(decisionToolview.component(cardProps), 'the tool slot yields its card to the turn node').toBe(null)
-    const chatCard = slotRegistrations.find(item => item.definition.name === 'conversation.chat.node' && item.definition.key === 'weir-decision')
-    expect(chatCard, 'the turn-layer chat node owns the card').toBeTruthy()
-    reactStub.reset()
-    reactStub.begin()
-    expect(chatCard.component(cardProps), 'chunk arrival gates the card').toBe(null)
-    await flush()
-    reactStub.begin()
-    const card = chatCard.component(cardProps)
-    expect(card.decisionModel.decisionRpc).toBe('decision-rpc')
-    expect(card.cardView).toBe('card-view')
-    expect(typeof card.waitForDecisionCase).toBe('function')
-    let waitSignal
-    connection.rpcBehavior = (channel, endpoint, payload, signal) => {
-      waitSignal = signal
-      expect(channel).toBe('/api')
-      expect(endpoint).toBe('weirDecision/waitForToolCall')
-      expect(payload).toEqual({ args: { args: { sessionId: 'root', toolCallId: 'call-consult' } } })
-      return { ok: true, value: { ok: true, value: { caseId: 'dc-consult', revision: 4, state: 'awaiting_user' } } }
-    }
-    const controller = new AbortController()
-    expect(await card.waitForDecisionCase('root', 'call-consult', controller.signal)).toEqual({ caseId: 'dc-consult', revision: 4, state: 'awaiting_user' })
-    expect(waitSignal).toBe(controller.signal)
-    arrived.onCreate()
-    expect(page.consumeAgentDestination()).toBe('create')
-    expect(page.consumeAgentDestination()).toBe(null)
-    arrived.onManage()
-    expect(page.consumeAgentDestination()).toBe('manage')
-    expect(selectedPanels).toEqual(['weir-decisions', 'weir-decisions'])
-  })
-
-  it('the sidebar entry owns the pending count: one read, a visible-only poll, silent failures, and one announcement per increase', async (t) => {
-    const { surface, reactStub, decisionModelChunk, dispatchWindowEvent } = await loadEntry()
-    // A browser-ish document: the live region is a real node under body, and the
-    // 30s poll is captured instead of scheduled (a real timer would outlive the
-    // test process).
-    const polls = []
-    const pollDelays = []
-    const realSetInterval = globalThis.setInterval
-    const realClearInterval = globalThis.clearInterval
-    const documentListeners = new Map()
-    const body = {
-      childNodes: [],
-      appendChild(node) { node.isConnected = true; this.childNodes.push(node); return node },
-    }
-    const documentStub = {
-      visibilityState: 'visible',
-      body,
-      createElement: () => ({
-        attributes: {}, textContent: '', isConnected: false,
-        setAttribute(name, value) { this.attributes[name] = value },
-      }),
-      addEventListener: (event, listener) => documentListeners.set(event, listener),
-      removeEventListener: (event) => documentListeners.delete(event),
-    }
-    globalThis.document = documentStub
-    globalThis.setInterval = (fn, delay) => { polls.push(fn); pollDelays.push(delay); return polls.length }
-    globalThis.clearInterval = () => {}
-    t.after(() => {
-      globalThis.document = undefined
-      globalThis.setInterval = realSetInterval
-      globalThis.clearInterval = realClearInterval
-    })
-    let inbox = [{ caseId: 'dc-1' }, { caseId: 'dc-2' }]
-    let failure = null
-    decisionModelChunk.decisionRpc = async () => { if (failure) throw failure; return inbox }
-
-    const registered = new Map()
-    const base = makeCtx()
-    base.ctx.locale.register = (ns, dicts) => { registered.set(ns, dicts); base.localeRegistrations.push({ ns, dicts }); return () => {} }
-    base.ctx.locale.bind = ns => key => registered.get(ns)?.en?.[key] ?? key
-    surface.apply(base.ctx)
-    for (const inject of base.slotInjects) inject.fn()
-    const panel = base.slotRegistrations.find(item => item.definition.id === 'weir-decisions')
-
-    reactStub.begin()
-    panel.component({ size: 16 })
-    await flush()
-    reactStub.begin()
-    const counted = panel.component({ size: 16 })
-    const badge = counted.children[1]
-    expect(badge.count).toBe(2)
-    const rendered = badge.__type(badge)
-    expect(rendered.__type).toBe('span')
-    expect(rendered['data-weir-decision-bubble']).toBe('true')
-    expect(rendered['aria-hidden']).toBe('true')
-    expect(rendered.children).toBe('2')
-    expect(rendered.title).toBe('2 need your decision')
-    expect(rendered.style.position).toBe('absolute')
-    // The labelled row puts a real count badge at the row's right end: 20px tall,
-    // 12px digits, warm fill with a ring, not the old icon corner chip.
-    expect(counted.style.position).toBe('static')
-    expect(rendered.style.insetInlineEnd).toBe('24px')
-    expect(rendered.style.transform).toBe('translateY(-50%)')
-    expect(rendered.style.height).toBe('20px')
-    expect(rendered.style.minWidth).toBe('22px')
-    expect(rendered.style.padding).toBe('0 7px')
-    expect(rendered.style.fontSize).toBe('var(--dsw-font-xxs-12-font-size)')
-    expect(rendered.style.background).toBe('color-mix(in srgb, var(--dsw-alias-state-warn-primary) 26%, var(--dsw-alias-bg-base))')
-    expect(rendered.style.color).toBe('var(--dsw-alias-label-primary)')
-    expect(rendered.style.border).toContain('var(--dsw-alias-state-warn-primary)')
-    expect(rendered.style.borderRadius).toBe('var(--dsw-radius-lg)')
-    // The icon-only rail has no label: the chip stays on the icon corner with a
-    // ring in the surface colour so it separates from the glyph.
-    reactStub.begin()
-    const railEntry = panel.component({ size: 18 })
-    expect(railEntry.style.position).toBe('relative')
-    const railBadge = railEntry.children[1].__type(railEntry.children[1])
-    expect(railBadge.style.insetInlineEnd).toBe('-6px')
-    expect(railBadge.style.top).toBe('-5px')
-    expect(railBadge.style.height).toBe('16px')
-    expect(railBadge.style.boxShadow).toBe('0 0 0 1.5px var(--dsw-alias-bg-base)')
-    // Exactly one visually hidden polite region: the icon container is
-    // decorative, so the sentence — not the number — carries the state.
-    expect(body.childNodes).toHaveLength(1)
-    const live = body.childNodes[0]
-    expect(live.attributes.role).toBe('status')
-    expect(live.attributes['aria-live']).toBe('polite')
-    expect(live.attributes['data-weir-decision-live']).toBe('')
-    expect(live.attributes.style).toContain('clip:rect(0 0 0 0)')
-    expect(live.textContent).toBe('Decision assistant: 2 need your decision')
-    // The poll is visibility-gated and cannot be shorter than the spec floor.
-    expect(polls).toHaveLength(1)
-    expect(pollDelays[0]).toBeGreaterThanOrEqual(20_000)
-
-    // Above nine the number truncates; the sentence and title keep the truth.
-    inbox = Array.from({ length: 12 }, (_, index) => ({ caseId: `dc-${index}` }))
-    dispatchWindowEvent('focus')
-    await flush()
-    reactStub.begin()
-    const many = panel.component({ size: 16 }).children[1]
-    expect(many.count).toBe(12)
-    expect(many.__type(many).children).toBe('9+')
-    expect(many.__type(many).title).toBe('12 need your decision')
-    expect(live.textContent).toBe('Decision assistant: 12 need your decision')
-
-    // A failed read keeps the last known number, announces nothing, and never
-    // renders an error into the entry.
-    failure = Object.assign(new Error('offline'), { code: 'NETWORK' })
-    dispatchWindowEvent('focus')
-    await flush()
-    reactStub.begin()
-    expect(panel.component({ size: 16 }).children[1].count).toBe(12)
-    expect(live.textContent).toBe('Decision assistant: 12 need your decision')
-
-    // A hidden page skips the poll; becoming visible reads again, and a drop is
-    // silent (only increases announce).
-    failure = null
-    inbox = []
-    documentStub.visibilityState = 'hidden'
-    polls[0]()
-    await flush()
-    reactStub.begin()
-    expect(panel.component({ size: 16 }).children[1].count).toBe(12)
-    documentStub.visibilityState = 'visible'
-    documentListeners.get('visibilitychange')()
-    await flush()
-    reactStub.begin()
-    const cleared = panel.component({ size: 16 }).children[1]
-    expect(cleared.count).toBe(0)
-    expect(cleared.__type(cleared)).toBe(null)
-    expect(live.textContent).toBe('Decision assistant: 12 need your decision')
-  })
-
   it('registers Taste lazily, follows the selected session, and refreshes its polite badge only while visible', async t => {
     const { surface, reactStub, asyncCalls, dispatchWindowEvent } = await loadEntry()
     const base = makeCtx()
@@ -1710,7 +1408,10 @@ describe('weir settings client half', () => {
     const page = base.slotRegistrations.find(item => item.definition.name === 'main' && item.definition.key === 'weir-taste')
     expect(page.definition.children).toEqual({ 'weir-taste.tab': { kind: 'list', scope: 'root' } })
     expect(asyncCalls.some(spec => spec.startsWith('./client.taste-'))).toBe(false)
-    base.slotRegistrations.find(item => item.definition.id === 'weir-decision-selector').definition.inject('current-session')
+    const toggle = base.slotRegistrations.find(item => item.definition.name === 'conversation.composer.dock' && item.definition.id === 'weir-taste-auto-answer')
+    const card = base.slotRegistrations.find(item => item.definition.name === 'conversation.chat.node' && item.definition.key === 'weir-taste-card')
+    expect(toggle.definition.inject('current-session')).toEqual({ sessionId: 'current-session' })
+    expect(base.slotRegistrations.filter(item => item.definition.name === 'tool.call.toolview' && item.definition.key === 'ask_user_question')).toHaveLength(0)
     reactStub.begin()
     const icon = panel.component({ size: 16 }).children[0]
     expect(icon.width).toBe(16)
@@ -1763,156 +1464,22 @@ describe('weir settings client half', () => {
     expect(base.rpcCalls).toHaveLength(8)
     expect(announcements).toBe(1)
     expect(asyncCalls.filter(spec => spec === './client.taste-model.js')).toHaveLength(1)
+    expect(card.definition.inject('next-session')).toEqual({ sessionId: 'next-session' })
+    expect(arrived.getSessionId()).toBe('next-session')
+    arrived.publishPendingCount(99, 'current-session')
+    expect(announcements).toBe(1)
+    await flush()
+    expect(base.rpcCalls.at(-2).payload.args.args).toEqual({ sessionId: 'next-session' })
+    reactStub.reset()
+    reactStub.begin()
+    expect(toggle.component({ sessionId: 'third-session' })).toBe(null)
+    await flush()
+    expect(arrived.getSessionId()).toBe('third-session')
+    expect(base.rpcCalls.at(-2).payload.args.args).toEqual({ sessionId: 'third-session' })
     base.effectCleanups.get('ui-weir-settings: pending preferences')()
     expect(cleared).toEqual([42])
     expect(listeners.has('visibilitychange')).toBe(false)
     expect(live).toEqual([])
-  })
-
-  it('renders an explicit consult as a visible turn-layer node while its tool slot stays empty', async () => {
-    const { surface } = await loadEntry()
-    const { ctx, slotInjects, slotRegistrations, conversationDefinitions } = makeCtx()
-    surface.apply(ctx)
-    for (const inject of slotInjects) inject.fn()
-
-    // decision_consult keeps its tool.call.toolview key occupied as an empty yield
-    // to the Turn-layer card, while ask_user_question leaves native ask-question-toolview
-    // intact so un-intercepted native questions are never occluded.
-    const consultToolview = slotRegistrations.find(item => item.definition.name === 'tool.call.toolview' && item.definition.key === 'decision_consult')
-    expect(consultToolview, 'decision_consult keeps its tool.call.toolview key').toBeTruthy()
-    expect(consultToolview.definition.priority).toBe(-10)
-    expect(consultToolview.component({ sessionId: 'root', callId: 'call-decision_consult', toolName: 'decision_consult' }), 'decision_consult tool slot renders nothing').toBe(null)
-    expect(slotRegistrations.find(item => item.definition.name === 'tool.call.toolview' && item.definition.key === 'ask_user_question'), 'ask_user_question does not blank native toolview').toBe(undefined)
-
-    const tasteToggle = slotRegistrations.find(item => item.definition.name === 'conversation.composer.dock' && item.definition.id === 'weir-taste-auto-answer')
-    expect(tasteToggle, 'per-session auto-answer toggle registers on conversation.composer.dock').toBeTruthy()
-    const tasteChatNode = slotRegistrations.find(item => item.definition.name === 'conversation.chat.node' && item.definition.key === 'weir-taste-card')
-    expect(tasteChatNode, 'taste grace card registers on conversation.chat.node').toBeTruthy()
-
-    const definition = conversationDefinitions.find(def => def.kind === 'weir-decision')
-    const consultCall = { type: 'tool/call', seq: 51, data: { name: 'decision_consult', callId: 'call-consult', arguments: JSON.stringify({ questions: [{ id: 'q', question: 'Choose' }] }) } }
-    const match = definition.match(consultCall)
-    const pending = definition.start(null, { event: consultCall })
-    const pendingNode = definition.buildViewNode({ key: 'consult-node', id: match.id, state: pending, start: { location: { kind: 'unresolved' } } })
-    expect(pendingNode, 'a pending consult stays visible outside the Turn process disclosure').toMatchObject({ kind: 'weir-decision', groupTree: 'turn', visibility: 'visible', anchorSeq: 51 })
-    expect(pendingNode.data).toEqual({ callId: 'call-consult', toolName: 'decision_consult', questions: [{ id: 'q', question: 'Choose' }] })
-
-    const result = { type: 'tool/result', seq: 52, data: { message: { source: { callId: 'call-consult' } } } }
-    const settled = definition.update({ state: pending }, { event: result })
-    const settledNode = definition.buildViewNode({ key: 'consult-node', id: match.id, state: settled, start: { location: { kind: 'unresolved' } } })
-    expect(settledNode, 'a settled consult keeps the same visible node').toMatchObject({ kind: 'weir-decision', groupTree: 'turn', visibility: 'visible', anchorSeq: 52 })
-    expect(settledNode.id).toBe(pendingNode.id)
-    expect(settledNode.data).toEqual({ callId: 'call-consult', toolName: 'decision_consult', questions: [{ id: 'q', question: 'Choose' }], settledSeq: 52 })
-
-    const tasteDef = conversationDefinitions.find(def => def.kind === 'weir-taste-card')
-    const hookCall = { ...consultCall, data: { ...consultCall.data, name: 'ask_user_question', callId: 'call-hook' } }
-    const hookMatch = tasteDef.match(hookCall)
-    const hookPending = tasteDef.start(null, { event: hookCall })
-    const hookNode = tasteDef.buildViewNode({ key: 'hook-node', id: hookMatch.id, state: hookPending, start: { location: { kind: 'unresolved' } } })
-    expect(hookNode?.visibility, 'the taste grace card stays visible at turn layer').toBe('visible')
-    expect(hookNode.groupTree, 'the taste grace card sits outside the process disclosure').toBe('turn')
-  })
-
-  it('publishes one card node per decision callId and no second card surface at any phase', async () => {
-    const { surface, reactStub } = await loadEntry()
-    const { ctx, slotInjects, slotRegistrations, conversationDefinitions } = makeCtx()
-    surface.apply(ctx)
-    for (const inject of slotInjects) inject.fn()
-
-    const chatNode = slotRegistrations.find(item => item.definition.name === 'conversation.chat.node' && item.definition.key === 'weir-decision')
-    expect(chatNode).toBeTruthy()
-    const definition = conversationDefinitions[0]
-
-    const callEvent = { type: 'tool/call', seq: 61, data: { name: 'decision_consult', callId: 'call-consult', arguments: JSON.stringify({ question: 'Choose the pair' }) } }
-    const match = definition.match(callEvent)
-    expect(match).toEqual({ id: 'call-consult', role: 'start' })
-    const callState = definition.start(null, { event: callEvent })
-    const callNode = definition.buildViewNode({ key: 'consult-node', id: match.id, state: callState, start: { location: { kind: 'unresolved' } } })
-    expect(callNode, 'tool/call: the turn-layer node is the consult card').toMatchObject({ kind: 'weir-decision', id: 'call-consult', groupTree: 'turn', visibility: 'visible', anchorSeq: 61 })
-
-    // A tool result can settle as awaiting_user while the Case still waits for
-    // the user. The update reuses the same node identity, so the framework
-    // refreshes one card instead of appending a second one for the same Case.
-    const awaitingUser = { outcome: 'awaiting_user', caseId: 'dc_same', state: 'awaiting_user', reason: 'no_route' }
-    const resultEvent = { type: 'tool/result', seq: 62, data: { message: { source: { callId: 'call-consult' }, content: [{ type: 'text', text: JSON.stringify(awaitingUser) }] } } }
-    expect(definition.match(resultEvent)).toEqual({ id: 'call-consult', role: 'update' })
-    const settled = definition.update({ state: callState }, { event: resultEvent })
-    const settledNode = definition.buildViewNode({ key: 'consult-node', id: match.id, state: settled, start: { location: { kind: 'unresolved' } } })
-    expect(settledNode.id).toBe(callNode.id)
-    expect(settledNode.anchorSeq).toBe(62)
-    expect(settledNode.data).toEqual({ callId: 'call-consult', toolName: 'decision_consult', questions: [], settledSeq: 62 })
-
-    // Composition proof: each phase publishes exactly one card through the
-    // chat-node slot, while the keyed tool view publishes none for the call.
-    const phases = [callNode, settledNode]
-    reactStub.reset()
-    reactStub.begin()
-    for (const node of phases) chatNode.component({ sessionId: 'root', node })
-    await flush()
-    reactStub.begin()
-    const cards = phases.map(node => chatNode.component({ sessionId: 'root', node }))
-    expect(cards.filter(card => card != null), 'one card per published node').toHaveLength(2)
-    for (const card of cards) expect(card.__type(card).__decisionCard?.cardView).toBe('card-view')
-    const consultToolview = slotRegistrations.find(item => item.definition.name === 'tool.call.toolview' && item.definition.key === 'decision_consult')
-    expect(consultToolview.component({ sessionId: 'root', callId: 'call-consult', toolName: 'decision_consult' }), 'the tool slot adds no second card').toBe(null)
-  })
-
-  it('renders localized Decision sidebar, loading, and chunk-failure shells before dictionary arrival', async () => {
-    const localizedContext = () => {
-      const base = makeCtx()
-      const registered = new Map()
-      base.ctx.locale.register = (ns, dicts) => {
-        registered.set(ns, dicts)
-        base.localeRegistrations.push({ ns, dicts })
-        return () => {}
-      }
-      base.ctx.locale.bind = ns => key => registered.get(ns)?.en?.[key] ?? key
-      return base
-    }
-    const renderShells = (surface, reactStub, base) => {
-      surface.apply(base.ctx)
-      for (const inject of base.slotInjects) inject.fn()
-      const selector = base.slotRegistrations.find(item => item.definition.id === 'weir-decision-selector')
-      const panel = base.slotRegistrations.find(item => item.definition.id === 'weir-decisions')
-      const main = base.slotRegistrations.find(item => item.definition.name === 'main' && item.definition.key === 'weir-decisions')
-      reactStub.reset()
-      reactStub.begin()
-      const selectorTree = selector.component({ sessionId: 'root' })
-      reactStub.reset()
-      reactStub.begin()
-      const pageTree = main.component({})
-      return { selectorTree, pageTree, sidebarLabel: panel.definition.label() }
-    }
-
-    const pending = await loadEntry()
-    const pendingBase = localizedContext()
-    const loading = renderShells(pending.surface, pending.reactStub, pendingBase)
-    expect(loading.sidebarLabel).toBe('Decision assistant')
-    expect(loading.selectorTree.children).toBe('Loading…')
-    expect(loading.selectorTree['aria-label']).toBe('Decision assistant')
-    expect(loading.pageTree.children).toBe('Loading decisions…')
-
-    const failed = await loadEntry()
-    failed.setAsyncFailure(new Error('chunk transport offline'))
-    const failedBase = localizedContext()
-    failed.surface.apply(failedBase.ctx)
-    for (const inject of failedBase.slotInjects) inject.fn()
-    const selector = failedBase.slotRegistrations.find(item => item.definition.id === 'weir-decision-selector')
-    const main = failedBase.slotRegistrations.find(item => item.definition.name === 'main' && item.definition.key === 'weir-decisions')
-    failed.reactStub.begin()
-    selector.component({ sessionId: 'root' })
-    await flush()
-    failed.reactStub.begin()
-    const selectorFailure = selector.component({ sessionId: 'root' })
-    failed.reactStub.reset()
-    failed.reactStub.begin()
-    main.component({})
-    await flush()
-    failed.reactStub.begin()
-    const pageFailure = main.component({})
-    expect(selectorFailure.children).toBe('Decision records could not be loaded. Retry the read.')
-    expect(pageFailure.children).toBe('Decision records could not be loaded. Retry the read.')
-    expect(JSON.stringify([selectorFailure, pageFailure]).includes('chunk transport offline')).toBe(false)
   })
 
   it('build binds the entry to every chunk digest', () => {
@@ -2815,150 +2382,11 @@ describe('weir settings client half', () => {
     'leaseToolWatchSelf',
     'leaseToolWatchUnsupported',
     'leaseToolWatchWaiting',
-    'decisionAgentAutoAnswer', 'decisionAgentAutoAnswerHint', 'decisionAgentAutoShadow', 'decisionAgentAutoShadowHint',
-    'decisionAgentSelectorDefault', 'decisionAgentSelectorDefaultHint', 'decisionAgentSelectorDefaultOptionAuto', 'decisionAgentSelectorDefaultOptionOff',
-    'decisionAgentAnswerTimeoutMs', 'decisionAgentAnswerTimeoutMsHint',
-    'decisionAgentContextBudgetTokens', 'decisionAgentContextBudgetTokensHint', 'decisionAgentMaxAttemptsPerCase', 'decisionAgentMaxAttemptsPerCaseHint',
-    'decisionAgentMaxConcurrentAttempts', 'decisionAgentMaxConcurrentAttemptsHint', 'decisionAgentMaxOutputTokens', 'decisionAgentMaxOutputTokensHint',
-    'decisionAgentRetentionDays', 'decisionAgentRetentionDaysHint',
-    'decisionAgentsEnabled', 'decisionAgentsEnabledHint', 'groupDecisionBasics', 'groupDecisionAdvanced', 'decisionAdvancedHint',
-    'decisionDescription', 'decisionTitle',
     'groupTasteBasics', 'groupTasteAdvanced', 'tasteDescription', 'tasteAdvancedHint',
     'tasteLearningEnabled', 'tasteLearningEnabledHint', 'tasteAutoAnswerDefault', 'tasteAutoAnswerDefaultHint',
     'tasteSidecarChain', 'tasteSidecarChainHint', 'tasteHotMaxEntries', 'tasteHotMaxEntriesHint',
     'tasteHotMaxTokens', 'tasteHotMaxTokensHint', 'tasteGraceMinMs', 'tasteGraceMinMsHint',
     'tasteGraceMaxMs', 'tasteGraceMaxMsHint', 'tasteTimeoutMs', 'tasteTimeoutMsHint',
-    'decisionSelector', 'decisionOff', 'decisionAgents', 'decisionRecords', 'decisionInbox', 'decisionMetrics',
-    'decisionLoading', 'decisionFailed', 'decisionEvidence', 'decisionSuggestions', 'decisionPerQuestion', 'decisionRevision', 'decisionHistory', 'decisionNoRecord', 'decisionMoreDetails', 'decisionMoreDetailsRouteIssue', 'decisionMoreDetailsFailedAttempt', 'decisionFeedbackHintShort',
-    'decisionCustomAnswer', 'decisionCustomAnswerPlaceholder', 'decisionClarify', 'decisionClarifyHint', 'decisionClarifyPlaceholder', 'decisionClarifySubmit', 'decisionClarifyLimit', 'decisionClarifyYouAsked', 'decisionClarifyAnswer', 'decisionClarifyRecord', 'decisionBounce', 'decisionBounceHint', 'decisionBouncePlaceholder', 'decisionBounceSubmit',
-    'decisionUp', 'decisionDown', 'decisionUndo', 'decisionComment', 'decisionCorrect', 'decisionDecide', 'decisionUseSuggestions', 'decisionAnswersIncomplete',
-    'decisionSelectTitle', 'decisionSelectorSafety', 'decisionManageAgents', 'decisionCreateAgent', 'decisionGlobalOff', 'decisionGlobalOffHint',
-    'decisionReassign', 'decisionCancel', 'decisionRetry', 'decisionSave',
-    'decisionLoadingShort', 'decisionSaving', 'decisionRecord', 'decisionNoSession', 'decisionReadFailed', 'decisionNoPermission',
-    'decisionRecordsCleaned', 'decisionNoFilteredRecords', 'decisionNoAgents', 'decisionUndoUp', 'decisionUndoDown',
-    'decisionAdvancedDiagnostics', 'decisionStructuralQualityWarning', 'decisionRateNotQuality', 'decisionHistoricalNotEvidence',
-    'decisionSelectionUnavailable', 'decisionErrorConflict', 'decisionErrorUnavailable',
-    'decisionStatusAnswered', 'decisionStatusAwaitingUser', 'decisionStatusAwaitingRevision', 'decisionStatusEvaluating', 'decisionStatusReceived',
-    'decisionStatusReturned', 'decisionStatusCancelled', 'decisionStatusFailed', 'decisionStatusUnknown',
-    'decisionReasonNoRoute', 'decisionReasonRouteAmbiguous', 'decisionReasonExhausted', 'decisionReasonEvidence', 'decisionReasonAuthority',
-    'decisionReasonPartialBatch', 'decisionReasonInterrupted', 'decisionReasonConsultEscalate', 'decisionReasonInvalidPremise',
-    'decisionReasonMissingContext', 'decisionReasonOutOfScope', 'decisionReasonConflictingEvidence', 'decisionReasonStaleEvidence',
-    'decisionReasonUnsupportedOptions', 'decisionReasonUnknown',
-    'decisionContextPack', 'decisionL2Memory', 'decisionMemoryEmpty', 'decisionNeutralEpisodes', 'decisionNoMemory', 'decisionLayerSizes', 'decisionOmissions',
-    'decisionLearningGovernance', 'decisionConsolidate', 'decisionPublish', 'decisionReject', 'decisionRollback',
-    'decisionLearningIdle', 'decisionLearningNoChanges', 'decisionLearningStartUnavailable', 'decisionLearningStartRunning', 'decisionLearningStartCandidate', 'decisionLearningWorking', 'decisionPrincipleVersion',
-    'decisionLearningReadFailed', 'decisionCandidateLoading', 'decisionCandidateNotReady', 'decisionSourceCase', 'decisionSourceCorrection',
-    'decisionApplyTitle', 'decisionApplyConfirmation', 'decisionApplyChangeCount', 'decisionApplyReplaceCurrent', 'decisionApplyFutureOnly',
-    'decisionDiscardCandidateTitle', 'decisionDiscardCandidateConfirmation', 'decisionRollbackTitle', 'decisionRollbackConfirmation',
-    'decisionCurrentSnapshot', 'decisionNoCurrentSnapshot', 'decisionLearningRuns', 'decisionNoLearningRuns', 'decisionSnapshots', 'decisionNoSnapshots',
-    'decisionLearningDetail', 'decisionNoLearningDetail', 'decisionFrozenInput', 'decisionStructuralReplay', 'decisionStructuralReplayHint',
-    'decisionReplayPassed', 'decisionReplayFailed', 'decisionReplayPending', 'decisionOperations', 'decisionNoOperations', 'decisionPrincipleDiff',
-    'decisionSourceRecords', 'decisionCorrectionDirection',
-    'decisionDiffAdded', 'decisionDiffChanged', 'decisionDiffRemoved', 'decisionBefore', 'decisionAfter', 'decisionNoPrincipleChanges', 'decisionNoSnapshotForRun',
-    'decisionPrincipleEdit', 'decisionPrincipleRemove', 'decisionPrincipleText', 'decisionPrincipleLength',
-    'decisionPrincipleSave', 'decisionPrincipleSaving', 'decisionPrincipleSaveFailed', 'decisionPrincipleConflict',
-    'decisionPrincipleRemoveTitle', 'decisionPrincipleRemoveBody', 'decisionPrincipleRemoveConfirm', 'decisionPrincipleWorkspaceFixed',
-    'decisionApplyEditedCount', 'decisionApplyRemovedCount',
-    'decisionSnapshotPin', 'decisionNoSnapshotPin', 'decisionReviewedPrinciples', 'decisionL5Mappings', 'decisionExclusions', 'decisionNoExclusions',
-    'decisionLearningOutcome_running', 'decisionLearningOutcome_candidate', 'decisionLearningOutcome_published', 'decisionLearningOutcome_rejected',
-    'decisionLearningOutcome_rolled_back', 'decisionLearningOutcome_failed', 'decisionSnapshotState_draft', 'decisionSnapshotState_published', 'decisionSnapshotState_rolled_back',
-    'decisionAddNote', 'decisionAdvancedSettings', 'decisionAdvancedSettingsHint',
-    'decisionAgentName', 'decisionAgentPreference', 'decisionAgentPreferenceHint',
-    'decisionAgentStateArchived', 'decisionAgentStateDisabled', 'decisionAgentStateEnabled',
-    'decisionAllAssistants', 'decisionAllFeedback', 'decisionAllOutcomes', 'decisionAllReasons', 'decisionAllStates',
-    'decisionApplyFilters', 'decisionArchiveAgent', 'decisionArchiveConfirmation', 'decisionArchiveTitle',
-    'decisionBackToRecords', 'decisionCancelConfirmation', 'decisionCancelTitle',
-    'decisionChooseAssistant', 'decisionConfirmConsequence', 'decisionCorrectionFutureOnly', 'decisionCorrectionScope', 'decisionCorrectionTarget',
-    'decisionCurrentEvidence', 'decisionCurrentScope',
-    'decisionDeleteAgent', 'decisionDeleteAgentConfirm', 'decisionDeleteAgentLead', 'decisionDeleteAgentTitle',
-    'decisionDeleteCountCases', 'decisionDeleteCountEvidence', 'decisionDeleteCountFeedback', 'decisionDeleteCountLearning', 'decisionDeleteStale',
-    'decisionDisableAgent', 'decisionDisableConfirmation', 'decisionDisableTitle',
-    'decisionDiscard', 'decisionDiscardConfirmation', 'decisionDiscardTitle', 'decisionDisputeConsequence', 'decisionEditAgent',
-    'decisionEnableAgent', 'decisionEnableConfirmation', 'decisionEnableTitle',
-    'decisionEvaluationHistory', 'decisionEvaluationNumber', 'decisionEvidenceDeleted', 'decisionEvidenceSuperseded', 'decisionEvidenceUnavailable',
-    'decisionFeedbackDisputed', 'decisionFeedbackHistory', 'decisionFeedbackNone', 'decisionFeedbackValidated',
-    'decisionFilterAgent', 'decisionFilterFeedback', 'decisionFilterOutcome', 'decisionFilterReason', 'decisionFilterScope', 'decisionFilterState',
-    'decisionHistoricalContextUsed', 'decisionInboxEmpty', 'decisionKeepEditing', 'decisionLegacyMemory', 'decisionLoadMore',
-    'decisionMetricActivity', 'decisionMetricAttemptsTotal', 'decisionMetricAutoAnswerRate', 'decisionMetricAutoAnswered',
-    'decisionMetricCancelled', 'decisionMetricCasesOpened', 'decisionMetricCorrections', 'decisionMetricEscalated',
-    'decisionMetricEvidenceConflicting', 'decisionMetricEvidenceDeleted', 'decisionMetricEvidenceFailures', 'decisionMetricEvidenceStale',
-    'decisionMetricExhausted', 'decisionMetricFeedback', 'decisionMetricFeedbackParticipation', 'decisionMetricInterrupted',
-    'decisionMetricMeanLatency', 'decisionMetricRatingsDown', 'decisionMetricRatingsUndone', 'decisionMetricRatingsUp',
-    'decisionMetricReassignments', 'decisionMetricReturns', 'decisionMetricSelectorOffBypasses', 'decisionMetricWindow',
-    'decisionMetricWindow24h', 'decisionMetricWindow30d', 'decisionMetricWindow7d', 'decisionMetricWindowAll',
-    'decisionMoreFilters', 'decisionNativeAnswerHint', 'decisionNoAnswer', 'decisionNoEarlierEvaluations',
-    'decisionNoEvidence', 'decisionNoFeedback', 'decisionNoHistoricalContext', 'decisionNoPreference', 'decisionNoReviewedPrinciples',
-    'decisionNoteNoEffect', 'decisionOutcomeAnswer', 'decisionOutcomeEscalate', 'decisionOutcomeFailed', 'decisionOutcomeReturn',
-    'decisionPageDescription', 'decisionPendingReview', 'decisionPinnedEmpty', 'decisionPrimaryNavigation',
-    'decisionPrincipleDetailsOnOpen', 'decisionProfileHistory', 'decisionRawMetrics', 'decisionReasonSummary',
-    'decisionRecordFilters', 'decisionRecoveryActions', 'decisionReviewedPrinciplesUsed', 'decisionSelectRecord',
-    'decisionStatusClosed', 'decisionSubmitCorrection', 'decisionVersionUnavailable', 'decisionViewAssistant',
-    'decisionAuto', 'decisionAutoAnswerOff', 'decisionAutoAnswerOn', 'decisionAutoReadinessUnknown', 'decisionAutoShadowOff', 'decisionAutoShadowOn', 'decisionAutoShadowUnknown',
-    'decisionRouteFailureAborted', 'decisionRouteFailureCandidateLimit', 'decisionRouteFailureContextBudget', 'decisionRouteFailureInvalidOutput',
-    'decisionRouteFailureModelError', 'decisionRouteFailureRouteUnavailable', 'decisionRouteFailureTimeout', 'decisionRouteFailureTruncated', 'decisionRouteFailureUnknown',
-    'decisionNoAssignedAgent', 'decisionNoRouteHistory', 'decisionReasonUnownedNoRoute', 'decisionReasonRouteFailure',
-    'decisionRouteHistory', 'decisionRouteModeAuto', 'decisionRouteModeExplicit', 'decisionRouteModeManual', 'decisionRouteModeNone',
-    'decisionRouteModePinned', 'decisionRouteModeShadow', 'decisionRouteModeUnknown',
-    'decisionRouteStatusAmbiguous', 'decisionRouteStatusFailure', 'decisionRouteStatusNone', 'decisionRouteStatusSelected',
-    'decisionRoutingAgreement', 'decisionRoutingAutoAmbiguous', 'decisionRoutingAutoFailure', 'decisionRoutingAutoNone', 'decisionRoutingAutoSelected',
-    'decisionRoutingBaseline', 'decisionRoutingDiagnostic', 'decisionRoutingDirection', 'decisionRoutingDisagreement', 'decisionRoutingManualReassign',
-    'decisionRoutingNoData', 'decisionRoutingOpenRecord', 'decisionRoutingReview', 'decisionRoutingShadowAmbiguous', 'decisionRoutingShadowFailure',
-    'decisionRoutingShadowNone', 'decisionRoutingShown', 'decisionRoutingUncomparable',
-    // Public and private memory zones for shared assistants.
-    'decisionAgentsShared', 'decisionLayerSize', 'decisionNoPublicGuidance', 'decisionPartitionEmpty',
-    'decisionPartitionLegacy', 'decisionPartitionNoPrinciples', 'decisionPartitionPinnedNotUsed', 'decisionPartitionSources',
-    'decisionPartitionState', 'decisionPartitionUsed', 'decisionPrivateIsolation', 'decisionPublicApplyConfirmation',
-    'decisionPublicApplyTitle', 'decisionPublicCandidate', 'decisionPublicChanges', 'decisionPublicCurrentVersion',
-    'decisionPublicDiscardConfirmation', 'decisionPublicDisclosureAcknowledge', 'decisionPublicDisclosureBody', 'decisionPublicDisclosureTitle',
-    'decisionPublicFromOtherWorkspace', 'decisionPublicFromThisWorkspace', 'decisionPublicGuidanceOnly', 'decisionPublicGuidanceUsed',
-    'decisionPublicLegacy', 'decisionPublicMemory', 'decisionPublicNeedReview', 'decisionPublicNoChanges',
-    'decisionPublicNoCurrent', 'decisionPublicNoCurrentParent', 'decisionPublicParents', 'decisionPublicPinnedEmpty',
-    'decisionPublicPublish', 'decisionPublicReadFailed', 'decisionPublicRefresh', 'decisionPublicRefreshing',
-    'decisionPublicReplay', 'decisionPublicRetry', 'decisionPublicReviewMismatch', 'decisionPublicRollback',
-    'decisionPublicRollbackConfirmation', 'decisionPublicRollbackTitle', 'decisionPublicSourceCount', 'decisionPublicSources',
-    'decisionPublicStatusCandidate', 'decisionPublicStatusDisclosureRequired', 'decisionPublicStatusEmptySources', 'decisionPublicStatusError',
-    'decisionPublicStatusFailed', 'decisionPublicStatusIdle', 'decisionPublicStatusLoading', 'decisionPublicStatusPublished',
-    'decisionPublicStatusRejected', 'decisionPublicStatusRolledBack', 'decisionPublicStatusRunning', 'decisionPublicStatusUpToDate',
-    'decisionPublicWorkspaces', 'decisionScopeCurrentWorkspace', 'decisionWorkspaceExperience',
-    // The assistant editor's visual scope/route controls (client.decision-model.js
-    // data face): ordinary-language labels, never JSON-box copy.
-    'decisionScopeTitle', 'decisionScopeHint', 'decisionScopePaths', 'decisionScopeTags',
-    'decisionScopeAdd', 'decisionScopeRemove',
-    'decisionRouteTitle', 'decisionRouteHint', 'decisionRouteProvider', 'decisionRouteModel', 'decisionRouteEffort',
-    'decisionRouteAdd', 'decisionRouteRemove', 'decisionRouteIncomplete', 'decisionRouteEmpty',
-    'decisionPublicCurrentPrinciples', 'decisionPublicCurrentText', 'decisionPublicFrozenInput',
-    'decisionPublicOpAdd', 'decisionPublicOpMerge', 'decisionPublicOpNarrow', 'decisionPublicOpRefine', 'decisionPublicOpRetire',
-    'decisionPublicProposedText', 'decisionPublicScope',
-    'decisionExport',
-    'decisionExportAdvanced',
-    'decisionExportBytes',
-    'decisionExportChecksum',
-    'decisionExportConfirm',
-    'decisionExportConfirmation',
-    'decisionExportCopied',
-    'decisionExportCopyPath',
-    'decisionExportFailed',
-    'decisionExportFile',
-    'decisionExportHint',
-    'decisionExportInvalidResult',
-    'decisionExportRetry',
-    'decisionExportSucceeded',
-    'decisionExportTitle',
-    'decisionExportTooLarge',
-    'decisionExportUnavailable',
-    'decisionExportWriteFailed',
-    'decisionExporting',
-    // Pending overview: the sidebar bubble and its live region live in the entry
-    // NS; the grouped inbox and the undelivered-ruling notice live in the
-    // decision model's data face.
-    'decisionPendingBubbleTitle', 'decisionPendingAnnounce',
-    'decisionInboxGrouping', 'decisionInboxGroupByWorkspace', 'decisionInboxGroupByAgent',
-    'decisionInboxOtherWorkspace', 'decisionInboxUnownedAgent', 'decisionInboxAssistantFallback',
-    'decisionInboxSourceWorkspace', 'decisionInboxOpenSourceSession', 'decisionInboxSourceInactive',
-    'decisionDeliveryUnavailableTitle', 'decisionDeliveryUnavailable', 'decisionDeliveryDismiss',
-    // Profile-level judgment history: the source filter, the no-session wording of
-    // the still session-scoped advanced view, and the export gate copy.
-    'decisionFilterSource', 'decisionAllSessions', 'decisionNoSessionMetrics', 'decisionExportNeedsSession',
     // Taste shell, visual sidecar editor, and management page.
     'tasteTitle', 'tastePanelLabel', 'tasteLoading', 'tasteReadFailed',
     'tastePendingBubbleTitle', 'tastePendingAnnounce', 'tasteChainProvider', 'tasteChainModel',
@@ -3044,7 +2472,6 @@ describe('weir settings client half', () => {
       ['lib/client.robash-model.js', undefined],
       ['lib/client.lsp-model.js', undefined],
       ['lib/client.disabled-categories-editor.js', chunkRequire],
-      ['lib/client.decision-model.js', undefined],
       ['lib/client.taste-model.js', undefined],
       ['lib/client.notify-permissions.js', chunkRequire],
       ['lib/client.file-lease-badge.js', chunkRequire],
@@ -3071,25 +2498,9 @@ describe('weir settings client half', () => {
       // from its feature namespace — byte-identical in both homes.
       ['worktreeLoading', ['NS (entry)', 'lib/client.worktree-model.js']],
       ['tasteLoading', ['NS (entry)', 'lib/client.taste-model.js']],
-      // Decision shells render before their feature namespace arrives; these
-      // four strings are byte-identical in the synchronous and chunk homes.
-      ['decisionSelector', ['NS (entry)', 'lib/client.decision-model.js']],
-      ['decisionLoading', ['NS (entry)', 'lib/client.decision-model.js']],
-      ['decisionLoadingShort', ['NS (entry)', 'lib/client.decision-model.js']],
-      ['decisionReadFailed', ['NS (entry)', 'lib/client.decision-model.js']],
       // the edit-lock card titles: the pre-arrival placeholder reads them from
       // NS, the card from its feature namespace — byte-identical in both homes
       ['leaseToolTitle_edit_lock_acquire', ['NS (entry)', 'lib/client.file-lease-tool-view.js']],
-      // The shared composer-style model picker resolves its strings through the
-      // caller's `t`: the settings page owns them in "settings.weir.page", the
-      // assistant editor's route rows in the decision namespace. Six byte-identical
-      // copies, so the picker never renders a raw dictionary key.
-      ['catalogLoading', ['lib/client.settings-page.js', 'lib/client.decision-model.js']],
-      ['pickerModel', ['lib/client.settings-page.js', 'lib/client.decision-model.js']],
-      ['pickerEffort', ['lib/client.settings-page.js', 'lib/client.decision-model.js']],
-      ['effortProviderDefault', ['lib/client.settings-page.js', 'lib/client.decision-model.js']],
-      ['catalogFailed', ['lib/client.settings-page.js', 'lib/client.decision-model.js']],
-      ['modelEmpty', ['lib/client.settings-page.js', 'lib/client.decision-model.js']],
       ['leaseToolTitle_edit_lock_release', ['NS (entry)', 'lib/client.file-lease-tool-view.js']],
       ['leaseToolTitle_edit_lock_hold', ['NS (entry)', 'lib/client.file-lease-tool-view.js']],
       ['leaseToolTitle_edit_lock_status', ['NS (entry)', 'lib/client.file-lease-tool-view.js']],

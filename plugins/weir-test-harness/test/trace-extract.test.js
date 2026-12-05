@@ -226,15 +226,6 @@ const PRE_MIGRATION_KEYS = [
   'historyTools',
   'historyAdditions',
   'developerAdditions',
-  // Decision evaluator sidecar observations (P1 live integration scenarios).
-  'decisionEvaluator',
-  'decisionQuestionIds',
-  'decisionEvidenceIds',
-  'decisionConsultResult',
-  'decisionProbeRecord',
-  'decisionRecoveryReplay',
-  'decisionFeedbackAction',
-  'decisionIsolationLeak',
 ]
 
 // The one-shot child settlement scenario (and the edit-lock delegate scenarios
@@ -321,7 +312,7 @@ describe('trace record key migration', () => {
       for (const key of Object.keys(scenario.observe?.(syntheticObs()) ?? {})) union.add(key)
     }
     const tasteKeys = ['hasDoctrine', 'hasTasteHeading', 'recallResults', 'tasteAnswer', 'tasteCard', 'tasteChild', 'tasteExtract', 'tasteExtraction', 'tasteProse', 'tasteSlice', 'tasteTurn']
-    assert.deepEqual([...union].sort(), [...PRE_MIGRATION_KEYS, 'oneShotResultSeen', 'retiredGuidance', 'plannedSummaryRead', 'plannedResumeRead', 'plannedCheckpointIds', 'replyToolOffered', 'sessionId', 'managementComplete', 'aiApproved', 'incarnationRebound', 'decisionLearning', ...tasteKeys, ...(process.env.WEIR_IT_CAPABILITY_DUAL === '1' || process.env.WEIR_IT_CAPABILITY_LIFECYCLE_DUAL === '1' || process.env.WEIR_IT_CAPABILITY_LIFECYCLE_RETAINED === '1' || process.env.WEIR_IT_MCP_SCOPED_CANARY === '1' ? ['probeServed'] : [])].sort())
+    assert.deepEqual([...union].sort(), [...PRE_MIGRATION_KEYS, 'oneShotResultSeen', 'retiredGuidance', 'plannedSummaryRead', 'plannedResumeRead', 'plannedCheckpointIds', 'replyToolOffered', 'sessionId', 'managementComplete', 'aiApproved', 'incarnationRebound', ...tasteKeys, ...(process.env.WEIR_IT_CAPABILITY_DUAL === '1' || process.env.WEIR_IT_CAPABILITY_LIFECYCLE_DUAL === '1' || process.env.WEIR_IT_CAPABILITY_LIFECYCLE_RETAINED === '1' || process.env.WEIR_IT_MCP_SCOPED_CANARY === '1' ? ['probeServed'] : [])].sort())
   })
 
   it('every scenario emits at least one observation key (no silent gap)', () => {

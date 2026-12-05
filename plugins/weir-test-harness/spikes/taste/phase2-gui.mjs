@@ -7,7 +7,7 @@ import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
-import { connectCdp, waitFor } from '../decision/cdp.mjs'
+import { connectCdp, waitFor } from './cdp.mjs'
 import { TasteBroker } from '../../../weir-harness/src/taste/broker.js'
 
 const lane = fileURLToPath(new URL('../../../..', import.meta.url))
@@ -39,8 +39,8 @@ let app, cdp, interrupted, appError
 const page = 'main[data-page="weir-taste"]'
 const badge = '[data-weir-taste-bubble]'
 const trialItems = `${page} .weir-taste-trial-list article`
-const detail = `${page} .weir-da-record-detail-pane article`
-const rows = `${page} button.weir-da-record-row`
+const detail = `${page} .weir-ui-record-detail-pane article`
+const rows = `${page} button.weir-ui-record-row`
 const dialog = `${page} dialog[open]`
 const trial = { prefer: '在变更摘要中列出复验命令', excerpt: '报告验收结果时，请列出能复验的命令。' }
 const withdraw = { prefer: '按功能归类每项界面变更', excerpt: '写交接时，我倾向按功能归类变更。' }
@@ -183,7 +183,7 @@ async function review() {
   await until('second trial visible', () => visible(trialItems, withdraw.prefer))
   check('active tab highlights trials at top with all three review actions', await visible(`${page} .weir-taste-banner`, '试运行中的新偏好') &&
     await cdp.evaluate(`(() => {const article = document.querySelector(${JSON.stringify(trialItems)}); return article &&
-      article.closest('.weir-da-record-list').firstElementChild.contains(article) && ['保留转正','编辑','撤回并抑制'].every(s => article.innerText.includes(s));})()`))
+      article.closest('.weir-ui-record-list').firstElementChild.contains(article) && ['保留转正','编辑','撤回并抑制'].every(s => article.innerText.includes(s));})()`))
   await click(`${trialItems} button`, trial.prefer)
   check('trial detail shows the source excerpt', await until('trial source', async () => await visible(detail, '来源摘录') && await visible(detail, trial.excerpt)))
   await cdp.screenshot(join(root, 'trial.png'))

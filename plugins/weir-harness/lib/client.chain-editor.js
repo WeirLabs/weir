@@ -164,7 +164,7 @@ window.__ModuleLoader__.load({
 						const update = patch => setRungs(current => current.map((item, at) => at === index ? { ...item, ...patch } : item));
 						const fallback = react_jsx_runtime.jsx("div", { style: { display: "flex", flexWrap: "wrap", gap: "8px", minWidth: 0 },
 							children: [["provider", "tasteChainProvider"], ["model", "tasteChainModel"], ["reasoningEffort", "tasteChainEffort"]].map(([key, label]) =>
-								react_jsx_runtime.jsxs("label", { className: "weir-da-field", children: [
+								react_jsx_runtime.jsxs("label", { className: "weir-ui-field", children: [
 									t(label), react_jsx_runtime.jsx("input", { type: "text", value: rung[key], disabled, onChange: event => update({ [key]: event.target.value }) })
 								] }, key))
 						});

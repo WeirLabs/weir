@@ -6,9 +6,9 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { TasteBroker } from '../../src/taste/broker.js'
 import { createTasteRemoteService } from '../../src/taste/remote.js'
-import { MIGRATIONS } from '../../src/decision/store/schema.js'
+import { createLegacyDecisionSchema } from '../helpers/legacy-decision-fixture.js'
 import { loadClientChunk } from '../helpers/load-client-chunk.js'
-import { makeReactRuntime, textOf } from '../decision/page-test-helpers.js'
+import { makeReactRuntime, textOf } from '../helpers/react-test-helpers.js'
 
 const tuple = { when: 'When reviewing patches', prefer: 'Keep changes small', over: 'Batch unrelated changes', because: 'Focused reviews are easier', categories: ['coding'], exceptions: ['Generated changes'] }
 const node = (elementType, props, key) => ({ elementType, props: props ?? {}, key })
@@ -26,7 +26,7 @@ async function mount(t, { bound = true, language = 'en', visualViewport, seedLeg
     if (name === 'react/jsx-runtime') return { jsx: node, jsxs: node }
     throw new Error(`Unexpected require: ${name}`)
   }
-  const ui = await load('decision-ui', requireStub)
+  const ui = await load('weir-ui', requireStub)
   const page = await load('taste-page', requireStub)
   assert.equal(page.PAGE_ID, 'weir-taste')
   Object.assign(globalThis.window, { innerWidth: visualViewport ? 360 : 1440, visualViewport })
@@ -35,11 +35,10 @@ async function mount(t, { bound = true, language = 'en', visualViewport, seedLeg
   if (seedLegacy) {
     mkdirSync(join(legacy, '..'), { recursive: true })
     const old = new DatabaseSync(legacy)
-    for (const stmt of MIGRATIONS[0]) old.exec(stmt)
-    old.exec(`PRAGMA user_version=1;
-      INSERT INTO agent_profiles (agent_id, workspace_key, name, state, scope_json, user_desc_rev, chain_json, created_at, updated_at)
-        VALUES ('legacy-id', '${home}', 'Old profile', 'enabled', '{}', 1, '[]', 0, 1);
-      INSERT INTO agent_profile_revisions VALUES ('legacy-id', 'user', 1, 'Prefer short release notes', 0);`)
+    createLegacyDecisionSchema(old, 1)
+    old.prepare(`INSERT INTO agent_profiles (agent_id, workspace_key, name, state, scope_json, user_desc_rev, chain_json, created_at, updated_at)
+      VALUES ('legacy-id', ?, 'Old profile', 'enabled', '{}', 1, '[]', 0, 1)`).run(home)
+    old.exec("INSERT INTO agent_profile_revisions VALUES ('legacy-id', 'user', 1, 'Prefer short release notes', 0)")
     old.close()
   }
   const broker = new TasteBroker({ profileContext: { home, name: 'test' }, agents: { get: () => bound ? { session: { header: { cwd: home } } } : null } })
@@ -140,7 +139,7 @@ async function mount(t, { bound = true, language = 'en', visualViewport, seedLeg
     assert.equal(modal.ref.current.open, true)
     return click(label, modal)
   }
-  const row = prefer => one(n => n.className === 'weir-da-record-row' && textOf(n).startsWith(prefer), `row ${prefer}`)
+  const row = prefer => one(n => n.className === 'weir-ui-record-row' && textOf(n).startsWith(prefer), `row ${prefer}`)
   const select = async prefer => { row(prefer).onClick({ currentTarget: null }); return settle() }
   const change = (control, value) => { control.onChange({ target: { value } }); return render() }
   const fields = () => all(n => n.type === 'textarea')
@@ -330,7 +329,7 @@ test('review trials, adopt or suppress candidates, and merge or dismiss locked s
   await h.click('Dismiss & suppress', item('Suppress this candidate'))
   await h.confirm('Dismiss & suppress')
   assert.equal(h.broker.getEntry(rejected).status, 'rejected')
-  const suggestion = text => h.one(n => n.className === 'weir-da-answer-summary' && textOf(n).includes(text), 'suggestion')
+  const suggestion = text => h.one(n => n.className === 'weir-ui-answer-summary' && textOf(n).includes(text), 'suggestion')
   await h.click('Merge suggestion', suggestion('Merge this'))
   await h.click('Ignore', suggestion('Do not merge this'))
   assert.equal(h.broker.getEntry(locked).prefer, 'Locked')
@@ -396,7 +395,7 @@ test('compact drill-in tracks the 200% visual viewport without page timers or bo
   viewport.scale = 1
   listeners.get('resize')()
   assert.equal(h.render().style, undefined)
-  assert.match(uiCss(page), /@media \(max-width: 760px\)[\s\S]*data-drill-in="true"\] \.weir-da-record-list \{ display: none; \}/)
+  assert.match(uiCss(page), /@media \(max-width: 760px\)[\s\S]*data-drill-in="true"\] \.weir-ui-record-list \{ display: none; \}/)
   h.cleanup()
   assert.equal(listeners.size, 0)
   function uiCss(tree) { return tree.children[0].children }
