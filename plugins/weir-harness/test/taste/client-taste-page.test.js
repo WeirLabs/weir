@@ -1,0 +1,344 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { TasteBroker } from '../../src/taste/broker.js'
+import { createTasteRemoteService } from '../../src/taste/remote.js'
+import { MIGRATIONS } from '../../src/decision/store/schema.js'
+import { loadClientChunk } from '../helpers/load-client-chunk.js'
+import { makeReactRuntime, textOf } from '../decision/page-test-helpers.js'
+
+const tuple = { when: 'When reviewing patches', prefer: 'Keep changes small', over: 'Batch unrelated changes', because: 'Focused reviews are easier', categories: ['coding'], exceptions: ['Generated changes'] }
+const node = (elementType, props, key) => ({ elementType, props: props ?? {}, key })
+const load = async (url, scope) => (await loadClientChunk(`lib/client.${url}.js`, scope)).exports
+
+// Keep the hook state of each mounted element separately (especially the editor,
+// disclosures and confirmation). RPCs go to the real broker and SQLite store.
+async function mount(t, { bound = true, language = 'en', visualViewport, seedLegacy } = {}) {
+  const previousWindow = globalThis.window
+  const runtimes = new Map()
+  let runtime
+  const models = await load('taste-model')
+  const requireStub = name => {
+    if (name === 'react') return new Proxy({}, { get: (_, key) => (...args) => runtime.react[key](...args) })
+    if (name === 'react/jsx-runtime') return { jsx: node, jsxs: node }
+    throw new Error(`Unexpected require: ${name}`)
+  }
+  const ui = await load('decision-ui', requireStub)
+  const page = await load('taste-page', requireStub)
+  assert.equal(page.PAGE_ID, 'weir-taste')
+  Object.assign(globalThis.window, { innerWidth: visualViewport ? 360 : 1440, visualViewport })
+  const home = mkdtempSync(join(tmpdir(), 'weir-taste-page-'))
+  const legacy = join(home, 'weir', 'profiles', 'test', 'decisions', 'decision.db')
+  if (seedLegacy) {
+    mkdirSync(join(legacy, '..'), { recursive: true })
+    const old = new DatabaseSync(legacy)
+    for (const stmt of MIGRATIONS[0]) old.exec(stmt)
+    old.exec(`PRAGMA user_version=1;
+      INSERT INTO agent_profiles (agent_id, workspace_key, name, state, scope_json, user_desc_rev, chain_json, created_at, updated_at)
+        VALUES ('legacy-id', '${home}', 'Old profile', 'enabled', '{}', 1, '[]', 0, 1);
+      INSERT INTO agent_profile_revisions VALUES ('legacy-id', 'user', 1, 'Prefer short release notes', 0);`)
+    old.close()
+  }
+  const broker = new TasteBroker({ profileContext: { home, name: 'test' }, agents: { get: () => bound ? { session: { header: { cwd: home } } } : null } })
+  const service = createTasteRemoteService({ broker: () => broker })
+  const calls = [], counts = [], refreshes = []
+  const props = {
+    ui, model: models, getSessionId: () => bound ? 'fixture-session' : null,
+    connection: { rpc: { async call(path, method, envelope, signal) {
+      assert.equal(path, '/api')
+      const name = method.replace(/^weirTaste\//, '')
+      const args = envelope.args.args
+      calls.push({ name, args, signal })
+      return { ok: true, value: await service[name](args) }
+    } } },
+    publishPendingCount: (...args) => counts.push(args), refreshPending: () => refreshes.push(true),
+    t: (key, values = {}) => {
+      const text = models.dictionaries[language][key]
+      assert.ok(text, `Missing ${language} string: ${key}`)
+      return text.replace(/\{(\w+)\}/g, (_, name) => String(values[name]))
+    },
+  }
+  let tree
+  const render = () => {
+    const mounted = new Set()
+    const expand = (element, path) => {
+      if (Array.isArray(element)) return element.map((child, i) => expand(child, `${path}.${child?.key ?? i}`))
+      if (!element || typeof element !== 'object') return element
+      const { elementType, props } = element
+      if (typeof elementType === 'function') {
+        const key = `${path}/${elementType.name}`
+        let record = runtimes.get(key)
+        if (!record) {
+          const instance = makeReactRuntime()
+          const { react } = instance
+          // useCallback participates in the hook order and keeps dependencies stable.
+          react.useCallback = (fn, deps) => {
+            const memo = react.useRef(null)
+            if (!memo.current || deps.some((dep, i) => !Object.is(dep, memo.current.deps[i]))) memo.current = { fn, deps }
+            return memo.current.fn
+          }
+          const originalId = react.useId
+          const prefix = runtimes.size
+          react.useId = () => `${prefix}-${originalId()}`
+          record = instance
+          runtimes.set(key, record)
+        }
+        mounted.add(key)
+        runtime = record
+        runtime.begin()
+        const result = elementType(props)
+        return expand(result, key)
+      }
+      if (elementType === 'dialog' && props.ref && !props.ref.current) {
+        props.ref.current = { showModal() { this.open = true }, close() { this.open = false }, isConnected: true, getClientRects: () => [1] }
+      }
+      return { ...props, type: elementType, children: expand(props.children, path) }
+    }
+    tree = expand(node(page.TastePage, props), 'root')
+    for (const [key, state] of runtimes) {
+      if (mounted.has(key)) state.effects()
+      else { state.unmount(); runtimes.delete(key) }
+    }
+    return tree
+  }
+  const cleanup = () => { for (const state of runtimes.values()) state.unmount(); runtimes.clear() }
+  t.after(async () => { cleanup(); globalThis.window = previousWindow; await broker.close(); rmSync(home, { recursive: true, force: true }) })
+  const settle = async () => {
+    render()
+    await new Promise(resolve => setImmediate(resolve))
+    render()
+    await new Promise(resolve => setImmediate(resolve))
+    return render()
+  }
+  const descendants = (match, element) => Array.isArray(element) ? element.flatMap(item => descendants(match, item)) :
+    element && typeof element === 'object' ? [...(match(element) ? [element] : []), ...descendants(match, element.children)] : []
+  const all = (match, root = tree) => descendants(match, root)
+  const one = (match, label, root) => {
+    const found = all(match, root)
+    assert.equal(found.length, 1, `Expected one ${label}`)
+    return found[0]
+  }
+  const button = (label, root) => one(n => n.type === 'button' && textOf(n) === label, `button ${label}`, root)
+  const click = async (label, root) => {
+    const control = button(label, root)
+    assert.equal(control.disabled === true, false, label)
+    await control.onClick({ currentTarget: null })
+    return settle()
+  }
+  const tab = async label => {
+    const nav = one(n => n.type === 'nav', 'nav')
+    const control = one(n => n.type === 'button' && textOf(n).startsWith(label), label, nav)
+    control.onClick({ currentTarget: null })
+    return settle()
+  }
+  const dialog = () => one(n => n.type === 'dialog', 'native confirmation')
+  const confirm = async label => {
+    const modal = dialog()
+    assert.equal(modal.ref.current.open, true)
+    return click(label, modal)
+  }
+  const row = prefer => one(n => n.className === 'weir-da-record-row' && textOf(n).startsWith(prefer), `row ${prefer}`)
+  const select = async prefer => { row(prefer).onClick({ currentTarget: null }); return settle() }
+  const change = (control, value) => { control.onChange({ target: { value } }); return render() }
+  const fields = () => all(n => n.type === 'textarea')
+  const save = async () => { await one(n => n.type === 'form', 'editor form').onSubmit({ preventDefault() {} }); return settle() }
+  return { broker, legacy, calls, counts, refreshes, props, one, all, button, click, tab, dialog, confirm, render, settle, row, select, change, fields, save, cleanup }
+}
+
+test('three tabs show real counts with workspace scope, readable text, and no internal identifiers', async t => {
+  const h = await mount(t, { language: 'zh' })
+  const active = await h.broker.createEntry({ ...tuple, scope: 'workspace', sessionId: 'fixture-session' })
+  const { entryId } = active
+  const suggested = await h.broker.entries.update(entryId, { addExceptions: ['新的例外'] }, { actor: 'auto_refine' })
+  await h.broker.entries.create({ ...tuple, prefer: '候选记录', actor: 'auto_extract' })
+  await h.broker.entries.create({ ...tuple, prefer: '试运行记录', status: 'trial' })
+  const disabled = await h.broker.entries.create({ ...tuple, prefer: '停用记录', status: 'disabled' })
+  await h.broker.setStatus({ entryId: disabled.entryId, status: 'rejected' })
+  await h.broker.entries.create({ ...tuple, prefer: '另一条停用记录', status: 'disabled' })
+  let tree = await h.settle()
+  assert.equal(textOf(h.one(n => n.type === 'h1', 'page title')), '偏好与品味')
+  assert.match(textOf(tree), /全局 \+ 当前仓库/)
+  assert.deepEqual(h.all(n => n.type === 'button', h.one(n => n.type === 'nav', 'nav')).map(textOf), ['生效中2', '待确认2', '已停用与抑制2'])
+  assert.equal(h.all(n => n['data-variant'] === 'primary').length, 1)
+  assert.deepEqual(h.counts.at(-1), [3, 'fixture-session'])
+  assert.deepEqual(h.calls.find(call => call.name === 'listEntries').args, { sessionId: 'fixture-session' })
+  await h.select(tuple.prefer)
+  assert.match(textOf(h.render()), /生效 0 · 召回 0 · 纠正 0/)
+  tree = await h.tab('待确认')
+  assert.match(textOf(tree), /候选记录/)
+  assert.match(textOf(tree), /新的例外/)
+  for (const secret of [entryId, active.repoKey, suggested.pendingSuggestions[0].suggestionId, active.originDeviceId]) {
+    assert.equal(JSON.stringify(tree).includes(secret), false, 'internal ID was rendered into a prop or text')
+  }
+  tree = await h.tab('已停用与抑制')
+  assert.match(textOf(tree), /另一条停用记录/)
+  assert.match(textOf(tree), /解除抑制/)
+  await h.click('解除抑制')
+  assert.equal(h.broker.entries.listSuppressions().length, 0)
+})
+
+test('create, edit, pin, disable, re-enable, roll back and permanently delete in the actual store', async t => {
+  const h = await mount(t)
+  await h.settle()
+  await h.click('+ New preference')
+  assert.equal(h.fields().length, 4)
+  await h.save()
+  assert.match(textOf(h.render()), /This field is required/)
+  const fields = ['when', 'prefer', 'over', 'because']
+  fields.forEach((field, i) => h.change(h.fields()[i], tuple[field]))
+  assert.match(textOf(h.render()), /26\/600/)
+  await h.click('Current workspace')
+  await h.click('Coding')
+  await h.click('Add exception')
+  h.change(h.one(n => n['aria-label'] === 'Exception 1', 'exception'), 'To meet a release')
+  await h.click('Add exception')
+  const remove = h.all(n => n.type === 'button' && textOf(n) === 'Remove')[1]
+  remove.onClick()
+  await h.save()
+  const [entry] = h.broker.entries.list()
+  assert.equal(entry.prefer, tuple.prefer)
+  assert.equal(entry.status, 'active')
+  assert.equal(entry.scope, 'workspace')
+  assert.equal(entry.userLocked, true)
+  assert.deepEqual(entry.categories, ['coding', 'general'])
+  assert.deepEqual(entry.exceptions, ['To meet a release'])
+  assert.match(textOf(h.render()), /To meet a release/)
+
+  const setTier = async tier => { h.change(h.one(n => n.type === 'select' && n.value === h.broker.getEntry(entry).tier, 'entry tier'), tier); await h.settle() }
+  await setTier('hot')
+  assert.equal(h.broker.getEntry(entry).tier, 'hot')
+  await setTier('warm')
+  assert.equal(h.broker.getEntry(entry).tier, 'warm')
+  await h.click('Edit')
+  h.change(h.fields()[1], 'Keep reviews focused')
+  await h.tab('Pending review')
+  assert.match(textOf(h.dialog()), /Discard unsaved changes/)
+  await h.click('Cancel', h.dialog())
+  assert.equal(h.fields()[1].value, 'Keep reviews focused')
+  await h.save()
+  assert.equal(h.broker.getEntry(entry).prefer, 'Keep reviews focused')
+  assert.equal(h.calls.some(call => call.name === 'revisions'), false, 'history is lazy')
+  await h.click('Revision history')
+  const revision = h.one(n => n.type === 'li' && textOf(n).startsWith('Revision 1'), 'original revision')
+  await h.click('Restore this version', revision)
+  await h.confirm('Restore')
+  assert.equal(h.broker.getEntry(entry).prefer, tuple.prefer)
+  assert.equal(h.broker.getEntry(entry).revision, 5)
+  await h.click('Turn into doc snippet')
+  assert.match(textOf(h.one(n => n.type === 'pre', 'copyable Markdown')), /\*\*Prefer\*\*: Keep changes small/)
+
+  await h.click('Disable')
+  assert.equal(h.broker.getEntry(entry).status, 'disabled')
+  await h.tab('Disabled & suppressed')
+  await h.click('Re-enable')
+  assert.equal(h.broker.getEntry(entry).status, 'active')
+  await h.tab('Active')
+  await h.select(tuple.prefer)
+  await h.click('Delete permanently')
+  assert.ok(h.broker.getEntry(entry), 'delete requires confirmation')
+  await h.confirm('Delete permanently')
+  assert.equal(h.broker.getEntry(entry), null)
+  assert.deepEqual(h.broker.revisions(entry), [])
+  assert.equal(h.refreshes.length, 8)
+})
+
+test('review trials, adopt or suppress candidates, and merge or dismiss locked suggestions', async t => {
+  const h = await mount(t)
+  const make = (prefer, status) => h.broker.entries.create({ ...tuple, prefer, status, actor: 'auto_extract' })
+  const kept = await make('Keep this trial', 'trial')
+  const withdrawn = await make('Withdraw this trial', 'trial')
+  const adopted = await make('Adopt this candidate', 'candidate')
+  const edited = await make('Edit this candidate', 'candidate')
+  const rejected = await make('Suppress this candidate', 'candidate')
+  const locked = await h.broker.createEntry({ ...tuple, prefer: 'Locked' })
+  await h.broker.entries.update(locked.entryId, { addExceptions: ['Merge this'] }, { actor: 'auto_refine' })
+  await h.broker.entries.update(locked.entryId, { prefer: 'Do not merge this' }, { actor: 'auto_refine' })
+  await h.settle()
+  const item = title => h.one(n => n.type === 'article' && textOf(n).includes(title), `card ${title}`)
+  await h.click('Keep & promote', item('Keep this trial'))
+  assert.equal(h.broker.getEntry(kept).status, 'active')
+  await h.click('Withdraw & suppress', item('Withdraw this trial'))
+  assert.equal(h.broker.getEntry(withdrawn).status, 'trial')
+  await h.confirm('Withdraw & suppress')
+  assert.equal(h.broker.getEntry(withdrawn).status, 'rejected')
+  assert.ok(h.broker.entries.listSuppressions().some(item => item.entryId === withdrawn.entryId))
+  await h.tab('Pending review')
+  await h.click('Adopt', item('Adopt this candidate'))
+  assert.equal(h.broker.getEntry(adopted).status, 'active')
+  await h.click('Dismiss & suppress', item('Suppress this candidate'))
+  await h.confirm('Dismiss & suppress')
+  assert.equal(h.broker.getEntry(rejected).status, 'rejected')
+  const suggestion = text => h.one(n => n.className === 'weir-da-answer-summary' && textOf(n).includes(text), 'suggestion')
+  await h.click('Merge suggestion', suggestion('Merge this'))
+  await h.click('Ignore', suggestion('Do not merge this'))
+  assert.equal(h.broker.getEntry(locked).prefer, 'Locked')
+  assert.deepEqual(h.broker.getEntry(locked).exceptions, ['Generated changes', 'Merge this'])
+  assert.deepEqual(h.broker.getEntry(locked).pendingSuggestions, [])
+  await h.click('Edit & adopt', item('Edit this candidate'))
+  h.change(h.fields()[1], 'Refined candidate')
+  await h.save()
+  assert.equal(h.broker.getEntry(edited).status, 'active')
+  assert.equal(h.broker.getEntry(edited).prefer, 'Refined candidate')
+  assert.equal(h.broker.getEntry(edited).revision, 2, 'edit and adoption are one revision')
+  assert.equal(h.counts.at(-1)[0], 0)
+})
+
+test('legacy confirmation reports imported/skipped and leaves the source byte-identical', async t => {
+  const h = await mount(t, { seedLegacy: true })
+  const before = readFileSync(h.legacy)
+  // Seed one already-imported preference, so both counts are checked on the UI.
+  await h.broker.importLegacyDecision()
+  const tree = await h.settle()
+  assert.match(textOf(tree), /Found 1 preference/)
+  await h.click('Import from Decision Assistant')
+  assert.equal(h.calls.filter(call => call.name === 'importLegacyDecision').length, 0)
+  await h.click('Cancel', h.dialog())
+  await h.click('Import from Decision Assistant')
+  const after = await h.confirm('Import now')
+  assert.match(textOf(after), /Imported 0 preference\(s\) \(1 already present\)/)
+  assert.equal(h.all(n => n.type === 'button' && textOf(n) === 'Import from Decision Assistant').length, 0)
+  assert.deepEqual(h.broker.entries.list().map(({ prefer, status, userLocked }) => ({ prefer, status, userLocked })), [{ prefer: 'Prefer short release notes', status: 'active', userLocked: true }])
+  assert.deepEqual(readFileSync(h.legacy), before)
+})
+
+test('compact drill-in tracks the 200% visual viewport without page timers or body manipulation', async t => {
+  const source = readFileSync(new URL('../../lib/client.taste-page.js', import.meta.url), 'utf8')
+  assert.doesNotMatch(source, /\bsetInterval\b|\bsetTimeout\b|document\??\.body|@deepseek-ai\//)
+  const listeners = new Map()
+  const viewport = {
+    scale: 2, width: 180, height: 385, offsetLeft: 12, offsetTop: 18,
+    addEventListener: (name, callback) => listeners.set(name, callback),
+    removeEventListener: (name, callback) => { assert.equal(listeners.get(name), callback); listeners.delete(name) },
+  }
+  const h = await mount(t, { bound: false, visualViewport: viewport })
+  await h.broker.createEntry(tuple)
+  const page = await h.settle()
+  assert.equal(page['data-visual-viewport'], 'compact')
+  assert.deepEqual(page.style, { position: 'fixed', left: '12px', top: '18px', width: 180, height: 385, margin: 0, maxWidth: 'none', maxHeight: 'none', zIndex: 1000 })
+  const drillIn = () => h.one(n => n['data-drill-in'] !== undefined, 'master-detail')['data-drill-in']
+  assert.equal(drillIn(), false)
+  await h.select(tuple.prefer)
+  assert.equal(drillIn(), true)
+  await h.click('Back to list')
+  assert.equal(drillIn(), false)
+  await h.click('+ New preference')
+  assert.equal(h.button('Current workspace').disabled, true)
+  assert.match(textOf(h.render()), /Open a session inside a workspace/)
+  h.change(h.fields()[0], 'Unsaved draft')
+  await h.click('Back to list')
+  await h.confirm('Discard changes')
+  assert.equal(h.fields().length, 0)
+  viewport.offsetLeft = 21
+  listeners.get('scroll')()
+  assert.equal(h.render().style.left, '21px')
+  viewport.scale = 1
+  listeners.get('resize')()
+  assert.equal(h.render().style, undefined)
+  assert.match(uiCss(page), /@media \(max-width: 760px\)[\s\S]*data-drill-in="true"\] \.weir-da-record-list \{ display: none; \}/)
+  h.cleanup()
+  assert.equal(listeners.size, 0)
+  function uiCss(tree) { return tree.children[0].children }
+})

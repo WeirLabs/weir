@@ -94,6 +94,7 @@ describe('client channel adapters (composition root)', () => {
       './client.mcp-manager.js': {},
       './client.settings-page.js': settingsPageChunk,
       './client.chain-editor.js': {},
+      './client.taste-model.js': {},
       './client.robash-editor.js': {},
       './client.disabled-categories-editor.js': {},
       './client.lsp-panel.js': {},
@@ -386,8 +387,8 @@ describe('client channel adapters (composition root)', () => {
     reactStub.begin()
     item.component({ view: 'form', t: (key) => key })
     await flush()
-    // Three page controllers share the arrival (main, routing, decision).
-    expect(controllerConstructed).toHaveLength(3)
+    // Four page controllers share the arrival (main, routing, decision, taste).
+    expect(controllerConstructed).toHaveLength(4)
     const fetchEnv = controllerConstructed[0].deps.fetchEnv
     expect(typeof fetchEnv).toBe('function')
 

@@ -199,4 +199,45 @@ describe('client.chain-editor chunk', () => {
     expect(rung.children).toBe('pickerUnavailable')
     expect(typeof deepLane.children[1].children[1].onClick).toBe('function')
   })
+
+  it('edits a flat Taste route in plain fields when the picker is absent', async () => {
+    const { exports: { TasteChainEditorField }, reactStub } = await loadEditor()
+    const { exports: model } = await loadClientChunk('lib/client.taste-model.js')
+    const saved = []
+    const props = { ...model, t: key => key, text: '', edit: (...args) => saved.push(args) }
+    const render = () => { reactStub.begin(); return TasteChainEditorField(props) }
+    render().children[0].children[1].children[0].onClick()
+    render().children[1].children[0].children[0].onClick() // Add rung
+    let panel = render().children[1]
+    expect(panel.children.at(-1).children[1].disabled).toBe(true)
+    const labels = panel.children[0].children[0].children
+    expect(labels.map(label => label.children[0])).toEqual(['tasteChainProvider', 'tasteChainModel', 'tasteChainEffort'])
+    labels.forEach((label, index) => label.children[1].onChange({ target: { value: [' provider ', 'model-1', 'high'][index] } }))
+    panel = render().children[1]
+    expect(panel.children.at(-1).children[1].disabled).toBe(false)
+    panel.children.at(-1).children[1].onClick()
+    expect(saved).toEqual([['tasteSidecarChain', '[{"provider":"provider","model":"model-1","reasoningEffort":"high"}]']])
+  })
+
+  it('keeps each Taste picker within its own boundary and clears to the inherited route', async () => {
+    const { exports: { TasteChainEditorField }, reactStub } = await loadEditor()
+    const { exports: model } = await loadClientChunk('lib/client.taste-model.js')
+    const modelPicker = { ...PICKER_STUB, ModelPickerBoundary: props => props.children }
+    const saved = []
+    const props = { ...model, t: key => key, text: '[{"provider":"p","model":"m"}]', modelPicker, edit: (...args) => saved.push(args) }
+    const render = () => { reactStub.begin(); return TasteChainEditorField(props) }
+    render().children[0].children[1].children[0].onClick()
+    const [rung, controls] = render().children[1].children
+    const [boundary] = rung.children
+    expect(boundary.__type).toBe(modelPicker.ModelPickerBoundary)
+    expect(boundary.children.__type).toBe(modelPicker.ModelPickerField)
+    expect(boundary.children.value).toEqual({ provider: 'p', model: 'm', reasoningEffort: '' })
+    expect(boundary.fallback.children).toHaveLength(3)
+    boundary.children.onChange({ provider: 'p2', model: 'm2' })
+    render().children[1].children.at(-1).children[1].onClick()
+    render().children[0].children[1].children[0].onClick()
+    controls.children[1].onClick() // Clear
+    render().children[1].children.at(-1).children[1].onClick()
+    expect(saved).toEqual([['tasteSidecarChain', '[{"provider":"p2","model":"m2"}]'], ['tasteSidecarChain', '']])
+  })
 })

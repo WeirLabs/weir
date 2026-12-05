@@ -140,6 +140,54 @@ window.__ModuleLoader__.load({
 				] }) : null
 			] });
 		}
+		function TasteChainEditorField({ field = "tasteSidecarChain", text, overridden, edit, onReset, getSession, t, disabled, modelPicker, parseSidecarChain, serializeSidecarChain }) {
+			const [rungs, setRungs] = react.useState(null);
+			const { ModelPickerField, ModelPickerBoundary } = modelPicker ?? {};
+			const button = (label, onClick, props = {}) => react_jsx_runtime.jsx("button", {
+				type: "button", disabled, style: chainButtonStyle, onClick, ...props, children: t(label)
+			});
+			const missing = rungs?.some(rung => !rung.provider.trim() || !rung.model.trim());
+			return react_jsx_runtime.jsxs("div", { children: [
+				react_jsx_runtime.jsxs("div", { style: { ...rowStyle, flexWrap: "wrap" }, children: [
+					react_jsx_runtime.jsxs("div", { style: labelGroupStyle, children: [
+						react_jsx_runtime.jsx("span", { style: labelStyle, children: t(field) }),
+						react_jsx_runtime.jsx("span", { style: hintStyle, children: t(`${field}Hint`) })
+					] }),
+					react_jsx_runtime.jsxs("div", { style: controlsStyle, children: [
+						button("chainEdit", () => setRungs(parseSidecarChain(text)), { "aria-expanded": rungs !== null, disabled: disabled || rungs !== null }),
+						overridden ? react_jsx_runtime.jsx(primitives.Tag, { tone: "accent", children: t("overridden") }) : null,
+						overridden ? button("reset", () => { setRungs(null); onReset(); }, { style: resetStyle }) : null
+					] })
+				] }),
+				rungs === null ? null : react_jsx_runtime.jsxs("div", { style: chainPanelStyle, children: [
+					...rungs.map((rung, index) => {
+						const update = patch => setRungs(current => current.map((item, at) => at === index ? { ...item, ...patch } : item));
+						const fallback = react_jsx_runtime.jsx("div", { style: { display: "flex", flexWrap: "wrap", gap: "8px", minWidth: 0 },
+							children: [["provider", "tasteChainProvider"], ["model", "tasteChainModel"], ["reasoningEffort", "tasteChainEffort"]].map(([key, label]) =>
+								react_jsx_runtime.jsxs("label", { className: "weir-da-field", children: [
+									t(label), react_jsx_runtime.jsx("input", { type: "text", value: rung[key], disabled, onChange: event => update({ [key]: event.target.value }) })
+								] }, key))
+						});
+						return react_jsx_runtime.jsxs("div", { style: { ...chainRungStyle, flexWrap: "wrap" }, children: [
+							ModelPickerField && ModelPickerBoundary ? react_jsx_runtime.jsx(ModelPickerBoundary, { fallback,
+								children: react_jsx_runtime.jsx(ModelPickerField, { value: rung, onChange: update, getSession, t, disabled })
+							}) : fallback,
+							button("chainRemove", () => setRungs(current => current.filter((_, at) => at !== index)))
+						] }, index);
+					}),
+					react_jsx_runtime.jsxs("div", { style: { display: "flex", flexWrap: "wrap", gap: "12px" }, children: [
+						button("chainAddRung", () => setRungs(current => [...current, { provider: "", model: "", reasoningEffort: "" }])),
+						rungs.length ? button("chainClear", () => setRungs([])) : null,
+					] }),
+					missing ? react_jsx_runtime.jsx("span", { role: "status", style: hintStyle, children: t("tasteChainIncomplete") }) : null,
+					react_jsx_runtime.jsxs("div", { style: { display: "flex", justifyContent: "flex-end", gap: "12px" }, children: [
+						button("chainCancel", () => setRungs(null), { disabled: false }),
+						button("chainSave", () => { edit(field, serializeSidecarChain(rungs)); setRungs(null); }, { disabled: disabled || missing === true, style: chainSaveStyle }),
+					] })
+				] })
+			] });
+		}
+		exports.TasteChainEditorField = TasteChainEditorField;
 		exports.ChainEditorField = ChainEditorField;
 		return module.exports;
 	}

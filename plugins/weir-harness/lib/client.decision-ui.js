@@ -340,6 +340,39 @@ window.__ModuleLoader__.load({
 .weir-ui-tabs { display: inline-flex; gap: 2px; padding: 4px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); }
 .weir-ui-tabs button { min-height: 28px; padding: 0 10px; border: 0; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; cursor: pointer; }
 .weir-ui-tabs button[aria-selected="true"] { background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-primary); }
+.weir-taste-banner { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.weir-taste-banner-row { min-width: 0; display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.weir-taste-trial-list { min-width: 0; display: grid; gap: 8px; margin-top: 8px; }
+.weir-taste-trial-item { min-width: 0; display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 12px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); }
+.weir-taste-trial-copy { min-width: 0; flex: 1 1 220px; display: grid; gap: 2px; overflow-wrap: anywhere; }
+.weir-taste-tuple { min-width: 0; display: grid; gap: 10px; margin: 0; }
+.weir-taste-tuple-row { min-width: 0; display: grid; gap: 2px; padding: 10px 12px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); }
+.weir-taste-tuple-row dt { color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); font-weight: 600; }
+.weir-taste-tuple-row dd { margin: 0; color: var(--dsw-alias-label-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.weir-taste-badges { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.weir-taste-chip-row { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.weir-taste-chip { min-height: 28px; padding: 0 10px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); cursor: pointer; }
+.weir-taste-chip[aria-pressed="true"] { background: var(--dsw-alias-bg-layer-3); border-color: var(--dsw-alias-border-selected); color: var(--dsw-alias-label-primary); font-weight: 600; }
+.weir-taste-chip:disabled { cursor: not-allowed; opacity: .55; }
+.weir-taste-chip:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
+.weir-taste-field-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.weir-taste-snippet { box-sizing: border-box; max-width: 100%; max-height: 280px; margin: 0; overflow: auto; padding: 12px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); font-family: var(--dsw-font-mono); font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); white-space: pre-wrap; overflow-wrap: anywhere; }
+.weir-taste-revisions { min-width: 0; display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.weir-taste-revisions li { min-width: 0; display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); }
+.weir-taste-danger-row { margin-top: 12px; padding-top: 12px; border-top: 0.5px solid var(--dsw-alias-border-l1); display: flex; justify-content: flex-end; }
+.weir-taste-scroll-view { min-width: 0; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 16px; overflow-y: auto; overscroll-behavior: contain; }
+.weir-taste-scroll-view > * { flex: 0 0 auto; }
+.weir-taste-page .weir-da-page-inner { min-height: min-content; }
+.weir-taste-page .weir-da-page-inner > .weir-taste-scroll-view { min-height: 180px; }
+.weir-taste-scroll-view > .weir-taste-layout { flex: 1 1 0%; min-height: 180px; }
+.weir-taste-layout .weir-da-record-list, .weir-taste-layout .weir-da-record-detail-pane { gap: 12px; }
+.weir-taste-layout .weir-da-record-back { align-self: flex-start; }
+.weir-taste-filters { padding: 2px; }
+.weir-taste-filters > .weir-da-field { flex: 1 1 124px; }
+.weir-taste-full-width { width: 100%; }
+.weir-taste-text-list { margin-block: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.weir-taste-title-button { min-width: 0; padding: 0; border: 0; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-weight: 600; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
+.weir-taste-title-button:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
 `;
 
     function DecisionStyles() {

@@ -28,9 +28,10 @@ export class TasteBroker {
   #closed = false
   #storePath
 
-  constructor({ profileContext, config, sessionQuery, audit = () => {} } = {}) {
+  constructor({ profileContext, config, agents, sessionQuery, audit = () => {} } = {}) {
     this.profileContext = profileContext
     this.readConfig = typeof config === 'function' ? config : () => config
+    this.agents = agents
     this.sessionQuery = sessionQuery
     this.audit = audit
     this.#storePath = this.config().tasteStorePath
@@ -74,6 +75,34 @@ export class TasteBroker {
     return bindWorkspace(this.entries.database, workspaceKey)
   }
 
+  async #resolveWorkspaceKey({ sessionId, workspaceKey } = {}) {
+    if (workspaceKey !== undefined && workspaceKey !== null && workspaceKey !== '') return workspaceKey
+    if (typeof sessionId !== 'string' || !sessionId.trim()) return undefined
+    const id = sessionId.trim()
+    try {
+      const live = this.agents?.get?.(id)?.session?.header
+      if (typeof live?.cwd === 'string' && isAbsolute(live.cwd)) {
+        if ((live.delegationDepth ?? 0) >= 1) {
+          const lineage = await this.sessionQuery?.traceSession?.(id)
+          const rootCwd = lineage?.complete ? lineage.root?.header?.cwd : undefined
+          if (typeof rootCwd === 'string' && isAbsolute(rootCwd)) return rootCwd
+        }
+        return live.cwd
+      }
+    } catch { /* Fall through to cold session query. */ }
+    try {
+      const read = await this.sessionQuery?.readSession?.(id)
+      const header = read?.session?.header
+      if ((header?.delegationDepth ?? 0) >= 1) {
+        const lineage = await this.sessionQuery?.traceSession?.(id)
+        const rootCwd = lineage?.complete ? lineage.root?.header?.cwd : undefined
+        if (typeof rootCwd === 'string' && isAbsolute(rootCwd)) return rootCwd
+      }
+      if (typeof header?.cwd === 'string' && isAbsolute(header.cwd)) return header.cwd
+    } catch { /* Session unavailable; degrade cleanly to global scope. */ }
+    return undefined
+  }
+
   async #mutationInput(input, workspaceKey, current) {
     const fields = editableOf(input)
     if ((fields.scope ?? current?.scope) === 'workspace') {
@@ -84,8 +113,9 @@ export class TasteBroker {
     return fields
   }
 
-  async overview({ workspaceKey } = {}) {
-    const workspace = await this.workspaceBinding(workspaceKey)
+  async overview({ sessionId, workspaceKey } = {}) {
+    const resolvedKey = await this.#resolveWorkspaceKey({ sessionId, workspaceKey })
+    const workspace = await this.workspaceBinding(resolvedKey)
     const entries = this.entries.list(workspace ? { repoKey: workspace.repoKey } : {})
     const counts = { active: 0, trial: 0, candidate: 0, disabled: 0, rejected: 0, pendingSuggestions: 0 }
     for (const entry of entries) {
@@ -96,8 +126,9 @@ export class TasteBroker {
     return { workspace, counts, storeVersion: this.entries.storeVersion(), tasteLearningEnabled, tasteAutoAnswerDefault }
   }
 
-  async listEntries({ workspaceKey, repoKey, query, search, status, statuses, scope, scopes, category, categories, tier, includeDeleted, limit } = {}) {
-    const workspace = await this.workspaceBinding(workspaceKey)
+  async listEntries({ sessionId, workspaceKey, repoKey, query, search, status, statuses, scope, scopes, category, categories, tier, includeDeleted, limit } = {}) {
+    const resolvedKey = await this.#resolveWorkspaceKey({ sessionId, workspaceKey })
+    const workspace = await this.workspaceBinding(resolvedKey)
     return this.entries.list({ repoKey: workspace?.repoKey ?? repoKey, query, search, status, statuses, scope, scopes, category, categories,
       tier, includeDeleted: includeDeleted === true, limit })
   }
@@ -111,14 +142,20 @@ export class TasteBroker {
   }
 
   async createEntry(args) {
-    const fields = await this.#mutationInput(args.entry ?? args, args.workspaceKey)
+    const resolvedKey = await this.#resolveWorkspaceKey(args)
+    const fields = await this.#mutationInput(args.entry ?? args, resolvedKey)
     return this.#entryMutation('create', this.entries.create(fields))
   }
 
-  async updateEntry({ entryId, patch, expectedRevision, workspaceKey }) {
+  async updateEntry({ entryId, patch, expectedRevision, sessionId, workspaceKey, adopt = false }) {
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new TasteContractError('INVALID_INPUT', 'An entry patch is required.')
-    const fields = await this.#mutationInput(patch, workspaceKey, this.entries.get(entryId))
-    return this.#entryMutation('update', this.entries.update(entryId, fields, { expectedRevision }))
+    const resolvedKey = await this.#resolveWorkspaceKey({ sessionId, workspaceKey })
+    const current = this.entries.get(entryId)
+    if (adopt === true && current?.status !== 'candidate') throw new TasteContractError('REVISION_CONFLICT', 'This preference is no longer a candidate.')
+    const fields = await this.#mutationInput(patch, resolvedKey, current)
+    // Edit and adopt in one revision; never leave a half-adopted draft on failure.
+    if (adopt === true) Object.assign(fields, { status: 'active' })
+    return this.#entryMutation('update', this.entries.update(entryId, fields, { expectedRevision: adopt === true ? expectedRevision ?? current.revision : expectedRevision }))
   }
 
   setStatus({ entryId, status, summary, expectedRevision }) {
@@ -222,9 +259,10 @@ export class TasteBroker {
 
   #legacyPath() { return join(this.#profileDirectory(), 'decisions', 'decision.db') }
   inspectLegacyDecision() { return inspectLegacyDecisionDb(this.#legacyPath()) }
-  async importLegacyDecision({ workspaceKey } = {}) {
+  async importLegacyDecision({ sessionId, workspaceKey } = {}) {
+    const resolvedKey = await this.#resolveWorkspaceKey({ sessionId, workspaceKey })
     const result = await importLegacyDecisionDb({
-      dbPath: this.#legacyPath(), workspaceKey, entriesStore: { importLegacy: entries => this.entries.importLegacy(entries) },
+      dbPath: this.#legacyPath(), workspaceKey: resolvedKey, entriesStore: { importLegacy: entries => this.entries.importLegacy(entries) },
     })
     this.#audit('migration', { action: 'import', outcome: result.ok ? 'success' : 'unavailable', imported: result.imported, skipped: result.skipped })
     return result
