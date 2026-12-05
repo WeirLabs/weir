@@ -58,6 +58,7 @@ export const AUDIT_TYPES = Object.freeze({
   fileLease: 'file-lease',
   // Decision Broker observations: only ids, enums, counts and durations.
   decision: 'decision',
+  taste: 'taste',
   toolUsage: 'tool-usage',
 })
 /**
@@ -78,6 +79,7 @@ export const AUDIT_SUBTYPES = Object.freeze({
   delegate: Object.freeze(['spawn']),
   toolUsage: Object.freeze(['request', 'result']),
   decision: Object.freeze(['case-open', 'attempt', 'outcome', 'bypass', 'feedback', 'selector', 'agent-profile', 'cancel', 'recover', 'deliver', 'illegal-transition', 'learning-run', 'snapshot']),
+  taste: Object.freeze(['entry', 'migration', 'recall', 'remember', 'session-toggle', 'capture', 'auto-answer', 'sync', 'recover']),
 })
 
 /**

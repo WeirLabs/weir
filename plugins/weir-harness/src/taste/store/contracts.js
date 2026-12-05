@@ -1,0 +1,77 @@
+export const TASTE_SCOPES = Object.freeze(['global', 'workspace'])
+export const TASTE_CATEGORIES = Object.freeze(['architecture', 'ui', 'coding', 'writing', 'workflow', 'communication', 'general'])
+export const TASTE_TIERS = Object.freeze(['hot', 'auto', 'warm'])
+export const TASTE_STATUSES = Object.freeze(['candidate', 'trial', 'active', 'disabled', 'rejected'])
+export const TASTE_ACTORS = Object.freeze(['user', 'auto_extract', 'auto_refine', 'migration', 'sync'])
+export const LIVE_STATUSES = Object.freeze(['active', 'trial'])
+export const TUPLE_LIMITS = Object.freeze({ when: 400, prefer: 400, over: 400, because: 600 })
+
+export class TasteContractError extends Error {
+  constructor(code, message) {
+    super(message)
+    this.name = 'TasteContractError'
+    this.code = code
+  }
+}
+
+export function canonicalText(value, field, max) {
+  const text = typeof value === 'string' ? value.trim() : ''
+  if (!text || text.length > max || text.includes('\0')) {
+    throw new TasteContractError('INVALID_INPUT', `${field} must contain 1 to ${max} characters without NULs.`)
+  }
+  return text
+}
+
+export function canonicalEnum(value, values, field) {
+  if (!values.includes(value)) throw new TasteContractError('INVALID_INPUT', `${field} must be one of: ${values.join(', ')}.`)
+  return value
+}
+
+export function normalizeTasteText(text) {
+  return text.normalize('NFKC').toLowerCase().trim().replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ').trim()
+}
+
+// Deliberately ignore URL paths and option-like slashes inside a word.
+const LOCAL_PATH = /\bfile:\/\/[^\s"'`<>]+|(?<![\p{L}\p{N}_:/])(?:[A-Za-z]:[\\/][^\s"'`<>]+|\\\\[^\s"'`<>]+|\/(?:[^\s"'`<>/]+\/)+[^\s"'`<>]*)/gu
+
+export function redactLocalPaths(text) {
+  return text.replace(LOCAL_PATH, '[local path]')
+}
+
+export function portableText(value, field, max) {
+  const text = canonicalText(value, field, max)
+  if (redactLocalPaths(text) !== text) {
+    throw new TasteContractError('INVALID_INPUT', `${field} must use relative paths rather than local absolute paths.`)
+  }
+  return text
+}
+
+export function validateTasteTuple(input) {
+  return Object.fromEntries(Object.entries(TUPLE_LIMITS).map(([field, max]) => [field, portableText(input[field], field, max)]))
+}
+
+export function validateExceptions(value) {
+  if (!Array.isArray(value) || value.length > 32) throw new TasteContractError('INVALID_INPUT', 'exceptions must be an array of at most 32 strings.')
+  return [...new Set(Array.from(value, text => portableText(text, 'exception', 400)))]
+}
+
+export function validateCategories(value) {
+  if (!Array.isArray(value)) throw new TasteContractError('INVALID_INPUT', 'categories must be an array.')
+  return [...new Set(Array.from(value, category => canonicalEnum(category, TASTE_CATEGORIES, 'category')))].sort()
+}
+
+export function validateRepoKey(value) {
+  if (typeof value !== 'string' || !/^repo_[a-f0-9]{16}$/.test(value)) {
+    throw new TasteContractError('INVALID_INPUT', 'Workspace taste requires a canonical repository key.')
+  }
+  return value
+}
+
+export function validateRepoLabel(value) {
+  const label = canonicalText(value, 'repoLabel', 256)
+  // Only relative display components, never an absolute path, URL or credential.
+  if (!label.split('/').every(part => part && part !== '.' && part !== '..' && !/[:@\\\u0000-\u001f]/.test(part))) {
+    throw new TasteContractError('INVALID_INPUT', 'repoLabel must be a relative repository display name.')
+  }
+  return label
+}

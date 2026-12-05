@@ -29,6 +29,7 @@ import { CONTINUABLE_CONTRACT, WORKER_CONTRACT, childToolFilter } from '../share
 /**
  * @typedef {object} SpawnAssignment
  * @property {{ persona: string, label: string, agentOptions?: object, toolFilter?: { allow?: string[], deny?: string[] }, readOnly?: boolean }} target - resolved target
+ * @property {{targetKind: 'category' | 'agent', targetName: string}} [tasteTarget] - stable route identity, not a display label
  * @property {Array<object>} prompt - child prompt blocks
  * @property {object} parent - parent agent handle
  * @property {object} signal - abort signal for the spawn
@@ -77,6 +78,7 @@ export async function spawnGuardedChild(assignment, lane, deps) {
   // composition registration is keyed by it, the continuable/supervised lanes
   // get their messageId back through it, and handle normalization is exact.
   const childId = deps.reserveChildId?.() ?? randomUUID()
+  const tasteSlice = deps.composition ? await prepareTasteSlice(assignment, deps, childId) : ''
   // Register the pending composition BEFORE the start call: the child's
   // creation window (agent/created) runs inside startActivation, so this entry
   // is always present when the listener fires (no race).
@@ -86,6 +88,7 @@ export async function spawnGuardedChild(assignment, lane, deps) {
     lane: lane.laneName,
     label,
     persona,
+    ...(tasteSlice ? { tasteSlice } : {}),
     ...(toolFilter ? { toolFilter } : {}),
   })
   // Activation spec shape (S52): DSH >= 0.2.2-rc.2 reads the FLAT spec
@@ -178,6 +181,20 @@ export async function spawnGuardedChild(assignment, lane, deps) {
   // guarded, fully composed child to tear down (never an unwired one).
   if (lane.cancelOnAbort) wireAbortCancellation(assignment.signal, started)
   return started
+}
+
+async function prepareTasteSlice({ parent, tasteTarget }, deps, childId) {
+  if (!tasteTarget || !deps.tasteBroker) return ''
+  try {
+    const broker = deps.tasteBroker()
+    const slice = await broker?.renderChildSlice({ workspaceKey: parent?.session?.header?.cwd, ...tasteTarget })
+    if (!slice) return ''
+    await broker.saveChildSlice(childId, slice)
+    return slice
+  } catch {
+    // A taste store failure must not break delegation or apply an unrecorded slice.
+    return ''
+  }
 }
 
 /**

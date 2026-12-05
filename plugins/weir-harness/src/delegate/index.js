@@ -52,6 +52,7 @@ function apply(ctx, config = {}) {
   // Worktree lanes (optional preset service, same realm): read live so a
   // gate flip or a late mount is seen by the next delegation.
   const lanes = () => ctx.get?.('weirWorktreeLanes')
+  const tasteBroker = () => ctx.get?.('weirTasteBroker')
   const mount = mountSupervision({
     ctx,
     audit,
@@ -110,6 +111,7 @@ function apply(ctx, config = {}) {
     // Feed the supervision catalog cross-check the same durable fact without a
     // file re-read (spawn-fact lane decides orphan resurrection).
     onSpawn: mount.noteSpawnFact,
+    readTasteSlice: (childId) => tasteBroker()?.loadChildSlice(childId),
   })
 
   ctx.tools.register(
@@ -125,6 +127,7 @@ function apply(ctx, config = {}) {
       robash: overlay.robashNow,
       coordinatorFor,
       lanes,
+      tasteBroker,
       // Live resolver (read per spawn): the composition's restrictable tool
       // names, so the child deny list names only tools this composition
       // actually registers (tools.restrict() rejects unknown deny names).

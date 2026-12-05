@@ -46,6 +46,7 @@ Children cannot delegate further. Curated agents are read-only and never write f
  * @property {(parentAgent: object) => object} coordinatorFor - supervised group coordinator for one parent agent
  * @property {object | undefined} agents - ctx.agents (live agent lookup by child id)
  * @property {() => any} [lanes] - live getter for the weirWorktreeLanes service (absent = no lane support)
+ * @property {() => any} [tasteBroker] - live getter for the optional profile taste service
  * @property {() => Set<string> | undefined} [restrictableNames] - live resolver for the composition's restrictable tool names (ctx.tools.view); intersects CHILD_DENY_TOOLS at spawn because tools.restrict() rejects unknown deny names
  * @property {{ beginSpawn: (composition: object) => { outcome: () => { ok: boolean, error?: Error }, forget: () => void } }} [composition] - the creation-window composition shim (child-composition.js): the reserved childId's persona/toolFilter are registered before startActivation and applied by the agent/created listener
  * @property {() => string} [reserveChildId] - child-id minter override (tests); defaults to crypto.randomUUID
@@ -91,6 +92,7 @@ export function createDelegateTool(deps) {
         worktree: { type: 'string', description: 'Lane id (from worktree_open) every child of this call works in.' },
         mode: { type: 'string', enum: ['one-shot', 'continuable'], description: "Delegation lane: 'one-shot' (default; waits for the result) or 'continuable' (returns a childId immediately; the result arrives in a settlement notice; the child accepts send_message follow-ups). A batch item's mode overrides this value. With worktree, a continuable child runs supervised in the implicit group lane:<laneId> — it keeps its lane while blocked and settles it on the terminal report." },
       },
+      required: [],
     },
     output: {
       schema: { type: 'object' },
@@ -256,6 +258,10 @@ async function buildPrompt(item, deps) {
   return blocks
 }
 
+function tasteTargetOf(item) {
+  return item.agent ? { targetKind: 'agent', targetName: item.agent } : { targetKind: 'category', targetName: item.category }
+}
+
 async function spawnForeground(item, args, deps, exec) {
   const target = await deps.resolveTarget(item, parentRouteOf(exec))
   try {
@@ -268,7 +274,7 @@ async function spawnForeground(item, args, deps, exec) {
 async function spawnForegroundResolved(item, args, deps, exec, target) {
   const binding = await laneBindingFor(target, args, deps, exec)
   const prompt = withLaneContract(await buildPrompt(item, deps), binding)
-  const started = await spawnBound(binding, () => spawnGuardedChild({ target, prompt, parent: exec.agent, signal: exec.signal, label: laneLabel(target.label, binding), laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps), (child) => child.id)
+  const started = await spawnBound(binding, () => spawnGuardedChild({ target, tasteTarget: tasteTargetOf(item), prompt, parent: exec.agent, signal: exec.signal, label: laneLabel(target.label, binding), laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps), (child) => child.id)
   const result = await withEscalation(started, item, deps, exec, binding)
   const laneOutcome = await settleLane(binding, started.id, deps, exec.agent)
   return {
@@ -301,7 +307,7 @@ async function spawnContinuable(item, args, deps, exec) {
 async function spawnContinuableResolved(item, deps, exec, target) {
   const prompt = await buildPrompt(item, deps)
   try {
-    const started = await spawnGuardedChild({ target, prompt, parent: exec.agent, signal: exec.signal }, continuableLane(), deps)
+    const started = await spawnGuardedChild({ target, tasteTarget: tasteTargetOf(item), prompt, parent: exec.agent, signal: exec.signal }, continuableLane(), deps)
     return { childId: started.childId, label: target.label, ...(typeof item.name === 'string' && item.name.length > 0 ? { name: item.name } : {}) }
   } catch (error) {
     // Capacity is explicit, never queued and never silently downgraded:
@@ -345,7 +351,7 @@ async function spawnBackground(item, args, deps, exec) {
         /** @type {any} */
         let started
         try {
-          started = await spawnBound(binding, () => spawnGuardedChild({ target, prompt, parent, signal: abort.signal, label, laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps), (child) => child.id)
+          started = await spawnBound(binding, () => spawnGuardedChild({ target, tasteTarget: tasteTargetOf(item), prompt, parent, signal: abort.signal, label, laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps), (child) => child.id)
           handle.updateProgress(`${label}: running`)
           const result = await withEscalation(started, item, deps, { agent: parent, signal: abort.signal }, binding)
           // The lane is checked BEFORE the job settles, so the built-in
@@ -391,7 +397,7 @@ async function withEscalation(started, item, deps, exec, binding = null) {
   const prompt = withLaneContract(await buildPrompt(escalatedItem, deps), binding)
   // The escalated respawn works in the same lane under the same binding (the
   // lane's bound child stays the first child; it settles once, after this).
-  const respawned = await spawnGuardedChild({ target, prompt, parent: exec.agent, signal: exec.signal, label: `${laneLabel(target.label, binding)} (escalated)`, laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps)
+  const respawned = await spawnGuardedChild({ target, tasteTarget: tasteTargetOf(escalatedItem), prompt, parent: exec.agent, signal: exec.signal, label: `${laneLabel(target.label, binding)} (escalated)`, laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps)
   const second = await respawned.result
   return {
     id: respawned.id,
@@ -412,7 +418,7 @@ async function spawnSupervisedGroup(groupName, items, args, deps, exec) {
   for (const item of items) {
     const target = await deps.resolveTarget(item, parentRouteOf(exec))
     const prompt = await buildPrompt(item, deps)
-    plans.push({ target, prompt, parent: exec.agent, signal: exec.signal })
+    plans.push({ target, tasteTarget: tasteTargetOf(item), prompt, parent: exec.agent, signal: exec.signal })
   }
   // Lane bindings are reserved only after every member resolved (a bad item
   // must not leave a lane stuck in `working`).
