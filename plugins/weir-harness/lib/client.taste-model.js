@@ -1,0 +1,471 @@
+window.__ModuleLoader__.load({
+  id: "weir-harness",
+  chunk: "client.taste-model.js",
+  factory: () => {
+    const module = { exports: {} };
+    const exports = module.exports;
+    Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
+
+    const TASTE_PAGE_ID = "weir-taste";
+    const TASTE_CATEGORIES = Object.freeze(["architecture", "ui", "coding", "writing", "workflow", "communication", "general"]);
+    const TASTE_SCOPES = Object.freeze(["global", "workspace"]);
+    const TASTE_TIERS = Object.freeze(["hot", "auto", "warm"]);
+    const TASTE_STATUSES = Object.freeze(["candidate", "trial", "active", "disabled", "rejected"]);
+    const TUPLE_LIMITS = Object.freeze({ when: 400, prefer: 400, over: 400, because: 600 });
+
+    async function tasteRpc(connection, method, args, signal) {
+      if (typeof connection?.rpc?.call !== "function") {
+        const error = new Error("Taste service is unavailable.");
+        error.code = "TASTE_UNAVAILABLE";
+        throw error;
+      }
+      const transport = await connection.rpc.call("/api", `weirTaste/${method}`, { args: { args: args ?? {} } }, signal);
+      const service = transport?.value;
+      const failure = transport?.ok === false ? transport.error : service?.ok === false ? service.error : null;
+      if (!transport || transport.ok !== true || failure) {
+        const error = new Error(typeof failure?.message === "string" && failure.message ? failure.message : "The taste request failed.");
+        error.code = typeof failure?.code === "string" && failure.code ? failure.code : "TASTE_REMOTE_FAILED";
+        throw error;
+      }
+      return service?.ok === true ? service.value : service;
+    }
+
+    function matchesQuery(entry, query) {
+      const needle = typeof query === "string" ? query.trim().toLowerCase() : "";
+      if (!needle) return true;
+      const haystack = [
+        entry?.when,
+        entry?.prefer,
+        entry?.over,
+        entry?.because,
+        ...(Array.isArray(entry?.exceptions) ? entry.exceptions : []),
+      ]
+        .filter((part) => typeof part === "string" && part)
+        .join("\n")
+        .toLowerCase();
+      return haystack.includes(needle);
+    }
+
+    function filterEntries(entries, filter = {}) {
+      const list = Array.isArray(entries) ? entries : [];
+      const tab = filter?.tab ?? "active";
+      const scope = filter?.scope && filter.scope !== "all" ? filter.scope : null;
+      const category = filter?.category && filter.category !== "all" ? filter.category : null;
+      const tier = filter?.tier && filter.tier !== "all" ? filter.tier : null;
+      const query = filter?.query ?? "";
+      return list.filter((entry) => {
+        if (!entry || entry.deletedAt != null) return false;
+        const suggestions = Array.isArray(entry.pendingSuggestions) ? entry.pendingSuggestions : [];
+        if (tab === "active") {
+          if (entry.status !== "active" && entry.status !== "trial") return false;
+        } else if (tab === "pending") {
+          if (entry.status !== "candidate" && (!entry.userLocked || suggestions.length === 0)) return false;
+        } else if (tab === "inactive") {
+          if (entry.status !== "disabled") return false;
+        }
+        if (scope && entry.scope !== scope) return false;
+        if (category && !(Array.isArray(entry.categories) && entry.categories.includes(category))) return false;
+        if (tier && entry.tier !== tier) return false;
+        return matchesQuery(entry, query);
+      });
+    }
+
+    function badgeCountOf(overview) {
+      const counts = overview?.counts;
+      if (!counts || typeof counts !== "object") return 0;
+      const num = (value) => (Number.isInteger(value) && value > 0 ? value : 0);
+      return num(counts.trial) + num(counts.candidate) + num(counts.pendingSuggestions);
+    }
+
+    function validateEntryDraft(draft = {}, options = {}) {
+      const errors = {};
+      const cleaned = {};
+      for (const [field, max] of Object.entries(TUPLE_LIMITS)) {
+        const raw = typeof draft[field] === "string" ? draft[field].trim() : "";
+        if (!raw) errors[field] = "required";
+        else if (raw.length > max) errors[field] = "tooLong";
+        else if (raw.includes("\0")) errors[field] = "invalid";
+        else cleaned[field] = raw;
+      }
+      const scope = TASTE_SCOPES.includes(draft.scope) ? draft.scope : "global";
+      if (scope === "workspace" && options.hasWorkspace === false) errors.scope = "workspaceUnavailable";
+      const tier = TASTE_TIERS.includes(draft.tier) ? draft.tier : "auto";
+      const rawCategories = Array.isArray(draft.categories) ? draft.categories.filter((item) => TASTE_CATEGORIES.includes(item)) : [];
+      const categories = [...new Set(rawCategories.length > 0 ? rawCategories : ["general"])].sort();
+      const rawExceptions = Array.isArray(draft.exceptions) ? draft.exceptions : [];
+      const exceptions = [];
+      for (const item of rawExceptions) {
+        const text = typeof item === "string" ? item.trim() : "";
+        if (!text) continue;
+        if (text.length > 400 || text.includes("\0")) {
+          errors.exceptions = "tooLong";
+          break;
+        }
+        if (!exceptions.includes(text)) exceptions.push(text);
+      }
+      if (exceptions.length > 32) errors.exceptions = "tooMany";
+      const ok = Object.keys(errors).length === 0;
+      return {
+        ok,
+        errors,
+        payload: ok
+          ? {
+              when: cleaned.when,
+              prefer: cleaned.prefer,
+              over: cleaned.over,
+              because: cleaned.because,
+              exceptions,
+              categories,
+              scope,
+              tier,
+            }
+          : null,
+      };
+    }
+
+    function formatPromotionSnippet(entry) {
+      if (!entry || typeof entry !== "object") return "";
+      const when = typeof entry.when === "string" ? entry.when.trim() : "";
+      const prefer = typeof entry.prefer === "string" ? entry.prefer.trim() : "";
+      const over = typeof entry.over === "string" ? entry.over.trim() : "";
+      const because = typeof entry.because === "string" ? entry.because.trim() : "";
+      const exceptions = Array.isArray(entry.exceptions) ? entry.exceptions.map((item) => String(item).trim()).filter(Boolean) : [];
+      const categories = Array.isArray(entry.categories) ? entry.categories.filter((item) => TASTE_CATEGORIES.includes(item)) : [];
+      const scopeTag = entry.scope === "workspace" && entry.repoLabel ? `workspace (${entry.repoLabel})` : entry.scope === "workspace" ? "workspace" : "global";
+      const lines = [
+        `### ${prefer || "Preference"}`,
+        "",
+        `- **Scope**: ${scopeTag}${categories.length ? ` · ${categories.join(", ")}` : ""}`,
+        `- **When**: ${when}`,
+        `- **Prefer**: ${prefer}`,
+        `- **Over**: ${over}`,
+        `- **Because**: ${because}`,
+      ];
+      if (exceptions.length) {
+        lines.push("- **Exceptions**:");
+        for (const item of exceptions) lines.push(`  - ${item}`);
+      }
+      return lines.join("\n");
+    }
+
+    function parseSidecarChain(text) {
+      if (typeof text !== "string" || !text.trim()) return [];
+      try {
+        const parsed = JSON.parse(text);
+        if (!Array.isArray(parsed)) return [];
+        const out = [];
+        for (const item of parsed) {
+          if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+          const provider = typeof item.provider === "string" ? item.provider.trim() : "";
+          const model = typeof item.model === "string" ? item.model.trim() : "";
+          const reasoningEffort = typeof item.reasoningEffort === "string" ? item.reasoningEffort.trim() : "";
+          out.push({ provider, model, reasoningEffort });
+        }
+        return out;
+      } catch {
+        return [];
+      }
+    }
+
+    function serializeSidecarChain(rungs) {
+      if (!Array.isArray(rungs)) return "";
+      const normalized = [];
+      for (const rung of rungs) {
+        if (!rung || typeof rung !== "object") continue;
+        const provider = typeof rung.provider === "string" ? rung.provider.trim() : "";
+        const model = typeof rung.model === "string" ? rung.model.trim() : "";
+        if (!provider || !model) continue;
+        const reasoningEffort = typeof rung.reasoningEffort === "string" ? rung.reasoningEffort.trim() : "";
+        normalized.push(reasoningEffort ? { provider, model, reasoningEffort } : { provider, model });
+      }
+      return normalized.length === 0 ? "" : JSON.stringify(normalized);
+    }
+
+    const dictionaries = {
+      en: {
+        tastePageTitle: "Preferences & Taste",
+        tastePageSummaryGlobal: "Global preferences",
+        tastePageSummaryWorkspace: "Global + current workspace ({repo})",
+        tastePageSummaryAll: "Global + repository preferences",
+        tasteNewPreference: "+ New preference",
+        tasteLoading: "Loading preferences…",
+        tasteLoadFailed: "Preferences could not be loaded.",
+        tasteRetry: "Retry",
+        tasteActionFailed: "That change could not be saved.",
+        tasteRevisionConflict: "This preference changed elsewhere. Reopen it before saving.",
+        tasteDialogFailed: "The confirmation dialog could not be opened.",
+        tasteTabActive: "Active",
+        tasteTabPending: "Pending review",
+        tasteTabInactive: "Disabled & suppressed",
+        tasteLegacyBannerTitle: "Import preferences from Decision Assistant",
+        tasteLegacyBannerBody: "Found {count} preference(s) in your previous Decision Assistant database. Import copies them safely without changing the original database.",
+        tasteLegacyImportButton: "Import from Decision Assistant",
+        tasteLegacyConfirmTitle: "Import from Decision Assistant?",
+        tasteLegacyConfirmBody: "Weir will read your previous Decision Assistant database in read-only mode and add matching preferences here. The original database file is left untouched, and importing again will not create duplicates.",
+        tasteLegacyConfirmAction: "Import now",
+        tasteLegacyResult: "Imported {imported} preference(s) ({skipped} already present).",
+        tasteTrialNoticeTitle: "New preferences in trial",
+        tasteTrialNoticeBody: "These preferences are active in trial mode. Keep the ones that fit or withdraw any that do not.",
+        tasteKeepAndPromote: "Keep & promote",
+        tasteWithdrawAndSuppress: "Withdraw & suppress",
+        tasteSuppressConfirmBody: "Weir will stop applying this preference and avoid suggesting it again. You can lift the suppression later.",
+        tasteEdit: "Edit",
+        tasteFilterScope: "Scope",
+        tasteFilterScopeAll: "All",
+        tasteFilterScopeGlobal: "Global",
+        tasteFilterScopeWorkspace: "Current workspace",
+        tasteFilterCategory: "Category",
+        tasteFilterCategoryAll: "All categories",
+        tasteFilterTier: "Priority",
+        tasteFilterTierAll: "All priorities",
+        tasteFilterSearch: "Search",
+        tasteFilterSearchPlaceholder: "Search situations, preferences, or reasons…",
+        tasteBackToList: "Back to list",
+        tasteEmptyActive: "No active preferences match these filters yet.",
+        tasteEmptyPending: "Nothing waiting for your review right now.",
+        tasteEmptyInactive: "No disabled preferences or suppressed topics.",
+        tasteSelectPrompt: "Choose a preference to inspect or edit it.",
+        tasteFieldWhen: "When",
+        tasteFieldWhenHint: "Describe the situation where this preference applies.",
+        tasteFieldPrefer: "Prefer",
+        tasteFieldPreferHint: "State the approach you want Weir to choose.",
+        tasteFieldOver: "Over",
+        tasteFieldOverHint: "State the reasonable alternative you want to avoid.",
+        tasteFieldBecause: "Because",
+        tasteFieldBecauseHint: "Explain the principle behind this preference.",
+        tasteFieldExceptions: "Exceptions",
+        tasteFieldExceptionsHint: "Cases where this preference should not apply.",
+        tasteAddException: "Add exception",
+        tasteRemoveException: "Remove",
+        tasteExceptionPlaceholder: "Describe an exception…",
+        tasteExceptionNumber: "Exception {number}",
+        tasteFieldScope: "Applies to",
+        tasteScopeGlobal: "Global",
+        tasteScopeWorkspace: "Current workspace",
+        tasteScopeWorkspaceHint: "Open a session inside a workspace to save workspace-only preferences.",
+        tasteScopeRepository: "Repository",
+        tasteExistingScopeHint: "Without an active workspace, this preference stays in its original repository unless you move it to Global.",
+        tasteFieldCategories: "Categories",
+        tasteFieldTier: "Placement",
+        tasteTierHot: "Pinned to core card",
+        tasteTierAuto: "Automatic",
+        tasteTierWarm: "Recall on demand",
+        tasteStatusActive: "Active",
+        tasteStatusTrial: "Trial",
+        tasteStatusCandidate: "Candidate",
+        tasteStatusDisabled: "Disabled",
+        tasteStatusRejected: "Suppressed",
+        tasteCatArchitecture: "Architecture",
+        tasteCatUi: "UI",
+        tasteCatCoding: "Coding",
+        tasteCatWriting: "Writing",
+        tasteCatWorkflow: "Workflow",
+        tasteCatCommunication: "Communication",
+        tasteCatGeneral: "General",
+        tasteStatsLine: "Applied {applied} · Recalled {recalled} · Overridden {overridden}",
+        tasteLockedBadge: "Protected by your edits",
+        tasteDisable: "Disable",
+        tasteReenable: "Re-enable",
+        tastePromoteDoc: "Turn into doc snippet",
+        tastePromoteDocHint: "Copy this Markdown block into AGENTS.md or docs/design.md when a preference becomes a shared team convention.",
+        tasteCopySnippet: "Copy Markdown",
+        tasteCopied: "Copied",
+        tasteCopyManually: "Clipboard unavailable. Select the Markdown to copy it manually.",
+        tasteRevisions: "Revision history",
+        tasteRevisionsLoading: "Loading revisions…",
+        tasteRevisionsEmpty: "No earlier revisions yet.",
+        tasteRevisionLabel: "Revision {revision}",
+        tasteActorUser: "You",
+        tasteActorAutoExtract: "Auto-captured",
+        tasteActorAutoRefine: "Auto-refined",
+        tasteActorMigration: "Imported",
+        tasteActorSync: "Synced",
+        tasteRestoreRevision: "Restore this version",
+        tasteRestoreConfirmTitle: "Restore earlier version?",
+        tasteRestoreConfirmBody: "This creates a new revision matching revision {revision}. Earlier revisions remain preserved.",
+        tasteRestoreConfirmAction: "Restore",
+        tasteDeletePermanent: "Delete permanently",
+        tasteDeleteConfirmTitle: "Delete preference permanently?",
+        tasteDeleteConfirmBody: "This removes the preference and its history from this device. This cannot be undone.",
+        tasteDeleteConfirmAction: "Delete permanently",
+        tasteCancel: "Cancel",
+        tasteSave: "Save",
+        tasteSaving: "Saving…",
+        tasteCreateHeading: "New preference",
+        tasteEditHeading: "Edit preference",
+        tasteUnsavedTitle: "Discard unsaved changes?",
+        tasteUnsavedBody: "You have edits that have not been saved yet.",
+        tasteUnsavedConfirm: "Discard changes",
+        tasteCharCount: "{count}/{max}",
+        tasteErrRequired: "This field is required.",
+        tasteErrTooLong: "Exceeds the maximum length.",
+        tasteErrInvalid: "Contains unsupported characters.",
+        tasteErrTooManyExceptions: "At most 32 exceptions are allowed.",
+        tasteErrWorkspaceUnavailable: "Open a workspace session to save a workspace preference.",
+        tastePendingCandidatesTitle: "Suggested preferences",
+        tastePendingSuggestionsTitle: "Suggested updates for locked preferences",
+        tasteAdopt: "Adopt",
+        tasteEditAndAdopt: "Edit & adopt",
+        tasteDismissAndSuppress: "Dismiss & suppress",
+        tasteMergeSuggestion: "Merge suggestion",
+        tasteIgnoreSuggestion: "Ignore",
+        tasteSuggestionProposedExceptions: "Suggested exceptions",
+        tasteSuggestionProposedUpdate: "Suggested change",
+        tasteDisabledSectionTitle: "Disabled preferences",
+        tasteSuppressionsSectionTitle: "Suppressed topics",
+        tasteSuppressionsHint: "Suppressed topics will not be auto-suggested again.",
+        tasteRemoveSuppression: "Lift suppression",
+      },
+      zh: {
+        tastePageTitle: "偏好与品味",
+        tastePageSummaryGlobal: "全局偏好",
+        tastePageSummaryWorkspace: "全局 + 当前仓库（{repo}）",
+        tastePageSummaryAll: "全局与各仓库的偏好",
+        tasteNewPreference: "+ 新建偏好",
+        tasteLoading: "正在加载偏好与品味…",
+        tasteLoadFailed: "偏好与品味加载失败。",
+        tasteRetry: "重试",
+        tasteActionFailed: "更改未能保存，请重试。",
+        tasteRevisionConflict: "这条偏好已在其他位置更新。请重新打开后再保存。",
+        tasteDialogFailed: "无法打开确认对话框。",
+        tasteTabActive: "生效中",
+        tasteTabPending: "待确认",
+        tasteTabInactive: "已停用与抑制",
+        tasteLegacyBannerTitle: "从旧决策助手导入偏好",
+        tasteLegacyBannerBody: "在旧版决策助手数据库中发现 {count} 条偏好记录。导入采用只读方式，不会修改原数据库文件。",
+        tasteLegacyImportButton: "从旧决策助手导入",
+        tasteLegacyConfirmTitle: "确认从旧决策助手导入？",
+        tasteLegacyConfirmBody: "Weir 将以只读方式读取旧版决策助手数据库，并将符合条件的偏好导入此处。原数据库文件保持完整不变，重复导入不会产生重复条目。",
+        tasteLegacyConfirmAction: "开始导入",
+        tasteLegacyResult: "已导入 {imported} 条偏好（跳过 {skipped} 条已存在记录）。",
+        tasteTrialNoticeTitle: "试运行中的新偏好",
+        tasteTrialNoticeBody: "这些偏好正在试运行并已生效。你可以保留转正、编辑，或撤回并抑制。",
+        tasteKeepAndPromote: "保留转正",
+        tasteWithdrawAndSuppress: "撤回并抑制",
+        tasteSuppressConfirmBody: "这条偏好将不再生效，Weir 也不会再次建议它。你可以之后解除抑制。",
+        tasteEdit: "编辑",
+        tasteFilterScope: "范围",
+        tasteFilterScopeAll: "全部",
+        tasteFilterScopeGlobal: "全局",
+        tasteFilterScopeWorkspace: "当前仓库",
+        tasteFilterCategory: "领域",
+        tasteFilterCategoryAll: "全部领域",
+        tasteFilterTier: "层级",
+        tasteFilterTierAll: "全部层级",
+        tasteFilterSearch: "搜索",
+        tasteFilterSearchPlaceholder: "搜索适用情境、偏好做法或理由…",
+        tasteBackToList: "返回列表",
+        tasteEmptyActive: "当前筛选条件下暂无生效中的偏好。",
+        tasteEmptyPending: "当前没有待确认的偏好或建议。",
+        tasteEmptyInactive: "暂无已停用的偏好或抑制记录。",
+        tasteSelectPrompt: "选择一条偏好以查看详情或编辑。",
+        tasteFieldWhen: "适用情境",
+        tasteFieldWhenHint: "描述这条偏好在什么情况下适用。",
+        tasteFieldPrefer: "偏好做法",
+        tasteFieldPreferHint: "写明你希望 Weir 优先采取的做法。",
+        tasteFieldOver: "相较于",
+        tasteFieldOverHint: "写明同样合理但你更不希望采用的对立做法。",
+        tasteFieldBecause: "背后理由",
+        tasteFieldBecauseHint: "说明这条偏好背后的原则或取舍依据。",
+        tasteFieldExceptions: "例外情形",
+        tasteFieldExceptionsHint: "这条偏好不适用的特殊情况。",
+        tasteAddException: "添加例外",
+        tasteRemoveException: "移除",
+        tasteExceptionPlaceholder: "描述一种例外情况…",
+        tasteExceptionNumber: "例外 {number}",
+        tasteFieldScope: "生效范围",
+        tasteScopeGlobal: "全局",
+        tasteScopeWorkspace: "当前仓库",
+        tasteScopeWorkspaceHint: "请在某个工作区会话中打开，以保存仅限当前仓库的偏好。",
+        tasteScopeRepository: "仓库",
+        tasteExistingScopeHint: "未打开工作区时，这条偏好仍属于原仓库，除非改为全局。",
+        tasteFieldCategories: "领域标签",
+        tasteFieldTier: "调度层级",
+        tasteTierHot: "置顶到核心品味卡",
+        tasteTierAuto: "自动调度",
+        tasteTierWarm: "按需召回",
+        tasteStatusActive: "生效中",
+        tasteStatusTrial: "试运行",
+        tasteStatusCandidate: "候选",
+        tasteStatusDisabled: "已停用",
+        tasteStatusRejected: "已抑制",
+        tasteCatArchitecture: "架构",
+        tasteCatUi: "界面",
+        tasteCatCoding: "编码",
+        tasteCatWriting: "写作",
+        tasteCatWorkflow: "工作流",
+        tasteCatCommunication: "沟通",
+        tasteCatGeneral: "通用",
+        tasteStatsLine: "生效 {applied} · 召回 {recalled} · 纠正 {overridden}",
+        tasteLockedBadge: "受手动编辑保护",
+        tasteDisable: "停用",
+        tasteReenable: "重新启用",
+        tastePromoteDoc: "转为文档建议",
+        tastePromoteDocHint: "当一条偏好上升为团队共享规范时，可复制下方 Markdown 片段粘贴到 AGENTS.md 或 docs/design.md。",
+        tasteCopySnippet: "复制 Markdown",
+        tasteCopied: "已复制",
+        tasteCopyManually: "剪贴板不可用。请选中 Markdown 并手动复制。",
+        tasteRevisions: "修订历史",
+        tasteRevisionsLoading: "正在读取修订历史…",
+        tasteRevisionsEmpty: "暂无更早的修订记录。",
+        tasteRevisionLabel: "第 {revision} 版",
+        tasteActorUser: "手动修改",
+        tasteActorAutoExtract: "自动捕获",
+        tasteActorAutoRefine: "自动细化",
+        tasteActorMigration: "迁移导入",
+        tasteActorSync: "同步合入",
+        tasteRestoreRevision: "恢复到此版本",
+        tasteRestoreConfirmTitle: "确认恢复到此版本？",
+        tasteRestoreConfirmBody: "这将基于第 {revision} 版生成一条新的修订，历史版本会完整保留。",
+        tasteRestoreConfirmAction: "确认恢复",
+        tasteDeletePermanent: "永久删除",
+        tasteDeleteConfirmTitle: "确认永久删除这条偏好？",
+        tasteDeleteConfirmBody: "此操作会从本机彻底移除该偏好及其修订历史，且无法撤销。",
+        tasteDeleteConfirmAction: "永久删除",
+        tasteCancel: "取消",
+        tasteSave: "保存",
+        tasteSaving: "保存中…",
+        tasteCreateHeading: "新建偏好",
+        tasteEditHeading: "编辑偏好",
+        tasteUnsavedTitle: "放弃未保存的更改？",
+        tasteUnsavedBody: "你有尚未保存的编辑内容。",
+        tasteUnsavedConfirm: "放弃更改",
+        tasteCharCount: "{count}/{max}",
+        tasteErrRequired: "请填写此项内容。",
+        tasteErrTooLong: "已超过字数上限。",
+        tasteErrInvalid: "包含不支持的字符。",
+        tasteErrTooManyExceptions: "最多只能添加 32 条例外。",
+        tasteErrWorkspaceUnavailable: "请先在工作区会话中打开，才能保存当前仓库偏好。",
+        tastePendingCandidatesTitle: "待确认的偏好候选",
+        tastePendingSuggestionsTitle: "针对已锁定偏好的更新建议",
+        tasteAdopt: "采纳",
+        tasteEditAndAdopt: "编辑后采纳",
+        tasteDismissAndSuppress: "忽略并抑制",
+        tasteMergeSuggestion: "合并建议",
+        tasteIgnoreSuggestion: "忽略",
+        tasteSuggestionProposedExceptions: "建议补充的例外",
+        tasteSuggestionProposedUpdate: "建议更新内容",
+        tasteDisabledSectionTitle: "已停用的偏好",
+        tasteSuppressionsSectionTitle: "已抑制的主题",
+        tasteSuppressionsHint: "已抑制的主题不会再被后台自动推荐。",
+        tasteRemoveSuppression: "解除抑制",
+      },
+    };
+
+    exports.TASTE_PAGE_ID = TASTE_PAGE_ID;
+    exports.TASTE_CATEGORIES = TASTE_CATEGORIES;
+    exports.TASTE_SCOPES = TASTE_SCOPES;
+    exports.TASTE_TIERS = TASTE_TIERS;
+    exports.TASTE_STATUSES = TASTE_STATUSES;
+    exports.TUPLE_LIMITS = TUPLE_LIMITS;
+    exports.tasteRpc = tasteRpc;
+    exports.filterEntries = filterEntries;
+    exports.badgeCountOf = badgeCountOf;
+    exports.validateEntryDraft = validateEntryDraft;
+    exports.formatPromotionSnippet = formatPromotionSnippet;
+    exports.parseSidecarChain = parseSidecarChain;
+    exports.serializeSidecarChain = serializeSidecarChain;
+    exports.dictionaries = dictionaries;
+    return module.exports;
+  },
+});

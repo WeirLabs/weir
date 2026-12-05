@@ -107,7 +107,7 @@ describe('weir settings client half', () => {
       WeirSection: (props) => ({ __section: props }),
       dictionaries: markerDict('settingsPage'),
     }
-    const chainEditorChunk = { ChainEditorField: (props) => ({ __chainEditor: props }) }
+    const chainEditorChunk = { ChainEditorField: (props) => ({ __chainEditor: props }), TasteChainEditorField: (props) => ({ __tasteChainEditor: props }) }
     const robashEditorChunk = { RobashListEditorField: (props) => ({ __robashEditor: props }) }
     const disabledCategoriesEditorChunk = { DisabledCategoriesEditorField: (props) => ({ __disabledCategoriesEditor: props }) }
     const lspPanelChunk = { LspManagerField: (props) => ({ __lspPanel: props }) }
@@ -145,6 +145,10 @@ describe('weir settings client half', () => {
     const decisionSelectorChunk = { DecisionSelector: (props) => ({ __decisionSelector: props }) }
     const decisionCardChunk = { DecisionCard: (props) => ({ __decisionCard: props }) }
     const decisionPageChunk = { DecisionPage: (props) => ({ __decisionPage: props }) }
+    const entryWindow = globalThis.window
+    const { exports: tasteModelChunk } = await loadClientChunk('lib/client.taste-model.js')
+    globalThis.window = entryWindow
+    const tastePageChunk = { TastePage: (props) => ({ __tastePage: props }) }
     const decisionLearningChunk = { revision: () => 1, status: () => 'status' }
     const chunkModules = {
       './client.capability-presets.js': presetChunk,
@@ -180,6 +184,8 @@ describe('weir settings client half', () => {
       './client.decision-card.js': decisionCardChunk,
       './client.decision-page.js': decisionPageChunk,
       './client.decision-learning.js': decisionLearningChunk,
+      './client.taste-model.js': tasteModelChunk,
+      './client.taste-page.js': tastePageChunk,
     }
     if (realPicker) {
       const { exports: ui } = await loadClientChunk('lib/client.decision-ui.js', requireStub)
@@ -336,6 +342,7 @@ describe('weir settings client half', () => {
     './client.robash-model.js',
     './client.lsp-model.js',
     './client.notify-permissions.js',
+    './client.taste-model.js',
   ]
 
   it('loads, exposes the plugin surface, and registers the page chain', async () => {
@@ -420,12 +427,13 @@ describe('weir settings client half', () => {
       'conversation.session.header.utilities',
       // the seven read-only edit-lock conversation cards (edit-lock-tool-cards D2)
       'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview',
-      'conversation.input.right', 'tool.call.toolview', 'tool.call.toolview', 'conversation.chat.node', 'sidebar.panellist', 'main',
+      'conversation.input.right', 'tool.call.toolview', 'tool.call.toolview', 'conversation.chat.node', 'sidebar.panellist', 'main', 'sidebar.panellist', 'main',
       'settings.section', 'settings.weir.item',
       // the model-routing page: its own section + item slot registrations
       'settings.section', 'settings.weir-routing.item',
       // the decision page: its own section + item slot registrations
       'settings.section', 'settings.weir-decision.item',
+      'settings.section', 'settings.weir-taste.item',
     ])
     expect(conversationDefinitions).toHaveLength(1)
     const decisionDefinition = conversationDefinitions[0]
@@ -499,11 +507,9 @@ describe('weir settings client half', () => {
 
     // the top-level settings section registrations: the main page (order 40),
     // the model-routing page (order 41) and the decision page (order 42)
-    slotInjects[26].fn()
-    slotInjects[28].fn()
-    slotInjects[30].fn()
+    slotInjects.filter(inject => inject.name === 'settings.section').forEach(inject => inject.fn())
     const sectionEntries = slotRegistrations.filter((registration) => registration.definition.name === 'settings.section')
-    expect(sectionEntries).toHaveLength(3)
+    expect(sectionEntries).toHaveLength(4)
     const { definition: sectionDef, component: sectionComponent } = sectionEntries.find((registration) => registration.definition.id === 'weir-settings')
     const routingSectionEntry = sectionEntries.find((registration) => registration.definition.id === 'weir-model-routing')
     expect(routingSectionEntry).toBeTruthy()
@@ -516,6 +522,10 @@ describe('weir settings client half', () => {
     expect(decisionSectionEntry.definition.children['settings.weir-decision.item']).toEqual({ kind: 'list', scope: 'root' })
     expect(decisionSectionEntry.definition.locale).toBe('settings.weir')
     expect(decisionSectionEntry.definition.label()).toBe('decisionTitle')
+    const tasteSectionEntry = sectionEntries.find(registration => registration.definition.id === 'weir-taste')
+    expect(tasteSectionEntry.definition.order).toBe(43)
+    expect(tasteSectionEntry.definition.label()).toBe('tasteTitle')
+    expect(tasteSectionEntry.definition.children['settings.weir-taste.item']).toEqual({ kind: 'list', scope: 'root' })
     reactStub.begin()
     decisionSectionEntry.component({ renderSlot: (slot) => slot, t: (key) => key })
     await flush()
@@ -535,9 +545,9 @@ describe('weir settings client half', () => {
 
     // the item slot registrations hosting the form cards (the single entry
     // per page: no plugins.item registration anymore)
-    slotInjects[27].fn()
-    slotInjects[29].fn()
-    slotInjects[31].fn()
+    slotInjects.find(inject => inject.name === 'settings.weir.item').fn()
+    slotInjects.find(inject => inject.name === 'settings.weir-routing.item').fn()
+    slotInjects.find(inject => inject.name === 'settings.weir-decision.item').fn()
     const itemEntry = slotRegistrations.find((registration) => registration.definition.name === 'settings.weir.item')
     const routingItemEntry = slotRegistrations.find((registration) => registration.definition.name === 'settings.weir-routing.item')
     expect(routingItemEntry).toBeTruthy()
@@ -580,12 +590,12 @@ describe('weir settings client half', () => {
     expect(sessionAccesses()).toBe(0)
   })
 
-  it('fans out the settings chunks plus the picker, constructs all three page controllers on arrival, and renders loading/arrived states', async () => {
+  it('fans out the settings chunks plus the picker, constructs all four page controllers on arrival, and renders loading/arrived states', async () => {
     const { surface, reactStub, asyncCalls, controllerConstructed, sentinelSnapshot, settingsPageChunk, modelPickerChunk, chainEditorChunk, chainModelChunk, lspToggleChunk, disabledCategoriesEditorChunk } = await loadEntry()
     const { ctx, whileServedCalls, slotInjects, slotRegistrations, scope, sessionAccesses } = makeCtx()
     surface.apply(ctx)
     whileServedCalls[0].register(new Set(['weir-settings']))
-    slotInjects[27].fn()
+    slotInjects.find(inject => inject.name === 'settings.weir.item').fn()
     const { definition, component } = slotRegistrations.find((registration) => registration.definition.name === 'settings.weir.item')
     const injected = definition.inject()
 
@@ -630,21 +640,22 @@ describe('weir settings client half', () => {
     // a prop — never through the settings-chunk Promise.all
     expect(settled.modelPicker).toBe(modelPickerChunk)
 
-    // all three page controllers were constructed on arrival with the served
+    // all four page controllers were constructed on arrival with the served
     // scope and the prop-injected deps; each deferred store now serves its
     // controller's snapshot
-    expect(controllerConstructed).toHaveLength(3)
-    expect(controllerConstructed.map((c) => c.page)).toEqual(['main', 'routing', 'decision'])
+    expect(controllerConstructed).toHaveLength(4)
+    expect(controllerConstructed.map((c) => c.page)).toEqual(['main', 'routing', 'decision', 'taste'])
     expect(controllerConstructed[0].scope).toBe(scope)
     expect(controllerConstructed[1].scope).toBe(scope)
     expect(controllerConstructed[2].scope).toBe(scope)
+    expect(controllerConstructed[3].scope).toBe(scope)
     expect(typeof controllerConstructed[0].deps.getSession).toBe('function')
     expect(typeof controllerConstructed[0].deps.settingsBus.notify).toBe('function')
     expect(injected.hooks.weirSettingsCard.getSnapshot()).toBe(sentinelSnapshot)
 
     // the routing item renders the same WeirCard on the routing page against
     // the second controller's store
-    slotInjects[29].fn()
+    slotInjects.find(inject => inject.name === 'settings.weir-routing.item').fn()
     const routingItem = slotRegistrations.find((registration) => registration.definition.name === 'settings.weir-routing.item')
     expect(routingItem.definition.inject().hooks.weirSettingsCard.getSnapshot()).toBe(sentinelSnapshot)
     reactStub.reset()
@@ -659,7 +670,7 @@ describe('weir settings client half', () => {
 
     // the decision item renders WeirCard on the decision page against the third
     // controller's store (its own section, same scope)
-    slotInjects[31].fn()
+    slotInjects.find(inject => inject.name === 'settings.weir-decision.item').fn()
     const decisionItem = slotRegistrations.find((registration) => registration.definition.name === 'settings.weir-decision.item')
     expect(decisionItem.definition.inject().hooks.weirSettingsCard.getSnapshot()).toBe(sentinelSnapshot)
     reactStub.reset()
@@ -671,6 +682,24 @@ describe('weir settings client half', () => {
     expect(decisionSettled.__type).toBe(settingsPageChunk.WeirCard)
     expect(decisionSettled.page).toBe('decision')
     expect(decisionSettled.modelPicker).toBe(modelPickerChunk)
+
+    slotInjects.find(inject => inject.name === 'settings.weir-taste.item').fn()
+    const tasteItem = slotRegistrations.find(registration => registration.definition.name === 'settings.weir-taste.item')
+    expect(tasteItem.definition.id).toBe('weir-taste-config')
+    expect(tasteItem.definition.inject().hooks.weirSettingsCard.getSnapshot()).toBe(sentinelSnapshot)
+    reactStub.reset()
+    reactStub.begin()
+    tasteItem.component(formProps)
+    await flush()
+    reactStub.begin()
+    const tasteSettled = tasteItem.component(formProps)
+    expect(tasteSettled.__type).toBe(settingsPageChunk.WeirCard)
+    expect(tasteSettled.page).toBe('taste')
+    expect(tasteSettled.modelPicker).toBe(modelPickerChunk)
+    const boundTaste = tasteSettled.editors.TasteChainEditorField({ text: '[{"provider":"p","model":"m"}]' })
+    expect(boundTaste.__type).toBe(chainEditorChunk.TasteChainEditorField)
+    expect(boundTaste.parseSidecarChain(boundTaste.text)).toEqual([{ provider: 'p', model: 'm', reasoningEffort: '' }])
+    expect(boundTaste.serializeSidecarChain([])).toBe('')
 
     // settingsBus 贯通: the composer toggle wrapper receives the same bus object
     slotInjects[0].fn()
@@ -696,7 +725,7 @@ describe('weir settings client half', () => {
     const { ctx, whileServedCalls, slotInjects, slotRegistrations } = makeCtx()
     surface.apply(ctx)
     whileServedCalls[0].register(new Set(['weir-settings']))
-    slotInjects[27].fn()
+    slotInjects.find(inject => inject.name === 'settings.weir.item').fn()
     const { component } = slotRegistrations.find((registration) => registration.definition.name === 'settings.weir.item')
 
     const settle = async (props) => {
@@ -727,7 +756,7 @@ describe('weir settings client half', () => {
     const { ctx, whileServedCalls, slotInjects, slotRegistrations } = makeCtx()
     surface.apply(ctx)
     whileServedCalls[0].register(new Set(['weir-settings']))
-    slotInjects[27].fn()
+    slotInjects.find(inject => inject.name === 'settings.weir.item').fn()
     const { component } = slotRegistrations.find((registration) => registration.definition.name === 'settings.weir.item')
 
     const settle = async (props) => {
@@ -813,7 +842,7 @@ describe('weir settings client half', () => {
     expect(surface.inject).toContain('remote.commands')
     const { ctx, slotInjects, slotRegistrations, executed } = makeCtx()
     surface.apply(ctx)
-    expect(slotInjects.map((inject) => inject.name)).toEqual(['conversation.input.right', 'tool.call.toolview', 'conversation.input.right', 'sidebar.session.row.leading', 'conversation.session.header.utilities', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'conversation.input.right', 'conversation.session.header.utilities', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'conversation.input.right', 'tool.call.toolview', 'tool.call.toolview', 'conversation.chat.node', 'sidebar.panellist', 'main'])
+    expect(slotInjects.map((inject) => inject.name)).toEqual(['conversation.input.right', 'tool.call.toolview', 'conversation.input.right', 'sidebar.session.row.leading', 'conversation.session.header.utilities', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'conversation.input.right', 'conversation.session.header.utilities', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'conversation.input.right', 'tool.call.toolview', 'tool.call.toolview', 'conversation.chat.node', 'sidebar.panellist', 'main', 'sidebar.panellist', 'main'])
     slotInjects[0].fn()
     const { definition } = slotRegistrations[0]
     expect(definition.id).toBe('weir-lsp-toggle')
@@ -1645,6 +1674,82 @@ describe('weir settings client half', () => {
     expect(live.textContent).toBe('Decision assistant: 12 need your decision')
   })
 
+  it('registers Taste lazily, follows the selected session, and refreshes its polite badge only while visible', async t => {
+    const { surface, reactStub, asyncCalls, dispatchWindowEvent } = await loadEntry()
+    const base = makeCtx()
+    const listeners = new Map(), polls = [], live = [], cleared = []
+    const doc = {
+      visibilityState: 'visible', body: { appendChild: node => live.push(node) },
+      createElement: () => ({ attributes: {}, setAttribute(key, value) { this.attributes[key] = value }, remove() { live.splice(live.indexOf(this), 1) } }),
+      addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name),
+    }
+    const previous = [globalThis.document, globalThis.setInterval, globalThis.clearInterval]
+    globalThis.document = doc
+    globalThis.setInterval = (fn, delay) => { polls.push({ fn, delay }); return 42 }
+    globalThis.clearInterval = id => cleared.push(id)
+    t.after(() => { [globalThis.document, globalThis.setInterval, globalThis.clearInterval] = previous })
+    base.ctx.locale.bind = ns => key => base.localeRegistrations.find(item => item.ns === ns)?.dicts.en[key] ?? key
+    let counts = { trial: 1, candidate: 1, pendingSuggestions: 1 }
+    base.connection.rpcBehavior = () => ({ ok: true, value: { ok: true, value: { counts } } })
+    surface.apply(base.ctx)
+    for (const inject of base.slotInjects) inject.fn()
+    const panel = base.slotRegistrations.find(item => item.definition.name === 'sidebar.panellist' && item.definition.id === 'weir-taste')
+    expect(panel.definition.order).toBe(11)
+    expect(panel.definition.label()).toBe('Preferences & Taste')
+    const page = base.slotRegistrations.find(item => item.definition.name === 'main' && item.definition.key === 'weir-taste')
+    expect(page.definition.children).toEqual({ 'weir-taste.tab': { kind: 'list', scope: 'root' } })
+    expect(asyncCalls.some(spec => spec.startsWith('./client.taste-'))).toBe(false)
+    base.slotRegistrations.find(item => item.definition.id === 'weir-decision-selector').definition.inject('current-session')
+    reactStub.begin()
+    const icon = panel.component({ size: 16 }).children[0]
+    expect(icon.width).toBe(16)
+    expect(icon.stroke).toBe('currentColor')
+    await flush()
+    expect(base.rpcCalls).toEqual([{ channel: '/api', endpoint: 'weirTaste/overview', payload: { args: { args: { sessionId: 'current-session' } } } }])
+    expect(polls.map(poll => poll.delay)).toEqual([30_000])
+    reactStub.begin()
+    const badge = panel.component({ size: 16 }).children[1]
+    expect(badge.__type(badge)['data-weir-taste-bubble']).toBe('true')
+    expect(badge.count).toBe(3)
+    expect(live[0].attributes['aria-live']).toBe('polite')
+    expect(live[0].textContent).toBe('Preferences & Taste: 3 to review')
+    expect(asyncCalls.includes('./client.taste-page.js')).toBe(false)
+    doc.visibilityState = 'hidden'
+    polls[0].fn()
+    dispatchWindowEvent('focus')
+    await flush()
+    expect(base.rpcCalls).toHaveLength(1)
+    doc.visibilityState = 'visible'
+    counts = { candidate: 4 }
+    listeners.get('visibilitychange')()
+    await flush()
+    expect(live[0].textContent).toBe('Preferences & Taste: 4 to review')
+    dispatchWindowEvent('focus')
+    await flush()
+    expect(base.rpcCalls).toHaveLength(3)
+    expect(live).toHaveLength(1)
+
+    // Use the plug-in effect cleanup, leaving no interval or orphaned live region.
+    reactStub.reset()
+    reactStub.begin()
+    expect(page.component({}).children).toBe('Loading preferences…')
+    await flush()
+    reactStub.begin()
+    const arrived = page.component({})
+    expect(arrived.__type.name).toBe('TastePage')
+    expect(arrived.getSessionId()).toBe('current-session')
+    arrived.publishPendingCount(6, 'current-session')
+    expect(live[0].textContent).toBe('Preferences & Taste: 6 to review')
+    arrived.refreshPending()
+    await flush()
+    expect(base.rpcCalls).toHaveLength(4)
+    expect(asyncCalls.filter(spec => spec === './client.taste-model.js')).toHaveLength(1)
+    base.effectCleanups.get('ui-weir-settings: pending preferences')()
+    expect(cleared).toEqual([42])
+    expect(listeners.has('visibilitychange')).toBe(false)
+    expect(live).toEqual([])
+  })
+
   it('renders an explicit consult as a visible turn-layer node while its tool slot stays empty', async () => {
     const { surface } = await loadEntry()
     const { ctx, slotInjects, slotRegistrations, conversationDefinitions } = makeCtx()
@@ -1855,7 +1960,7 @@ describe('weir settings client half', () => {
     reactStub.begin()
     item.component({ view: 'form', t: (key) => key })
     await flush()
-    expect(events).toEqual(['register:settings.weir', 'register:settings.weir.page'])
+    expect(events).toEqual(['register:settings.weir', 'register:settings.weir.taste', 'register:settings.weir.page'])
     const pageRegistration = registrations.find((registration) => registration.ns === 'settings.weir.page')
     for (const slice of ['settingsPage', 'chain', 'robash', 'lsp', 'notifyPermissions']) {
       expect(pageRegistration.dicts.en[`pageSentinel.${slice}`], `page merge carries the ${slice} slice`).toBe(`${slice} en`)
@@ -1882,7 +1987,7 @@ describe('weir settings client half', () => {
     await flush()
     expect(events.filter((event) => event === 'register:settings.weir.capability')).toHaveLength(1)
     expect(events.filter((event) => event === 'register:settings.weir.blackboard')).toHaveLength(1)
-    expect(events.filter((event) => event.startsWith('register:'))).toHaveLength(4)
+    expect(events.filter((event) => event.startsWith('register:'))).toHaveLength(5)
 
     // fiber unload: the effect disposers free every pair before any
     // re-registration (the HMR/restart ordering contract)
@@ -2829,7 +2934,44 @@ describe('weir settings client half', () => {
     'decisionDeliveryUnavailableTitle', 'decisionDeliveryUnavailable', 'decisionDeliveryDismiss',
     // Profile-level judgment history: the source filter, the no-session wording of
     // the still session-scoped advanced view, and the export gate copy.
-    'decisionFilterSource', 'decisionAllSessions', 'decisionNoSessionMetrics', 'decisionExportNeedsSession'
+    'decisionFilterSource', 'decisionAllSessions', 'decisionNoSessionMetrics', 'decisionExportNeedsSession',
+    // Taste shell, visual sidecar editor, and management page.
+    'tasteTitle', 'tastePanelLabel', 'tasteLoading', 'tasteReadFailed',
+    'tastePendingBubbleTitle', 'tastePendingAnnounce', 'tasteChainProvider', 'tasteChainModel',
+    'tasteChainEffort', 'tasteChainIncomplete', 'tastePageTitle', 'tastePageSummaryGlobal',
+    'tastePageSummaryWorkspace', 'tastePageSummaryAll', 'tasteNewPreference', 'tasteLoadFailed',
+    'tasteRetry', 'tasteActionFailed', 'tasteRevisionConflict', 'tasteDialogFailed',
+    'tasteTabActive', 'tasteTabPending', 'tasteTabInactive', 'tasteLegacyBannerTitle',
+    'tasteLegacyBannerBody', 'tasteLegacyImportButton', 'tasteLegacyConfirmTitle', 'tasteLegacyConfirmBody',
+    'tasteLegacyConfirmAction', 'tasteLegacyResult', 'tasteTrialNoticeTitle', 'tasteTrialNoticeBody',
+    'tasteKeepAndPromote', 'tasteWithdrawAndSuppress', 'tasteSuppressConfirmBody', 'tasteEdit',
+    'tasteFilterScope', 'tasteFilterScopeAll', 'tasteFilterScopeGlobal', 'tasteFilterScopeWorkspace',
+    'tasteFilterCategory', 'tasteFilterCategoryAll', 'tasteFilterTier', 'tasteFilterTierAll',
+    'tasteFilterSearch', 'tasteFilterSearchPlaceholder', 'tasteBackToList', 'tasteEmptyActive',
+    'tasteEmptyPending', 'tasteEmptyInactive', 'tasteSelectPrompt', 'tasteFieldWhen',
+    'tasteFieldWhenHint', 'tasteFieldPrefer', 'tasteFieldPreferHint', 'tasteFieldOver',
+    'tasteFieldOverHint', 'tasteFieldBecause', 'tasteFieldBecauseHint', 'tasteFieldExceptions',
+    'tasteFieldExceptionsHint', 'tasteAddException', 'tasteRemoveException', 'tasteExceptionPlaceholder',
+    'tasteExceptionNumber', 'tasteFieldScope', 'tasteScopeGlobal', 'tasteScopeWorkspace',
+    'tasteScopeWorkspaceHint', 'tasteScopeRepository', 'tasteExistingScopeHint', 'tasteFieldCategories',
+    'tasteFieldTier', 'tasteTierHot', 'tasteTierAuto', 'tasteTierWarm',
+    'tasteStatusActive', 'tasteStatusTrial', 'tasteStatusCandidate', 'tasteStatusDisabled',
+    'tasteStatusRejected', 'tasteCatArchitecture', 'tasteCatUi', 'tasteCatCoding',
+    'tasteCatWriting', 'tasteCatWorkflow', 'tasteCatCommunication', 'tasteCatGeneral',
+    'tasteStatsLine', 'tasteLockedBadge', 'tasteDisable', 'tasteReenable',
+    'tastePromoteDoc', 'tastePromoteDocHint', 'tasteCopySnippet', 'tasteCopied',
+    'tasteCopyManually', 'tasteRevisions', 'tasteRevisionsLoading', 'tasteRevisionsEmpty',
+    'tasteRevisionLabel', 'tasteActorUser', 'tasteActorAutoExtract', 'tasteActorAutoRefine',
+    'tasteActorMigration', 'tasteActorSync', 'tasteRestoreRevision', 'tasteRestoreConfirmTitle',
+    'tasteRestoreConfirmBody', 'tasteRestoreConfirmAction', 'tasteDeletePermanent', 'tasteDeleteConfirmTitle',
+    'tasteDeleteConfirmBody', 'tasteDeleteConfirmAction', 'tasteCancel', 'tasteSave',
+    'tasteSaving', 'tasteCreateHeading', 'tasteEditHeading', 'tasteUnsavedTitle',
+    'tasteUnsavedBody', 'tasteUnsavedConfirm', 'tasteCharCount', 'tasteErrRequired',
+    'tasteErrTooLong', 'tasteErrInvalid', 'tasteErrTooManyExceptions', 'tasteErrWorkspaceUnavailable',
+    'tastePendingCandidatesTitle', 'tastePendingSuggestionsTitle', 'tasteAdopt', 'tasteEditAndAdopt',
+    'tasteDismissAndSuppress', 'tasteMergeSuggestion', 'tasteIgnoreSuggestion', 'tasteSuggestionProposedExceptions',
+    'tasteSuggestionProposedUpdate', 'tasteDisabledSectionTitle', 'tasteSuppressionsSectionTitle', 'tasteSuppressionsHint',
+    'tasteRemoveSuppression',
     ]
     const chunkRequire = (name) => {
       if (name === 'react') return { Component: class {} }
@@ -2859,6 +3001,7 @@ describe('weir settings client half', () => {
       ['lib/client.lsp-model.js', undefined],
       ['lib/client.disabled-categories-editor.js', chunkRequire],
       ['lib/client.decision-model.js', undefined],
+      ['lib/client.taste-model.js', undefined],
       ['lib/client.notify-permissions.js', chunkRequire],
       ['lib/client.file-lease-badge.js', chunkRequire],
       ['lib/client.capability-model.js', undefined],
@@ -2883,6 +3026,7 @@ describe('weir settings client half', () => {
       // NS (entry-side, sync-rendered); the chunk's own loading row reads it
       // from its feature namespace — byte-identical in both homes.
       ['worktreeLoading', ['NS (entry)', 'lib/client.worktree-model.js']],
+      ['tasteLoading', ['NS (entry)', 'lib/client.taste-model.js']],
       // Decision shells render before their feature namespace arrives; these
       // four strings are byte-identical in the synchronous and chunk homes.
       ['decisionSelector', ['NS (entry)', 'lib/client.decision-model.js']],

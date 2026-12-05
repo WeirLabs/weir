@@ -166,3 +166,54 @@ test('settings validate sidecar rungs and grace constraints on both faces', () =
     assert.throws(() => computeSections(invalid), /taste/)
   }
 })
+
+test('sessionId derives workspace binding from live agents and cold sessionQuery without exposing paths', async t => {
+  const { broker, home } = fixture(t, {
+    agents: {
+      get: id => id === 'live-root'
+        ? { session: { header: { id: 'live-root', cwd: home, delegationDepth: 0 } } }
+        : id === 'live-child'
+          ? { session: { header: { id: 'live-child', cwd: join(home, 'lane'), delegationDepth: 1 } } }
+          : undefined,
+    },
+    sessionQuery: {
+      readSession: async id => id === 'cold-root'
+        ? { session: { header: { id: 'cold-root', cwd: home, delegationDepth: 0 } } }
+        : id === 'cold-child'
+          ? { session: { header: { id: 'cold-child', cwd: join(home, 'lane'), delegationDepth: 1 } } }
+          : null,
+      traceSession: async id => (id === 'live-child' || id === 'cold-child')
+        ? { complete: true, root: { header: { id: 'root', cwd: home } } }
+        : { complete: false },
+    },
+  })
+
+  const liveOverview = await broker.overview({ sessionId: 'live-root' })
+  assert.ok(liveOverview.workspace?.repoKey)
+  assert.ok(liveOverview.workspace?.repoLabel)
+  assert.deepEqual(Object.keys(liveOverview.workspace).sort(), ['repoKey', 'repoLabel'])
+  assert.ok(!JSON.stringify(liveOverview).includes(home))
+
+  const created = await broker.createEntry({ ...tuple, scope: 'workspace', sessionId: 'live-root' })
+  assert.equal(created.scope, 'workspace')
+  assert.equal(created.repoKey, liveOverview.workspace.repoKey)
+
+  const coldOverview = await broker.overview({ sessionId: 'cold-root' })
+  assert.equal(coldOverview.workspace.repoKey, liveOverview.workspace.repoKey)
+  assert.equal(coldOverview.counts.active, 1)
+
+  const childList = await broker.listEntries({ sessionId: 'live-child' })
+  assert.equal(childList.length, 1)
+  assert.equal(childList[0].entryId, created.entryId)
+
+  const coldChildList = await broker.listEntries({ sessionId: 'cold-child' })
+  assert.equal(coldChildList.length, 1)
+
+  const updated = await broker.updateEntry({ entryId: created.entryId, patch: { scope: 'workspace', prefer: 'Updated prose' }, sessionId: 'cold-root' })
+  assert.equal(updated.repoKey, liveOverview.workspace.repoKey)
+
+  const missingOverview = await broker.overview({ sessionId: 'missing-session' })
+  assert.equal(missingOverview.workspace, null)
+  const missingList = await broker.listEntries({ sessionId: 'missing-session' })
+  assert.ok(Array.isArray(missingList))
+})

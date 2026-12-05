@@ -119,6 +119,7 @@ describe('client.settings-page chunk', () => {
     const { definition, exports } = await loadClientChunk('lib/client.settings-page.js', requireStub)
     const editors = {
       ChainEditorField: (props) => ({ __chainEditor: props }),
+      TasteChainEditorField: (props) => ({ __tasteChainEditor: props }),
       RobashListEditorField: (props) => ({ __robashEditor: props }),
       DisabledCategoriesEditorField: (props) => ({ __disabledCategoriesEditor: props }),
       LspManagerField: (props) => ({ __lspPanel: props }),
@@ -365,6 +366,15 @@ describe('client.settings-page chunk', () => {
     expect(Object.keys(cards)).toEqual(['tasteBasics', 'tasteAdvanced'])
     expect(rowKeys(cards, 'tasteBasics')).toEqual(['tasteLearningEnabled', 'tasteAutoAnswerDefault'])
     expect(cards.tasteAdvanced.children[0]['aria-expanded']).toBe(false)
+    expect(findAll(cards.tasteAdvanced, node => node.__type === editors.TasteChainEditorField)).toHaveLength(0)
+    cards.tasteAdvanced.children[0].onClick()
+    reactStub.begin()
+    const expanded = cardsOf(renderCard(exports, editors, state, { page: 'taste' }))
+    const [editor] = findAll(expanded.tasteAdvanced, node => node.__type === editors.TasteChainEditorField)
+    expect(editor.field).toBe('tasteSidecarChain')
+    expect(editor.text).toBe('')
+    expect(editor.modelPicker).toBe(PICKER_STUB)
+    expect(findAll(expanded.tasteAdvanced, node => node.type === 'textarea')).toHaveLength(0)
   })
 
   it('hides the advanced fold entirely when the master switch is off', async () => {

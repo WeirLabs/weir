@@ -894,7 +894,7 @@ window.__ModuleLoader__.load({
 			const [advancedOpen, setAdvancedOpen] = react.useState({});
 			const state = props.useWeirSettingsCard((snapshot) => snapshot);
 			const { t } = props;
-			// Multi-page card: props.page ("main" default, "routing", "decision")
+			// Multi-page card: props.page ("main" default, "routing", "decision", "taste")
 			// selects the summary text and the rendered group subset; conditions/
 			// restartTag/displayText are page-independent.
 			const page = ["routing", "decision", "taste"].includes(props.page) ? props.page : "main";
@@ -1193,6 +1193,10 @@ window.__ModuleLoader__.load({
 				tasteAutoAnswerDefaultHint: "Existing sessions keep their own setting.",
 				tasteSidecarChain: "Sidecar model route",
 				tasteSidecarChainHint: "An empty route inherits the session model.",
+				tasteChainProvider: "Provider",
+				tasteChainModel: "Model",
+				tasteChainEffort: "Reasoning effort (optional)",
+				tasteChainIncomplete: "Enter a provider and model for every step, or remove that step.",
 				tasteHotMaxEntries: "Core card entry limit",
 				tasteHotMaxEntriesHint: "Maximum number of preferences in the core card.",
 				tasteHotMaxTokens: "Core card token budget",
@@ -1369,6 +1373,10 @@ window.__ModuleLoader__.load({
 				tasteAutoAnswerDefaultHint: "已有会话保留各自的设置。",
 				tasteSidecarChain: "侧车模型路由",
 				tasteSidecarChainHint: "留空时继承会话模型。",
+				tasteChainProvider: "供应商",
+				tasteChainModel: "模型",
+				tasteChainEffort: "推理档位（选填）",
+				tasteChainIncomplete: "请为每一级填写供应商和模型，或移除该级。",
 				tasteHotMaxEntries: "核心品味卡条数上限",
 				tasteHotMaxEntriesHint: "核心品味卡最多包含的偏好条数。",
 				tasteHotMaxTokens: "核心品味卡 token 预算",
