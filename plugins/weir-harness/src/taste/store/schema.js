@@ -1,6 +1,6 @@
 import { TASTE_SCOPES, TASTE_TIERS, TASTE_STATUSES, TASTE_ACTORS } from './contracts.js'
 
-export const CURRENT_SCHEMA_VERSION = 2
+export const CURRENT_SCHEMA_VERSION = 3
 const sqlEnum = values => values.map(value => `'${value}'`).join(', ')
 const scopeCheck = `CHECK ((scope = 'global' AND repo_key IS NULL) OR (scope = 'workspace' AND repo_key IS NOT NULL))`
 
@@ -88,4 +88,9 @@ export const SCHEMA_V2_ADDITIONS = `
   );
   CREATE INDEX IF NOT EXISTS taste_doc_suggestions_visibility ON taste_doc_suggestions(status, repo_key, created_at DESC);
   CREATE INDEX IF NOT EXISTS taste_evidence_session ON taste_evidence(entry_id, session_id);
+`
+
+export const SCHEMA_V3_ADDITIONS = `
+  ALTER TABLE auto_answer_cases ADD COLUMN correction_note TEXT;
+  CREATE UNIQUE INDEX auto_answer_cases_call ON auto_answer_cases(root_session_id, call_id);
 `

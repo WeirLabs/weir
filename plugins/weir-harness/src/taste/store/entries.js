@@ -371,14 +371,27 @@ export class TasteEntriesStore {
 
   incrementStats(entryIds, field) {
     canonicalEnum(field, statFields, 'stat field')
-    return this.database.write(db => {
-      const update = db.prepare(`UPDATE taste_entries SET ${field}=${field}+1 WHERE entry_id=? AND deleted_at IS NULL`)
-      let count = 0
-      for (const id of new Set(entryIds)) count += Number(update.run(id).changes)
-      // Only applied_count changes Tier 1 ranking. Recall telemetry never busts the prompt cache.
-      if (count && field === 'applied_count') bump(db)
-      return count
-    })
+    return this.database.write(db => this.incrementStatsInTransaction(db, entryIds, field))
+  }
+
+  incrementStatsInTransaction(db, entryIds, field) {
+    canonicalEnum(field, statFields, 'stat field')
+    const update = db.prepare(`UPDATE taste_entries SET ${field}=${field}+1 WHERE entry_id=? AND deleted_at IS NULL`)
+    let count = 0
+    for (const id of new Set(entryIds)) count += Number(update.run(id).changes)
+    // Only applied_count changes Tier 1 ranking. Recall telemetry never busts the prompt cache.
+    if (count && field === 'applied_count') bump(db)
+    return count
+  }
+
+  acknowledgeInTransaction(db, entryIds, promoteTrial) {
+    for (const id of new Set(entryIds)) {
+      const entry = entryOf(db, id)
+      if (!entry || entry.deletedAt !== null) continue
+      const status = promoteTrial && entry.status === 'trial' ? 'active' : entry.status
+      persist(db, entry, { reinforcements: entry.reinforcements + 1, status,
+        userLocked: entry.userLocked || status !== entry.status }, 'user')
+    }
   }
 
   getSessionAutoAnswer(rootSessionId) {

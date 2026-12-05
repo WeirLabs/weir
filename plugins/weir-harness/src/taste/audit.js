@@ -8,6 +8,12 @@ const enums = {
 }
 const captureEnums = { action: ['extract'], triggerKind: CAPTURE_TRIGGER_KINDS, outcome: CAPTURE_OUTCOMES }
 const captureCounts = ['created', 'reinforced', 'refined', 'docSuggested', 'filtered']
+const answerEnums = {
+  action: ['bypass', 'evaluate', 'start', 'apply-now', 'expire', 'hold', 'submit-held', 'cancel', 'interrupt', 'acknowledge', 'correct'],
+  reason: ['approval', 'plan-review', 'high-risk'], outcome: ['propose', 'ask_user'],
+  state: ['grace_countdown', 'held', 'applied', 'cancelled', 'interrupted'],
+  feedbackState: ['none', 'overridden', 'acknowledged', 'corrected'],
+}
 const ids = ['entryId', 'suppressionId', 'suggestionId', 'rootSessionId', 'repoKey', 'caseId']
 const counts = ['count', 'imported', 'skipped', 'revision', 'durationMs']
 const safeId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value)
@@ -20,7 +26,8 @@ export function createTasteAudit(ctx) {
     const capture = kind === 'capture'
     if (!capture) for (const key of ids) if (safeId(data[key])) facts[key] = data[key]
     for (const key of capture ? captureCounts : counts) if (Number.isSafeInteger(data[key]) && data[key] >= 0) facts[key] = data[key]
-    for (const [key, values] of Object.entries(capture ? captureEnums : enums)) if (values.includes(data[key])) facts[key] = data[key]
+    const allowed = capture ? captureEnums : kind === 'auto-answer' || kind === 'recover' ? answerEnums : enums
+    for (const [key, values] of Object.entries(allowed)) if (values.includes(data[key])) facts[key] = data[key]
     emit(safeId(session?.id) ? session : null, `${AUDIT_TYPES.taste}/${kind}`, facts, { root })
   }
 }

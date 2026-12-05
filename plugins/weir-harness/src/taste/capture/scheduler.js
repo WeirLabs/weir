@@ -116,14 +116,21 @@ export class TasteCaptureScheduler {
       session.inheritedEventCount ?? 0, throughSeq + 1 - MAX_SCAN_EVENTS)
     if (fromSeq > throughSeq) return null
     const events = snapshot(session, fromSeq, throughSeq)
-    const { signal: capture, retainFrom } = scanCaptureSignals(events)
+    // The native tool result does not identify who answered. Do not learn from
+    // our own proposals; manual changes use the separate grace override path.
+    const automaticCalls = new Set(events.filter(event => event.type === 'tool/call' && event.data?.name === 'ask_user_question' &&
+      event.data.callId && this.broker.autoAnswerStore.caseForCall({ rootSessionId: sessionId, callId: event.data.callId })?.state === 'applied')
+      .map(event => event.data.callId))
+    const humanEvents = automaticCalls.size ? events.filter(event => !automaticCalls.has(event.type === 'tool/result'
+      ? event.data?.message?.toolCallId : event.type === 'tool/call' ? event.data?.callId : undefined)) : events
+    const { signal: capture, retainFrom } = scanCaptureSignals(humanEvents)
     // Preserve unresolved trigger context across idle pauses and process restarts.
     const closedSeq = events.findLast(event => event.type === 'turn/end' && event.seq < retainFrom)?.seq ?? -1
     if (!capture) {
       if (closedSeq >= fromSeq && !signal.aborted && this.#enabled()) await store.advanceCaptureCursor(sessionId, closedSeq)
       return null
     }
-    const { windowText, keywords } = buildCaptureWindow(events)
+    const { windowText, keywords } = buildCaptureWindow(humanEvents)
     const workspaceKey = session.header?.cwd
     const sessionRoute = session.requestHeader?.()?.config ?? session.requestContext?.()
     const result = await this.#extract({ sessionId, workspaceKey, sessionRoute, windowText, keywords, ...capture, excerpt: capture.highlightText }, signal)

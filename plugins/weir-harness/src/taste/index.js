@@ -1,12 +1,14 @@
 import { isDelegatedChild } from '../shared/child-scope.js'
 import { TASTE_SECTION_NAME, TASTE_SECTION_ORDER, TASTE_VARIABLE_NAME } from './injection/prompt.js'
 import { createTasteTools, createRememberCommand } from './injection/tools.js'
+import { applyTasteAutoAnswerHook } from './auto-answer/hook.js'
 
 export const name = 'taste'
 export const inject = ['tools', 'systemPrompt']
 
 export function apply(ctx) {
   const broker = () => ctx.get?.('weirTasteBroker')
+  applyTasteAutoAnswerHook(ctx, broker)
   ctx.systemPrompt.section({ name: TASTE_SECTION_NAME, order: TASTE_SECTION_ORDER, text: `{{${TASTE_VARIABLE_NAME}}}` })
   ctx.systemPrompt.variable(TASTE_VARIABLE_NAME, context => {
     if (isDelegatedChild(context)) return ''
