@@ -19,18 +19,10 @@ window.__ModuleLoader__.load({
 		// more chunk of this package, pulled by the composition root through
 		// `require.async` with its own arrival state, so a picker failure still
 		// degrades only the surfaces that show a picker.
-		// The host awaits chunk exports. Resolve the UI dependency before exposing
-		// the picker to either arrival path; never synchronously require a sibling
-		// chunk or rely on the stylesheet preloader to have finished first. Resolve
-		// on each import so a failed dependency transport can be retried.
-		let picker;
-		return {
-			then(resolve, reject) {
-				return require.async("./client.decision-ui.js").then(ui => picker ??= createPicker(ui)).then(resolve, reject);
-			}
-		};
+		// The entry supplies the shared UI after installing its stylesheet.
+		return { createModelPicker };
 
-		function createPicker({ Menu, MenuItem }) {
+		function createModelPicker({ Menu, MenuItem }) {
 			return { ModelPickerField, ModelPickerBoundary: class extends react.Component {
 				state = { failed: false };
 				static getDerivedStateFromError() {
