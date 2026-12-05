@@ -23,7 +23,7 @@ Weir 会话的主 agent 不是泛泛的聊天助手，而是用户的单一协�
 - 模块：`weir-harness/core` + 预设 persona 行。
 - 系统提示词三段：persona 前缀（Orchestrator 身份，英文模板）+ 专属 section `orchestrator:doctrine`（order 600，位于 persona 之后、工具清单之前）+ 委托目标指引 section `orchestrator:delegate-targets`（order = doctrine + 10，紧随 doctrine）。三个都在 `weir` 预设内注册，其它预设不含。
 - doctrine 的路由判据：`Start with DIRECT`；DIRECT 覆盖任意规模的紧耦合工作，SINGLE 只承接已有具体委派收益的单一有界任务，FAN-OUT 只承接并行执行本身有收益且子代上下文可丢弃的独立部分，PIPELINE 仍要求读取并验证每个前置结果后再派发后继。`disjoint write scopes` 在委派收益成立之后作为并发写入安全检查，不能反向证明应该委派。
-- doctrine 保留的协作纪律：普通前台批量真实并发、按输入有序返回逐项结果、单项失败不取消兄弟项；等待时结束回合并由结算通知唤醒；证据绑定验收（子任务欠证据不勾 todo）；子任务提示词契约（TASK/DELIVERABLE/SCOPE/VERIFY/STOP WHEN）；拉取式后台纪律；continuable 模式选择；todo 与上下文压力纪律；优先使用 `hash_edit`；监督信号意识（成员终态 `STATUS/REPORT`、group-settled 信号，以及 blocked 成员的 `resume_agent`/`terminate_agent` 裁决）。
+- doctrine 保留的协作纪律：普通前台批量真实并发、按输入有序返回逐项结果、单项失败不取消兄弟项；等待时结束回合并由结算通知唤醒；证据绑定验收（子任务欠证据不勾 todo）；子任务提示词契约（TASK/DELIVERABLE/SCOPE/VERIFY/STOP WHEN）；拉取式后台纪律；continuable 模式选择；todo 与上下文压力纪律；用户偏好与品味纪律（`User preferences and taste` 小节：遵守核心品味卡、重大权衡前按需调用 `taste_recall`、低风险可逆选择直接沿用偏好并一句话说明、显式记住走 `taste_remember`）；优先使用 `hash_edit`；监督信号意识（成员终态 `STATUS/REPORT`、group-settled 信号，以及 blocked 成员的 `resume_agent`/`terminate_agent` 裁决）。
 - 委托目标指引由 **delegate 插件**注册（类别注册表与设置覆盖层都在它手里，core 无需新增跨插件服务）：section 文本是静态英文模板，内嵌变量 `{{weir_delegate_targets}}`，由 DSH 在**每次提示词装配**时调用 provider 求值——因此设置提交在同一进程内即刻改变模型看到的目标集合，无需重启或重建会话。清单渲染下沉到纯模块 `src/delegate/targets.js`（启用过滤、注册表顺序、空集合兜底）。主 agent 渲染原文；delegated child 的 provider 返回空串，目标指引与 doctrine 都不进入子代系统提示词。
 - 语言纪律：persona 与 doctrine 一律英文模板；会话实例内容跟随用户语言。
 
