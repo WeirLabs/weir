@@ -47,7 +47,7 @@ test('WAL schema initializes durable IDs, foreign keys and a monotonic store ver
   assert.equal(reopened.storeVersion(), 2)
 })
 
-test('v1 to v2 adds local suggestion storage without changing v1 data, revisions or FTS', async t => {
+test('v1 upgrades local runtime tables without changing v1 data, revisions or FTS', async t => {
   const file = join(directory(t), 'v1.db')
   const v1 = new DatabaseSync(file)
   v1.exec(`${SCHEMA_V1}; PRAGMA user_version=1; PRAGMA foreign_keys=ON;
@@ -61,7 +61,7 @@ test('v1 to v2 adds local suggestion storage without changing v1 data, revisions
     [table, v1.prepare(`SELECT * FROM ${table}`).all()])
   v1.close()
   const { db, store: migrated } = await fixture(t, file)
-  assert.equal(db.db.prepare('PRAGMA user_version').get().user_version, 2)
+  assert.equal(db.db.prepare('PRAGMA user_version').get().user_version, CURRENT_SCHEMA_VERSION)
   for (const [table, rows] of before) assert.deepEqual(db.db.prepare(`SELECT * FROM ${table}`).all(), rows, table)
   assert.deepEqual(migrated.list({ query: 'SQLite' }), [original])
   assert.deepEqual(migrated.listEvidence(original.entryId), [originalEvidence])
@@ -102,7 +102,7 @@ test('future schema version held in a live WAL is rejected without checkpointing
   const file = join(directory(t), 'future-wal.db')
   const db = new DatabaseSync(file)
   try {
-    db.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA user_version=3; CREATE TABLE future (key TEXT);')
+    db.exec(`PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA user_version=${CURRENT_SCHEMA_VERSION + 1}; CREATE TABLE future (key TEXT);`)
     const before = [file, `${file}-wal`].map(path => [path, readFileSync(path)])
     assert.throws(() => openTasteDatabase(file), { code: 'SCHEMA_TOO_NEW' })
     for (const [path, bytes] of before) assert.deepEqual(readFileSync(path), bytes)

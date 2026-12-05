@@ -9,6 +9,10 @@ import { renderChildTasteSlice } from './injection/slice.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
 import { TasteCaptureScheduler } from './capture/scheduler.js'
 import { TasteNotificationFeed } from './capture/notify.js'
+import { TasteAutoAnswerStore } from './store/auto-answer.js'
+import { buildRecentSummary, evaluateAutoAnswer, retrieveRelevantTaste } from './auto-answer/evaluator.js'
+import { GraceCardCoordinator } from './auto-answer/grace-card.js'
+import { resolveTasteModelRoute, withTasteDeadline } from './sidecar.js'
 
 export const TASTE_DEFAULTS = Object.freeze({
   tasteLearningEnabled: true, tasteAutoAnswerDefault: true, tasteHotMaxEntries: DEFAULT_HOT_MAX_ENTRIES,
@@ -25,6 +29,9 @@ function workspaceVisibility(identity) {
 export class TasteBroker {
   #database = null
   #entries = null
+  #autoAnswerStore = null
+  #graceCoordinator = null
+  #lifetime = new AbortController()
   #cache = new Map()
   #cacheVersion = -1
   #closed = false
@@ -36,6 +43,7 @@ export class TasteBroker {
     this.readConfig = typeof config === 'function' ? config : () => config
     this.agents = agents
     this.sessionQuery = sessionQuery
+    this.llm = llm
     this.audit = audit
     this.#storePath = this.config().tasteStorePath
     this.notifications = new TasteNotificationFeed({ onNotify })
@@ -63,15 +71,25 @@ export class TasteBroker {
     if (!this.#entries) {
       this.#database = openTasteDatabase(this.databasePath())
       this.#entries = new TasteEntriesStore(this.#database)
+      this.#autoAnswerStore = new TasteAutoAnswerStore(this.#database)
+      this.#graceCoordinator = new GraceCardCoordinator({
+        store: this.#autoAnswerStore, entries: this.#entries,
+        audit: (data, row) => this.auditAutoAnswer(data, { id: row.rootSessionId, header: { cwd: row.workspaceKey || undefined } }),
+        getAgent: id => this.agents?.get?.(id), recordGraceOverride: input => this.recordGraceOverride(input),
+      })
+      if (this.#database.recoveredAutoAnswerCases) this.#audit('recover', { action: 'interrupt', count: this.#database.recoveredAutoAnswerCases })
     }
     return this.#entries
   }
 
+  get autoAnswerStore() { this.entries; return this.#autoAnswerStore }
+  get graceCoordinator() { this.entries; return this.#graceCoordinator }
   close() {
     this.#closed = true
     this.#cache.clear()
     this.notifications.close()
-    return this.#closing ??= this.scheduler.close().then(() => this.#database?.close())
+    this.#lifetime.abort()
+    return this.#closing ??= Promise.all([this.#graceCoordinator?.close(), this.scheduler.close()]).then(() => this.#database?.close())
   }
 
   #audit(kind, data, session) { this.audit(kind, data, { session, root: session?.header?.cwd ?? dirname(this.databasePath()) }) }
@@ -80,8 +98,21 @@ export class TasteBroker {
     this.#audit('capture', data, { id: sessionId, header: { cwd: workspaceKey } })
   }
 
+  auditAutoAnswer(data, session) {
+    try { this.#audit('auto-answer', data, session) } catch { /* Audit must not claim or block a question. */ }
+  }
+
   observeSessionEvent(session, event) { this.scheduler.observeEvent(session, event) }
-  recordGraceOverride(input) { return this.scheduler.submitOverride(input) }
+  async recordGraceOverride(input) {
+    if (!input.sessionRoute && this.config().tasteLearningEnabled && this.llm?.stream) {
+      try {
+        const sessionRoute = await this.sessionQuery?.inspectSession?.(input.sessionId,
+          session => session.requestHeader?.()?.config ?? session.requestContext?.(), this.#lifetime.signal)
+        input = { ...input, sessionRoute }
+      } catch { /* A configured sidecar route can still handle a cold correction. */ }
+    }
+    return this.scheduler.submitOverride(input)
+  }
   triggerCaptureNow(session) { return this.scheduler.triggerCaptureNow(session) }
 
   listNotifications(args) { return this.notifications.list(args) }
@@ -294,5 +325,57 @@ export class TasteBroker {
     this.#audit('migration', { action: 'import', outcome: result.ok ? 'success' : 'unavailable', imported: result.imported, skipped: result.skipped })
     return result
   }
-  autoAnswerHistory() { return [] }
+
+  async handleQuestionHook({ agent, request, signal }) {
+    const session = agent.session
+    const { tasteSidecarChain, tasteTimeoutMs, tasteHotMaxEntries, tasteHotMaxTokens } = this.config()
+    const started = Date.now()
+    const abort = signal ? AbortSignal.any([signal, this.#lifetime.signal]) : this.#lifetime.signal
+    const remaining = () => Math.max(1, tasteTimeoutMs - (Date.now() - started))
+    const resolved = await withTasteDeadline(async preparationSignal => {
+      const workspace = await this.workspaceBinding(session.header?.cwd)
+      preparationSignal.throwIfAborted()
+      const entries = retrieveRelevantTaste(this.entries, { repoKey: workspace?.repoKey, questions: request.questions,
+        hotMaxEntries: tasteHotMaxEntries, hotMaxTokens: tasteHotMaxTokens })
+      if (!entries.length) return { entries }
+      const route = await resolveTasteModelRoute({ llm: this.llm, chain: tasteSidecarChain,
+        sessionRoute: session.requestHeader?.()?.config ?? session.requestContext?.() })
+      return { entries, route }
+    }, { timeoutMs: remaining(), signal: abort })
+    const result = resolved.kind === 'done' ? await evaluateAutoAnswer({ llm: this.llm, ...resolved.value,
+      timeoutMs: remaining(), signal: abort, questions: request.questions, recentSummary: buildRecentSummary(session) })
+      : { outcome: 'ask_user', reason: resolved.kind }
+    this.auditAutoAnswer({ action: 'evaluate', outcome: result.outcome, durationMs: Date.now() - started }, session)
+    if (resolved.kind !== 'done' || result.outcome !== 'propose') return result
+    return { ...result, citedEntries: resolved.value.entries.filter(entry => result.citedEntryIds.includes(entry.entryId)) }
+  }
+
+  #publicCase(row) {
+    if (!row) return null
+    const { workspaceKey, ...result } = row
+    const repo = workspaceKey ? boundRepoIdentity(this.#database.db, workspaceKey) : null
+    const citedEntries = (row.citedEntryIds ?? []).flatMap(entryId => {
+      const entry = this.#entries.get(entryId)
+      return entry && entry.deletedAt === null && (entry.scope === 'global' || entry.repoKey === repo?.repoKey)
+        ? [{ entryId, prefer: entry.prefer, status: entry.status }] : []
+    })
+    return { ...result, ...repo, citedEntries }
+  }
+
+  autoAnswerHistory({ sessionId, limit } = {}) {
+    return this.autoAnswerStore.listCases({ rootSessionId: sessionId, limit }).map(row => this.#publicCase(row))
+  }
+  caseForCall({ sessionId, callId }) { return this.#publicCase(this.autoAnswerStore.caseForCall({ rootSessionId: sessionId, callId })) }
+  getAutoAnswerCase({ caseId }) { return this.#publicCase(this.autoAnswerStore.getCase(caseId)) }
+  async waitForCase({ sessionId, callId, afterUpdatedAt }, signal) {
+    return this.#publicCase(await this.graceCoordinator.waitForCase({ rootSessionId: sessionId, callId, afterUpdatedAt }, signal))
+  }
+  async applyCaseNow(args) { return this.#publicCase(await this.graceCoordinator.applyNow(args)) }
+  async holdCase(args) { return this.#publicCase(await this.graceCoordinator.hold(args)) }
+  async submitHeldCase(args) { return this.#publicCase(await this.graceCoordinator.submitHeld(args)) }
+  async acknowledgeCase(args) { return this.#publicCase(await this.graceCoordinator.acknowledgeCase(args)) }
+  async correctCase(args) {
+    const result = await this.graceCoordinator.correctCase(args)
+    return { case: this.#publicCase(result.case), delivered: result.delivered }
+  }
 }

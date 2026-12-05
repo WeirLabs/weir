@@ -33,6 +33,8 @@
     "src/decision/router.js",
     "src/taste/store/contracts.js",
     "src/taste/json.js",
+    "src/taste/auto-answer/safety.js",
+    "src/taste/auto-answer/duration.js",
     "src/taste/capture/triggers.js",
     "src/taste/capture/window.js",
     "src/taste/capture/contract.js",

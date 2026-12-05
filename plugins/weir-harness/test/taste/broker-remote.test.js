@@ -83,7 +83,7 @@ test('taste audit mirrors only ids, actions, enums and counts, not prose, paths 
   assert.ok(mirror.includes(entry.entryId))
 })
 
-test('remote registers all 24 methods with bare JSON args and no agent lookup', async t => {
+test('remote registers all 32 methods with bare JSON args and no agent lookup', async t => {
   const { broker } = fixture(t)
   const serviceKey = 'weirTasteRemote'
   const endpoints = new Map()
@@ -99,7 +99,7 @@ test('remote registers all 24 methods with bare JSON args and no agent lookup', 
   assert.equal(applyRemote(ctx), service)
   assert.equal(registration.length, 1)
   assert.deepEqual(registration[0], tasteRemoteContribution())
-  assert.equal(endpoints.size, 24)
+  assert.equal(endpoints.size, 32)
   for (const method of ['listNotifications', 'ackNotification', 'listDocSuggestions', 'dismissDocSuggestion', 'listEvidence']) {
     assert.ok(endpoints.has(`weirTaste/${method}`), method)
   }
@@ -108,6 +108,7 @@ test('remote registers all 24 methods with bare JSON args and no agent lookup', 
     assert.equal(descriptor.service, serviceKey)
     assert.deepEqual(descriptor.invocation, { kind: 'direct' })
     assert.deepEqual(descriptor.parameters, [{ name: 'args', wire: 'args', source: 'json', codec: { mode: 'src-json' } }])
+    assert.deepEqual(descriptor.cancellation, method === 'waitForCase' ? { parameter: 'signal' } : undefined)
     assert.equal(typeof service[method], 'function')
   }
   assert.equal(service.typertRemote.serviceKey, serviceKey)
@@ -143,6 +144,47 @@ test('remote registers all 24 methods with bare JSON args and no agent lookup', 
   assert.equal((await service.overview({})).ok, true)
   assert.equal(registration.length, 2)
   assert.equal((await createTasteRemoteService({ broker: () => undefined }).overview()).error.code, 'TASTE_UNAVAILABLE')
+})
+
+test('remote card endpoints wake on commits, forward cancellation and do not expose workspaceKey', async t => {
+  const { broker, home } = fixture(t)
+  const service = createTasteRemoteService({ broker: () => broker })
+  const { entryId } = await broker.createEntry(tuple)
+  const ids = { sessionId: 'root', callId: 'remote-call' }
+  const cancelled = new AbortController()
+  const disconnect = service.waitForCase({ ...ids, callId: 'missing' }, cancelled.signal)
+  assert.equal(broker.graceCoordinator.caseWaiters.size, 1)
+  cancelled.abort()
+  assert.equal((await disconnect).error.code, 'WAIT_ABORTED')
+  assert.equal(broker.graceCoordinator.caseWaiters.size, 0)
+  assert.deepEqual(await service.caseForCall(ids), { ok: true, value: null })
+  const waiting = service.waitForCase(ids)
+  const questions = [{ id: 'q', question: 'Which approach?', options: [{ label: 'A' }] }]
+  const pending = broker.graceCoordinator.startGrace({ rootSessionId: ids.sessionId, callId: ids.callId, workspaceKey: home,
+    questions, proposedAnswers: [{ id: 'q', selected: ['A'] }], rationale: 'Matches your approach.', citedEntryIds: [entryId] })
+  void pending.catch(() => {})
+  const { value: card } = await waiting
+  const { caseId } = card
+  assert.deepEqual((await service.getAutoAnswerCase({ caseId })).value, card)
+  assert.deepEqual((await service.caseForCall(ids)).value, card)
+  assert.deepEqual((await service.autoAnswerHistory({ sessionId: ids.sessionId, limit: 1 })).value, [card])
+  assert.deepEqual((await service.autoAnswerHistory({ sessionId: 'other' })).value, [])
+  assert.equal(Object.hasOwn(card, 'workspaceKey'), false)
+  assert.ok(card.repoKey)
+  assert.equal(card.citedEntries[0].entryId, entryId)
+  const waitingForHold = service.waitForCase({ ...ids, afterUpdatedAt: card.updatedAt })
+  const { value: held } = await service.holdCase({ caseId, workspaceKey: '/not/a/caller/override' })
+  assert.equal(held.state, 'held')
+  assert.deepEqual((await waitingForHold).value, held)
+  assert.equal((await service.applyCaseNow({ caseId })).error.code, 'CASE_CONFLICT')
+  const answers = [{ id: 'q', selected: ['A'] }]
+  assert.equal((await service.submitHeldCase({ caseId, answers })).value.state, 'applied')
+  assert.deepEqual(await pending, { answers })
+  assert.equal((await service.acknowledgeCase({ caseId })).value.feedbackState, 'acknowledged')
+  const corrected = (await service.correctCase({ caseId, note: 'Prefer the alternate here.' })).value
+  assert.equal(corrected.case.feedbackState, 'corrected')
+  assert.equal(corrected.delivered, false)
+  assert.equal(Object.hasOwn(corrected.case, 'workspaceKey'), false)
 })
 
 test('session initialization never overwrites a saved choice and remote resolves child lineage cold', async t => {
