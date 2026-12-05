@@ -95,7 +95,7 @@ async function mount(t, { bound = true, language = 'en', visualViewport, seedLeg
       if (elementType === 'dialog' && props.ref && !props.ref.current) {
         props.ref.current = { showModal() { this.open = true }, close() { this.open = false }, isConnected: true, getClientRects: () => [1] }
       }
-      return { ...props, type: elementType, children: expand(props.children, path) }
+      return { ...props, type: elementType, inputType: elementType === 'input' ? props.type : undefined, children: expand(props.children, path) }
     }
     tree = expand(node(page.TastePage, props), 'root')
     for (const [key, state] of runtimes) {
@@ -470,4 +470,81 @@ test('Auto-answer history tab lists records in reverse chronological order and s
   chip.onClick()
   tree = await h.settle()
   assert.equal(textOf(h.one(n => n.type === 'h2', 'selected preference heading')), '直接硬替换')
+})
+
+
+test('quiet decay disclosure offers editing and disabling without adding to the sidebar badge', async t => {
+  const h = await mount(t, { language: 'zh' })
+  const stale = await h.broker.createEntry({ ...tuple, prefer: '需要检视的偏好' })
+  await h.broker.entries.database.write(db => db.prepare('UPDATE taste_entries SET updated_at=?, overridden_count=2 WHERE entry_id=?')
+    .run(Date.now() - 61 * 86_400_000, stale.entryId))
+  await h.settle()
+  assert.equal(h.counts.at(-1)[0], 0)
+  assert.equal(h.button('建议检视的偏好（1 条）')['aria-expanded'], false)
+  let tree = await h.click('建议检视的偏好（1 条）')
+  assert.match(textOf(tree), /已被纠正 2 次.*已有 61 天未使用/)
+  const panel = h.one(n => n.role === 'region' && n['aria-label'] === '建议检视的偏好（1 条）', 'decay panel')
+  const edit = h.all(n => n.type === 'button', panel)[0]
+  edit.onClick({ currentTarget: null })
+  await h.settle()
+  assert.ok(h.fields().some(field => field.value === stale.prefer))
+  await h.click(h.props.t('tasteCancel'))
+  tree = await h.click(h.props.t('tasteDisable'), h.one(n => n.role === 'region' && n['aria-label'] === '建议检视的偏好（1 条）', 'decay panel'))
+  assert.equal(h.broker.entries.get(stale.entryId).status, 'disabled')
+  assert.doesNotMatch(textOf(tree), /建议检视的偏好/)
+  assert.equal(h.counts.at(-1)[0], 0)
+})
+
+test('Data & Sync exports, previews, validates pasted input, then imports from a file and reloads', async t => {
+  const h = await mount(t, { bound: false })
+  await h.broker.createEntry(tuple)
+  await h.settle()
+  assert.equal(h.button('Data & Sync')['aria-expanded'], false)
+  await h.click('Data & Sync')
+  const action = key => h.one(n => n.type === 'button' && n['data-action'] === key, `${key} action`)
+  for (const [key, method, expectedStatus, expectedPreview] of [
+    ['export-markdown', 'exportMarkdown', /Saved taste-preferences-.*\.md \(1 preferences\)/, /# Preferences & Taste/],
+    ['export-json', 'exportJsonBackup', /Saved taste-backup-.*\.json \(1 preferences, 1 revisions, 0 suppressions\)/, /weir-taste-backup/],
+    ['export-ops', 'exportSyncOps', /Saved taste-ops-.*\.jsonl \(1 operations\)/, /weir-taste-op/],
+  ]) {
+    await action(key).onClick()
+    const tree = await h.settle()
+    assert.equal(h.calls.at(-1).name, method)
+    assert.deepEqual(h.calls.at(-1).args, {})
+    assert.match(textOf(tree), expectedStatus)
+    const preview = h.button('Export preview')
+    if (!preview['aria-expanded']) await h.click('Export preview')
+    assert.match(textOf(h.one(n => n.type === 'pre', 'copyable preview')), expectedPreview)
+    assert.ok(h.button('Copy export'))
+  }
+  await action('open-import-ops').onClick()
+  await h.settle()
+  const field = () => h.one(n => n.type === 'textarea', 'JSONL draft')
+  assert.equal(action('import-ops').disabled, true)
+  h.change(field(), 'malformed JSONL')
+  const form = () => h.one(n => n.type === 'form', 'import form')
+  const submit = async () => { await form().onSubmit({ preventDefault() {} }); return h.settle() }
+  let tree = await submit()
+  assert.match(textOf(tree), /This sync package is invalid. No preferences were changed./)
+  assert.equal(field().value, 'malformed JSONL')
+  assert.deepEqual(h.calls.at(-1).args, { jsonl: 'malformed JSONL' })
+  assert.equal(h.broker.entries.list().length, 1)
+  assert.equal(h.refreshes.length, 0)
+
+  const source = new TasteBroker({ config: { tasteStorePath: join(h.broker.databasePath(), '..', '..', 'source') } })
+  t.after(() => source.close())
+  const incoming = await source.createEntry({ ...tuple, prefer: 'Preference from another device' })
+  const { jsonl } = source.exportSyncOps({ writeFile: false })
+  const chooser = h.one(n => n.type === 'input' && n.inputType === 'file', 'file chooser')
+  assert.equal(chooser.accept, '.jsonl,.txt,application/x-ndjson')
+  await chooser.onChange({ currentTarget: { files: [{ size: Buffer.byteLength(jsonl), text: async () => jsonl }] } })
+  await h.settle()
+  assert.equal(field().value, jsonl)
+  tree = await submit()
+  assert.match(textOf(tree), /Created 1, merged 0, skipped 0, protected by user lock 0/)
+  assert.equal(h.all(n => n.type === 'textarea').length, 0)
+  assert.equal(h.broker.entries.get(incoming.entryId).prefer, incoming.prefer)
+  assert.ok(h.row(incoming.prefer))
+  assert.equal(h.refreshes.length, 1)
+  assert.ok(h.calls.some(call => call.name === 'importSyncOps' && call.args.jsonl === jsonl))
 })

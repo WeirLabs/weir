@@ -77,3 +77,23 @@ test('Taste RPC uses the bare-args carrier, preserves a legacy result envelope, 
   await assert.rejects(model.tasteRpc(connection, 'updateEntry', {}), { code: 'REVISION_CONFLICT', message: 'Changed' })
   await assert.rejects(model.tasteRpc(null, 'overview'), { code: 'TASTE_UNAVAILABLE' })
 })
+
+
+test('supported browsers receive a named download with the exact export bytes', async t => {
+  const formerDocument = globalThis.document
+  let downloaded, blob, revoked
+  const link = { click() { downloaded = [this.href, this.download] }, remove: t.mock.fn() }
+  const append = t.mock.fn()
+  globalThis.document = { body: { append }, createElement: tag => { assert.equal(tag, 'a'); return link } }
+  t.after(() => { globalThis.document = formerDocument })
+  t.mock.method(URL, 'createObjectURL', value => { blob = value; return 'blob:taste-fixture' })
+  t.mock.method(URL, 'revokeObjectURL', value => { revoked = value })
+  assert.equal(model.downloadTasteExport('taste-preferences.md', '偏好\n', 'text/markdown'), true)
+  assert.deepEqual(downloaded, ['blob:taste-fixture', 'taste-preferences.md'])
+  assert.equal(append.mock.callCount(), 1)
+  assert.equal(link.remove.mock.callCount(), 1)
+  assert.equal(blob.type, 'text/markdown;charset=utf-8')
+  assert.equal(await blob.text(), '偏好\n')
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(revoked, 'blob:taste-fixture')
+})

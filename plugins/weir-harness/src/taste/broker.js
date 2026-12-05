@@ -2,6 +2,8 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { LIVE_STATUSES, TASTE_CATEGORIES, TASTE_SCOPES, TasteContractError, canonicalEnum, canonicalText } from './store/contracts.js'
 import { openTasteDatabase } from './store/db.js'
 import { TasteEntriesStore } from './store/entries.js'
+import { computeDecayHints, exportJsonBackup, exportMarkdown, tasteExportMetadata, TASTE_EXPORT_DIR, writeTasteExportFile } from './store/export.js'
+import { exportSyncOps, importSyncOps } from './store/sync.js'
 import { bindWorkspace, boundRepoIdentity } from './store/repo-key.js'
 import { inspectLegacyDecisionDb, importLegacyDecisionDb } from './migration/legacy-decision.js'
 import { renderTasteCard, DEFAULT_HOT_MAX_ENTRIES, DEFAULT_HOT_MAX_TOKENS } from './injection/prompt.js'
@@ -181,7 +183,43 @@ export class TasteBroker {
       counts.pendingSuggestions += entry.pendingSuggestions.length
     }
     const { tasteLearningEnabled, tasteAutoAnswerDefault } = this.config()
-    return { workspace, counts, storeVersion: this.entries.storeVersion(), tasteLearningEnabled, tasteAutoAnswerDefault }
+    return { workspace, counts, decayHints: computeDecayHints(entries), storeVersion: this.entries.storeVersion(), tasteLearningEnabled, tasteAutoAnswerDefault }
+  }
+
+  #exportResult(content, prefix, extension, writeFile) {
+    if (typeof writeFile !== 'boolean') throw new TasteContractError('INVALID_INPUT', 'writeFile must be a boolean.')
+    if (!writeFile) return { ...tasteExportMetadata(content), fileName: null, saved: false }
+    const { name, bytes, sha256 } = writeTasteExportFile(join(dirname(this.databasePath()), TASTE_EXPORT_DIR), { prefix, extension, content })
+    return { fileName: name, bytes, sha256, saved: true }
+  }
+
+  exportMarkdown({ writeFile = true } = {}) {
+    const { markdown, entryCount } = exportMarkdown(this.entries)
+    const result = this.#exportResult(markdown, 'taste-preferences', 'md', writeFile)
+    this.#audit('sync', { action: 'export-markdown', count: entryCount })
+    return { markdown, entryCount, ...result }
+  }
+
+  exportJsonBackup({ writeFile = true } = {}) {
+    const backup = exportJsonBackup(this.entries)
+    const json = `${JSON.stringify(backup, null, 2)}\n`
+    const result = this.#exportResult(json, 'taste-backup', 'json', writeFile)
+    this.#audit('sync', { action: 'export-json', count: backup.counts.entries })
+    return { json, counts: backup.counts, ...result }
+  }
+
+  exportSyncOps({ sinceUpdatedAt = 0, writeFile = true } = {}) {
+    const { jsonl, opCount, latestUpdatedAt } = exportSyncOps(this.entries, { sinceUpdatedAt })
+    const result = this.#exportResult(jsonl, 'taste-ops', 'jsonl', writeFile)
+    this.#audit('sync', { action: 'export-ops', count: opCount })
+    return { jsonl, opCount, latestUpdatedAt, ...result }
+  }
+
+  async importSyncOps({ jsonl }) {
+    const result = await importSyncOps(this.entries, jsonl)
+    const { totalOps, created, merged, skipped, protectedCount } = result
+    this.#audit('sync', { action: 'import-ops', count: totalOps, created, merged, skipped, protectedCount })
+    return result
   }
 
   async listEntries({ sessionId, workspaceKey, repoKey, query, search, status, statuses, scope, scopes, category, categories, tier, includeDeleted, limit } = {}) {
