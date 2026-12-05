@@ -86,6 +86,7 @@ import decisionCrossWorkspace from './decision-cross-workspace.js'
 import decisionGui from './decision-gui.js'
 import tasteInjection from './taste-injection.js'
 import tasteCapture from './taste-capture.js'
+import tasteAutoAnswer from './taste-auto-answer.js'
 
 import editlockLspRename from './editlock-lsp-rename.js'
 import editlockLspUncertain from './editlock-lsp-uncertain.js'
@@ -172,7 +173,7 @@ SCENARIOS.push(decisionLearning)
 SCENARIOS.push(decisionAutoRoute)
 if (process.env.WEIR_IT_DECISION_CROSS_WORKSPACE === '1') SCENARIOS.push(decisionCrossWorkspace)
 if (process.env.WEIR_IT_DECISION_GUI === '1') SCENARIOS.push(decisionGui)
-SCENARIOS.push(tasteInjection, tasteCapture)
+SCENARIOS.push(tasteInjection, tasteCapture, tasteAutoAnswer)
 
 /**
  * Find a scenario entry by id.

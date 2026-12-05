@@ -138,6 +138,9 @@
         decisionAgentMaxAttemptsPerCase: !!js Number(process.env.WEIR_IT_DECISION_MAX_ATTEMPTS ?? 3)
         decisionAgentStorePath: !!js process.env.WEIR_IT_DECISION_STORE_PATH || ''
         tasteLearningEnabled: !!js process.env.WEIR_IT_TASTE_DISABLED !== '1'
+        tasteGraceMinMs: !!js Number(process.env.WEIR_IT_TASTE_GRACE_MIN_MS ?? 3000)
+        tasteGraceMaxMs: !!js Number(process.env.WEIR_IT_TASTE_GRACE_MAX_MS ?? 10000)
+        tasteAutoAnswerDefault: !!js process.env.WEIR_IT_TASTE_AUTO_ANSWER_DEFAULT !== '0'
         tasteStorePath: !!js process.env.WEIR_IT_TASTE_STORE_PATH || ''
     # The taste surface is opt-in; the rest of the integration matrix is unchanged.
     - id: weir-taste-broker
@@ -154,6 +157,9 @@
     - id: weir-it-taste-capture-probe
       name: './src/taste-capture-probe.js'
       disabled: !!js process.env.WEIR_IT_TASTE_CAPTURE !== '1'
+    - id: weir-it-taste-auto-answer-probe
+      name: './src/taste-auto-answer-probe.js'
+      disabled: !!js process.env.WEIR_IT_TASTE_AUTO_ANSWER !== '1'
     # Decision Agents: profile Broker + inert/self-healing Host remote.
     - id: weir-it-decision-broker
       name: 'weir-harness/decision-broker'
@@ -263,7 +269,7 @@
     # answered headlessly by the stub above (the user is scripted).
     - id: weir-it-ask-user
       name: '@deepseek-ai/dsh-tool-ask-user'
-      disabled: !!js (process.env.WEIR_IT_BLACKBOARD_PROMOTION !== '1' && process.env.WEIR_IT_DECISION_SPIKE !== 'order' && process.env.WEIR_IT_DECISION_SPIKE !== 'delegated' && process.env.WEIR_IT_DECISION !== '1' && process.env.WEIR_IT_TASTE_CAPTURE !== '1')
+      disabled: !!js (process.env.WEIR_IT_BLACKBOARD_PROMOTION !== '1' && process.env.WEIR_IT_DECISION_SPIKE !== 'order' && process.env.WEIR_IT_DECISION_SPIKE !== 'delegated' && process.env.WEIR_IT_DECISION !== '1' && process.env.WEIR_IT_TASTE_CAPTURE !== '1' && process.env.WEIR_IT_TASTE_AUTO_ANSWER !== '1')
     - id: weir-it-blackboard-remote
       name: 'weir-harness/blackboard-remote'
       disabled: !!js process.env.WEIR_IT_BLACKBOARD !== '1'
