@@ -83,7 +83,7 @@ test('taste audit mirrors only ids, actions, enums and counts, not prose, paths 
   assert.ok(mirror.includes(entry.entryId))
 })
 
-test('remote registers all 19 methods with bare JSON args and no agent lookup', async t => {
+test('remote registers all 24 methods with bare JSON args and no agent lookup', async t => {
   const { broker } = fixture(t)
   const serviceKey = 'weirTasteRemote'
   const endpoints = new Map()
@@ -99,7 +99,10 @@ test('remote registers all 19 methods with bare JSON args and no agent lookup', 
   assert.equal(applyRemote(ctx), service)
   assert.equal(registration.length, 1)
   assert.deepEqual(registration[0], tasteRemoteContribution())
-  assert.equal(endpoints.size, 19)
+  assert.equal(endpoints.size, 24)
+  for (const method of ['listNotifications', 'ackNotification', 'listDocSuggestions', 'dismissDocSuggestion', 'listEvidence']) {
+    assert.ok(endpoints.has(`weirTaste/${method}`), method)
+  }
   for (const method of TASTE_REMOTE_METHODS) {
     const descriptor = endpoints.get(`weirTaste/${method}`)
     assert.equal(descriptor.service, serviceKey)
@@ -121,6 +124,16 @@ test('remote registers all 19 methods with bare JSON args and no agent lookup', 
   assert.equal((await service.setStatus({ entryId, status: 'disabled' })).value.status, 'disabled')
   assert.equal((await service.rollbackEntry({ entryId, targetRevision: 1 })).value.prefer, tuple.prefer)
   assert.equal((await service.revisions({ entryId })).value.length, 5)
+  const evidence = await broker.entries.addEvidence({ entryId, sessionId: 'session-1', excerpt: 'A short source quote', triggerKind: 'explicit_preference' })
+  assert.deepEqual((await service.listEvidence({ entryId })).value, [evidence])
+  const note = broker.notifications.record({ entryId, kind: 'trial_created', summary: 'Edited' })
+  assert.deepEqual((await service.listNotifications({ unacknowledgedOnly: true })).value, [note])
+  assert.equal((await service.ackNotification({ notificationId: note.notificationId })).value.acknowledged, true)
+  assert.deepEqual((await service.listNotifications({ unacknowledgedOnly: true })).value, [])
+  const doc = await broker.entries.addDocSuggestion({ title: 'One fact', content: 'Keep the reference nearby.', targetDoc: 'AGENTS.md' })
+  assert.deepEqual((await service.listDocSuggestions({})).value, [doc])
+  assert.equal((await service.dismissDocSuggestion({ suggestionId: doc.suggestionId })).value.dismissed, true)
+  assert.deepEqual((await service.listDocSuggestions({})).value, [])
   assert.equal((await service.deleteEntry({ entryId, hard: true })).value.deleted, true)
   assert.deepEqual(await service.getEntry({ entryId }), { ok: true, value: null })
   assert.deepEqual(await service.autoAnswerHistory({}), { ok: true, value: [] })

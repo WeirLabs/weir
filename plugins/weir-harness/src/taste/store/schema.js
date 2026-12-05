@@ -1,6 +1,6 @@
 import { TASTE_SCOPES, TASTE_TIERS, TASTE_STATUSES, TASTE_ACTORS } from './contracts.js'
 
-export const CURRENT_SCHEMA_VERSION = 1
+export const CURRENT_SCHEMA_VERSION = 2
 const sqlEnum = values => values.map(value => `'${value}'`).join(', ')
 const scopeCheck = `CHECK ((scope = 'global' AND repo_key IS NULL) OR (scope = 'workspace' AND repo_key IS NOT NULL))`
 
@@ -70,4 +70,22 @@ export const SCHEMA_V1 = `
   );
   CREATE INDEX auto_answer_cases_session ON auto_answer_cases(root_session_id, created_at DESC);
   CREATE TABLE child_taste_slices (child_id TEXT PRIMARY KEY, slice TEXT NOT NULL);
+`
+
+// Additive, device-local migration. Both fresh and v1 databases use this DDL.
+export const SCHEMA_V2_ADDITIONS = `
+  CREATE TABLE IF NOT EXISTS taste_doc_suggestions (
+    suggestion_id TEXT PRIMARY KEY,
+    repo_key TEXT,
+    repo_label TEXT,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    target_doc TEXT NOT NULL,
+    session_id TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS taste_doc_suggestions_visibility ON taste_doc_suggestions(status, repo_key, created_at DESC);
+  CREATE INDEX IF NOT EXISTS taste_evidence_session ON taste_evidence(entry_id, session_id);
 `

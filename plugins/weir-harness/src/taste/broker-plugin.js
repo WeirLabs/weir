@@ -10,7 +10,8 @@ export function tasteBrokerConfig(ctx) {
 export function apply(ctx) {
   const broker = new TasteBroker({
     profileContext: ctx.get('profileContext'), config: () => tasteBrokerConfig(ctx),
-    agents: ctx.get('agents'), sessionQuery: ctx.get('sessionQuery'), audit: createTasteAudit(ctx),
+    agents: ctx.get('agents'), sessionQuery: ctx.get('sessionQuery'), llm: ctx.get('llm'), audit: createTasteAudit(ctx),
+    onNotify: notification => ctx.emit('weir/taste/notify', notification),
   })
   ctx.reflect.provide('weirTasteBroker', broker)
   ctx.effect(() => () => broker.close())

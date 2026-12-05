@@ -341,6 +341,10 @@ window.__ModuleLoader__.load({
 .weir-ui-tabs button { min-height: 28px; padding: 0 10px; border: 0; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; cursor: pointer; }
 .weir-ui-tabs button[aria-selected="true"] { background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-primary); }
 .weir-taste-banner { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.weir-taste-notice-list { display: grid; gap: 6px; max-height: 192px; overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.weir-taste-notice-list .weir-taste-banner-row { align-items: center; }
+.weir-taste-sources-title { margin: 0; font-weight: 600; }
+.weir-taste-markdown { min-width: 0; display: grid; gap: 8px; }
 .weir-taste-banner-row { min-width: 0; display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .weir-taste-trial-list { min-width: 0; display: grid; gap: 8px; margin-top: 8px; }
 .weir-taste-trial-item { min-width: 0; display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 12px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); }

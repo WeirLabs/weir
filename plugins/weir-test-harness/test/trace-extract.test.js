@@ -320,7 +320,7 @@ describe('trace record key migration', () => {
     for (const scenario of SCENARIOS) {
       for (const key of Object.keys(scenario.observe?.(syntheticObs()) ?? {})) union.add(key)
     }
-    const tasteKeys = ['hasDoctrine', 'hasTasteHeading', 'recallResults', 'tasteCard', 'tasteChild', 'tasteProse', 'tasteSlice', 'tasteTurn']
+    const tasteKeys = ['hasDoctrine', 'hasTasteHeading', 'recallResults', 'tasteCard', 'tasteChild', 'tasteExtraction', 'tasteProse', 'tasteSlice', 'tasteTurn']
     assert.deepEqual([...union].sort(), [...PRE_MIGRATION_KEYS, 'oneShotResultSeen', 'retiredGuidance', 'plannedSummaryRead', 'plannedResumeRead', 'plannedCheckpointIds', 'replyToolOffered', 'sessionId', 'managementComplete', 'aiApproved', 'incarnationRebound', 'decisionLearning', ...tasteKeys, ...(process.env.WEIR_IT_CAPABILITY_DUAL === '1' || process.env.WEIR_IT_CAPABILITY_LIFECYCLE_DUAL === '1' || process.env.WEIR_IT_CAPABILITY_LIFECYCLE_RETAINED === '1' || process.env.WEIR_IT_MCP_SCOPED_CANARY === '1' ? ['probeServed'] : [])].sort())
   })
 

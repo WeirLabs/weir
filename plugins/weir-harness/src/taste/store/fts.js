@@ -28,7 +28,7 @@ function queryTerms(query) {
   return (query.slice(0, 1000).normalize('NFC').match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) ?? []).slice(0, 32)
 }
 
-export function searchTasteFts(db, { query = '', repoKey, categories, scopes, statuses, tier, includeDeleted = false, limit } = {}) {
+export function searchTasteFts(db, { query = '', repoKey, categories, scopes, statuses, tier, includeDeleted = false, limit, matchAny = false } = {}) {
   const params = []
   const where = []
   const inList = (column, values) => {
@@ -54,7 +54,7 @@ export function searchTasteFts(db, { query = '', repoKey, categories, scopes, st
     join.push('JOIN taste_fts ON taste_fts.entry_id = e.entry_id')
     where.push('taste_fts MATCH ?')
     // Tokens cannot contain quotes or operators as syntax, including AND/NOT/NEAR.
-    params.push(terms.map(term => `"${indexText(term).trim()}"`).join(' AND '))
+    params.push(terms.map(term => `"${indexText(term).trim()}"`).join(matchAny ? ' OR ' : ' AND '))
   } else if (terms.length) {
     // Tombstones have no FTS rows. Match literal tokens against the authoritative text.
     for (const term of terms) {

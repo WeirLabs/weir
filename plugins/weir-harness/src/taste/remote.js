@@ -6,6 +6,7 @@ export const TASTE_REMOTE_METHODS = Object.freeze([
   'overview', 'listEntries', 'getEntry', 'createEntry', 'updateEntry', 'setStatus', 'setTier', 'rollbackEntry', 'deleteEntry',
   'revisions', 'listSuppressions', 'removeSuppression', 'acceptSuggestion', 'dismissSuggestion', 'sessionAutoAnswer',
   'setSessionAutoAnswer', 'inspectLegacyDecision', 'importLegacyDecision', 'autoAnswerHistory',
+  'listNotifications', 'ackNotification', 'listDocSuggestions', 'dismissDocSuggestion', 'listEvidence',
 ])
 
 export function createTasteRemoteService({ broker, ensureRegistered = () => true }) {

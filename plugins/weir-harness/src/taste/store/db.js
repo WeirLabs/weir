@@ -1,9 +1,15 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { TasteContractError } from './contracts.js'
-import { CURRENT_SCHEMA_VERSION, SCHEMA_V1 } from './schema.js'
+import { CURRENT_SCHEMA_VERSION, SCHEMA_V1, SCHEMA_V2_ADDITIONS } from './schema.js'
+
+function supportedVersion(db) {
+  const version = Number(db.prepare('PRAGMA user_version').get().user_version)
+  if (version > CURRENT_SCHEMA_VERSION) throw new TasteContractError('SCHEMA_TOO_NEW', 'The taste store belongs to a newer version of Weir.')
+  return version
+}
 
 export class TasteDatabase {
   #tail = Promise.resolve()
@@ -13,19 +19,21 @@ export class TasteDatabase {
   constructor(path) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
     this.path = path
-    this.db = new DatabaseSync(path)
-    const version = () => Number(this.db.prepare('PRAGMA user_version').get()?.user_version)
-    const assertSupported = () => {
-      if (version() > CURRENT_SCHEMA_VERSION) throw new TasteContractError('SCHEMA_TOO_NEW', 'The taste store belongs to a newer version of Weir.')
+    // An RW connection can checkpoint on close even when we never issue a write.
+    if (path !== ':memory:' && existsSync(path)) {
+      const probe = new DatabaseSync(path, { readOnly: true })
+      try { supportedVersion(probe) } finally { probe.close() }
     }
+    this.db = new DatabaseSync(path)
     try {
-      assertSupported()
+      supportedVersion(this.db)
       this.db.exec('PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON')
       this.#transaction(db => {
-        assertSupported()
-        if (version() === 0) {
-          db.exec(SCHEMA_V1)
-          db.exec(`PRAGMA user_version=${CURRENT_SCHEMA_VERSION}`)
+        const version = supportedVersion(db)
+        if (version === 0) db.exec(SCHEMA_V1)
+        if (version < 2) {
+          db.exec(SCHEMA_V2_ADDITIONS)
+          db.exec('PRAGMA user_version=2')
         }
         db.prepare("INSERT OR IGNORE INTO meta VALUES ('device_id', ?), ('store_version', '0')").run(randomUUID())
       })

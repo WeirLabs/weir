@@ -5,6 +5,7 @@ export const TASTE_STATUSES = Object.freeze(['candidate', 'trial', 'active', 'di
 export const TASTE_ACTORS = Object.freeze(['user', 'auto_extract', 'auto_refine', 'migration', 'sync'])
 export const LIVE_STATUSES = Object.freeze(['active', 'trial'])
 export const TUPLE_LIMITS = Object.freeze({ when: 400, prefer: 400, over: 400, because: 600 })
+export const TASTE_TARGET_DOCS = Object.freeze(['AGENTS.md', 'docs/spikes.md', 'docs/design.md'])
 
 export class TasteContractError extends Error {
   constructor(code, message) {

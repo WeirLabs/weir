@@ -25,9 +25,9 @@ test('Taste model needs no imports and filters live entries, candidates, locked 
   assert.deepEqual(model.filterEntries(entries, { scope: 'global', query: 'unrelated' }), [])
 })
 
-test('pending badge counts trials, candidates, and individual suggestions only', () => {
-  assert.equal(model.badgeCountOf({ counts: { active: 10, disabled: 20, rejected: 6, trial: 2, candidate: 3, pendingSuggestions: 4 } }), 9)
-  for (const value of [undefined, {}, { counts: { trial: -1, candidate: '2', pendingSuggestions: 2.5 } }]) assert.equal(model.badgeCountOf(value), 0)
+test('pending badge counts trials, candidates, locked updates, and repository docs only', () => {
+  assert.equal(model.badgeCountOf({ counts: { active: 10, disabled: 20, rejected: 6, trial: 2, candidate: 3, pendingSuggestions: 4, docSuggestions: 1 } }), 10)
+  for (const value of [undefined, {}, { counts: { trial: -1, candidate: '2', pendingSuggestions: 2.5, docSuggestions: -2 } }]) assert.equal(model.badgeCountOf(value), 0)
 })
 
 test('draft validation trims prose, normalizes tags and exceptions, and enforces bounds and scope', () => {

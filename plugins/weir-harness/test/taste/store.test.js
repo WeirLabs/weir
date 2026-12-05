@@ -8,7 +8,7 @@ import { openTasteDatabase } from '../../src/taste/store/db.js'
 import { TasteEntriesStore, tasteFingerprint } from '../../src/taste/store/entries.js'
 import { rebuildFts } from '../../src/taste/store/fts.js'
 import { bindWorkspace, resolveRepoIdentity } from '../../src/taste/store/repo-key.js'
-import { CURRENT_SCHEMA_VERSION } from '../../src/taste/store/schema.js'
+import { CURRENT_SCHEMA_VERSION, SCHEMA_V1 } from '../../src/taste/store/schema.js'
 
 const example = { when: 'Designing a storage layer', prefer: 'Use SQLite', over: 'Use flat files', because: 'Transactions are atomic' }
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
@@ -47,6 +47,47 @@ test('WAL schema initializes durable IDs, foreign keys and a monotonic store ver
   assert.equal(reopened.storeVersion(), 2)
 })
 
+test('v1 to v2 adds local suggestion storage without changing v1 data, revisions or FTS', async t => {
+  const file = join(directory(t), 'v1.db')
+  const v1 = new DatabaseSync(file)
+  v1.exec(`${SCHEMA_V1}; PRAGMA user_version=1; PRAGMA foreign_keys=ON;
+    INSERT INTO meta VALUES ('device_id','v1-device'), ('store_version','12');`)
+  const store = new TasteEntriesStore({ db: v1, write: fn => fn(v1) })
+  const original = store.create({ ...example, scope: 'workspace', repoKey: 'repo_aabbccddeeff0011', status: 'rejected' })
+  const originalEvidence = store.addEvidence({ entryId: original.entryId, sessionId: 'session-a', seqStart: 1, seqEnd: 4,
+    excerpt: 'v1 evidence', triggerKind: 'explicit_preference', legacySourceKey: 'legacy:test' })
+  store.advanceCaptureCursor('session-a', 7, 123)
+  const before = ['taste_entries', 'taste_revisions', 'taste_suppressions', 'taste_evidence', 'taste_fts', 'capture_cursors', 'meta'].map(table =>
+    [table, v1.prepare(`SELECT * FROM ${table}`).all()])
+  v1.close()
+  const { db, store: migrated } = await fixture(t, file)
+  assert.equal(db.db.prepare('PRAGMA user_version').get().user_version, 2)
+  for (const [table, rows] of before) assert.deepEqual(db.db.prepare(`SELECT * FROM ${table}`).all(), rows, table)
+  assert.deepEqual(migrated.list({ query: 'SQLite' }), [original])
+  assert.deepEqual(migrated.listEvidence(original.entryId), [originalEvidence])
+  assert.equal(migrated.storeVersion(), 13)
+  assert.deepEqual(db.db.prepare('PRAGMA table_info(taste_doc_suggestions)').all().map(col => col.name),
+    ['suggestion_id', 'repo_key', 'repo_label', 'title', 'content', 'target_doc', 'session_id', 'status', 'created_at', 'updated_at'])
+  assert.equal((await migrated.addDocSuggestion({ title: 'A fact', content: 'Reproducible evidence.', targetDoc: 'docs/design.md' })).status, 'pending')
+})
+
+test('evidence is local, bounded and newest-first; cursor updates are monotonic', async t => {
+  const { store } = await fixture(t)
+  const { entryId } = await store.create(example)
+  const first = await store.addEvidence({ entryId, sessionId: 'one', seqStart: 0, seqEnd: 2, excerpt: 'x'.repeat(450), triggerKind: 'question_answer' })
+  const second = await store.addEvidence({ entryId, sessionId: 'two', excerpt: 'newer', triggerKind: 'question_answer' })
+  assert.equal(first.excerpt.length, 400)
+  assert.deepEqual(store.listEvidence(entryId), [second, first])
+  assert.equal(store.hasEvidenceFromSession(entryId, 'one'), true)
+  assert.equal(store.hasEvidenceFromSession(entryId, 'other'), false)
+  assert.equal(store.hasEvidenceFromSession(entryId, null), false)
+  await assert.rejects(store.addEvidence({ entryId, seqStart: 5, seqEnd: 4, excerpt: 'bad range', triggerKind: 'question_answer' }), { code: 'INVALID_INPUT' })
+  assert.equal(store.getCaptureCursor('one'), null)
+  await Promise.all([store.advanceCaptureCursor('one', 9, 80), store.advanceCaptureCursor('one', 4, 70), store.advanceCaptureCursor('one', 12)])
+  assert.deepEqual(store.getCaptureCursor('one'), { sessionId: 'one', lastSeq: 12, lastExtractedAt: 80 })
+  assert.equal(store.storeVersion(), 1, 'local evidence and cursor updates do not invalidate prompt cache')
+})
+
 test('a future schema is rejected without changing database bytes', t => {
   const file = join(directory(t), 'future.db')
   const db = new DatabaseSync(file)
@@ -55,6 +96,17 @@ test('a future schema is rejected without changing database bytes', t => {
   const before = readFileSync(file)
   assert.throws(() => openTasteDatabase(file), { code: 'SCHEMA_TOO_NEW' })
   assert.deepEqual(readFileSync(file), before)
+})
+
+test('future schema version held in a live WAL is rejected without checkpointing either file', t => {
+  const file = join(directory(t), 'future-wal.db')
+  const db = new DatabaseSync(file)
+  try {
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA user_version=3; CREATE TABLE future (key TEXT);')
+    const before = [file, `${file}-wal`].map(path => [path, readFileSync(path)])
+    assert.throws(() => openTasteDatabase(file), { code: 'SCHEMA_TOO_NEW' })
+    for (const [path, bytes] of before) assert.deepEqual(readFileSync(path), bytes)
+  } finally { db.close() }
 })
 
 test('validates tuple lengths, enums, categories, exceptions and repository metadata', async t => {
