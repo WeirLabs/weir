@@ -187,6 +187,37 @@ window.__ModuleLoader__.load({
       return normalized.length === 0 ? "" : JSON.stringify(normalized);
     }
 
+    function formatAnswerText(answer) {
+      if (!answer || typeof answer !== "object") return "";
+      const selected = Array.isArray(answer.selected) ? answer.selected.filter((item) => typeof item === "string" && item.trim()) : [];
+      const custom = typeof answer.custom === "string" && answer.custom.trim() ? [answer.custom.trim()] : [];
+      return [...selected, ...custom].join(", ");
+    }
+
+    function answersToDraftMap(questions, proposedAnswers) {
+      const list = Array.isArray(questions) ? questions : [];
+      const proposed = Array.isArray(proposedAnswers) ? proposedAnswers : [];
+      const map = {};
+      for (const question of list) {
+        if (!question?.id) continue;
+        const match = proposed.find((item) => item?.id === question.id);
+        const selected = Array.isArray(match?.selected) ? match.selected.filter((item) => typeof item === "string") : [];
+        const hasCustom = typeof match?.custom === "string" && match.custom.length > 0;
+        map[question.id] = hasCustom ? { selected: [], custom: match.custom } : { selected };
+      }
+      return map;
+    }
+
+    function remainingSecondsOf(graceDeadlineAt, now = Date.now()) {
+      if (!Number.isFinite(graceDeadlineAt) || !Number.isFinite(now)) return 0;
+      return Math.max(0, Math.ceil((graceDeadlineAt - now) / 1000));
+    }
+
+    function progressRatioOf(graceDeadlineAt, graceMs, now = Date.now()) {
+      if (!Number.isFinite(graceDeadlineAt) || !Number.isFinite(graceMs) || graceMs <= 0 || !Number.isFinite(now)) return 0;
+      return Math.max(0, Math.min(1, (graceDeadlineAt - now) / graceMs));
+    }
+
     const dictionaries = {
       en: {
         tastePageTitle: "Preferences & Taste",
@@ -334,6 +365,54 @@ window.__ModuleLoader__.load({
         tasteSuppressionsSectionTitle: "Suppressed topics",
         tasteSuppressionsHint: "Suppressed topics will not be auto-suggested again.",
         tasteRemoveSuppression: "Lift suppression",
+        tasteTabHistory: "Auto-answer history",
+        tasteEmptyHistory: "No auto-answer history yet.",
+        tasteHistoryCurrentSession: "Current session",
+        tasteHistoryJumpPreference: "Open preference",
+        tasteToggleOn: "Auto-answer: On",
+        tasteToggleOff: "Auto-answer: Off",
+        tasteToggleTitleOn: "Auto-answer is on for this session. Click to turn off.",
+        tasteToggleTitleOff: "Auto-answer is off for this session. Click to turn on.",
+        tasteToggleLabel: "Session auto-answer",
+        tasteToggleError: "Auto-answer toggle failed. Click to retry.",
+        tasteCardHeaderCountdown: "Drafted from your preferences",
+        tasteCardHeaderHeld: "Paused — your decision",
+        tasteCardHeaderApplied: "Auto-answered from your preferences",
+        tasteCardHeaderCancelled: "Auto-answer cancelled",
+        tasteCardHeaderInterrupted: "Auto-answer interrupted",
+        tasteCardStateCountdown: "Applying in {seconds}s",
+        tasteCardStateHeld: "Paused",
+        tasteCardStateApplied: "Applied",
+        tasteCardStateCancelled: "Cancelled",
+        tasteCardStateInterrupted: "Interrupted",
+        tasteCardApplyNow: "Apply now ({seconds}s)",
+        tasteCardApplyNowZero: "Apply now",
+        tasteCardStopHold: "Stop — let me decide",
+        tasteCardHeldCaption: "Countdown permanently stopped. Submit whenever you are ready.",
+        tasteCardCountdownProgress: "Auto-answer countdown: {seconds} seconds remaining",
+        tasteCardUpdateTaste: "Also update matching preferences from this choice",
+        tasteCardSubmitHeld: "Submit decision",
+        tasteCardSubmitting: "Submitting…",
+        tasteCardRationale: "Why",
+        tasteCardCited: "Matched preferences",
+        tasteCardNoAnswer: "No answer",
+        tasteCardAcknowledge: "Looks right",
+        tasteCardAcknowledgePromote: "Approve & promote trial",
+        tasteCardCorrect: "Correct this",
+        tasteCardCorrectLabel: "What should Weir have chosen instead?",
+        tasteCardCorrectPlaceholder: "Describe what to do differently next time…",
+        tasteCardCorrectSubmit: "Send correction",
+        tasteCardCorrectDelivered: "Correction sent to the session and queued for your preferences.",
+        tasteCardCorrectRecorded: "Correction recorded for your preferences.",
+        tasteCardFeedbackAcknowledged: "Approved",
+        tasteCardFeedbackCorrected: "Corrected",
+        tasteCardFeedbackOverridden: "Edited by you",
+        tasteCardCustomAnswer: "Custom answer",
+        tasteCardCustomAnswerPlaceholder: "Write your own answer…",
+        tasteCardAnswersIncomplete: "Answer every question before submitting.",
+        tasteCardConflict: "This auto-answer card already changed state.",
+        tasteCardReadFailed: "Auto-answer card could not be loaded.",
+        tasteCardActionFailed: "Action could not be completed. Please try again.",
       },
       zh: {
         tastePageTitle: "偏好与品味",
@@ -481,6 +560,54 @@ window.__ModuleLoader__.load({
         tasteSuppressionsSectionTitle: "已抑制的主题",
         tasteSuppressionsHint: "已抑制的主题不会再被后台自动推荐。",
         tasteRemoveSuppression: "解除抑制",
+        tasteTabHistory: "代答记录",
+        tasteEmptyHistory: "暂无自动代答记录。",
+        tasteHistoryCurrentSession: "当前会话",
+        tasteHistoryJumpPreference: "查看该偏好",
+        tasteToggleOn: "自动代答：开",
+        tasteToggleOff: "自动代答：关",
+        tasteToggleTitleOn: "当前会话已开启自动代答，点击关闭",
+        tasteToggleTitleOff: "当前会话已关闭自动代答，点击开启",
+        tasteToggleLabel: "本会话自动代答",
+        tasteToggleError: "自动代答开关同步失败，点击重试",
+        tasteCardHeaderCountdown: "已按你的偏好拟定回答",
+        tasteCardHeaderHeld: "已暂停 — 由你决定",
+        tasteCardHeaderApplied: "已按你的偏好自动回答",
+        tasteCardHeaderCancelled: "自动代答已取消",
+        tasteCardHeaderInterrupted: "自动代答已中断",
+        tasteCardStateCountdown: "{seconds} 秒后应用",
+        tasteCardStateHeld: "已暂停",
+        tasteCardStateApplied: "已应用",
+        tasteCardStateCancelled: "已取消",
+        tasteCardStateInterrupted: "已中断",
+        tasteCardApplyNow: "立即应用 ({seconds}s)",
+        tasteCardApplyNowZero: "立即应用",
+        tasteCardStopHold: "停下，由我决定",
+        tasteCardHeldCaption: "倒计时已永久停止，由你决定何时提交。",
+        tasteCardCountdownProgress: "自动代答倒计时：剩余 {seconds} 秒",
+        tasteCardUpdateTaste: "顺便据此更新对应品味",
+        tasteCardSubmitHeld: "提交决定",
+        tasteCardSubmitting: "正在提交…",
+        tasteCardRationale: "依据",
+        tasteCardCited: "命中的偏好",
+        tasteCardNoAnswer: "未作答",
+        tasteCardAcknowledge: "认可",
+        tasteCardAcknowledgePromote: "认可并转正试运行偏好",
+        tasteCardCorrect: "事后纠正",
+        tasteCardCorrectLabel: "说说你希望 Weir 怎么处理",
+        tasteCardCorrectPlaceholder: "描述下次遇到这类情况应如何选择…",
+        tasteCardCorrectSubmit: "发送纠正",
+        tasteCardCorrectDelivered: "纠偏已发送到当前会话，并已纳入偏好更新。",
+        tasteCardCorrectRecorded: "纠偏已记录并纳入偏好更新。",
+        tasteCardFeedbackAcknowledged: "已认可",
+        tasteCardFeedbackCorrected: "已纠正",
+        tasteCardFeedbackOverridden: "已由你改选",
+        tasteCardCustomAnswer: "自定义回答",
+        tasteCardCustomAnswerPlaceholder: "输入自定义回答…",
+        tasteCardAnswersIncomplete: "请先完成所有问题再提交。",
+        tasteCardConflict: "这张反悔卡状态已更新。",
+        tasteCardReadFailed: "反悔卡加载失败。",
+        tasteCardActionFailed: "操作未能完成，请重试。",
       },
     };
 
@@ -498,6 +625,10 @@ window.__ModuleLoader__.load({
     exports.formatPromotionSnippet = formatPromotionSnippet;
     exports.parseSidecarChain = parseSidecarChain;
     exports.serializeSidecarChain = serializeSidecarChain;
+    exports.formatAnswerText = formatAnswerText;
+    exports.answersToDraftMap = answersToDraftMap;
+    exports.remainingSecondsOf = remainingSecondsOf;
+    exports.progressRatioOf = progressRatioOf;
     exports.dictionaries = dictionaries;
     return module.exports;
   },

@@ -161,7 +161,7 @@ test('three tabs show real counts with workspace scope, readable text, and no in
   let tree = await h.settle()
   assert.equal(textOf(h.one(n => n.type === 'h1', 'page title')), '偏好与品味')
   assert.match(textOf(tree), /全局 \+ 当前仓库/)
-  assert.deepEqual(h.all(n => n.type === 'button', h.one(n => n.type === 'nav', 'nav')).map(textOf), ['生效中2', '待确认2', '已停用与抑制2'])
+  assert.deepEqual(h.all(n => n.type === 'button', h.one(n => n.type === 'nav', 'nav')).map(textOf), ['生效中2', '待确认2', '已停用与抑制2', '代答记录0'])
   assert.equal(h.all(n => n['data-variant'] === 'primary').length, 1)
   assert.deepEqual(h.counts.at(-1).slice(0, 2), [3, 'fixture-session'])
   assert.deepEqual(h.calls.find(call => call.name === 'listEntries').args, { sessionId: 'fixture-session' })
@@ -400,4 +400,74 @@ test('compact drill-in tracks the 200% visual viewport without page timers or bo
   h.cleanup()
   assert.equal(listeners.size, 0)
   function uiCss(tree) { return tree.children[0].children }
+})
+
+test('Auto-answer history tab lists records in reverse chronological order and supports acknowledge, correct, and preference jump', async t => {
+  const h = await mount(t, { language: 'zh' })
+  const trialPref = await h.broker.entries.create({ ...tuple, prefer: '优先最小改动', status: 'trial' })
+  const activePref = await h.broker.entries.create({ ...tuple, prefer: '直接硬替换', status: 'active' })
+  const q1 = [{ id: 'q1', question: '是否直接替换旧字段？', options: [{ label: '直接替换' }, { label: '保留兼容' }] }]
+  const q2 = [{ id: 'q2', question: '要不要拆成小补丁？', options: [{ label: '小补丁' }, { label: '大补丁' }] }]
+
+  const flight1 = h.broker.graceCoordinator.startGrace({
+    rootSessionId: 'fixture-session',
+    callId: 'hist-1',
+    questions: q1,
+    proposedAnswers: [{ id: 'q1', selected: ['直接替换'] }],
+    rationale: '命中直接硬替换偏好。',
+    citedEntryIds: [activePref.entryId],
+    citedEntries: [activePref],
+    minMs: 5000,
+    maxMs: 8000,
+  })
+  const row1 = await h.broker.waitForCase({ sessionId: 'fixture-session', callId: 'hist-1', afterUpdatedAt: -1 })
+  await h.broker.applyCaseNow({ caseId: row1.caseId })
+  await flight1
+
+  const flight2 = h.broker.graceCoordinator.startGrace({
+    rootSessionId: 'other-session',
+    callId: 'hist-2',
+    questions: q2,
+    proposedAnswers: [{ id: 'q2', selected: ['小补丁'] }],
+    rationale: '命中试运行最小改动偏好。',
+    citedEntryIds: [trialPref.entryId],
+    citedEntries: [trialPref],
+    minMs: 5000,
+    maxMs: 8000,
+  })
+  const row2 = await h.broker.waitForCase({ sessionId: 'other-session', callId: 'hist-2', afterUpdatedAt: -1 })
+  await h.broker.applyCaseNow({ caseId: row2.caseId })
+  await flight2
+
+  await h.settle()
+  assert.deepEqual(h.all(n => n.type === 'button', h.one(n => n.type === 'nav', 'nav')).map(textOf), ['生效中2', '待确认0', '已停用与抑制0', '代答记录2'])
+
+  let tree = await h.tab('代答记录')
+  const cards = h.all(n => n['data-history-state'] === 'applied')
+  assert.equal(cards.length, 2)
+  // Reverse chronological order: hist-2 first, hist-1 second
+  assert.match(textOf(cards[0]), /要不要拆成小补丁？/)
+  assert.match(textOf(cards[0]), /小补丁/)
+  assert.match(textOf(cards[0]), /命中试运行最小改动偏好/)
+  assert.match(textOf(cards[1]), /是否直接替换旧字段？/)
+  assert.match(textOf(cards[1]), /当前会话/)
+
+  // Acknowledge & promote trial on the first record
+  tree = await h.click('认可并转正试运行偏好', cards[0])
+  assert.equal(h.broker.entries.get(trialPref.entryId).status, 'active')
+  assert.match(textOf(tree), /已认可/)
+
+  // Post-apply correction on the second record
+  const secondCard = h.all(n => n['data-history-state'] === 'applied')[1]
+  tree = await h.click('事后纠正', secondCard)
+  const noteField = h.one(n => n.type === 'textarea', 'history correction textarea')
+  h.change(noteField, '这次例外需要保留兼容一天')
+  tree = await h.click('发送纠正')
+  assert.match(textOf(tree), /已纠正/)
+
+  // Clicking a cited preference chip jumps to Active tab with that preference selected
+  const chip = h.one(n => n.type === 'button' && textOf(n) === '直接硬替换', 'cited preference chip')
+  chip.onClick()
+  tree = await h.settle()
+  assert.equal(textOf(h.one(n => n.type === 'h2', 'selected preference heading')), '直接硬替换')
 })

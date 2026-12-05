@@ -427,7 +427,7 @@ describe('weir settings client half', () => {
       'conversation.session.header.utilities',
       // the seven read-only edit-lock conversation cards (edit-lock-tool-cards D2)
       'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview',
-      'conversation.input.right', 'tool.call.toolview', 'tool.call.toolview', 'conversation.chat.node', 'sidebar.panellist', 'main', 'sidebar.panellist', 'main',
+      'conversation.input.right', 'tool.call.toolview', 'conversation.chat.node', 'sidebar.panellist', 'main', 'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main',
       'settings.section', 'settings.weir.item',
       // the model-routing page: its own section + item slot registrations
       'settings.section', 'settings.weir-routing.item',
@@ -435,15 +435,16 @@ describe('weir settings client half', () => {
       'settings.section', 'settings.weir-decision.item',
       'settings.section', 'settings.weir-taste.item',
     ])
-    expect(conversationDefinitions).toHaveLength(1)
-    const decisionDefinition = conversationDefinitions[0]
-    const decisionCall = { type: 'tool/call', seq: 42, data: { name: 'ask_user_question', callId: 'call-a', arguments: JSON.stringify({ questions: [{ id: 'q', question: 'Choose' }] }) } }
+    expect(conversationDefinitions).toHaveLength(2)
+    const decisionDefinition = conversationDefinitions.find(def => def.kind === 'weir-decision')
+    const tasteDefinition = conversationDefinitions.find(def => def.kind === 'weir-taste-card')
+    const decisionCall = { type: 'tool/call', seq: 42, data: { name: 'decision_consult', callId: 'call-a', arguments: JSON.stringify({ questions: [{ id: 'q', question: 'Choose' }] }) } }
     const match = decisionDefinition.match(decisionCall)
     expect(match).toEqual({ id: 'call-a', role: 'start' })
     const state = decisionDefinition.start(null, { event: decisionCall })
     const node = decisionDefinition.buildViewNode({ key: 'decision-node', id: match.id, state, start: { location: { kind: 'unresolved' } } })
     expect(node.kind).toBe('weir-decision')
-    expect(node.data).toEqual({ callId: 'call-a', toolName: 'ask_user_question', questions: [{ id: 'q', question: 'Choose' }] })
+    expect(node.data).toEqual({ callId: 'call-a', toolName: 'decision_consult', questions: [{ id: 'q', question: 'Choose' }] })
     const decisionResult = { type: 'tool/result', seq: 43, data: { message: { source: { callId: 'call-a' } } } }
     expect(decisionDefinition.match(decisionResult)).toEqual({ id: 'call-a', role: 'update' })
     const settledState = decisionDefinition.update({ state }, { event: decisionResult })
@@ -451,7 +452,15 @@ describe('weir settings client half', () => {
     expect(settledNode.data.settledSeq).toBe(43)
     expect(settledNode.anchorSeq).toBe(43)
     expect(decisionDefinition.match({ ...decisionCall, data: { ...decisionCall.data, name: 'bash' } })).toBe(null)
+    expect(decisionDefinition.match({ ...decisionCall, data: { ...decisionCall.data, name: 'ask_user_question' } })).toBe(null)
 
+    const askCall = { type: 'tool/call', seq: 50, data: { name: 'ask_user_question', callId: 'call-t', arguments: JSON.stringify({ questions: [{ id: 'q', question: 'Choose' }] }) } }
+    expect(tasteDefinition.match(askCall)).toEqual({ id: 'call-t', role: 'start' })
+    const tasteState = tasteDefinition.start(null, { event: askCall })
+    const tasteNode = tasteDefinition.buildViewNode({ key: 'taste-node', id: 'call-t', state: tasteState, start: { location: { kind: 'unresolved' } } })
+    expect(tasteNode).toMatchObject({ kind: 'weir-taste-card', groupTree: 'turn', visibility: 'visible', anchorSeq: 50 })
+    expect(tasteNode.data).toEqual({ callId: 'call-t', questions: [{ id: 'q', question: 'Choose' }] })
+    expect(tasteDefinition.match({ ...askCall, data: { ...askCall.data, name: 'decision_consult' } })).toBe(null)
     // the per-session LSP toggle in the conversation composer bar slot
     slotInjects[0].fn()
     expect(slotRegistrations).toHaveLength(1)
@@ -842,7 +851,7 @@ describe('weir settings client half', () => {
     expect(surface.inject).toContain('remote.commands')
     const { ctx, slotInjects, slotRegistrations, executed } = makeCtx()
     surface.apply(ctx)
-    expect(slotInjects.map((inject) => inject.name)).toEqual(['conversation.input.right', 'tool.call.toolview', 'conversation.input.right', 'sidebar.session.row.leading', 'conversation.session.header.utilities', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'conversation.input.right', 'conversation.session.header.utilities', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'conversation.input.right', 'tool.call.toolview', 'tool.call.toolview', 'conversation.chat.node', 'sidebar.panellist', 'main', 'sidebar.panellist', 'main'])
+    expect(slotInjects.map((inject) => inject.name)).toEqual(['conversation.input.right', 'tool.call.toolview', 'conversation.input.right', 'sidebar.session.row.leading', 'conversation.session.header.utilities', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'conversation.input.right', 'conversation.session.header.utilities', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'conversation.input.right', 'tool.call.toolview', 'conversation.chat.node', 'sidebar.panellist', 'main', 'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main'])
     slotInjects[0].fn()
     const { definition } = slotRegistrations[0]
     expect(definition.id).toBe('weir-lsp-toggle')
@@ -1766,17 +1775,21 @@ describe('weir settings client half', () => {
     surface.apply(ctx)
     for (const inject of slotInjects) inject.fn()
 
-    // Both decision tools keep their tool.call.toolview key occupied so the
-    // keyed slot cannot fall back to the generic tool row (consult) or to the
-    // host's own question row (native); the registration renders nothing.
-    for (const toolName of ['ask_user_question', 'decision_consult']) {
-      const toolview = slotRegistrations.find(item => item.definition.name === 'tool.call.toolview' && item.definition.key === toolName)
-      expect(toolview, `${toolName} keeps its tool.call.toolview key`).toBeTruthy()
-      expect(toolview.definition.priority).toBe(-10)
-      expect(toolview.component({ sessionId: 'root', callId: `call-${toolName}`, toolName }), `${toolName} tool slot renders nothing`).toBe(null)
-    }
+    // decision_consult keeps its tool.call.toolview key occupied as an empty yield
+    // to the Turn-layer card, while ask_user_question leaves native ask-question-toolview
+    // intact so un-intercepted native questions are never occluded.
+    const consultToolview = slotRegistrations.find(item => item.definition.name === 'tool.call.toolview' && item.definition.key === 'decision_consult')
+    expect(consultToolview, 'decision_consult keeps its tool.call.toolview key').toBeTruthy()
+    expect(consultToolview.definition.priority).toBe(-10)
+    expect(consultToolview.component({ sessionId: 'root', callId: 'call-decision_consult', toolName: 'decision_consult' }), 'decision_consult tool slot renders nothing').toBe(null)
+    expect(slotRegistrations.find(item => item.definition.name === 'tool.call.toolview' && item.definition.key === 'ask_user_question'), 'ask_user_question does not blank native toolview').toBe(undefined)
 
-    const definition = conversationDefinitions[0]
+    const tasteToggle = slotRegistrations.find(item => item.definition.name === 'conversation.composer.dock' && item.definition.id === 'weir-taste-auto-answer')
+    expect(tasteToggle, 'per-session auto-answer toggle registers on conversation.composer.dock').toBeTruthy()
+    const tasteChatNode = slotRegistrations.find(item => item.definition.name === 'conversation.chat.node' && item.definition.key === 'weir-taste-card')
+    expect(tasteChatNode, 'taste grace card registers on conversation.chat.node').toBeTruthy()
+
+    const definition = conversationDefinitions.find(def => def.kind === 'weir-decision')
     const consultCall = { type: 'tool/call', seq: 51, data: { name: 'decision_consult', callId: 'call-consult', arguments: JSON.stringify({ questions: [{ id: 'q', question: 'Choose' }] }) } }
     const match = definition.match(consultCall)
     const pending = definition.start(null, { event: consultCall })
@@ -1791,12 +1804,13 @@ describe('weir settings client half', () => {
     expect(settledNode.id).toBe(pendingNode.id)
     expect(settledNode.data).toEqual({ callId: 'call-consult', toolName: 'decision_consult', questions: [{ id: 'q', question: 'Choose' }], settledSeq: 52 })
 
+    const tasteDef = conversationDefinitions.find(def => def.kind === 'weir-taste-card')
     const hookCall = { ...consultCall, data: { ...consultCall.data, name: 'ask_user_question', callId: 'call-hook' } }
-    const hookMatch = definition.match(hookCall)
-    const hookPending = definition.start(null, { event: hookCall })
-    const hookNode = definition.buildViewNode({ key: 'hook-node', id: hookMatch.id, state: hookPending, start: { location: { kind: 'unresolved' } } })
-    expect(hookNode?.visibility, 'the native path follows the same placement contract').toBe('visible')
-    expect(hookNode.groupTree, 'answered Hook history sits outside the process disclosure too').toBe('turn')
+    const hookMatch = tasteDef.match(hookCall)
+    const hookPending = tasteDef.start(null, { event: hookCall })
+    const hookNode = tasteDef.buildViewNode({ key: 'hook-node', id: hookMatch.id, state: hookPending, start: { location: { kind: 'unresolved' } } })
+    expect(hookNode?.visibility, 'the taste grace card stays visible at turn layer').toBe('visible')
+    expect(hookNode.groupTree, 'the taste grace card sits outside the process disclosure').toBe('turn')
   })
 
   it('publishes one card node per decision callId and no second card surface at any phase', async () => {
@@ -2985,6 +2999,19 @@ describe('weir settings client half', () => {
     'tasteDismissAndSuppress', 'tasteMergeSuggestion', 'tasteIgnoreSuggestion', 'tasteSuggestionProposedExceptions',
     'tasteSuggestionProposedUpdate', 'tasteDisabledSectionTitle', 'tasteSuppressionsSectionTitle', 'tasteSuppressionsHint',
     'tasteRemoveSuppression',
+    'tasteAutoAnswerLabel', 'tasteAutoAnswerLoading', 'tasteTabHistory', 'tasteEmptyHistory',
+    'tasteHistoryCurrentSession', 'tasteHistoryJumpPreference', 'tasteToggleOn', 'tasteToggleOff',
+    'tasteToggleTitleOn', 'tasteToggleTitleOff', 'tasteToggleLabel', 'tasteToggleError',
+    'tasteCardHeaderCountdown', 'tasteCardHeaderHeld', 'tasteCardHeaderApplied', 'tasteCardHeaderCancelled',
+    'tasteCardHeaderInterrupted', 'tasteCardStateCountdown', 'tasteCardStateHeld', 'tasteCardStateApplied',
+    'tasteCardStateCancelled', 'tasteCardStateInterrupted', 'tasteCardApplyNow', 'tasteCardApplyNowZero',
+    'tasteCardStopHold', 'tasteCardHeldCaption', 'tasteCardCountdownProgress', 'tasteCardUpdateTaste',
+    'tasteCardSubmitHeld', 'tasteCardSubmitting', 'tasteCardRationale', 'tasteCardCited', 'tasteCardNoAnswer',
+    'tasteCardAcknowledge', 'tasteCardAcknowledgePromote', 'tasteCardCorrect', 'tasteCardCorrectLabel',
+    'tasteCardCorrectPlaceholder', 'tasteCardCorrectSubmit', 'tasteCardCorrectDelivered', 'tasteCardCorrectRecorded',
+    'tasteCardFeedbackAcknowledged', 'tasteCardFeedbackCorrected', 'tasteCardFeedbackOverridden',
+    'tasteCardCustomAnswer', 'tasteCardCustomAnswerPlaceholder', 'tasteCardAnswersIncomplete',
+    'tasteCardConflict', 'tasteCardReadFailed', 'tasteCardActionFailed',
     ]
     const chunkRequire = (name) => {
       if (name === 'react') return { Component: class {} }
