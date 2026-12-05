@@ -65,6 +65,10 @@ function decide(options, obs) {
     if (typeof scenario.decideTasteExtract !== 'function') throw new Error(`${scenario.id} has no Taste extraction brain`)
     return scenario.decideTasteExtract(options, obs)
   }
+  if (contract === 'Taste auto-answer contract v1') {
+    if (typeof scenario.decideTasteAutoAnswer !== 'function') throw new Error(`${scenario.id} has no Taste auto-answer brain`)
+    return scenario.decideTasteAutoAnswer(options, obs)
+  }
   if (contract === 'Auto candidate router contract: router-contract/1') {
     if (typeof scenario.decideRouterRoute !== 'function') throw new Error(`${scenario.id} has no Auto Router brain`)
     return scenario.decideRouterRoute(options, obs)
