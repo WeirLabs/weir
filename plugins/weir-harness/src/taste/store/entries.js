@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import {
-  TASTE_SCOPES, TASTE_TIERS, TASTE_STATUSES, TASTE_ACTORS, TasteContractError, TUPLE_LIMITS,
+  TASTE_SCOPES, TASTE_TIERS, TASTE_STATUSES, TASTE_ACTORS, TASTE_TARGET_DOCS, TasteContractError, TUPLE_LIMITS,
   canonicalEnum, canonicalText, portableText, normalizeTasteText, validateTasteTuple, validateCategories,
   validateExceptions, validateRepoKey, validateRepoLabel,
 } from './contracts.js'
@@ -63,12 +63,40 @@ function suppress(db, previous, entry, summary) {
   }
   if (entry.status !== 'rejected' || (previous?.status === 'rejected' && entry.repoKey === previous.repoKey && tasteFingerprint(entry) === tasteFingerprint(previous))) return
   db.prepare(`INSERT INTO taste_suppressions(suppression_id, entry_id, fingerprint, summary_text, scope, repo_key, origin_device_id, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(randomUUID(), entry.entryId, tasteFingerprint(entry), summary ?? entry.prefer, entry.scope, entry.repoKey, entry.originDeviceId, now, now)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(randomUUID(), entry.entryId, tasteFingerprint(entry), summary ?? counterfactualText(entry), entry.scope, entry.repoKey, entry.originDeviceId, now, now)
 }
 
 export function tasteFingerprint(entry) {
   return createHash('sha256').update(JSON.stringify([entry.when, entry.prefer, entry.over].map(normalizeTasteText))).digest('hex')
 }
+
+export const counterfactualText = entry => `${entry.when} ${entry.prefer} ${entry.over}`
+
+function optionalSeq(value, name) {
+  if (value == null) return null
+  if (!Number.isSafeInteger(value) || value < 0) throw new TasteContractError('INVALID_INPUT', `${name} must be a nonnegative integer.`)
+  return value
+}
+
+function insertEvidence(db, entryId, input) {
+  const { sessionId, seqStart, seqEnd, excerpt, triggerKind, legacySourceKey } = input
+  const row = { evidenceId: randomUUID(), entryId, sessionId: sessionId == null ? null : canonicalText(sessionId, 'sessionId', 128),
+    seqStart: optionalSeq(seqStart, 'seqStart'), seqEnd: optionalSeq(seqEnd, 'seqEnd'),
+    excerpt: canonicalText(typeof excerpt === 'string' ? excerpt.trim().slice(0, 400) : excerpt, 'excerpt', 400),
+    triggerKind: canonicalText(triggerKind, 'triggerKind', 64), createdAt: Date.now() }
+  if (row.seqStart !== null && row.seqEnd !== null && row.seqEnd < row.seqStart) {
+    throw new TasteContractError('INVALID_INPUT', 'seqEnd must not precede seqStart.')
+  }
+  db.prepare(`INSERT INTO taste_evidence(evidence_id, entry_id, session_id, seq_start, seq_end, excerpt, trigger_kind, created_at, legacy_source_key)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...Object.values(row), legacySourceKey == null ? null : canonicalText(legacySourceKey, 'legacySourceKey', 256))
+  return row
+}
+
+const evidenceFrom = (db, entryId, sessionId) => sessionId != null && Boolean(db.prepare(
+  'SELECT 1 FROM taste_evidence WHERE entry_id=? AND session_id=? LIMIT 1').get(entryId, sessionId))
+
+const docColumns = `suggestion_id AS suggestionId, repo_key AS repoKey, repo_label AS repoLabel,
+  title, content, target_doc AS targetDoc, session_id AS sessionId, status, created_at AS createdAt, updated_at AS updatedAt`
 
 function persist(db, previous, values, actor, summary) {
   const now = Date.now()
@@ -104,9 +132,14 @@ export class TasteEntriesStore {
 
   storeVersion() { return Number(meta(this.database.db, 'store_version')) }
 
-  create(input) {
+  create(input, { evidence, guard } = {}) {
     const actor = canonicalEnum(input.actor ?? 'user', TASTE_ACTORS, 'actor')
-    return this.database.write(db => createEntry(db, input, actor))
+    return this.database.write(db => {
+      if (guard && !guard()) return null
+      const entry = createEntry(db, input, actor)
+      if (evidence) insertEvidence(db, entry.entryId, evidence)
+      return entry
+    })
   }
 
   // Migration's source-key check and its inserts share one commit, even when two calls race.
@@ -126,14 +159,16 @@ export class TasteEntriesStore {
     })
   }
 
-  update(entryId, patch, { actor = 'user', expectedRevision, summary } = {}) {
+  update(entryId, patch, { actor = 'user', expectedRevision, summary, evidence, guard } = {}) {
     canonicalEnum(actor, TASTE_ACTORS, 'actor')
     return this.database.write(db => {
       const entry = requireEntry(db, entryId)
+      if (guard && !guard(entry)) return null
       if (expectedRevision !== undefined && entry.revision !== expectedRevision) throw new TasteContractError('REVISION_CONFLICT', 'The taste entry has changed. Reload it and try again.')
       const fields = pick(patch, editable)
       if (patch.addExceptions !== undefined) fields.exceptions = validateExceptions([...entry.exceptions, ...validateExceptions(patch.addExceptions)])
       const values = canonicalFields({ ...entry, ...fields })
+      if (evidence) insertEvidence(db, entryId, evidence)
       if (entry.userLocked && autoActor(actor)) {
         const proposed = Object.fromEntries(Object.keys(fields).filter(key => JSON.stringify(entry[key]) !== JSON.stringify(values[key])).map(key => [key, values[key]]))
         const { reinforcements = entry.reinforcements, ...suggestion } = proposed
@@ -145,7 +180,90 @@ export class TasteEntriesStore {
         if (pendingSuggestions === entry.pendingSuggestions && reinforcements === entry.reinforcements) return entry
         return persist(db, entry, { pendingSuggestions, reinforcements }, actor, summary)
       }
+      if (autoActor(actor) && Object.keys(fields).every(key => JSON.stringify(entry[key]) === JSON.stringify(values[key]))) return entry
       return persist(db, entry, { ...values, userLocked: entry.userLocked || actor === 'user' }, actor, summary)
+    })
+  }
+
+  addEvidence({ entryId, ...evidence }) {
+    return this.database.write(db => insertEvidence(db, requireEntry(db, entryId).entryId, evidence))
+  }
+
+  listEvidence(entryId) {
+    if (typeof entryId !== 'string' || !entryId) return []
+    return this.database.db.prepare(`SELECT evidence_id AS evidenceId, entry_id AS entryId, session_id AS sessionId,
+      seq_start AS seqStart, seq_end AS seqEnd, excerpt, trigger_kind AS triggerKind, created_at AS createdAt
+      FROM taste_evidence WHERE entry_id=? ORDER BY created_at DESC, rowid DESC`).all(entryId).map(row => ({ ...row }))
+  }
+
+  hasEvidenceFromSession(entryId, sessionId) {
+    return typeof entryId === 'string' && typeof sessionId === 'string' && evidenceFrom(this.database.db, entryId, sessionId)
+  }
+
+  reinforceEntry(entryId, evidence, { guard } = {}) {
+    return this.database.write(db => {
+      const entry = requireEntry(db, entryId)
+      const unchanged = { entry, promotedToTrial: false, reinforced: false }
+      if (entry.status === 'rejected' || entry.status === 'disabled' || (guard && !guard(entry))) return unchanged
+      const sessionId = evidence.sessionId == null ? null : canonicalText(evidence.sessionId, 'sessionId', 128)
+      const reinforced = sessionId !== null && !evidenceFrom(db, entryId, sessionId)
+      insertEvidence(db, entryId, { ...evidence, sessionId })
+      if (!reinforced) return unchanged
+      const reinforcements = entry.reinforcements + 1
+      const promotedToTrial = entry.status === 'candidate' && reinforcements >= 2
+      const updated = persist(db, entry, { reinforcements, status: promotedToTrial ? 'trial' : entry.status }, 'auto_extract')
+      return { entry: updated, promotedToTrial, reinforced }
+    })
+  }
+
+  getCaptureCursor(sessionId) {
+    const id = canonicalText(sessionId, 'sessionId', 128)
+    const row = this.database.db.prepare(`SELECT session_id AS sessionId, last_seq AS lastSeq, last_extracted_at AS lastExtractedAt
+      FROM capture_cursors WHERE session_id=?`).get(id)
+    return row ? { ...row } : null
+  }
+
+  advanceCaptureCursor(sessionId, lastSeq, lastExtractedAt) {
+    const id = canonicalText(sessionId, 'sessionId', 128)
+    if (lastSeq == null) throw new TasteContractError('INVALID_INPUT', 'lastSeq is required.')
+    return this.database.write(db => {
+      db.prepare(`INSERT INTO capture_cursors(session_id, last_seq, last_extracted_at) VALUES (?, ?, ?)
+        ON CONFLICT(session_id) DO UPDATE SET last_seq=MAX(capture_cursors.last_seq, excluded.last_seq),
+          last_extracted_at=COALESCE(MAX(capture_cursors.last_extracted_at, excluded.last_extracted_at),
+            capture_cursors.last_extracted_at, excluded.last_extracted_at)`)
+        .run(id, optionalSeq(lastSeq, 'lastSeq'), optionalSeq(lastExtractedAt, 'lastExtractedAt'))
+      return this.getCaptureCursor(id)
+    })
+  }
+
+  addDocSuggestion({ repoKey, repoLabel, title, content, targetDoc, sessionId }, { guard } = {}) {
+    const now = Date.now()
+    const suggestion = { suggestionId: randomUUID(), repoKey: repoKey == null ? null : validateRepoKey(repoKey),
+      repoLabel: repoLabel == null ? null : validateRepoLabel(repoLabel), title: portableText(title, 'title', 160),
+      content: portableText(content, 'content', 4000), targetDoc: canonicalEnum(targetDoc, TASTE_TARGET_DOCS, 'targetDoc'),
+      sessionId: sessionId == null ? null : canonicalText(sessionId, 'sessionId', 128), status: 'pending', createdAt: now, updatedAt: now }
+    return this.database.write(db => {
+      if (guard && !guard()) return null
+      db.prepare(`INSERT INTO taste_doc_suggestions(suggestion_id, repo_key, repo_label, title, content, target_doc, session_id, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...Object.values(suggestion))
+      return suggestion
+    })
+  }
+
+  listDocSuggestions({ repoKey, status = 'pending' } = {}) {
+    canonicalEnum(status, ['pending', 'dismissed'], 'status')
+    const params = repoKey === undefined ? [status] : [status, repoKey === null ? null : validateRepoKey(repoKey)]
+    return this.database.db.prepare(`SELECT ${docColumns} FROM taste_doc_suggestions
+      WHERE status=? ${repoKey === undefined ? '' : 'AND (repo_key IS NULL OR repo_key=?)'}
+      ORDER BY created_at DESC, rowid DESC`).all(...params).map(row => ({ ...row }))
+  }
+
+  dismissDocSuggestion(suggestionId) {
+    const id = canonicalText(suggestionId, 'suggestionId', 128)
+    return this.database.write(db => {
+      const { changes } = db.prepare(`UPDATE taste_doc_suggestions SET status='dismissed', updated_at=?
+        WHERE suggestion_id=? AND status='pending'`).run(Date.now(), id)
+      return { suggestionId: id, dismissed: Boolean(changes) }
     })
   }
 
@@ -217,10 +335,12 @@ export class TasteEntriesStore {
       FROM taste_revisions WHERE entry_id=? ORDER BY revision DESC`).all(entryId).map(({ snapshot_json, ...row }) => ({ ...row, snapshot: JSON.parse(snapshot_json) }))
   }
 
-  listSuppressions() {
+  listSuppressions({ repoKey } = {}) {
+    const params = repoKey === undefined ? [] : [repoKey]
     return this.database.db.prepare(`SELECT suppression_id AS suppressionId, entry_id AS entryId, fingerprint, summary_text AS summary,
       scope, repo_key AS repoKey, origin_device_id AS originDeviceId, revision, created_at AS createdAt, updated_at AS updatedAt
-      FROM taste_suppressions WHERE deleted_at IS NULL ORDER BY created_at DESC, suppression_id`).all().map(row => ({ ...row }))
+      FROM taste_suppressions WHERE deleted_at IS NULL ${repoKey === undefined ? '' : "AND (scope='global' OR repo_key=?)"}
+      ORDER BY created_at DESC, suppression_id`).all(...params).map(row => ({ ...row }))
   }
 
   removeSuppression(suppressionId) {

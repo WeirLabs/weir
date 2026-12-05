@@ -21,6 +21,11 @@ export function apply(ctx) {
       (tool.name === 'taste_remember' ? Boolean(broker()) : broker()?.config().tasteLearningEnabled === true) })
   }
   ctx.get?.('commands')?.register(createRememberCommand(broker))
+  ctx.on('session/event', (session, event) => {
+    if ((session?.header?.delegationDepth ?? 0) < 1 && session?.header?.origin !== 'subagent') {
+      broker()?.observeSessionEvent?.(session, event)
+    }
+  })
   ctx.on('agent/created', async ({ agent, source }) => {
     const header = agent?.session?.header
     if (source !== 'startup' || !header || header.isSeeded || header.parentSession || header.origin === 'subagent' || isDelegatedChild({ agent })) return

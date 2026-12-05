@@ -7,6 +7,8 @@ import { inspectLegacyDecisionDb, importLegacyDecisionDb } from './migration/leg
 import { renderTasteCard, DEFAULT_HOT_MAX_ENTRIES, DEFAULT_HOT_MAX_TOKENS } from './injection/prompt.js'
 import { renderChildTasteSlice } from './injection/slice.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
+import { TasteCaptureScheduler } from './capture/scheduler.js'
+import { TasteNotificationFeed } from './capture/notify.js'
 
 export const TASTE_DEFAULTS = Object.freeze({
   tasteLearningEnabled: true, tasteAutoAnswerDefault: true, tasteHotMaxEntries: DEFAULT_HOT_MAX_ENTRIES,
@@ -26,15 +28,18 @@ export class TasteBroker {
   #cache = new Map()
   #cacheVersion = -1
   #closed = false
+  #closing
   #storePath
 
-  constructor({ profileContext, config, agents, sessionQuery, audit = () => {} } = {}) {
+  constructor({ profileContext, config, agents, sessionQuery, llm, debounceMs, onNotify, audit = () => {} } = {}) {
     this.profileContext = profileContext
     this.readConfig = typeof config === 'function' ? config : () => config
     this.agents = agents
     this.sessionQuery = sessionQuery
     this.audit = audit
     this.#storePath = this.config().tasteStorePath
+    this.notifications = new TasteNotificationFeed({ onNotify })
+    this.scheduler = new TasteCaptureScheduler({ broker: this, llm, debounceMs })
   }
 
   config() { return { ...TASTE_DEFAULTS, ...this.readConfig(), ...(this.#storePath === undefined ? {} : { tasteStorePath: this.#storePath }) } }
@@ -62,13 +67,34 @@ export class TasteBroker {
     return this.#entries
   }
 
-  async close() {
+  close() {
     this.#closed = true
     this.#cache.clear()
-    await this.#database?.close()
+    this.notifications.close()
+    return this.#closing ??= this.scheduler.close().then(() => this.#database?.close())
   }
 
   #audit(kind, data, session) { this.audit(kind, data, { session, root: session?.header?.cwd ?? dirname(this.databasePath()) }) }
+
+  auditCapture(data, { sessionId, workspaceKey } = {}) {
+    this.#audit('capture', data, { id: sessionId, header: { cwd: workspaceKey } })
+  }
+
+  observeSessionEvent(session, event) { this.scheduler.observeEvent(session, event) }
+  recordGraceOverride(input) { return this.scheduler.submitOverride(input) }
+  triggerCaptureNow(session) { return this.scheduler.triggerCaptureNow(session) }
+
+  listNotifications(args) { return this.notifications.list(args) }
+  ackNotification({ notificationId }) { return this.notifications.ack(canonicalText(notificationId, 'notificationId', 128)) }
+  listEvidence({ entryId }) { return this.entries.listEvidence(entryId) }
+
+  async listDocSuggestions({ sessionId, workspaceKey, repoKey, status } = {}) {
+    const key = await this.#resolveWorkspaceKey({ sessionId, workspaceKey })
+    const workspace = await this.workspaceBinding(key)
+    return this.entries.listDocSuggestions({ repoKey: workspace?.repoKey ?? repoKey ?? (sessionId || workspaceKey ? null : undefined), status })
+  }
+
+  dismissDocSuggestion({ suggestionId }) { return this.entries.dismissDocSuggestion(suggestionId) }
 
   async workspaceBinding(workspaceKey) {
     if (workspaceKey === undefined || workspaceKey === null || workspaceKey === '') return null
@@ -117,7 +143,8 @@ export class TasteBroker {
     const resolvedKey = await this.#resolveWorkspaceKey({ sessionId, workspaceKey })
     const workspace = await this.workspaceBinding(resolvedKey)
     const entries = this.entries.list(workspace ? { repoKey: workspace.repoKey } : {})
-    const counts = { active: 0, trial: 0, candidate: 0, disabled: 0, rejected: 0, pendingSuggestions: 0 }
+    const counts = { active: 0, trial: 0, candidate: 0, disabled: 0, rejected: 0, pendingSuggestions: 0,
+      docSuggestions: this.entries.listDocSuggestions({ repoKey: workspace?.repoKey ?? (sessionId || workspaceKey ? null : undefined) }).length }
     for (const entry of entries) {
       counts[entry.status]++
       counts.pendingSuggestions += entry.pendingSuggestions.length

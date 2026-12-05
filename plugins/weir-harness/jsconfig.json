@@ -32,6 +32,10 @@
     "src/settings/index.js",
     "src/decision/router.js",
     "src/taste/store/contracts.js",
+    "src/taste/json.js",
+    "src/taste/capture/triggers.js",
+    "src/taste/capture/window.js",
+    "src/taste/capture/contract.js",
     "src/taste/injection/prompt.js",
     "src/taste/injection/slice.js",
     // The narrow Node platform contract behind the checked graph's global
