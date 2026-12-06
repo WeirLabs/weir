@@ -3,6 +3,7 @@
 // session events and injects the effectors (sendMessage/interrupt/timers).
 import { isTerminalStatus, parseTerminalStatus } from '../shared/terminal-evidence.js'
 import { parseEscalation } from './escalate.js'
+import { childResumeRefusal } from './child-composition.js'
 
 export const SUPERVISION_CONTRACT = `
 
@@ -360,6 +361,7 @@ export function createGroupCoordinator(deps, config = {}) {
     if (child.status !== 'blocked') {
       throw new Error(`resume_agent: child "${child.name}" is ${child.status}, not blocked`)
     }
+    const { retries, lastText, report } = child
     child.retries = 0
     child.lastText = ''
     child.status = 'running'
@@ -367,9 +369,13 @@ export function createGroupCoordinator(deps, config = {}) {
     try {
       await (deps.resumeTo ?? deps.sendTo)(child.id, renderResumeMessage(context))
     } catch (error) {
-      child.status = 'blocked'
+      child.retries = retries
+      child.lastText = lastText
+      // Counter the tentative resume fact; the next process must also rebuild
+      // this member as blocked, without changing its lane or previous report.
+      settle(child, 'blocked', report)
       deps.onAudit?.(`child ${child.name}: resume delivery failed`)
-      throw new Error(`resume_agent: could not deliver resume context to "${child.name}" — ${String(error?.message ?? error)}`)
+      throw new Error(`resume_agent: could not deliver resume context to "${child.name}" — ${String((childResumeRefusal(error) ?? error)?.message ?? error)}`)
     }
     return { id: child.id, name: child.name, status: child.status }
   }

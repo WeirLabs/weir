@@ -266,7 +266,7 @@ async function spawnForegroundResolved(item, deps, exec, target) {
   const binding = await laneBindingFor(target, item, deps, exec)
   const prompt = withLaneContract(blocks, binding)
   const started = await spawnBound(binding, () => spawnGuardedChild({ target, name: item.name, tasteTarget: tasteTargetOf(item), prompt, parent: exec.agent, signal: exec.signal, label: laneLabel(target.label, binding), laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps), (child) => child.id)
-  const result = await withEscalation(started, item, deps, exec, binding)
+  const result = await withEscalation(started, item, target, deps, exec, binding)
   const laneOutcome = await settleLane(binding, result.id, deps, exec.agent)
   return {
     label: laneLabel(target.label, binding),
@@ -399,7 +399,7 @@ function spawnBackground({ item, target, prompt: blocks }, binding, deps, exec, 
         try {
           started = await spawnBound(binding, () => spawnGuardedChild({ target, name: item.name, tasteTarget: tasteTargetOf(item), prompt, parent, signal: abort.signal, label, laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps), (child) => child.id)
           handle.updateProgress(`${label}: running`)
-          const result = await withEscalation(started, item, deps, { agent: parent, signal: abort.signal }, binding)
+          const result = await withEscalation(started, item, target, deps, { agent: parent, signal: abort.signal }, binding)
           // The lane is checked BEFORE the job settles, so the built-in
           // settlement notice already carries the lane outcome and next step.
           const laneOutcome = await settleLane(binding, result.id, deps, parent)
@@ -421,20 +421,25 @@ function spawnBackground({ item, target, prompt: blocks }, binding, deps, exec, 
 }
 
 /** Await one child, honoring the one-level ESCALATE contract. */
-async function withEscalation(started, item, deps, exec, binding = null) {
+async function withEscalation(started, item, originalTarget, deps, exec, binding = null) {
   const first = await started.result
   const text = contentText(first.output)
-  const escalation = parseEscalation(text)
-  if (!escalation) {
+  // Child output can request a planned retry, not select a new authority.
+  const escalation = first.stopReason === 'completed' && item.category === 'deep' && !originalTarget.readOnly
+    ? parseEscalation(text)
+    : null
+  if (escalation?.target !== 'deep-plus') {
     return { id: started.id, status: first.stopReason, text }
   }
   const escalatedItem = {
     ...item,
     category: escalation.target,
-    agent: undefined,
     prompt: `${item.prompt}\n\n<escalation_findings>\n${escalation.findings}\n</escalation_findings>`,
   }
   const target = await deps.resolveTarget(escalatedItem, parentRouteOf(exec))
+  if (Boolean(target.readOnly) !== Boolean(originalTarget.readOnly)) {
+    return { id: started.id, status: first.stopReason, text }
+  }
   const prompt = withLaneContract(await buildPrompt(escalatedItem, deps), binding)
   // The replacement uses the same lane guard and a fresh runtime name.
   const respawned = await spawnGuardedChild({ target, tasteTarget: tasteTargetOf(escalatedItem), prompt, parent: exec.agent, signal: exec.signal, label: `${laneLabel(target.label, binding)} (escalated)`, laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps)

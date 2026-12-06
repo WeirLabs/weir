@@ -487,6 +487,28 @@ describe('delegate tool', () => {
     expect(calls[1].label).toContain('(escalated)')
     expect(calls[1].prompt.at(-1).text).toContain('found the boundary')
   })
+
+  for (const [role, stopReason, marker] of [
+    [{ agent: 'finder' }, 'completed', 'deep-plus'],
+    [{ category: 'deep' }, 'aborted', 'deep-plus'],
+    [{ category: 'deep' }, 'completed', 'quick'],
+  ]) {
+    it(`does not auto-respawn ${role.agent ?? role.category} (${stopReason}, ${marker})`, async () => {
+      const activations = []
+      const deps = fakeDeps()
+      const original = deps.subagents.startActivation
+      deps.subagents.startActivation = async (spec) => {
+        activations.push(spec.label)
+        return { ...await original(spec), result: Promise.resolve({
+          output: [{ type: 'text', text: `ESCALATE: ${marker}\nreview note` }], stopReason,
+        }) }
+      }
+      const result = await createDelegateTool(deps).execute({ ...role, prompt: 'Review the note' }, fakeExec())
+      assert.equal(activations.length, 1)
+      assert.equal(result.results[0].escalated, undefined)
+      assert.equal(result.results[0].status, stopReason)
+    })
+  }
 })
 
 describe('delegate continuable mode', () => {

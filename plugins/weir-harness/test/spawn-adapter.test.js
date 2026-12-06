@@ -141,7 +141,7 @@ describe('spawn-adapter composition shim', () => {
       composition: { beginSpawn(entry) { composition = entry; return h.composition.beginSpawn(entry) } },
     })
     expect(composition.readOnly).toBe(true)
-    expect(composition.worktree).toEqual({ laneId: 'test-lane', readOnly: true })
+    expect(composition.worktree).toEqual({ laneId: 'test-lane', lanePath: '/repo/lane', readOnly: true, scope: ['src/**'] })
   })
 
   it('intersects the deny list with the child restrictable names and leaves allow-list filters untouched', async () => {

@@ -10,6 +10,7 @@ import { apply } from '../../src/taste/index.js'
 import { parseRememberInput } from '../../src/taste/injection/tools.js'
 import { createAudit } from '../../src/shared/audit.js'
 import { createChildComposition } from '../../src/delegate/child-composition.js'
+import { createChildReplayStore } from '../../src/delegate/child-replay-store.js'
 import { createDelegateTool } from '../../src/delegate/tool.js'
 
 const tuple = { when: 'Making a choice', prefer: 'Show the shorter option', over: 'A long list', because: 'Less noise' }
@@ -26,7 +27,7 @@ function createFixture(t) {
   const makeBroker = () => new TasteBroker({ profileContext, config: () => options })
   const broker = makeBroker()
   t.after(async () => { await broker.close(); rmSync(home, { recursive: true, force: true }) })
-  return { broker, cwd, other, options, makeBroker }
+  return { broker, cwd, other, options, makeBroker, profileContext }
 }
 
 test('Tier 1 orders hot, workspace, status, weight then id and enforces both caps', () => {
@@ -186,7 +187,7 @@ test('child slice is target-specific and finder/scholar have the tighter hard bu
 })
 
 test('delegate applies the private slice and cold replay uses the exact spawn snapshot without auditing taste prose', async t => {
-  const { broker, cwd, options, makeBroker } = createFixture(t)
+  const { broker, cwd, options, makeBroker, profileContext } = createFixture(t)
   const entry = await broker.createEntry({ ...tuple, prefer: 'PRIVATE COLOR PALETTE', categories: ['ui'] })
   await broker.createEntry({ ...tuple, prefer: 'Server layering', categories: ['architecture'] })
   const root = context(cwd).agent
@@ -197,7 +198,7 @@ test('delegate applies the private slice and cold replay uses the exact spawn sn
   } })
   const listen = withBroker => {
     let created
-    const composition = createChildComposition({ ctx: { on: (_event, fn) => { created = fn } }, audit, readTasteSlice: id => withBroker.loadChildSlice(id) })
+    const composition = createChildComposition({ ctx: { on: (_event, fn) => { created = fn } }, audit, replayStore: createChildReplayStore(profileContext), readTasteSlice: id => withBroker.loadChildSlice(id) })
     return { composition, created }
   }
   const { composition, created } = listen(broker)

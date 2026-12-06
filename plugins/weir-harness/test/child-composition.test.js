@@ -1,15 +1,13 @@
 // child-composition: the creation-window shim that replaces DSH 0.2.1's
 // removed request-level persona/toolFilter. Pins the fresh-spawn application,
-// the fail-closed spawn verdict, the cold-resume replay from the audit tail
-// (the shim is runtime-only state), the deny-floor degrade when the fact is
-// missing, attribution (a foreign delegated child is never touched), and the
-// listener's fail-open posture on the replay path.
+// the fail-closed spawn and cold-resume verdicts and preset isolation.
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from './helpers.js'
 import { createChildComposition, SPAWN_FACT_RECORD_TYPE, SPAWN_FACT_TYPE } from '../src/delegate/child-composition.js'
+import { createChildReplayStore } from '../src/delegate/child-replay-store.js'
 import { createAudit } from '../src/shared/audit.js'
 import { CHILD_DENY_TOOLS } from '../src/shared/child-scope.js'
 
@@ -42,7 +40,7 @@ function fakeAgent({ id = 'child-1', header = {}, toolsKnown = KNOWN } = {}) {
   return { agent, applied }
 }
 
-function mount({ toolsKnown = KNOWN, restrictableNames = () => toolsKnown, audit = () => {}, robash, lanes } = {}) {
+function mount({ toolsKnown = KNOWN, restrictableNames = () => toolsKnown, audit = () => {}, robash, lanes, replayStore, presetOf } = {}) {
   const handlers = {}
   const warnings = []
   const ctx = {
@@ -60,6 +58,8 @@ function mount({ toolsKnown = KNOWN, restrictableNames = () => toolsKnown, audit
     restrictableNames,
     robash,
     lanes,
+    replayStore,
+    presetOf,
   })
   return { composition, handlers, warnings }
 }
@@ -162,191 +162,116 @@ describe('child-composition fresh spawn', () => {
 })
 
 describe('child-composition cold resume', () => {
-  function withAudit(lines, fn) {
-    const cwd = mkdtempSync(join(tmpdir(), 'weir-composition-'))
-    try {
-      mkdirSync(join(cwd, '.weir'), { recursive: true })
-      writeFileSync(join(cwd, '.weir', 'audit.jsonl'), lines.map((line) => JSON.stringify(line)).join('\n') + '\n')
-      const result = fn(cwd)
-      if (result instanceof Promise) return result.finally(() => rmSync(cwd, { recursive: true, force: true }))
-      rmSync(cwd, { recursive: true, force: true })
-      return result
-    } catch (error) {
-      rmSync(cwd, { recursive: true, force: true })
-      throw error
+  const composition = { lane: 'supervised', childId: 'child-1', persona: 'WORKER', readOnly: false, toolFilter: { deny: [] } }
+  function fixture(t) {
+    const root = mkdtempSync(join(tmpdir(), 'weir-composition-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const cwd = join(root, 'ws')
+    mkdirSync(join(cwd, '.weir'), { recursive: true })
+    const profile = { home: root, name: 'it' }
+    const file = join(cwd, '.weir', 'audit.jsonl')
+    const authority = join(root, 'weir', 'profiles', 'it', 'delegate-children', 'child-1.json')
+    const fresh = () => fakeAgent({ header: { cwd, agentPreset: 'weir' } })
+    const boot = (deps = {}) => mount({ replayStore: createChildReplayStore(profile), ...deps })
+    function spawn(spec, deps = {}) {
+      const live = boot({ audit: createAudit({ emit() {} }), ...deps })
+      const registration = live.composition.beginSpawn({ ...composition, ...spec, session: { id: 'parent-1', header: { cwd } } })
+      live.handlers['agent/created']({ agent: fresh().agent, source: 'startup' })
+      assert.deepEqual(registration.outcome(), { ok: true })
+      live.composition.dispose()
     }
+    return { cwd, file, authority, fresh, boot, spawn }
+  }
+  const resume = (boot, agent) => boot.handlers['agent/created']({ agent, source: 'resume' })
+
+  it('replays a read-only receipt with the live shell guard or removes the shell when disabled', (t) => {
+    const f = fixture(t)
+    f.spawn({ readOnly: true, toolFilter: { allow: ['read', 'bash'] } })
+    const { agent, applied } = f.fresh()
+    const live = f.boot({ robash: () => ({ enabled: true, lists: { bash: { allow: ['ls'], gitAllow: [], deny: ['touch'] } } }) })
+    assert.equal(resume(live, agent), undefined)
+    assert.equal(sectionOf(applied).text, 'WORKER')
+    assert.deepEqual(applied.restrictions, [{ allow: ['read', 'bash'] }])
+    assert.equal(applied.guards[0]({ name: 'bash', arguments: { command: 'ls' } }), undefined)
+    assert.match(applied.guards[0]({ name: 'bash', arguments: { command: 'touch disposable.txt' } }), /explicitly denied/)
+    agent.ctx.tools.guard = () => { throw new Error('guard unavailable') }
+    assert.throws(() => resume(live, agent), /guard unavailable.*Re-delegate/)
+    const disabled = f.fresh()
+    resume(f.boot({ robash: () => ({ enabled: false }) }), disabled.agent)
+    assert.deepEqual(disabled.applied.restrictions, [{ allow: ['read'] }])
+    assert.deepEqual(disabled.applied.guards, [])
+    disabled.agent.ctx.tools.restrict = () => { throw new Error('restriction unavailable') }
+    assert.throws(() => resume(f.boot(), disabled.agent), /restriction unavailable.*Re-delegate/)
+  })
+
+  it('waits for a matching live lane spec and rejects lost or changed lane restrictions', async (t) => {
+    const f = fixture(t)
+    const { agent, applied } = f.fresh()
+    const worktree = { laneId: 'a-001', lanePath: join(f.cwd, 'lane'), scope: ['src/**'], readOnly: false }
+    f.spawn({ worktree })
+    const spec = { ...worktree, resolve: path => path }
+    let finish
+    const lookup = new Promise(resolve => { finish = resolve })
+    const live = f.boot({ lanes: () => ({ guardSpecOf(session, laneId, options) {
+      assert.equal(session, agent.session)
+      assert.equal(laneId, 'a-001')
+      assert.deepEqual(options, { cwd: f.cwd, childId: agent.id, readOnly: false })
+      return lookup
+    } }) })
+    const created = resume(live, agent)
+    assert.ok(created instanceof Promise)
+    assert.equal(applied.guards.length, 0)
+    finish(spec)
+    await created
+    assert.match(applied.guards[0]({ name: 'bash', arguments: { command: 'ls', workdir: f.cwd } }), /outside the lane/)
+    assert.match(applied.guards[0]({ name: 'write', arguments: { file_path: join(worktree.lanePath, 'other', 'x.js') } }), /outside the lane scope/)
+    assert.equal(applied.guards[0]({ name: 'write', arguments: { file_path: join(worktree.lanePath, 'src', 'x.js') } }), undefined)
+    agent.ctx.tools.guard = () => { throw new Error('lane attachment failed') }
+    await assert.rejects(resume(live, agent), /lane attachment failed.*Re-delegate/)
+    await assert.rejects(resume(f.boot(), agent), /no matching live guard spec.*Re-delegate/)
+    const changed = () => ({ guardSpecOf: async () => ({ ...spec, scope: null }) })
+    await assert.rejects(resume(f.boot({ lanes: changed }), agent), /no matching live guard spec.*Re-delegate/)
+  })
+
+  for (const kind of ['absent', 'legacy', 'malformed', 'aged-out', 'audit-only']) {
+    it(`refuses ${kind} evidence without changing anything on the child`, (t) => {
+      const f = fixture(t)
+      const audit = sinkRecord('parent-1', SPAWN_FACT_TYPE, kind === 'legacy' ? { childId: 'child-1' } : composition)
+      const lines = kind === 'absent' ? '' : JSON.stringify(audit) + '\n'
+      const padding = kind === 'aged-out' ? JSON.stringify({ type: 'fixture', data: '.'.repeat(270_000) }) + '\n' : ''
+      writeFileSync(f.file, lines + padding)
+      if (kind === 'malformed') {
+        f.spawn({})
+        writeFileSync(f.authority, '{ truncated')
+      }
+      const before = readFileSync(f.file)
+      const { agent, applied } = f.fresh()
+      assert.throws(() => resume(f.boot(), agent), /cannot resume Weir child.*Re-delegate/)
+      assert.deepEqual(applied, { sections: [], restrictions: [], guards: [] })
+      assert.deepEqual(readFileSync(f.file), before)
+    })
   }
 
-  it('replays the spawn fact for a resumed child of this parent session', () => {
-    const record = sinkRecord('parent-1', SPAWN_FACT_TYPE, {
-      childId: 'child-1',
-      lane: 'supervised',
-      label: 'resumed',
-      persona: 'RESUMED-PERSONA',
-      toolFilter: { deny: ['send_message'] },
-    })
-    withAudit([record], (cwd) => {
-      const { handlers, warnings } = mount()
-      const { agent, applied } = fakeAgent({ header: { cwd } })
-      // No pending entry (a restart): the apply lands through the replay path.
-      handlers['agent/created']({ agent })
-      expect(sectionOf(applied)?.text).toBe('RESUMED-PERSONA')
-      expect(applied.restrictions[0].deny).toContain('send_message')
-      expect(warnings).toHaveLength(0)
-    })
+  it('keeps other presets unaffected even in a workspace with Weir audit records', (t) => {
+    const f = fixture(t)
+    f.spawn({})
+    const { agent, applied } = fakeAgent({ header: { cwd: f.cwd, agentPreset: 'standard' } })
+    resume(f.boot({ presetOf: () => 'weir' }), agent)
+    assert.deepEqual(applied, { sections: [], restrictions: [], guards: [] })
   })
 
-  it('attaches the current read-only shell guard synchronously and strips shells when disabled', () => {
-    const record = sinkRecord('parent-1', SPAWN_FACT_TYPE, { childId: 'child-1', readOnly: true, toolFilter: { allow: ['read', 'bash', 'pwsh'] } })
-    withAudit([record], (cwd) => {
-      const readLists = { allow: ['ls'], gitAllow: [], deny: ['touch'] }
-      const { handlers } = mount({ robash: () => ({ enabled: true, lists: { bash: readLists } }) })
-      const { agent, applied } = fakeAgent({ header: { cwd } })
-      assert.equal(handlers['agent/created']({ agent }), undefined)
-      const [guard] = applied.guards
-      assert.equal(guard({ name: 'bash', arguments: { command: 'ls' } }), undefined)
-      assert.match(guard({ name: 'bash', arguments: { command: 'touch x' } }), /explicitly denied/)
-      agent.ctx.tools.guard = () => { throw new Error('guard unavailable') }
-      assert.throws(() => handlers['agent/created']({ agent }), /guard unavailable/)
-
-      const disabled = mount({ robash: () => ({ enabled: false }) })
-      const resumed = fakeAgent({ header: { cwd } })
-      disabled.handlers['agent/created']({ agent: resumed.agent })
-      assert.deepEqual(resumed.applied.restrictions, [{ allow: ['read'] }])
-      assert.deepEqual(resumed.applied.guards, [])
-      resumed.agent.ctx.tools.restrict = () => { throw new Error('restriction unavailable') }
-      assert.throws(() => disabled.handlers['agent/created']({ agent: resumed.agent }), /restriction unavailable/)
-    })
-  })
-
-  it('awaits cold lane lookup, reattaches current scope, and rejects missing or broken guards', async () => {
-    const record = sinkRecord('parent-1', SPAWN_FACT_TYPE, { childId: 'child-1', worktree: { laneId: 'a-001', readOnly: false } })
-    await withAudit([record], async (cwd) => {
-      const { agent, applied } = fakeAgent({ header: { cwd } })
-      const lanePath = join(cwd, 'lane')
-      const spec = { laneId: 'a-001', lanePath, scope: ['src/**'], readOnly: false, resolve: (path) => path }
-      let finish
-      const lookup = new Promise((resolve) => { finish = resolve })
-      const { handlers } = mount({ lanes: () => ({ guardSpecOf: (session, laneId, options) => {
-        assert.equal(session, agent.session)
-        assert.equal(laneId, 'a-001')
-        assert.deepEqual(options, { cwd, childId: agent.id, readOnly: false })
-        return lookup
-      } }) })
-      const created = handlers['agent/created']({ agent })
-      assert.ok(created instanceof Promise)
-      assert.equal(applied.guards.length, 0)
-      finish(spec)
-      await created
-      const [guard] = applied.guards
-      assert.match(guard({ name: 'bash', arguments: { command: 'ls', workdir: cwd } }), /outside the lane/)
-      assert.match(guard({ name: 'write', arguments: { file_path: join(lanePath, 'other', 'x.js') } }), /outside the lane scope/)
-      assert.equal(guard({ name: 'write', arguments: { file_path: join(lanePath, 'src', 'x.js') } }), undefined)
-      agent.ctx.tools.guard = () => { throw new Error('lane attachment failed') }
-      await assert.rejects(handlers['agent/created']({ agent }), /lane attachment failed/)
-      await assert.rejects(mount().handlers['agent/created']({ agent }), /no live guard spec/)
-    })
-  })
-
-  it('applies the static deny floor and warns when the spawn fact is missing but the parent session is weir-managed', () => {
-    const supervision = { time: Date.now(), session: 'parent-1', type: 'weir/supervision/spawn', data: { kind: 'spawn', childId: 'child-7', name: 'x', group: 'g' } }
-    withAudit([supervision], (cwd) => {
-      const { handlers, warnings } = mount()
-      const { agent, applied } = fakeAgent({ header: { cwd } })
-      handlers['agent/created']({ agent })
-      expect(warnings[0]).toContain('no delegate/spawn fact')
-      expect(applied.sections).toHaveLength(0)
-      const deny = applied.restrictions[0].deny
-      expect(deny).toEqual(CHILD_DENY_TOOLS.filter((name) => KNOWN.has(name)))
-    })
-  })
-
-  it('never touches a delegated child of a foreign (non-weir) parent session', () => {
-    // The audit tail carries weir records, but none for THIS child's parent:
-    // the child belongs to another session's delegation, so it is left alone.
-    const foreign = { time: Date.now(), session: 'another-parent', type: 'weir/supervision/spawn', data: { kind: 'spawn', childId: 'another-child', name: 'x', group: 'g' } }
-    withAudit([foreign], (cwd) => {
-      const { handlers, warnings } = mount()
-      const { agent, applied } = fakeAgent({ id: 'other-child', header: { cwd, parentSession: 'other-parent' } })
-      handlers['agent/created']({ agent })
-      expect(applied.sections).toHaveLength(0)
-      expect(applied.restrictions).toHaveLength(0)
-      expect(warnings).toHaveLength(0)
-    })
-  })
-
-  it('degrades fail-open (warn) when the replay application throws, still applying the deny floor', () => {
-    const record = sinkRecord('parent-1', SPAWN_FACT_TYPE, {
-      childId: 'child-1',
-      lane: 'continuable',
-      persona: 'P',
-      toolFilter: { deny: ['rm'] },
-    })
-    withAudit([record], (cwd) => {
-      const { handlers, warnings } = mount()
-      const { agent, applied } = fakeAgent({ header: { cwd } })
-      let throwOnce = true
-      agent.ctx.systemPrompt.section = () => {
-        if (throwOnce) {
-          throwOnce = false
-          throw new Error('prompt service exploded')
-        }
-      }
-      handlers['agent/created']({ agent })
-      expect(warnings[0]).toContain('composition replay failed (fail-open)')
-      expect(applied.restrictions[0].deny).toEqual(CHILD_DENY_TOOLS.filter((name) => KNOWN.has(name)))
-    })
-  })
-
-  it('reads no audit file at all for a child without a cwd (nothing to replay)', () => {
-    const { handlers, warnings } = mount()
-    const { agent, applied } = fakeAgent({ header: { cwd: undefined } })
-    handlers['agent/created']({ agent })
-    expect(applied.sections).toHaveLength(0)
-    expect(applied.restrictions).toHaveLength(0)
-    expect(warnings).toHaveLength(0)
-  })
-})
-
-describe('child-composition spawn-fact record shape (double-prefix regression)', () => {
-  it('writes one single-prefixed weir/delegate/spawn record through the real sink and replays it after a restart', () => {
-    const cwd = mkdtempSync(join(tmpdir(), 'weir-composition-sink-'))
-    try {
-      // The REAL sink: createAudit prepends `weir/` to whatever beginSpawn hands
-      // it, so this is the only assertion covering the write path end to end.
-      const emitted = []
-      const audit = createAudit({ emit: (type, record) => emitted.push({ type, record }) })
-      const live = mount({ audit })
-      live.composition.beginSpawn({
-        session: { id: 'parent-1', header: { cwd } },
-        childId: 'child-1',
-        lane: 'one-shot',
-        label: 'sink-shaped',
-        persona: 'SINK-PERSONA',
-        toolFilter: { deny: ['send_message'] },
-      })
-      // A host restart: the runtime shim state is gone, only the JSONL remains.
-      live.composition.dispose()
-
-      // (a) the stored record and the cordis event carry exactly ONE prefix.
-      expect(SPAWN_FACT_TYPE).toBe('delegate/spawn')
-      expect(SPAWN_FACT_RECORD_TYPE).toBe('weir/delegate/spawn')
-      expect(emitted[0].type).toBe('weir/delegate/spawn')
-      const lines = readFileSync(join(cwd, '.weir', 'audit.jsonl'), 'utf8').trim().split('\n')
-      expect(lines).toHaveLength(1)
-      expect(JSON.parse(lines[0]).type).toBe('weir/delegate/spawn')
-
-      // (b) the cold-resume replay finds that record: persona + toolFilter land
-      // and the deny-floor warn (the old symptom) never fires.
-      const restarted = mount()
-      const { agent, applied } = fakeAgent({ header: { cwd } })
-      restarted.handlers['agent/created']({ agent })
-      expect(restarted.warnings).toHaveLength(0)
-      expect(sectionOf(applied)?.text).toBe('SINK-PERSONA')
-      expect(applied.restrictions[0].deny).toContain('send_message')
-    } finally {
-      rmSync(cwd, { recursive: true, force: true })
-    }
+  it('replays a valid receipt with no audit tail and re-applies the orchestrator-tool deny list', (t) => {
+    const f = fixture(t)
+    const emitted = []
+    f.spawn({}, { audit: createAudit({ emit: (type) => emitted.push(type) }) })
+    assert.equal(SPAWN_FACT_TYPE, 'delegate/spawn')
+    assert.equal(SPAWN_FACT_RECORD_TYPE, 'weir/delegate/spawn')
+    assert.deepEqual(emitted, [SPAWN_FACT_RECORD_TYPE])
+    assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).type, SPAWN_FACT_RECORD_TYPE)
+    writeFileSync(f.file, '')
+    const { agent, applied } = f.fresh()
+    resume(f.boot(), agent)
+    assert.deepEqual(applied.restrictions[0].deny, CHILD_DENY_TOOLS.filter(name => KNOWN.has(name)))
   })
 })
 

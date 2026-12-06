@@ -19,6 +19,8 @@ import { attachWorktreeModeGuard } from './worktree-mode.js'
 import { DOCTRINE_SECTION_ORDER } from '../core/doctrine.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
 import { createChildComposition } from './child-composition.js'
+import { createChildReplayStore } from './child-replay-store.js'
+import { userTextMessage } from '../shared/user-message.js'
 import {
   DELEGATE_TARGETS_SECTION_NAME,
   DELEGATE_TARGETS_SECTION_ORDER_OFFSET,
@@ -99,15 +101,19 @@ function apply(ctx, config = {}) {
     onAdaptersUpdated: (fn) => ctx.on('llm/adapters-updated', fn),
   })
 
-  // Creation-window child composition (DSH 0.2.1 removed the request-level
-  // persona/toolFilter): the shim applies the reserved spawn's composition in
-  // the child's agent/created window and replays it from the audit channel on
-  // cold resume. One instance per plugin context; dispose unregisters it.
+  // Apply the reserved composition before initial delivery; on cold resume,
+  // restore restrictions from the separate host-owned spawn receipt.
   const composition = createChildComposition({
     ctx,
     audit,
     robash: overlay.robashNow,
     lanes,
+    replayStore: createChildReplayStore(ctx.get?.('profileContext')),
+    presetOf: (agent) => ctx.get?.('agentPresets')?.presetForSession?.(agent.session) ?? undefined,
+    notifyRefusal: (parentId, message) => {
+      const parent = ctx.get?.('agents')?.get?.(parentId)
+      parent?.inject?.(userTextMessage(message, 'weir-supervision'))
+    },
     logger: ctx.logger,
     restrictableNames: () => ctx.tools.view?.(undefined)?.restrictableNames,
     // Feed the supervision catalog cross-check the same durable fact without a
