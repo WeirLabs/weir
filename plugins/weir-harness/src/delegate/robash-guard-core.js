@@ -78,7 +78,13 @@ export const GIT_GLOBAL_FLAGS = new Set([
   '--html-path', '--man-path', '--info-path', '--version', '--help',
 ])
 /** Value-taking git global flags (consume the next arg, or use =). */
-export const GIT_GLOBAL_VALUE_FLAGS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path'])
+export const GIT_GLOBAL_VALUE_FLAGS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace'])
+
+const GIT_SAFE_CONFIG_KEYS = new Set([
+  'core.quotepath', 'core.abbrev', 'diff.algorithm', 'diff.renames', 'diff.renamelimit',
+  'diff.context', 'diff.noprefix', 'log.date', 'log.decorate', 'log.mailmap',
+])
+const GIT_SAFE_CONFIG_PREFIX = /^(?:color|i18n|grep|status|blame)\.[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)*$/i
 
 /** git: skip known global flags, then gate the subcommand. Shared by both
  * shell adapters (the gitAllow list is merged once, on the bash side). */
@@ -95,13 +101,12 @@ export function checkGitArgs(args, gitAllow) {
       continue
     }
     if (GIT_GLOBAL_VALUE_FLAGS.has(flagName)) {
-      // -c <name>=<value>: alias.* keys redefine subcommands, and core.pager
-      // /pager.* keys run an arbitrary pager executable — all smuggle
-      // executables (git -c alias.log=!rm log, git -p -c core.pager=cat log)
-      // — always denied (case-insensitive).
-      const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[i + 1]
-      if (flagName === '-c' && typeof value === 'string' && /^(alias\.|core\.pager($|=)|pager\.)/i.test(value)) {
-        return `read-only agent: git config key '${value.split('=', 1)[0]}' is not allowed`
+      if (flagName === '-c') {
+        const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[i + 1]
+        const key = value?.split('=', 1)[0] ?? ''
+        if (!value?.includes('=') || !(GIT_SAFE_CONFIG_KEYS.has(key.toLowerCase()) || GIT_SAFE_CONFIG_PREFIX.test(key))) {
+          return `read-only agent: git config key '${key}' is not allowed`
+        }
       }
       i += arg.includes('=') ? 1 : 2
       continue
@@ -112,6 +117,13 @@ export function checkGitArgs(args, gitAllow) {
   if (subcommand === undefined) return 'read-only agent: git without a subcommand is not allowed'
   if (!gitAllow.has(subcommand)) {
     return `read-only agent: git subcommand '${subcommand}' is not on the read-only allow list`
+  }
+  for (const arg of args.slice(i + 1)) {
+    if (arg === '--') break
+    const flag = arg.split('=', 1)[0]
+    if (flag === '--output' || flag === '--ext-diff') {
+      return `read-only agent: git flag '${flag}' writes a file or executes a command and is not allowed`
+    }
   }
   return undefined
 }

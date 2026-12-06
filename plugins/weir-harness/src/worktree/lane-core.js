@@ -323,6 +323,20 @@ export function createLaneCore(deps) {
    * @param {any} repo @param {string} laneId @param {string} nonce @param {string} childId
    */
   async function commitBinding(repo, laneId, nonce, childId) {
+    return replaceBinding(repo, laneId, nonce, childId)
+  }
+
+  /** Hand an existing writer's binding to its replacement under the same CAS.
+   * @param {any} repo @param {string} laneId @param {string} fromChildId @param {string} toChildId
+   */
+  async function transferBinding(repo, laneId, fromChildId, toChildId) {
+    const lane = await replaceBinding(repo, laneId, fromChildId, toChildId)
+    deps.audit('bind', { lane: laneId, fromChildId, child: toChildId, outcome: 'transferred' }, repo.mainRoot, lane.ownerSession)
+    return lane
+  }
+
+  /** @param {any} repo @param {string} laneId @param {string} expectedChild @param {string} childId */
+  async function replaceBinding(repo, laneId, expectedChild, childId) {
     return repo.ledger.update((/** @type {any} */ ledger) => {
       const index = ledger.lanes.findIndex((/** @type {any} */ entry) => entry.id === laneId)
       if (index === -1) {
@@ -332,10 +346,10 @@ export function createLaneCore(deps) {
         })
       }
       const current = ledger.lanes[index]
-      if (current.boundChild !== nonce || current.state !== 'working') {
-        throw new WorktreeError(WORKTREE_CODES.LANE_RESERVATION_LOST, `lane ${laneId} is ${current.state} and ${current.boundChild === nonce ? 'still holds' : 'no longer holds'} the reservation`, {
+      if (current.boundChild !== expectedChild || current.state !== 'working') {
+        throw new WorktreeError(WORKTREE_CODES.LANE_RESERVATION_LOST, `lane ${laneId} is ${current.state} and ${current.boundChild === expectedChild ? 'still holds' : 'no longer holds'} the expected binding`, {
           lane: laneId,
-          data: { state: current.state, reservationHeld: current.boundChild === nonce },
+          data: { state: current.state, reservationHeld: current.boundChild === expectedChild },
         })
       }
       ledger.lanes[index] = { ...current, boundChild: childId, updatedAt: now() }
@@ -643,7 +657,7 @@ export function createLaneCore(deps) {
     approveModeSafe, approveModeSourceSafe,
     cwdOf, config, repoFor, repoCached,
     armWatch, disarmWatch,
-    laneOf, apply, patchLane, commitBinding, notifyOwner, result, readConfig, logFile,
+    laneOf, apply, patchLane, commitBinding, transferBinding, notifyOwner, result, readConfig, logFile,
     refresh, reconcileNote, reconcileBinding, childSettled, check,
   }
 }

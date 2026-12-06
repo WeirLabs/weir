@@ -106,6 +106,8 @@ function apply(ctx, config = {}) {
   const composition = createChildComposition({
     ctx,
     audit,
+    robash: overlay.robashNow,
+    lanes,
     logger: ctx.logger,
     restrictableNames: () => ctx.tools.view?.(undefined)?.restrictableNames,
     // Feed the supervision catalog cross-check the same durable fact without a

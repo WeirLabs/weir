@@ -118,6 +118,19 @@ describe('spawn-adapter composition shim', () => {
     expect(h.children[0].applied.restrictions[0].deny).toEqual([...CHILD_DENY_TOOLS])
   })
 
+  it('persists only the guard metadata required for cold composition', async () => {
+    const h = createSpawnHarness()
+    let composition
+    const laneGuard = { laneId: 'test-lane', lanePath: '/repo/lane', scope: ['src/**'], readOnly: true, resolve: (path) => path }
+    await spawnGuardedChild(assignmentOf(baseTarget({ readOnly: true }), { laneGuard }), oneShotLane(), {
+      ...h.deps,
+      robash: enabledRobash,
+      composition: { beginSpawn(entry) { composition = entry; return h.composition.beginSpawn(entry) } },
+    })
+    expect(composition.readOnly).toBe(true)
+    expect(composition.worktree).toEqual({ laneId: 'test-lane', readOnly: true })
+  })
+
   it('intersects the deny list with the child restrictable names and leaves allow-list filters untouched', async () => {
     const known = new Set(['bash', 'read', 'delegate', 'workflow'])
     const denyHarness = createSpawnHarness({ restrictableNames: known })

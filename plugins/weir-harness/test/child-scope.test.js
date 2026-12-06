@@ -3,6 +3,7 @@
 // contract (src/shared/child-scope.js). Pure module — driven directly.
 import { describe, expect, it } from './helpers.js'
 import { CHILD_DENY_TOOLS, CONTINUABLE_CONTRACT, WORKER_CONTRACT, childToolFilter, isDelegatedChild } from '../src/shared/child-scope.js'
+import { createWorktreeTools } from '../src/worktree/tools.js'
 
 describe('isDelegatedChild', () => {
   it('fails open to main-agent rendering when fields are missing', () => {
@@ -26,14 +27,19 @@ describe('CHILD_DENY_TOOLS', () => {
   it('covers every orchestrator-only tool family', () => {
     const expected = [
       'delegate', 'subagent', 'subagent_fork', 'workflow',
-      'resume_agent', 'terminate_agent', 'supervised_status', 'interrupt_agent', 'list_agents', 'send_message',
-      'worktree_open', 'worktree_land', 'worktree_cleanup', 'worktree_abandon', 'worktree_check', 'worktree_scope',
+      'resume_agent', 'terminate_agent', 'supervised_status', 'interrupt_agent', 'list_agents', 'send_message', 'wait_agent',
+      'worktree_open', 'worktree_land', 'worktree_cleanup', 'worktree_abandon', 'worktree_check', 'worktree_scope', 'worktree_watch',
       'exit_plan_mode',
       'ask_user_question', 'mcp_install', 'present',
       'edit_lock_acquire', 'edit_lock_hold', 'edit_lock_pause', 'edit_lock_release', 'edit_lock_status', 'edit_lock_try_steal', 'edit_lock_watch',
     ]
     expect(CHILD_DENY_TOOLS).toEqual(expected)
     expect(new Set(CHILD_DENY_TOOLS).size).toBe(CHILD_DENY_TOOLS.length)
+  })
+
+  it('denies every tool registered by the worktree surface', () => {
+    const missing = createWorktreeTools({}).map(({ name }) => name).filter((name) => !CHILD_DENY_TOOLS.includes(name))
+    expect(missing).toEqual([])
   })
 })
 

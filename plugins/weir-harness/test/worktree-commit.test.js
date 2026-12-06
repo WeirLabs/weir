@@ -5,6 +5,7 @@
 // child id never reaches the ledger. Pins the three mid-spawn reservation
 // clearers (force-reclaim, reconcile --rebuild, external worktree removal) and
 // the commit audit trail (success AND refusal).
+import assert from 'node:assert/strict'
 import { describe, expect, it } from './helpers.js'
 import { createGit } from '../src/worktree/git.js'
 import { createLaneService } from '../src/worktree/lanes.js'
@@ -50,6 +51,62 @@ describe('lane binding commit authority', () => {
       expect(audit.data.nonce).toBe(nonce)
       expect(audit.data.child).toBe('child-1')
       expect(audit.root).toBe(h.repo)
+    } finally {
+      h.cleanup()
+    }
+  })
+
+  it('atomically hands a binding to one replacement and audits it', async () => {
+    const h = harness()
+    try {
+      const { lane } = await h.service.open(h.session, { title: 'transfer' })
+      const binding = await h.service.prepareBind(h.session, lane, { readOnly: false })
+      await binding.commit('first')
+      const outcomes = await Promise.allSettled([binding.transfer('first', 'second'), binding.transfer('first', 'third')])
+      const winner = outcomes.find((outcome) => outcome.status === 'fulfilled')
+      const loser = outcomes.find((outcome) => outcome.status === 'rejected')
+      assert.ok(winner)
+      assert.equal(loser?.reason.code, 'LANE_RESERVATION_LOST')
+      await binding.rollback()
+      assert.equal((await laneOf(h, lane)).boundChild, winner.value.boundChild)
+      assert.deepEqual(commitAudit(h, 'transferred').data, { lane, fromChildId: 'first', child: winner.value.boundChild, outcome: 'transferred' })
+      await h.service.childSettled('first', h.session)
+      assert.equal((await laneOf(h, lane)).state, 'working')
+      await h.service.childSettled(winner.value.boundChild, h.session)
+      assert.equal((await laneOf(h, lane)).boundChild, null)
+    } finally {
+      h.cleanup()
+    }
+  })
+
+  it('reads current guard specs without altering lane records', async () => {
+    const settings = { enabled: true }
+    const h = harness({ settings })
+    try {
+      const { lane, path } = await h.service.open(h.session, { title: 'guard lookup', scope: ['src/**'] })
+      const writer = { readOnly: false, childId: 'writer', cwd: path }
+      const reader = { ...writer, readOnly: true, childId: 'reader' }
+      assert.equal(await h.service.guardSpecOf(h.session, lane, writer), null)
+      assert.equal((await h.service.guardSpecOf(h.session, lane, reader)).readOnly, true)
+      const binding = await h.service.prepareBind(h.session, lane, { readOnly: false })
+      assert.equal(await h.service.guardSpecOf(h.session, lane, writer), null)
+      await binding.commit(writer.childId)
+      const before = await laneOf(h, lane)
+      const spec = await h.service.guardSpecOf(h.session, lane, writer)
+      assert.equal(spec.lanePath, binding.spec.lanePath)
+      assert.deepEqual(spec.scope, ['src/**'])
+      assert.equal(spec.resolve('src/test.js'), `${spec.lanePath}/src/test.js`)
+      assert.equal(await h.service.guardSpecOf(h.session, lane, { ...writer, childId: 'other' }), null)
+      assert.equal(await h.service.guardSpecOf(h.session, 'unknown', reader), null)
+      assert.deepEqual(await laneOf(h, lane), before)
+      settings.enabled = false
+      assert.equal(await h.service.guardSpecOf(h.session, lane, reader), null)
+      settings.enabled = true
+      sh(h.repo, 'worktree', 'remove', '--force', path)
+      assert.equal(await h.service.guardSpecOf(h.session, lane, { ...reader, cwd: h.repo }), null)
+      await h.service.reconcile(h.session)
+      await assert.rejects(binding.transfer('writer', 'replacement'), { code: 'LANE_RESERVATION_LOST' })
+      assert.equal((await laneOf(h, lane)).boundChild, 'writer')
     } finally {
       h.cleanup()
     }

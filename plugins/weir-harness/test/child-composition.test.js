@@ -4,6 +4,7 @@
 // (the shim is runtime-only state), the deny-floor degrade when the fact is
 // missing, attribution (a foreign delegated child is never touched), and the
 // listener's fail-open posture on the replay path.
+import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -16,7 +17,7 @@ const KNOWN = new Set(['bash', 'read', 'write', 'delegate', 'send_message', 'wor
 
 /** Fake agent whose composition application is observable. */
 function fakeAgent({ id = 'child-1', header = {}, toolsKnown = KNOWN } = {}) {
-  const applied = { sections: [], restrictions: [] }
+  const applied = { sections: [], restrictions: [], guards: [] }
   const agent = {
     id,
     session: { header: { delegationDepth: 1, parentSession: 'parent-1', ...header } },
@@ -29,6 +30,7 @@ function fakeAgent({ id = 'child-1', header = {}, toolsKnown = KNOWN } = {}) {
         getSectionOrder: () => 42,
       },
       tools: {
+        guard: (fn) => applied.guards.push(fn),
         view: () => ({ restrictableNames: toolsKnown }),
         restrict: (filter) => {
           applied.restrictions.push(filter)
@@ -40,7 +42,7 @@ function fakeAgent({ id = 'child-1', header = {}, toolsKnown = KNOWN } = {}) {
   return { agent, applied }
 }
 
-function mount({ toolsKnown = KNOWN, restrictableNames = () => toolsKnown, audit = () => {} } = {}) {
+function mount({ toolsKnown = KNOWN, restrictableNames = () => toolsKnown, audit = () => {}, robash, lanes } = {}) {
   const handlers = {}
   const warnings = []
   const ctx = {
@@ -56,6 +58,8 @@ function mount({ toolsKnown = KNOWN, restrictableNames = () => toolsKnown, audit
     audit,
     logger: { warn: (message) => warnings.push(message) },
     restrictableNames,
+    robash,
+    lanes,
   })
   return { composition, handlers, warnings }
 }
@@ -149,9 +153,13 @@ describe('child-composition cold resume', () => {
     try {
       mkdirSync(join(cwd, '.weir'), { recursive: true })
       writeFileSync(join(cwd, '.weir', 'audit.jsonl'), lines.map((line) => JSON.stringify(line)).join('\n') + '\n')
-      return fn(cwd)
-    } finally {
+      const result = fn(cwd)
+      if (result instanceof Promise) return result.finally(() => rmSync(cwd, { recursive: true, force: true }))
       rmSync(cwd, { recursive: true, force: true })
+      return result
+    } catch (error) {
+      rmSync(cwd, { recursive: true, force: true })
+      throw error
     }
   }
 
@@ -171,6 +179,58 @@ describe('child-composition cold resume', () => {
       expect(sectionOf(applied)?.text).toBe('RESUMED-PERSONA')
       expect(applied.restrictions[0].deny).toContain('send_message')
       expect(warnings).toHaveLength(0)
+    })
+  })
+
+  it('attaches the current read-only shell guard synchronously and strips shells when disabled', () => {
+    const record = sinkRecord('parent-1', SPAWN_FACT_TYPE, { childId: 'child-1', readOnly: true, toolFilter: { allow: ['read', 'bash', 'pwsh'] } })
+    withAudit([record], (cwd) => {
+      const readLists = { allow: ['ls'], gitAllow: [], deny: ['touch'] }
+      const { handlers } = mount({ robash: () => ({ enabled: true, lists: { bash: readLists } }) })
+      const { agent, applied } = fakeAgent({ header: { cwd } })
+      assert.equal(handlers['agent/created']({ agent }), undefined)
+      const [guard] = applied.guards
+      assert.equal(guard({ name: 'bash', arguments: { command: 'ls' } }), undefined)
+      assert.match(guard({ name: 'bash', arguments: { command: 'touch x' } }), /explicitly denied/)
+      agent.ctx.tools.guard = () => { throw new Error('guard unavailable') }
+      assert.throws(() => handlers['agent/created']({ agent }), /guard unavailable/)
+
+      const disabled = mount({ robash: () => ({ enabled: false }) })
+      const resumed = fakeAgent({ header: { cwd } })
+      disabled.handlers['agent/created']({ agent: resumed.agent })
+      assert.deepEqual(resumed.applied.restrictions, [{ allow: ['read'] }])
+      assert.deepEqual(resumed.applied.guards, [])
+      resumed.agent.ctx.tools.restrict = () => { throw new Error('restriction unavailable') }
+      assert.throws(() => disabled.handlers['agent/created']({ agent: resumed.agent }), /restriction unavailable/)
+    })
+  })
+
+  it('awaits cold lane lookup, reattaches current scope, and rejects missing or broken guards', async () => {
+    const record = sinkRecord('parent-1', SPAWN_FACT_TYPE, { childId: 'child-1', worktree: { laneId: 'a-001', readOnly: false } })
+    await withAudit([record], async (cwd) => {
+      const { agent, applied } = fakeAgent({ header: { cwd } })
+      const lanePath = join(cwd, 'lane')
+      const spec = { laneId: 'a-001', lanePath, scope: ['src/**'], readOnly: false, resolve: (path) => path }
+      let finish
+      const lookup = new Promise((resolve) => { finish = resolve })
+      const { handlers } = mount({ lanes: () => ({ guardSpecOf: (session, laneId, options) => {
+        assert.equal(session, agent.session)
+        assert.equal(laneId, 'a-001')
+        assert.deepEqual(options, { cwd, childId: agent.id, readOnly: false })
+        return lookup
+      } }) })
+      const created = handlers['agent/created']({ agent })
+      assert.ok(created instanceof Promise)
+      assert.equal(applied.guards.length, 0)
+      finish(spec)
+      await created
+      const [guard] = applied.guards
+      assert.match(guard({ name: 'bash', arguments: { command: 'ls', workdir: cwd } }), /outside the lane/)
+      assert.match(guard({ name: 'write', arguments: { file_path: join(lanePath, 'other', 'x.js') } }), /outside the lane scope/)
+      assert.equal(guard({ name: 'write', arguments: { file_path: join(lanePath, 'src', 'x.js') } }), undefined)
+      agent.ctx.tools.guard = () => { throw new Error('lane attachment failed') }
+      await assert.rejects(handlers['agent/created']({ agent }), /lane attachment failed/)
+      await assert.rejects(mount().handlers['agent/created']({ agent }), /no live guard spec/)
     })
   })
 

@@ -90,6 +90,8 @@ export async function spawnGuardedChild(assignment, lane, deps) {
     persona,
     ...(tasteSlice ? { tasteSlice } : {}),
     ...(toolFilter ? { toolFilter } : {}),
+    readOnly: Boolean(target.readOnly),
+    ...(assignment.laneGuard ? { worktree: { laneId: assignment.laneGuard.laneId, readOnly: assignment.laneGuard.readOnly } } : {}),
   })
   // Activation spec shape (S52): DSH >= 0.2.2-rc.2 reads the FLAT spec
   // (`spec.parent`, `spec.prompt`, `spec.maxDepth`, `spec.agentOptions`) and

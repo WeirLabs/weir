@@ -23,7 +23,7 @@ const SETUP_TIMEOUT_MS = 600_000
 
 /** @param {ReturnType<typeof import('./lane-core.js').createLaneCore>} core */
 export function createLaneWorkflows(core) {
-  const { deps, git, now, pid, asking, approveModeSafe, cwdOf, config, repoFor, laneOf, apply, patchLane, commitBinding, notifyOwner, result, readConfig, logFile, refresh, reconcileNote, reconcileBinding, armWatch, disarmWatch } = core
+  const { deps, git, now, pid, asking, approveModeSafe, cwdOf, config, repoFor, laneOf, apply, patchLane, commitBinding, transferBinding, notifyOwner, result, readConfig, logFile, refresh, reconcileNote, reconcileBinding, armWatch, disarmWatch } = core
 
   // ─── open / setup ─────────────────────────────────────────────────────
 
@@ -298,6 +298,29 @@ export function createLaneWorkflows(core) {
     return answer?.answers?.find((/** @type {any} */ entry) => entry.id === 'abandon')?.selected?.[0] === copy.forceReclaim
   }
 
+  const bindingSpec = (/** @type {any} */ lane, /** @type {boolean} */ readOnly) => ({
+    laneId: lane.id, lanePath: pathKey(lane.path), scope: lane.scope?.length ? lane.scope : null, readOnly,
+  })
+
+  /** Read the current guard spec without refreshing or mutating the lane ledger.
+   * @param {any} session @param {string} laneId
+   * @param {{ readOnly: boolean, childId: string, cwd?: string }} options
+   * @returns {Promise<import('./guard.js').LaneGuardSpec | null>}
+   */
+  async function guardSpecOf(session, laneId, { readOnly, childId, cwd = cwdOf(session) }) {
+    if (!deps.settings().enabled || !isAbsolute(cwd)) return null
+    try {
+      const repo = await repoFor(cwd)
+      const lane = laneOf(repo, laneId)
+      if (!isActive(lane) || !existsSync(lane.path)) return null
+      if (!readOnly && (!childId || lane.state !== 'working' || lane.boundChild !== childId)) return null
+      return { ...bindingSpec(lane, readOnly), resolve: (path) => resolveArgPath(cwd, path) }
+    } catch (error) {
+      const code = /** @type {any} */ (error)?.code
+      if ([WORKTREE_CODES.UNKNOWN_LANE, WORKTREE_CODES.NOT_A_REPO, WORKTREE_CODES.WORKTREE_DISABLED].includes(code)) return null
+      throw error
+    }
+  }
   /**
    * Reserve a lane for a child before it is spawned. Writers move the lane to
    * `working` under the lock (a second writer is refused LANE_BUSY);
@@ -306,11 +329,10 @@ export function createLaneWorkflows(core) {
    */
   async function prepareBind(parentSession, laneId, { readOnly }) {
     const repo = await repoFor(cwdOf(parentSession))
-    const spec = (/** @type {any} */ lane) => ({ laneId: lane.id, lanePath: pathKey(lane.path), scope: lane.scope?.length ? lane.scope : null, readOnly })
     if (readOnly) {
       const lane = laneOf(repo, laneId)
       if (!isActive(lane) && lane.state !== 'kept') throw new WorktreeError(WORKTREE_CODES.LANE_NOT_DISPATCHABLE, `lane ${laneId} is ${lane.state}`, { lane: laneId })
-      return { lane, repo, spec: spec(lane), contract: renderChildContract(lane, { readOnly: true }), commit: async () => {}, rollback: async () => {} }
+      return { lane, repo, spec: bindingSpec(lane, true), contract: renderChildContract(lane, { readOnly: true }), commit: async () => {}, rollback: async () => {} }
     }
     const nonce = `pending:${randomUUID()}`
     /** @type {any} */
@@ -327,7 +349,8 @@ export function createLaneWorkflows(core) {
     return {
       lane,
       repo,
-      spec: spec(lane),
+      spec: bindingSpec(lane, false),
+      transfer: (/** @type {string} */ fromChildId, /** @type {string} */ toChildId) => transferBinding(repo, laneId, fromChildId, toChildId),
       contract: renderChildContract(lane, { readOnly: false }),
       /**
        * Commit the spawned child's id onto the reservation — authoritative
@@ -894,7 +917,7 @@ export function createLaneWorkflows(core) {
   }
 
   return {
-    open, expandScope, setup, prepareBind, land, askCleanup, cleanup, abandon, watch,
+    open, expandScope, setup, prepareBind, guardSpecOf, land, askCleanup, cleanup, abandon, watch,
     initSuggestions, writeConfig, reconcile: reconcileCommand, resolveArgPath,
     approveGlobal: approveGlobalSafe,
   }

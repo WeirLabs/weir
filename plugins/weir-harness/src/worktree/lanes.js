@@ -18,13 +18,13 @@ export function createLaneService(deps) {
   const core = createLaneCore(deps)
   const { repoFor, refresh, childSettled, check } = core
   const {
-    open, expandScope, setup, prepareBind, land, askCleanup, cleanup, abandon, watch,
+    open, expandScope, setup, prepareBind, guardSpecOf, land, askCleanup, cleanup, abandon, watch,
     initSuggestions, writeConfig, reconcile: reconcileCommand, resolveArgPath,
     approveGlobal: approveGlobalSafe,
   } = createLaneWorkflows(core)
   const { view, diffOf, board, summaryOf, actionsFor } = createLaneViews(core)
   return {
-    repoFor, refresh, open, expandScope, setup, prepareBind, childSettled, check, land, askCleanup, cleanup, abandon, watch,
+    repoFor, refresh, open, expandScope, setup, prepareBind, guardSpecOf, childSettled, check, land, askCleanup, cleanup, abandon, watch,
     view, diffOf, board, summaryOf, initSuggestions, writeConfig, reconcile: reconcileCommand, resolveArgPath, actionsFor,
     approveGlobal: approveGlobalSafe,
   }

@@ -21,6 +21,8 @@
 import { AUDIT_TYPES, AUDIT_SUBTYPES } from '../shared/audit.js'
 import { auditFilePathOf, readAuditTail } from '../shared/terminal-evidence.js'
 import { CHILD_DENY_TOOLS, childToolFilter } from '../shared/child-scope.js'
+import { attachReadOnlyBashGuard } from './robash-guard.js'
+import { attachLaneGuard } from '../worktree/guard.js'
 
 /**
  * The spawn-fact audit type AS PASSED TO the audit sink: UNPREFIXED, because
@@ -49,6 +51,8 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
  * @property {string} persona - full persona text applied as the child's prefix section
  * @property {string} [tasteSlice] - private spawn-time text, never included in audit data
  * @property {{ allow?: string[], deny?: string[] }} [toolFilter] - requested child tool filter
+ * @property {boolean} [readOnly]
+ * @property {{ laneId: string, readOnly: boolean }} [worktree]
  */
 
 /**
@@ -60,9 +64,11 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
  * @param {() => Set<string> | undefined} [deps.restrictableNames] - fallback composition view
  * @param {(fact: { session?: object | null, childId: string, lane?: string }) => void} [deps.onSpawn] - live spawn-fact sink (supervision catalog cross-check)
  * @param {(childId: string) => string | undefined} [deps.readTasteSlice] - device-local cold replay reader
+ * @param {ReturnType<typeof import('./settings-overlay.js').createSettingsOverlay>['robashNow']} [deps.robash]
+ * @param {() => Pick<ReturnType<typeof import('../worktree/lanes.js').createLaneService>, 'guardSpecOf'> | undefined} [deps.lanes]
  * @returns {{ beginSpawn: (composition: SpawnComposition & { session?: object | null }) => { outcome: () => { ok: boolean, error?: Error }, forget: () => void }, dispose: () => void }}
  */
-export function createChildComposition({ ctx, audit, logger, restrictableNames, onSpawn, readTasteSlice }) {
+export function createChildComposition({ ctx, audit, logger, restrictableNames, onSpawn, readTasteSlice, robash, lanes }) {
   /** @type {Map<string, { session: object | null, childId: string, lane: string, label: string, persona: string, toolFilter?: object, applied: boolean, error?: Error }>} */
   const pending = new Map()
 
@@ -95,6 +101,8 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       // is mirrored into the workspace audit channel, never its taste prose.
       ...(composition.tasteSlice ? { tasteSliceId: entry.childId } : {}),
       ...(entry.toolFilter ? { toolFilter: entry.toolFilter } : {}),
+      ...(composition.readOnly !== undefined ? { readOnly: composition.readOnly } : {}),
+      ...(composition.worktree ? { worktree: composition.worktree } : {}),
     }
     audit(entry.session, SPAWN_FACT_TYPE, fact)
     // Live consumers (the supervision catalog cross-check) see the same fact
@@ -173,7 +181,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
   /**
    * Replay the composition of a cold-resumed child from the audit tail.
    * @param {any} agent
-   * @param {object} header - the child session header
+   * @param {{ parentSession?: string, cwd?: string }} header - the child session header
    */
   function replayFromAudit(agent, header) {
     const file = auditFilePathOf(agent.session)
@@ -197,15 +205,33 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       applyDenyFloor(agent)
       return
     }
+    const guarded = fact.readOnly === true || Boolean(fact.worktree?.laneId)
+    const liveRobash = fact.readOnly === true ? robash?.() : undefined
+    if (liveRobash?.enabled) attachReadOnlyBashGuard(agent, liveRobash.lists)
+    // The old allow-list can contain a shell that current settings disable.
+    // Removing it is a restriction, not a fallback to the broader deny floor.
+    const toolFilter = fact.readOnly === true && !liveRobash?.enabled
+      ? { allow: (fact.toolFilter?.allow ?? []).filter((name) => name !== 'bash' && name !== 'pwsh') }
+      : fact.toolFilter
     try {
       let slice
       if (fact.tasteSliceId === agent.id) {
         try { slice = readTasteSlice?.(agent.id) } catch { /* The base composition still replays. */ }
       }
-      apply(agent, { ...fact, persona: withTasteSlice(fact.persona ?? '', slice) })
+      apply(agent, { ...fact, toolFilter, persona: withTasteSlice(fact.persona ?? '', slice) })
     } catch (error) {
+      if (guarded) throw compositionError(agent.id, error)
       logger?.warn?.(`weir-delegate: child "${agent.id}" composition replay failed (fail-open): ${String(error?.message ?? error)}`)
       applyDenyFloor(agent)
+    }
+    if (fact.worktree?.laneId) {
+      const { laneId, readOnly } = fact.worktree
+      return Promise.resolve(lanes?.()?.guardSpecOf(agent.session, laneId, {
+        readOnly: Boolean(readOnly), childId: agent.id, cwd: header.cwd,
+      })).then((spec) => {
+        if (!spec) throw new Error(`lane ${laneId}: no live guard spec for child "${agent.id}"`)
+        attachLaneGuard(agent, spec)
+      })
     }
   }
 
@@ -245,7 +271,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       }
       return
     }
-    replayFromAudit(agent, header)
+    return replayFromAudit(agent, header)
   }
 
   const off = ctx.on('agent/created', onAgentCreated)
