@@ -3,7 +3,7 @@
 // notifications, and the decision-card copy. Templates are English (text
 // discipline); instance content (titles, commit subjects) passes through
 // verbatim. Pure module.
-import { nextFor } from './state.js'
+import { nextFor, isActive } from './state.js'
 import { watchFacts } from './watches.js'
 
 export const LANES_SECTION_NAME = 'orchestrator:worktree-lanes'
@@ -13,17 +13,26 @@ export const LANES_CONTEXT_ORDER = 130
 /** Interpolation variable carrying the lanes section body; the provider suppresses it for delegated children. */
 export const LANES_VARIABLE_NAME = 'weir_worktree_lanes'
 
+/** Consequences of model-issued land and abandon, rendered before the call. */
+const APPROVAL_EFFECTS = Object.freeze({
+  manual: 'ask the user before merging or abandoning; the user chooses cleanup',
+  'auto-keep': 'skip approval cards; after merge or abandon, remove the worktree and keep the branch',
+  'auto-clean': 'skip approval cards; after merge or abandon, remove the worktree and branch',
+})
+
+export const APPROVAL_TOOL_GUIDANCE = `Check the board for the effective approval mode: ${Object.entries(APPROVAL_EFFECTS).map(([mode, effect]) => `${mode}: ${effect}`).join('; ')}. Automatic removal is attempted, never silently forced.`
+
 export const LANES_SECTION_TEXT = `# Worktree lanes
 
-Lanes are isolated git worktrees the host owns (state, checks, merge). You supply intent; the host decides every step.
-- worktree_open({ title, scope? }) opens a lane on its own branch inside the repository. Declare scope (path globs) when parallel lanes must not touch the same files.
-- delegate({ ..., worktree: <lane> }) binds the worker to the lane. Write the brief as usual; the host adds the lane contract.
-- When a bound worker settles, the host checks the lane itself and notifies you with the next step. Do not re-check by hand.
-- worktree_land({ lane }) asks the user to approve the merge. Only the user approves; never claim a lane is merged before the result says so.
-- worktree_watch({ lane, states }) subscribes YOU to conclusion states of any lane in this repository — including lanes another session opened. You get exactly one notification when the lane reaches a watched state (or when the watch times out); do not poll worktree_check while a watch is pending.
-- Every worktree result and notice carries "next". Do exactly that next step; when it is waitFor, end your turn.
-- Cleanup and abandoning are the user's decision (worktree_cleanup / worktree_abandon ask them).
-- Worktree removal is never forced silently: when a removal is blocked by uncommitted content, only the user can force it — ask them to run /worktree clean <lane> <mode> --force.`
+Lanes are isolated git worktrees the host owns (state, checks, merge).
+- worktree_open({ title, scope? }) opens a lane. Declare distinct repository-relative globs for parallel write reservations.
+- delegate({ ..., worktree: <lane> }) binds a worker and adds the lane contract. To revise a landable lane, delegate to it directly; the old check conclusion is invalidated.
+- worktree_scope({ lane, add }) appends missing write paths on an idle, dispatchable lane you own. It affects future bindings only.
+- The host checks the lane when its writer settles. Wait if the worker is running. Do not poll blocked workers: use supervised_status and resume_agent or terminate_agent. A dirty lane's next worker must inspect and preserve inherited edits before committing.
+- Landable means mandatory checks passed (and repository verification only if configured and run). Review or verify before calling worktree_land; do not claim a merge before its result.
+- Before worktree_land or worktree_abandon, read the board's effective approval mode and its merge/cleanup consequences. Disputed binding force-reclaim always needs explicit user confirmation. worktree_cleanup applies the user's choice; it does not ask.
+- Follow each result's next step. worktree_watch notifies you once on a subscribed conclusion or expiry; do not poll worktree_check while waiting.
+- Worktree removal is never forced silently: if blocked by uncommitted content, ask the user to run /worktree clean <lane> <mode> --force.`
 
 /** @param {{ tool?: string, args?: object, waitFor?: string, hint?: string } | null} next */
 export function renderNext(next) {
@@ -35,14 +44,15 @@ export function renderNext(next) {
 /**
  * Runtime-context board: one line per lane of this session's repository.
  * Lanes with active watches append `· N watching` (watches come from the
- * ledger's top-level array; absent/empty means no suffix, byte-identical to
- * the pre-watch board).
- * @param {{ lanes: any[], mode: boolean, watches?: any[] }} input
+ * ledger's top-level array; absent/empty means no suffix).
+ * @param {{ lanes: any[], mode: boolean, watches?: any[], approveMode?: string }} input
  */
-export function renderBoard({ lanes, mode, watches }) {
-  const active = lanes.filter((lane) => !['kept', 'cleaned', 'abandoned'].includes(lane.state))
+export function renderBoard({ lanes, mode, watches, approveMode = 'manual' }) {
+  const active = lanes.filter(isActive)
   if (active.length === 0 && !mode) return ''
   const lines = [`Worktree lanes${mode ? ' (Worktree mode ON: the main agent does not edit files; writing delegations need worktree=<lane>)' : ''}:`]
+  const effective = Object.hasOwn(APPROVAL_EFFECTS, approveMode) ? approveMode : 'manual'
+  lines.push(`- approve: ${effective} — ${APPROVAL_EFFECTS[effective]} (no silent force; disputed bindings still require confirmation)`)
   if (active.length === 0) lines.push('- (no active lanes)')
   for (const lane of active) {
     const facts = watchFacts(watches, lane.id)

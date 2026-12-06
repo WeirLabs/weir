@@ -4,8 +4,8 @@ import { join } from 'node:path'
 import { WORKTREE_CODES, WorktreeError } from '../src/worktree/errors.js'
 import { DISPATCHABLE, FINISHED, STATES, TRANSITIONS, isActive, nextFor, transition } from '../src/worktree/state.js'
 import {
-  branchFor, excludeRuleFor, excludeRulesFor, gitAtLeast, globToRegExp, inScope, laneIdFor, normalizeRoot, parseGitVersion, parseMergeTree,
-  parseRepoConfig, parseStatus, parseWorktreeList, scopesOverlap, setupCommandFor, setupManagerFor, slugify, staticPrefix, suggestChecks,
+  branchFor, excludeRuleFor, excludeRulesFor, gitAtLeast, inScope, laneIdFor, normalizeRoot, parseGitVersion, parseMergeTree,
+  parseRepoConfig, parseStatus, parseWorktreeList, scopesOverlap, setupCommandFor, setupManagerFor, slugify, suggestChecks,
 } from '../src/worktree/rules.js'
 import { reconcile } from '../src/worktree/reconcile.js'
 import { createLedger, emptyLedger, validateLedger } from '../src/worktree/ledger.js'
@@ -43,7 +43,8 @@ describe('worktree state machine', () => {
     }
     expect(error).toBeInstanceOf(WorktreeError)
     expect(error.code).toBe('NOT_LANDABLE')
-    expect(error.next).toEqual({ waitFor: 'child-settle', hint: 'the bound worker is running; the host checks the lane when it settles' })
+    expect(error.next.waitFor).toBe('child-settle')
+    expect(error.next.hint).toMatch(/c1.*blocked.*supervised_status.*resume_agent.*terminate_agent.*do not poll/)
   })
 
   it('unknown events and bad checked targets are refused', () => {
@@ -57,6 +58,11 @@ describe('worktree state machine', () => {
     expect(landable.landableTree).toBe('t1')
     expect(transition(landable, { type: 'ask' }).landableTree).toBe('t1')
     expect(transition(landable, { type: 'invalidate' }).landableTree).toBeNull()
+    const revision = transition(landable, { type: 'bind', patch: { boundChild: 'c2' } })
+    expect(revision.state).toBe('working')
+    expect(revision.landableTree).toBeNull()
+    expect(revision.history.at(-1).from).toBe('landable')
+    expect(() => transition(transition(landable, { type: 'ask' }), { type: 'bind' })).toThrow(/ILLEGAL_TRANSITION/)
   })
 
   it('every non-finished state may be abandoned; finished states may not', () => {
@@ -80,7 +86,11 @@ describe('worktree state machine', () => {
   })
 
   it('nextFor names one action per state', () => {
-    expect(nextFor(lane('landable'))).toEqual({ tool: 'worktree_land', args: { lane: 'a-001' } })
+    const { hint, ...land } = nextFor(lane('landable', { check: { enabled: false } }))
+    expect(land).toEqual({ tool: 'worktree_land', args: { lane: 'a-001' } })
+    expect(hint).toMatch(/verification did not run.*review.*delegate\(worktree="a-001"\)/)
+    expect(nextFor(lane('landable', { check: { enabled: true } })).hint).toContain('configured verification passed')
+    expect(nextFor(lane('dirty')).hint).toMatch(/inspect and preserve inherited uncommitted changes/)
     expect(nextFor(lane('preparing')).waitFor).toBe('lane-ready')
     expect(nextFor(lane('checking')).waitFor).toBe('check-complete')
     expect(nextFor(lane('ready')).tool).toBe('delegate')
@@ -149,21 +159,58 @@ describe('worktree rules', () => {
     expect(gitAtLeast(null)).toBe(false)
   })
 
-  it('matches scopes and detects overlap conservatively', () => {
-    expect(globToRegExp('src/**/*.js').test('src/a/b/c.js')).toBe(true)
-    expect(globToRegExp('src/**/*.js').test('src/c.js')).toBe(true)
-    expect(globToRegExp('src/*.js').test('src/a/c.js')).toBe(false)
+  it('matches scopes and detects declared reservation overlap', () => {
+    expect(inScope('src/a/b/c.js', ['src/**/*.js'])).toBe(true)
+    expect(inScope('src/c.js', ['src/**/*.js'])).toBe(true)
+    expect(inScope('src/a/c.js', ['src/*.js'])).toBe(false)
     expect(inScope('src/auth/x.js', ['src/auth/**'])).toBe(true)
     expect(inScope('src/billing/x.js', ['src/auth/**'])).toBe(false)
     expect(inScope('src/auth/x.js', ['src/auth'])).toBe(true)
     expect(inScope('anything', [])).toBe(true)
-    expect(staticPrefix('src/auth/**')).toBe('src/auth')
-    expect(staticPrefix('src/a*')).toBe('src')
     expect(scopesOverlap(['src/auth/**'], ['src/billing/**'])).toBe(false)
     expect(scopesOverlap(['src/**'], ['src/billing/**'])).toBe(true)
     expect(scopesOverlap(['**/*.md'], ['docs/**'])).toBe(true)
     expect(scopesOverlap(['README.md'], ['README.md'])).toBe(true)
     expect(scopesOverlap([], ['src/**'])).toBe(false)
+  })
+
+  it('uses the same normalized path language for membership and exact reservation witnesses', () => {
+    const witnesses = [
+      ['src/**/test?.js', 'src/test*.js', 'src/test1.js'],
+      ['src/**/test?.js', 'src/*/test*.js', 'src/a/test1.js'],
+      [' ./src\\auth//./ ', 'src/**/login.js', './src/auth/login.js'],
+      ['a/**/b/**/x', 'a/**/q/b/x', 'a/p/q/b/x'],
+      ['a/**', 'a', 'a'],
+      ['**', '**', 'a'],
+      ['test/a*b?.js', 'test/a?*c.js', 'test/abbc.js'],
+      ['a/?', 'a/*', 'a/\n'],
+    ]
+    for (const [left, right, witness] of witnesses) {
+      expect(inScope(witness, [left]), `${left} ← ${JSON.stringify(witness)}`).toBe(true)
+      expect(inScope(witness, [right]), `${right} ← ${JSON.stringify(witness)}`).toBe(true)
+      expect(scopesOverlap([left], [right])).toBe(true)
+      expect(scopesOverlap([right], [left])).toBe(true)
+    }
+    for (const [left, right] of [
+      ['plugins/test/store*.test.js', 'plugins/test/client-taste*.test.js'],
+      ['plugins/test/store*.test.js', 'plugins/test/client-taste-page.test.js'],
+      ['src/*/x?.js', 'src/x?.js'],
+      ['a**b/x', 'a/c/b/x'],
+      ['*/foo', 'f?o'],
+      ['C?/file', '?:/file'], // their only common first segment would be drive-qualified
+      ['a/.?/x', 'a/?./x'], // their only common segment would be ".."
+      ['a/**/foo', 'a/**/bar'],
+    ]) {
+      expect(scopesOverlap([left], [right]), `${left} ∩ ${right}`).toBe(false)
+      expect(scopesOverlap([right], [left])).toBe(false)
+    }
+    expect(inScope('a/c/b/x', ['a**b/x'])).toBe(false)
+    expect(inScope('src/auth', ['./src\\auth/'])).toBe(true)
+    expect(inScope('a/b', ['a/?'])).toBe(true)
+    expect(inScope('a/../b', ['**'])).toBe(false)
+    expect(inScope('a/b', ['a/*/b'])).toBe(false)
+    expect(inScope('write/[x]', ['write/[x]'])).toBe(true)
+    expect(inScope('write/x', ['write/[x]'])).toBe(false)
   })
 
   it('parses git porcelain outputs', () => {
@@ -298,7 +345,7 @@ describe('worktree ledger', () => {
       const dir = join(root, 'lanes')
       const ledger = createLedger(dir)
       await ledger.update(() => ({}))
-      writeFileSync(join(dir, '.lock'), '{"pid":99}')
+      writeFileSync(join(dir, '.lock'), '{"pid":2147483647}')
       const old = (Date.now() - 60_000) / 1000
       utimesSync(join(dir, '.lock'), old, old)
       await ledger.update((value) => ({ ledger: { ...value, seq: 7 } }))

@@ -1,10 +1,12 @@
 import { describe, expect, it } from './helpers.js'
+import assert from 'node:assert/strict'
 import { exec } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createGit } from '../src/worktree/git.js'
 import { createLaneService } from '../src/worktree/lanes.js'
 import { makeRepo, nodeGitRun, sh } from './helpers/worktree-fixtures.js'
+import { decideLaneCall } from '../src/worktree/guard.js'
 import { createWorktreeTools } from '../src/worktree/tools.js'
 import { resolveDerivedSetup } from '../src/worktree/pkgmgr.js'
 
@@ -33,13 +35,13 @@ function fakeClock(start = 1_760_000_000_000) {
   }
 }
 
-function harness({ ask = null, shell = nodeShellRun, settings = {}, mode = false, locale, resolveSetup, clock, approveMode = 'manual', approveModeSource = 'global', bindingLiveness } = {}) {
+function harness({ ask = null, shell = nodeShellRun, settings = {}, mode = false, locale, resolveSetup, clock, approveMode = 'manual', approveModeSource = 'global', bindingLiveness, gitRun = nodeGitRun } = {}) {
   const fixture = makeRepo()
   const notices = []
   const audits = []
   const asked = []
   const service = createLaneService({
-    git: createGit(nodeGitRun),
+    git: createGit(gitRun),
     shellRun: shell,
     settings: () => ({ enabled: true, root: '.weir/worktrees', maxActive: 4, autoSetup: true, ...settings }),
     ask: ask ? async (agent, questions) => { asked.push(questions); return ask(questions) } : null,
@@ -100,6 +102,227 @@ async function workedLane(h, title = 'Add feature', file = 'feature.txt', conten
   await h.service.childSettled('child-1', h.session)
   return opened.lane
 }
+
+const writer = { readOnly: false }
+
+describe('worktree review and revision (real git)', () => {
+  it('rebinds a checked lane directly, rolls failed spawn back, and checks the revised tree before approval', async () => {
+    const h = harness({ ask: ([card]) => ({ answers: [{ id: card.id, selected: [card.options[0].label] }] }) })
+    try {
+      const originalMain = sh(h.repo, 'rev-parse', 'HEAD')
+      const id = await workedLane(h)
+      const before = await laneOf(h, id)
+      const pending = await h.service.prepareBind(h.session, id, writer)
+      assert.equal(pending.lane.landableTree, null)
+      assert.equal(pending.lane.state, 'working')
+      await assert.rejects(h.service.prepareBind(h.session, id, writer), { code: 'LANE_BUSY' })
+      await pending.rollback()
+      assert.deepEqual(await laneOf(h, id), before)
+      await assert.rejects(pending.commit('stale-revision'), { code: 'LANE_RESERVATION_LOST' })
+
+      await h.service.writeConfig(h.session, { check: [{ name: 'revised tree', run: 'git diff --quiet' }] })
+      const revision = await h.service.prepareBind(h.session, id, writer)
+      await revision.commit('review-2')
+      assert.equal(sh(h.repo, 'rev-parse', 'HEAD'), originalMain)
+      assert.equal(h.asked.length, 0)
+      assert.equal(h.audits.some(({ type, data }) => type === 'bind' && data.from === 'landable' && data.to === 'working'), true)
+      writeFileSync(join(before.path, 'feature.txt'), 'revised\n')
+      sh(before.path, 'commit', '-qam', 'revise after review')
+      assert.equal((await h.service.childSettled('review-2', h.session)).state, 'checking')
+      const checked = await until(async () => {
+        const lane = await laneOf(h, id)
+        return lane.state === 'landable' ? lane : null
+      })
+      assert.notEqual(checked.landableTree, before.landableTree)
+      assert.deepEqual(checked.check.results.map(({ name, exit }) => [name, exit]), [['revised tree', 0]])
+      assert.equal(sh(h.repo, 'rev-parse', 'HEAD'), originalMain)
+      assert.equal((await h.service.land(h.agent, id)).state, 'landed')
+      assert.equal(sh(h.repo, 'show', 'HEAD:feature.txt'), 'revised')
+      assert.equal(h.asked.length, 1)
+    } finally { h.cleanup() }
+  })
+
+  it('refuses writing and scope changes while a manual approval card is open', async () => {
+    const entered = Promise.withResolvers()
+    const answer = Promise.withResolvers()
+    const h = harness({ ask: () => { entered.resolve(); return answer.promise } })
+    try {
+      const id = await workedLane(h)
+      const landing = h.service.land(h.agent, id)
+      await Promise.race([entered.promise, landing])
+      try {
+        const before = await laneOf(h, id)
+        assert.equal(before.state, 'awaiting-approval')
+        await assert.rejects(h.service.prepareBind(h.session, id, writer), { code: 'LANE_NOT_DISPATCHABLE' })
+        await assert.rejects(h.service.expandScope(h.session, id, ['extra.txt']), { code: 'ILLEGAL_TRANSITION' })
+        await assert.rejects(h.service.abandon(h.agent, id, { mode: 'keep' }), { code: 'ILLEGAL_TRANSITION' })
+        assert.equal((await secondInstance(h).service.view(h.session)).lanes[0].state, 'awaiting-approval')
+        assert.deepEqual(await laneOf(h, id), before)
+      } finally { answer.resolve({ answers: [] }); await landing }
+    } finally { h.cleanup() }
+  })
+
+  it('serializes a revision admission behind a merge already publishing', async () => {
+    const entered = Promise.withResolvers()
+    const proceed = Promise.withResolvers()
+    const h = harness({ approveMode: 'auto-keep', gitRun: async (argv, options) => {
+      if (argv[1] === 'merge' && argv.includes('--no-ff')) { entered.resolve(); await proceed.promise }
+      return nodeGitRun(argv, options)
+    } })
+    try {
+      const id = await workedLane(h)
+      const landing = h.service.land(h.agent, id)
+      await Promise.race([entered.promise, landing])
+      const ledger = (await h.service.repoFor(h.repo)).ledger
+      const rival = secondInstance(h).service
+      // The on-disk lock is already held when the merge command is admitted.
+      assert.equal(existsSync(join(ledger.directory, '.lock')), true)
+      const refused = assert.rejects(rival.prepareBind(h.session, id, writer), { code: 'LANE_NOT_DISPATCHABLE' })
+      proceed.resolve()
+      assert.equal((await landing).state, 'landed')
+      await refused
+      assert.equal(sh(h.repo, 'show', 'HEAD:feature.txt'), 'feature')
+    } finally { proceed.resolve(); h.cleanup() }
+  })
+
+  it('does not auto-merge a conclusion superseded by a revision binding during prechecks', async () => {
+    const precheck = Promise.withResolvers()
+    const proceed = Promise.withResolvers()
+    const h = harness({ approveMode: 'auto-clean', gitRun: async (argv, options) => {
+      if (argv[1] === 'merge-tree') { precheck.resolve(); await proceed.promise }
+      return nodeGitRun(argv, options)
+    } })
+    try {
+      const id = await workedLane(h)
+      const before = sh(h.repo, 'rev-parse', 'HEAD')
+      const landing = h.service.land(h.agent, id)
+      await Promise.race([precheck.promise, landing])
+      try {
+        const revision = await h.service.prepareBind(h.session, id, writer)
+        await revision.commit('racing-revision')
+      } finally { proceed.resolve() }
+      await assert.rejects(landing, { code: 'STALE_LANDABLE' })
+      assert.equal(sh(h.repo, 'rev-parse', 'HEAD'), before)
+      assert.equal((await laneOf(h, id)).boundChild, 'racing-revision')
+      assert.equal(h.asked.length, 0)
+    } finally { h.cleanup() }
+  })
+})
+
+describe('worktree scope expansion (real git)', () => {
+  it('opens disjoint same-directory reservations and rejects a shared future file', async () => {
+    const h = harness()
+    try {
+      const store = await h.service.open(h.session, { title: 'Store', scope: ['test/store*.test.js'] })
+      const client = await h.service.open(h.session, { title: 'Client taste', scope: ['test/client-taste*.test.js'] })
+      assert.equal(client.state, 'ready')
+      await assert.rejects(h.service.open(h.session, { title: 'Collision', scope: ['test/**/store?.test.js', 'other'] }), (error) => {
+        assert.equal(error.code, 'SCOPE_OVERLAP')
+        assert.equal(error.lane, store.lane)
+        assert.deepEqual(error.data.overlapping, { scope: ['test/**/store?.test.js'], laneScope: ['test/store*.test.js'] })
+        return true
+      })
+    } finally { h.cleanup() }
+  })
+
+  it('grants an omitted snapshot to the next writer only, with atomic owner-only mutations and effective-change audit', async () => {
+    const h = harness({ clock: fakeClock() })
+    try {
+      const opened = await h.service.open(h.session, { title: 'Snapshot', scope: ['src/a/**'] })
+      const id = opened.lane
+      const other = await h.service.open(h.session, { title: 'Client', scope: ['test/client?.test.js'] })
+      const file = 'test/snapshot.test.js'
+      const call = { name: 'write', arguments: { file_path: join(opened.path, file) } }
+      const binding = await h.service.prepareBind(h.session, id, writer)
+      const guard = (spec) => decideLaneCall(call, { ...spec, resolve: (path) => path.replaceAll('\\', '/') })
+      assert.match(guard(binding.spec), /outside the lane scope/)
+      await assert.rejects(h.service.expandScope(h.session, id, [file]), { code: 'LANE_BUSY' })
+      await binding.rollback()
+      const before = await laneOf(h, id)
+      const repo = await h.service.repoFor(h.repo)
+      const bytes = readFileSync(repo.ledger.file)
+      await assert.rejects(h.service.expandScope({ ...h.session, id: 'other-root' }, id, [file]), { code: 'NOT_LANE_OWNER' })
+      await assert.rejects(h.service.expandScope({ ...h.session, header: { ...h.session.header, delegationDepth: 1 } }, id, [file]), { code: 'MAIN_AGENT_ONLY' })
+      for (const invalid of [null, [], [' '], [2], ['/abs'], ['C:\\abs'], ['test/../a'], [file, '\0']]) {
+        await assert.rejects(h.service.expandScope(h.session, id, invalid), /non-empty repository-relative path globs/)
+      }
+      await assert.rejects(h.service.expandScope(h.session, id, [file, './test/client*.test.js', 'unrelated']), (error) => {
+        assert.equal(error.code, 'SCOPE_OVERLAP')
+        assert.equal(error.lane, other.lane)
+        assert.deepEqual(error.data.overlapping, { scope: ['test/client*.test.js'], laneScope: ['test/client?.test.js'] })
+        return true
+      })
+      assert.deepEqual(readFileSync(repo.ledger.file), bytes)
+      const expanded = await h.service.expandScope(h.session, id, [' ./test\\snapshot.test.js/ ', file, './src//a/**'])
+      assert.equal(expanded.state, before.state)
+      assert.deepEqual(expanded.scope, ['src/a/**', file])
+      assert.deepEqual(expanded.added, [file])
+      const updated = readFileSync(repo.ledger.file)
+      assert.deepEqual((await h.service.expandScope(h.session, id, [file])).added, [])
+      assert.deepEqual(readFileSync(repo.ledger.file), updated)
+      assert.deepEqual(h.audits.filter((event) => event.type === 'scope').map(({ data }) => data), [{ lane: id, added: [file], scope: ['src/a/**', file] }])
+      const next = await h.service.prepareBind(h.session, id, writer)
+      assert.equal(guard(next.spec), undefined)
+      assert.match(guard(binding.spec), /outside the lane scope/)
+      await next.rollback()
+    } finally { h.cleanup() }
+  })
+
+  it('serializes two simultaneous reservations of the same newly added path', async () => {
+    const h = harness()
+    try {
+      const left = await h.service.open(h.session, { title: 'Left', scope: ['left'] })
+      const right = await h.service.open(h.session, { title: 'Right', scope: ['right'] })
+      const rival = secondInstance(h).service
+      const results = await Promise.allSettled([
+        h.service.expandScope(h.session, left.lane, ['new/snapshot.test.js']),
+        rival.expandScope(h.session, right.lane, ['new/snapshot.test.js']),
+      ])
+      assert.equal(results.filter(({ status }) => status === 'fulfilled').length, 1)
+      assert.equal(results.find(({ status }) => status === 'rejected').reason.code, 'SCOPE_OVERLAP')
+      const stored = (await h.service.repoFor(h.repo)).ledger.read().lanes
+      assert.equal(stored.filter((lane) => lane.scope.includes('new/snapshot.test.js')).length, 1)
+    } finally { h.cleanup() }
+  })
+
+  it('arbitrates opening a worktree against expansion into its pending reservation', async () => {
+    const entered = Promise.withResolvers()
+    const proceed = Promise.withResolvers()
+    const h = harness({ gitRun: async (argv, options) => {
+      if (argv[1] === 'worktree' && argv[2] === 'add' && argv.includes('weir/opening-002')) { entered.resolve(); await proceed.promise }
+      return nodeGitRun(argv, options)
+    } })
+    try {
+      const consumer = await h.service.open(h.session, { title: 'Consumer', scope: ['consumer'] })
+      const opening = h.service.open(h.session, { title: 'Opening', scope: ['new'] })
+      await Promise.race([entered.promise, opening])
+      const rival = secondInstance(h).service
+      const refusal = assert.rejects(rival.expandScope(h.session, consumer.lane, ['new/snapshot.test.js']), { code: 'SCOPE_OVERLAP' })
+      const refresh = rival.view(h.session)
+      proceed.resolve()
+      assert.equal((await opening).state, 'ready')
+      await Promise.all([refusal, refresh])
+      assert.equal((await laneOf(h, 'opening-002')).state, 'ready')
+      assert.deepEqual((await laneOf(h, consumer.lane)).scope, ['consumer'])
+    } finally { proceed.resolve(); h.cleanup() }
+  })
+
+  it('leaves an unrestricted lane unrestricted without writing or auditing', async () => {
+    const h = harness()
+    try {
+      const opened = await h.service.open(h.session, { title: 'Unrestricted' })
+      await h.service.open(h.session, { title: 'Scoped', scope: ['test/snapshot.test.js'] })
+      const repo = await h.service.repoFor(h.repo)
+      const before = readFileSync(repo.ledger.file)
+      const result = await h.service.expandScope(h.session, opened.lane, ['test/snapshot.test.js'])
+      assert.deepEqual(result.scope, [])
+      assert.deepEqual(result.added, [])
+      assert.match(result.summary, /unrestricted/)
+      assert.deepEqual(readFileSync(repo.ledger.file), before)
+      assert.equal(h.audits.some(({ type }) => type === 'scope'), false)
+    } finally { h.cleanup() }
+  })
+})
 
 describe('worktree lane service: open', () => {
   it('opens a lane on a derived branch, writes the local exclude, and is ready without setup', async () => {

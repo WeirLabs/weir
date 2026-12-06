@@ -42,7 +42,7 @@ export function createWorktreeCommand(service, deps) {
             const view = await service.view(session)
             if (verb === '--json') return ok(JSON.stringify(view))
             if (!view.available) return ok(`Worktree lanes unavailable: ${view.error?.message ?? 'unknown reason'}`)
-            return ok(renderBoard({ lanes: view.lanes, mode: view.mode }) || 'No worktree lanes in this repository.')
+            return ok(renderBoard({ lanes: view.lanes, mode: view.mode, approveMode: view.approveMode }) || 'No worktree lanes in this repository.')
           }
           case 'on': {
             const refusal = await deps.modeAvailable(session)

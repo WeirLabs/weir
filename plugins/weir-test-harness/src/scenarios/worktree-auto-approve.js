@@ -25,9 +25,11 @@ import { assertContained, ensureWorkspaceRepo } from '../git-repo.js'
 const id = 'worktree-auto-approve'
 const prompt = 'worktree-auto-approve-probe'
 const WS = join(IT_ROOT, 'ws')
-const LANE_CLEAN = 'auto-clean-lane-001' // worktree_open({ title: 'Auto clean lane' })
+const LANE_CLEAN = 'auto-clean-lane-001' // worktree_open({ title: 'Auto clean lane', scope: ['clean-lane.txt'] })
 const LANE_KEEP = 'auto-keep-lane-002' // worktree_open({ title: 'Auto keep lane' })
 const CLEAN_PATH = join(WS, '.weir', 'worktrees', LANE_CLEAN)
+const SNAPSHOT = 'snapshot.test.js'
+const REVISION = 'AUTO_APPROVE_REVISE_CHILD'
 const KEEP_PATH = join(WS, '.weir', 'worktrees', LANE_KEEP)
 
 function decide(options, obs) {
@@ -39,6 +41,16 @@ function decide(options, obs) {
   // lane 2's context, so the child picks its own marker to stay apart.
   const child = history.includes('AUTO_APPROVE_CHILD') && !history.includes(prompt)
   if (child) {
+    if (history.includes(REVISION)) {
+      if (obs.toolNames.includes('worktree_scope')) return textChunks('writer unexpectedly received root-only worktree_scope')
+      if (lastTool.includes('AUTO_APPROVE_REVISED_COMMIT')) return textChunks('AUTO_APPROVE_REVISED_DONE')
+      if (lastTool.includes(SNAPSHOT)) return toolCallChunks(process.platform === 'win32' ? 'pwsh' : 'bash', {
+        command: `git add ${SNAPSHOT} && git commit -m "reviewed revision" && echo AUTO_APPROVE_REVISED_COMMIT`,
+        workdir: CLEAN_PATH,
+        description: 'commit the reviewed revision',
+      })
+      return toolCallChunks('write', { file_path: join(CLEAN_PATH, SNAPSHOT), content: 'reviewed snapshot\n' })
+    }
     const keep = history.includes('AUTO_APPROVE_KEEP_CHILD')
     const done = keep ? 'AUTO_APPROVE_KEEP_CHILD_DONE' : 'AUTO_APPROVE_CLEAN_CHILD_DONE'
     const committed = keep ? 'AUTO_APPROVE_KEEP_CHILD_COMMITTED' : 'AUTO_APPROVE_CLEAN_CHILD_COMMITTED'
@@ -60,7 +72,7 @@ function decide(options, obs) {
   if (!history.includes('done view-clean')) return toolCallChunks('worktree_approve_probe', { op: 'view', _marker: 'view-clean' })
   // Phase 2 — lane 1 under auto-clean: open, bind a writer, land card-free.
   if (!history.includes(`lane ${LANE_CLEAN}: ready`) && !history.includes(`merged weir/${LANE_CLEAN} into main`)) {
-    return toolCallChunks('worktree_open', { title: 'Auto clean lane' })
+    return toolCallChunks('worktree_open', { title: 'Auto clean lane', scope: ['clean-lane.txt'] })
   }
   if (history.includes(`lane ${LANE_CLEAN}: ready`) && !history.includes('AUTO_APPROVE_CHILD')) {
     return toolCallChunks('delegate', {
@@ -70,7 +82,15 @@ function decide(options, obs) {
     })
   }
   if (lastTool.includes(`[worktree] lane ${LANE_CLEAN} landable`) && !history.includes(`merged weir/${LANE_CLEAN} into main`)) {
+    if (!/approve: auto-clean .*skip approval cards.*remove the worktree and branch/.test(history)) return textChunks('missing effective auto-clean board disclosure')
+    if (!lastTool.includes('AUTO_APPROVE_REVISED_DONE')) return toolCallChunks('worktree_scope', { lane: LANE_CLEAN, add: [SNAPSHOT] })
     return toolCallChunks('worktree_land', { lane: LANE_CLEAN })
+  }
+  if (lastTool.includes('added to the write scope for future bindings')) {
+    return toolCallChunks('delegate', {
+      category: 'quick', worktree: LANE_CLEAN,
+      prompt: `AUTO_APPROVE_CHILD\n${REVISION}\nTASK: add the reviewed snapshot\nDELIVERABLE: a commit\nSCOPE: the lane\nVERIFY: done\nSTOP WHEN: done`,
+    })
   }
   // Phase 3 — switch to auto-keep through the same command path, then lane 2.
   if (history.includes(`merged weir/${LANE_CLEAN} into main`) && !history.includes('done switch-keep')) {
@@ -88,6 +108,7 @@ function decide(options, obs) {
     })
   }
   if (lastTool.includes(`[worktree] lane ${LANE_KEEP} landable`) && !history.includes(`merged weir/${LANE_KEEP} into main`)) {
+    if (!/approve: auto-keep .*skip approval cards.*remove the worktree and keep the branch/.test(history)) return textChunks('missing effective auto-keep board disclosure')
     return toolCallChunks('worktree_land', { lane: LANE_KEEP })
   }
   if (history.includes(`merged weir/${LANE_KEEP} into main`)) return textChunks('WORKTREE_AUTO_APPROVE_DONE')
@@ -184,6 +205,11 @@ function assert(view) {
   // Live-only git facts (replay fixtures hold no repository): the merged
   // branch was deleted for lane 1 and kept for lane 2.
   if (existsSync(join(view.ws, '.git'))) {
+    const git = (...args) => execFileSync('git', args, { cwd: view.ws, encoding: 'utf8' }).trim()
+    const revising = laneClean?.history?.some((entry) => entry.from === 'landable' && entry.to === 'working' && entry.event === 'bind')
+    view.check('a checked lane was revised directly and scoped expansion was audited once', revising && audit.filter((record) => record?.type === 'weir/worktree/scope' && record?.data?.lane === LANE_CLEAN && record.data.added?.includes(SNAPSHOT)).length === 1, JSON.stringify(laneClean?.history))
+    const mergedSnapshot = git('ls-tree', 'HEAD', SNAPSHOT) && git('show', `HEAD:${SNAPSHOT}`)
+    view.check('main received the reviewed snapshot from the revision merge', mergedSnapshot === 'reviewed snapshot', mergedSnapshot)
     const branches = execFileSync('git', ['branch', '--list', 'weir/*', '--format=%(refname:short)'], { cwd: view.ws, encoding: 'utf8' }).split('\n').filter(Boolean)
     view.check('auto-clean deleted the lane branch', !branches.includes(`weir/${LANE_CLEAN}`), branches.join(', '))
     view.check('auto-keep kept the lane branch', branches.includes(`weir/${LANE_KEEP}`), branches.join(', '))

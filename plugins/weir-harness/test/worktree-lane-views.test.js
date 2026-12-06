@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createLaneCore } from '../src/worktree/lane-core.js'
+import { approvalKey, createLaneCore } from '../src/worktree/lane-core.js'
 import { createLaneViews } from '../src/worktree/lane-views.js'
 import { WORKTREE_CODES } from '../src/worktree/errors.js'
 
@@ -86,8 +86,8 @@ test('actionsFor derives the per-state enable matrix with refusal reasons', asyn
     assert.deepEqual(preparing.copyPath, { enabled: true })
 
     const bound = actionsFor(lane('working', { boundChild: 'child-1' }))
-    assert.deepEqual(bound.check, { enabled: false, reason: 'a worker is running in this lane' })
-    assert.deepEqual(bound.abandon, { enabled: false, reason: 'a worker is running in this lane' })
+    assert.deepEqual(bound.check, { enabled: false, reason: 'a worker is bound to this lane' })
+    assert.deepEqual(bound.abandon, { enabled: false, reason: 'a worker is bound to this lane' })
 
     const moved = actionsFor(lane('landable', { baseMoved: true }))
     assert.deepEqual(moved.land, { enabled: false, reason: 'the main worktree is not on main' })
@@ -281,9 +281,11 @@ test('summaryOf is null until the repo resolves, then counts the session lanes',
     await seedLane(world, 'l3', 'landed', {})
     await seedLane(world, 'l4', 'working', { ownerSession: 's-other' })
     // The card for l2 is open in THIS process, so refresh keeps it waiting.
-    world.core.asking.add('l2')
+    const approval = approvalKey(await world.core.repoFor(world.dir), 'l2')
+    world.core.asking.add(approval)
     await world.views.view(world.session) // resolves + refreshes the repo
     assert.deepEqual(world.views.summaryOf(world.session), { active: 2, awaiting: 1 })
+    world.core.asking.delete(approval)
   } finally {
     world.cleanup()
   }
@@ -301,4 +303,24 @@ test('diffOf diffs the merge commit for landed lanes and the base range otherwis
   } finally {
     world.cleanup()
   }
+})
+
+
+test('the board reads effective approval and its consequences at each assembly', async () => {
+  let approveMode = 'manual'
+  const world = makeWorld([{}, { approveModeOf: () => approveMode }])
+  try {
+    await seedLane(world, 'l1', 'landable', { check: { enabled: false } })
+    for (const [mode, effect] of [
+      ['manual', /ask the user/],
+      ['auto-keep', /skip approval cards.*remove the worktree.*keep the branch/],
+      ['auto-clean', /skip approval cards.*remove the worktree and branch/],
+    ]) {
+      approveMode = mode
+      const board = world.views.board(world.session)
+      assert.ok(board.includes(`approve: ${mode}`))
+      assert.match(board, effect)
+      assert.match(board, /landable.*verification did not run.*review.*delegate/)
+    }
+  } finally { world.cleanup() }
 })

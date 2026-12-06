@@ -175,78 +175,124 @@ export function gitAtLeast(version, minimum = MIN_GIT) {
   return true
 }
 
-/**
- * Compile a scope glob ('**' any depth, '*' one segment, '?' one char).
- * @param {string} glob
- */
-export function globToRegExp(glob) {
-  const source = String(glob).replace(/\\/g, '/').replace(/^\.\//, '')
-  let out = ''
-  for (let index = 0; index < source.length; index++) {
-    const ch = source[index]
-    if (ch === '*') {
-      if (source[index + 1] === '*') {
-        index++
-        if (source[index + 1] === '/') {
-          index++
-          out += '(?:.*/)?'
-        } else {
-          out += '.*'
-        }
-      } else {
-        out += '[^/]*'
-      }
-    } else if (ch === '?') {
-      out += '[^/]'
-    } else {
-      out += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&')
-    }
+/** Split a repository-relative path or glob into canonical non-empty segments. @param {string} value */
+function pathSegments(value) {
+  const slashed = value.replaceAll('\\', '/')
+  if (slashed.startsWith('/') || slashed.includes('\0')) return null
+  const parts = (process.platform === 'win32' ? slashed.toLowerCase() : slashed).split('/').filter((part) => part && part !== '.')
+  return parts.length && !/^[a-z]:/i.test(parts[0]) && !parts.includes('..') ? parts : null
+}
+
+/** @param {string} glob */
+function normalizeGlob(glob) {
+  return pathSegments(glob.trim())
+    ?.map((segment) => segment === '**' ? segment : segment.replace(/\*+/g, '*'))
+    .filter((segment, i, all) => segment !== '**' || all[i - 1] !== '**')
+    .join('/') ?? null
+}
+
+/** Validate and deduplicate the scope declared at either mutation entry. @param {any} input @param {'worktree_open' | 'worktree_scope'} tool */
+export function normalizeScope(input, tool) {
+  const message = `${tool}: ${tool === 'worktree_scope' ? 'add must be a non-empty' : 'scope must be an'} array of non-empty repository-relative path globs (no parent traversal)`
+  if (!Array.isArray(input) || (tool === 'worktree_scope' && input.length === 0)) throw new Error(message)
+  return [...new Set(Array.from(input, (glob) => {
+    const normalized = typeof glob === 'string' ? normalizeGlob(glob) : null
+    if (!normalized) throw new Error(message)
+    return normalized
+  }))]
+}
+
+/** @param {string} glob */
+function scopePattern(glob) {
+  const normalized = normalizeGlob(glob)
+  if (!normalized) return null
+  const segments = normalized.split('/')
+  // A literal covers itself (zero extra segments) and every descendant.
+  if (!/[*?]/.test(normalized)) segments.push('**')
+  return segments
+}
+
+/** Each state is visited once. A worklist avoids using JS stack for user patterns. @param {number[][]} pending @param {(state: number[]) => boolean} visit */
+function accepts(pending, visit) {
+  const seen = new Set()
+  while (pending.length > 0) {
+    const state = /** @type {number[]} */ (pending.pop())
+    const key = state.join(',')
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (visit(state)) return true
   }
-  return new RegExp(`^${out}$`)
+  return false
 }
 
 /**
- * Whether a lane-relative path falls inside a scope. An empty/absent scope
- * means the whole lane.
- * @param {string} relPath - '/'-separated, relative to the lane root
- * @param {string[] | null | undefined} scope
+ * Product of two single-segment patterns. In membership mode the right
+ * operand is literal data, even when the file name contains '*' or '?'.
+ * `kind` tracks the only invalid path segment shapes a wildcard could
+ * otherwise witness: empty, '.', '..', or a drive prefix in segment one.
+ * @param {string} left @param {string} right @param {boolean} literalRight @param {boolean} first
  */
-export function inScope(relPath, scope) {
-  if (!scope || scope.length === 0) return true
-  const path = relPath.replace(/\\/g, '/')
-  return scope.some((glob) => {
-    const pattern = globToRegExp(glob)
-    // A directory-shaped scope entry ("src/auth") also covers its contents.
-    return pattern.test(path) || (!/[*?]/.test(glob) && path.startsWith(`${glob.replace(/\/+$/, '')}/`))
+function segmentsOverlap(left, right, literalRight, first) {
+  const a = [...left], b = [...right]
+  const pending = [[0, 0, 0]]
+  return accepts(pending, ([i, j, kind]) => {
+    if (i === a.length && j === b.length) return kind === 3 || kind === 4
+    const x = a[i], y = b[j]
+    const starA = x === '*', starB = !literalRight && y === '*'
+    if (starA) pending.push([i + 1, j, kind])
+    if (starB) pending.push([i, j + 1, kind])
+    if (x === undefined || y === undefined) return false
+    const anyA = starA || x === '?', anyB = starB || (!literalRight && y === '?')
+    if (!anyA && !anyB && x !== y) return false
+    const next = [starA ? i : i + 1, starB ? j : j + 1]
+    // When both sides are wild, one representative per relevant character
+    // class suffices; when pinned, only the literal can be consumed.
+    for (const char of anyA && anyB ? ['.', 'a', ':', '_'] : [anyA ? y : x]) {
+      if (kind === 4 && char === ':') continue
+      const after = kind < 3 && char === '.' ? kind + 1 : first && kind === 0 && /^[a-z]$/i.test(char) ? 4 : 3
+      pending.push([...next, after])
+    }
+    return false
   })
 }
 
-/** Literal directory prefix before the first wildcard. @param {string} glob */
-export function staticPrefix(glob) {
-  const normalized = String(glob).replace(/\\/g, '/').replace(/^\.\//, '')
-  const wild = normalized.search(/[*?]/)
-  const literal = wild === -1 ? normalized : normalized.slice(0, wild)
-  return wild === -1 ? literal.replace(/\/+$/, '') : literal.slice(0, literal.lastIndexOf('/') + 1).replace(/\/+$/, '')
+/** Product over normalized path segments; '**' skips or consumes one segment. @param {string[]} a @param {string[]} b @param {boolean} literalRight */
+function pathsOverlap(a, b, literalRight) {
+  const pending = [[0, 0, 0]]
+  return accepts(pending, ([i, j, consumed]) => {
+    if (i === a.length && j === b.length) return consumed === 1
+    const manyA = a[i] === '**', manyB = !literalRight && b[j] === '**'
+    if (manyA) pending.push([i + 1, j, consumed])
+    if (manyB) pending.push([i, j + 1, consumed])
+    if (i < a.length && j < b.length && segmentsOverlap(manyA ? '*' : a[i], manyB ? '*' : b[j], literalRight, consumed === 0)) {
+      pending.push([manyA ? i : i + 1, manyB ? j : j + 1, 1])
+    }
+    return false
+  })
+}
+
+/** An empty or absent scope authorizes the whole lane. @param {string} relPath @param {string[] | null | undefined} scope */
+export function inScope(relPath, scope) {
+  if (!scope?.length) return true
+  const path = pathSegments(relPath)
+  return path !== null && scope.some((glob) => {
+    const pattern = scopePattern(glob)
+    return pattern !== null && pathsOverlap(pattern, path, true)
+  })
 }
 
 /**
- * Conservative overlap between two scopes: they overlap when either glob
- * matches the other's literal prefix region (one prefix contains the other).
- * Unscoped lanes are not compared (both must declare a scope).
+ * Exact static intersection of declared reservations. An unrestricted lane
+ * has no declared reservation and is not compared (the existing open policy).
  * @param {string[]} left @param {string[]} right
  */
 export function scopesOverlap(left, right) {
   if (!left?.length || !right?.length) return false
-  for (const a of left) {
-    for (const b of right) {
-      const pa = staticPrefix(a)
-      const pb = staticPrefix(b)
-      if (pa === '' || pb === '' || pa === pb) return true
-      if (pa.startsWith(`${pb}/`) || pb.startsWith(`${pa}/`)) return true
-      if (inScope(pa, [b]) || inScope(pb, [a])) return true
-    }
-  }
-  return false
+  const rightPatterns = right.map(scopePattern)
+  return left.some((glob) => {
+    const pattern = scopePattern(glob)
+    return pattern !== null && rightPatterns.some((other) => other !== null && pathsOverlap(pattern, other, false))
+  })
 }
 
 /**
