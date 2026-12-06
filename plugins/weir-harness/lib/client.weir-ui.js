@@ -44,6 +44,7 @@ window.__ModuleLoader__.load({
   .weir-ui-button[data-variant="primary"]:hover:not(:disabled) { background: var(--dsw-alias-button-primary-hover); }
   .weir-ui-button[data-variant="ghost"]:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
   .weir-ui-disclosure-trigger:hover, .weir-ui-choice:hover, .weir-ui-record-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
+  .weir-ui-button[data-variant="danger"]:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover-danger); }
 }
 .weir-ui-button:focus-visible, .weir-ui-disclosure-trigger:focus-visible, .weir-ui-picker-trigger:focus-visible, .weir-ui-page select:focus-visible, .weir-ui-page input:focus-visible, .weir-ui-page textarea:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
 .weir-ui-field { min-width: 0; display: grid; gap: 6px; color: var(--dsw-alias-label-primary); font-size: var(--weir-font-body-size, 13px); line-height: var(--weir-font-body-line, 18px); }
@@ -136,12 +137,12 @@ window.__ModuleLoader__.load({
 .weir-ui-filters { min-width: 0; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; }
 .weir-ui-filters > .weir-ui-disclosure { flex: 0 0 auto; }
 .weir-ui-filters > .weir-ui-disclosure .weir-ui-disclosure-trigger { width: auto; }
-.weir-taste-editor .weir-ui-field textarea, .weir-taste-editor-advanced textarea { resize: vertical; max-height: 40vh; overflow: auto; overflow-wrap: normal; }
+.weir-taste-editor .weir-ui-field textarea { resize: vertical; max-height: 40vh; overflow: auto; overflow-wrap: normal; }
 .weir-ui-scope-list > .weir-ui-button { justify-self: start; }
 .weir-ui-scope-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .weir-ui-scope-row input { flex: 1 1 0; min-width: 0; min-height: 32px; padding: 5px 8px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary); font: inherit; }
 .weir-ui-scope-row .weir-ui-button { flex: 0 0 auto; }
-.weir-ui-feedback-editor, .weir-taste-editor, .weir-taste-editor-advanced, .weir-ui-scope-editor { min-width: 0; display: grid; gap: 10px; }
+.weir-ui-feedback-editor, .weir-ui-scope-editor { min-width: 0; display: grid; gap: 10px; }
 .weir-ui-scope-list { min-width: 0; display: grid; gap: 6px; }
 .weir-ui-memory-summary { margin: 6px 0 0; padding-inline-start: 20px; }
 .weir-ui-filters { min-width: 0; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; }
@@ -195,48 +196,227 @@ window.__ModuleLoader__.load({
 .weir-ui-tabs { display: inline-flex; gap: 2px; padding: 4px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); }
 .weir-ui-tabs button { min-height: 28px; padding: 0 10px; border: 0; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; cursor: pointer; }
 .weir-ui-tabs button[aria-selected="true"] { background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-primary); }
-.weir-taste-banner { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
-.weir-taste-notice-list { display: grid; gap: 6px; max-height: 192px; overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+/* ---- Shared Segmented Control (radiogroup) ------------------------------ */
+.weir-ui-segmented { box-sizing: border-box; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px; max-width: 100%; padding: 3px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-module-platform); }
+.weir-ui-segmented-option { box-sizing: border-box; min-width: 0; min-height: 28px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 0 10px; border: 0.5px solid transparent; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); font-weight: 500; white-space: nowrap; cursor: pointer; transition: background .12s ease, color .12s ease, box-shadow .12s ease; }
+.weir-ui-segmented[data-size="md"] .weir-ui-segmented-option { min-height: 32px; padding: 0 12px; font-size: var(--weir-font-caption-size, 13px); line-height: var(--weir-font-caption-line, 18px); }
+.weir-ui-segmented-option[aria-checked="true"] { background: var(--dsw-alias-settings-card-fill); border-color: var(--dsw-alias-border-l2); color: var(--dsw-alias-label-primary); font-weight: 600; box-shadow: var(--dsw-elevation-soft); }
+.weir-ui-segmented-option[aria-checked="true"][data-accent="business"] { background: var(--dsw-alias-state-business-tertiary); border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 30%, transparent); color: var(--dsw-alias-state-business-primary); }
+.weir-ui-segmented-option[aria-checked="true"][data-accent="done"] { background: color-mix(in srgb, var(--dsw-alias-state-done-primary) 12%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-state-done-primary) 30%, transparent); color: var(--dsw-alias-state-done-primary); }
+.weir-ui-segmented-option:disabled, .weir-ui-segmented-option[aria-disabled="true"] { cursor: not-allowed; opacity: .5; }
+.weir-ui-segmented-option:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
+@media (hover: hover) {
+  .weir-ui-segmented-option:hover:not(:disabled):not([aria-checked="true"]) { background: var(--dsw-alias-card-fill-hover); color: var(--dsw-alias-label-primary); }
+}
+@media (prefers-reduced-motion: reduce) { .weir-ui-segmented-option { transition: none; } }
+
+/* ---- Preferences & Taste Panel (layered surface & semantic visual UI) --- */
+.weir-taste-page { overflow: hidden; }
+.weir-taste-page .weir-ui-badge[data-variant="success"] { background: var(--dsw-alias-state-success-tertiary); }
+.weir-taste-page .weir-ui-badge[data-variant="warn"] { background: var(--dsw-alias-state-warn-tertiary); }
+.weir-taste-page .weir-ui-badge[data-variant="error"] { background: var(--dsw-alias-interactive-bg-hover-danger); }
+.weir-taste-page .weir-ui-page-inner { gap: 14px; padding: 20px 24px; height: 100%; min-height: 0; overflow: hidden; }
+.weir-taste-page .weir-ui-page-header { flex: 0 0 auto; align-items: center; }
+.weir-taste-page .weir-ui-page-header > div { min-width: 0; }
+.weir-taste-header-meta { box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; padding: 3px 10px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-card-fill); color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); max-width: 100%; }
+.weir-taste-header-meta svg, .weir-taste-capacity-label svg { flex: none; }
+.weir-taste-header-meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.weir-taste-nav-bar { flex: 0 0 auto; min-width: 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px; }
+.weir-taste-nav-bar .weir-ui-primary-nav { border: 0.5px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-module-platform); padding: 3px; gap: 2px; }
+.weir-taste-nav-bar .weir-ui-primary-nav .weir-ui-button { gap: 6px; padding: 0 11px; color: var(--dsw-alias-label-secondary); }
+.weir-taste-nav-bar .weir-ui-primary-nav .weir-ui-button[aria-pressed="true"] { background: var(--dsw-alias-settings-card-fill); border: 0.5px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-primary); font-weight: 600; box-shadow: var(--dsw-elevation-soft); }
+.weir-taste-count-pill { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-card-fill-hover); color: var(--dsw-alias-label-secondary); font-size: var(--dsw-font-xxxs-11-font-size); line-height: var(--dsw-font-xxxs-11-line-height); font-weight: 600; font-variant-numeric: tabular-nums; }
+.weir-taste-count-pill[data-tone="warn"] { background: var(--dsw-alias-state-warn-tertiary); color: var(--dsw-alias-state-warn-label); }
+.weir-taste-capacity { display: inline-flex; align-items: center; gap: 8px; padding: 5px 11px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); }
+.weir-taste-capacity-label { display: inline-flex; align-items: center; gap: 4px; font-weight: 500; white-space: nowrap; }
+.weir-taste-capacity-track { position: relative; flex: 0 1 68px; min-width: 18px; height: 6px; display: flex; overflow: hidden; border-radius: var(--dsw-radius-xs); background: var(--dsw-alias-bg-module-platform); border: 0.5px solid var(--dsw-alias-border-l1); }
+.weir-taste-capacity-pinned { height: 100%; background: var(--dsw-alias-state-business-primary); }
+.weir-taste-capacity-auto { height: 100%; background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 40%, transparent); }
+.weir-taste-capacity-ratio { color: var(--dsw-alias-label-primary); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.weir-taste-alerts:empty { display: none; }
+.weir-taste-alerts { flex: 0 0 auto; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.weir-taste-banner { min-width: 0; width: 100%; display: flex; flex-direction: column; gap: 8px; }
+.weir-taste-notice-list { display: flex; flex-direction: column; gap: 6px; max-height: 150px; overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+.weir-taste-notice-list > * { flex: 0 0 auto; }
 .weir-taste-notice-list .weir-taste-banner-row { align-items: center; }
-.weir-taste-sources-title { margin: 0; font-weight: 600; }
-.weir-taste-markdown { min-width: 0; display: grid; gap: 8px; }
-.weir-taste-banner-row { min-width: 0; display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
-.weir-taste-trial-list { min-width: 0; display: grid; gap: 8px; margin-top: 8px; }
-.weir-taste-trial-item { min-width: 0; display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 12px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); }
+.weir-taste-banner-row { min-width: 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.weir-taste-canvas { flex: 1 1 0%; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: 12px; overflow: hidden; }
+.weir-taste-view-scroll { flex: 1 1 0%; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; }
+.weir-taste-view-scroll > * { flex: 0 0 auto; }
+.weir-taste-view-scroll .weir-ui-section > * { min-width: 0; }
+.weir-taste-attention { min-height: 0; max-height: 38%; flex: 0 1 auto; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; overscroll-behavior: contain; }
+.weir-taste-attention > * { flex: 0 0 auto; }
+.weir-taste-trial-strip { flex: 0 0 auto; min-width: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 45%, transparent); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-state-warn-tertiary); box-shadow: inset 3px 0 0 var(--dsw-alias-state-warn-primary); }
+.weir-taste-trial-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.weir-taste-trial-title { margin: 0; display: inline-flex; align-items: center; gap: 6px; color: var(--dsw-alias-state-warn-label); font-size: var(--weir-font-body-size, 13px); line-height: var(--weir-font-body-line, 18px); font-weight: 600; }
+.weir-taste-trial-list { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.weir-taste-trial-item { min-width: 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 8px 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-settings-card-fill); }
 .weir-taste-trial-copy { min-width: 0; flex: 1 1 220px; display: grid; gap: 2px; overflow-wrap: anywhere; }
-.weir-taste-tuple { min-width: 0; display: grid; gap: 10px; margin: 0; }
-.weir-taste-tuple-row { min-width: 0; display: grid; gap: 2px; padding: 10px 12px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); }
+.weir-taste-decay-strip { flex: 0 0 auto; min-width: 0; }
+.weir-taste-decay-strip .weir-ui-disclosure-trigger { border: 0.5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-card-fill); }
+.weir-taste-toolbar { flex: 0 0 auto; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.weir-taste-search-wrap { position: relative; flex: 1 1 200px; min-width: 0; display: flex; align-items: center; }
+.weir-taste-search-icon { position: absolute; left: 9px; color: var(--dsw-alias-label-tertiary); pointer-events: none; display: inline-flex; }
+.weir-taste-search-input::-webkit-search-cancel-button { appearance: none; }
+.weir-taste-search-input { box-sizing: border-box; width: 100%; min-height: 32px; padding: 4px 28px 4px 30px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); color: var(--dsw-alias-label-primary); font: inherit; font-size: var(--weir-font-caption-size, 13px); line-height: var(--weir-font-caption-line, 18px); }
+.weir-taste-search-clear.weir-ui-button { padding: 0; min-height: 28px; position: absolute; right: 2px; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-tertiary); cursor: pointer; }
+@media (hover: hover) { .weir-taste-search-clear:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); } }
+.weir-taste-filter-options:not([hidden]) { display: flex; flex-wrap: wrap; gap: 8px; }
+.weir-taste-filter-options { min-width: 0; }
+.weir-taste-filter-select { box-sizing: border-box; min-height: 32px; max-width: 160px; padding: 0 10px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); color: var(--dsw-alias-label-primary); font: inherit; font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); cursor: pointer; }
+.weir-taste-layout { flex: 1 1 0%; min-height: 0; grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); gap: 16px; }
+.weir-taste-layout .weir-ui-record-list { gap: 6px; padding-right: 4px; }
+.weir-taste-layout .weir-ui-record-detail-pane { gap: 12px; padding-right: 2px; }
+.weir-taste-layout .weir-ui-record-back { align-self: flex-start; }
+.weir-taste-row { box-sizing: border-box; width: 100%; min-height: 62px; display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); color: var(--dsw-alias-label-primary); text-align: start; white-space: normal; overflow-wrap: anywhere; cursor: pointer; transition: background .12s ease, border-color .12s ease; }
+.weir-taste-row[data-tier="hot"] { box-shadow: inset 3px 0 0 color-mix(in srgb, var(--dsw-alias-state-business-primary) 55%, transparent); }
+.weir-taste-row[aria-pressed="true"] { background: var(--dsw-alias-state-business-tertiary); border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 42%, transparent); box-shadow: inset 3px 0 0 var(--dsw-alias-state-business-primary); }
+@media (hover: hover) {
+  .weir-taste-row:hover:not(:disabled):not([aria-pressed="true"]) { background: var(--dsw-alias-card-fill-hover); border-color: var(--dsw-alias-border-l3); }
+}
+.weir-taste-row:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
+.weir-taste-icon-badge { flex: none; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-module-platform); border: 0.5px solid var(--dsw-alias-border-l1); color: var(--dsw-alias-label-secondary); }
+.weir-taste-row[aria-pressed="true"] .weir-taste-icon-badge { background: var(--dsw-alias-settings-card-fill); color: var(--dsw-alias-state-business-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 25%, transparent); }
+.weir-taste-row-body { flex: 1 1 0%; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.weir-taste-row-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; min-width: 0; }
+.weir-taste-row-title { font-size: var(--weir-font-body-size, 13px); line-height: var(--weir-font-body-line, 18px); font-weight: 600; color: var(--dsw-alias-label-primary); }
+.weir-taste-row-when { color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); }
+.weir-taste-row-icons { flex: none; display: inline-flex; align-items: center; gap: 5px; color: var(--dsw-alias-label-tertiary); margin-top: 2px; }
+.weir-taste-trial-mark { color: var(--dsw-alias-state-warn-label); }
+.weir-taste-row-icons .weir-taste-pin-mark { color: var(--dsw-alias-state-business-primary); }
+.weir-taste-row-icons .weir-taste-warm-mark { color: var(--dsw-alias-state-done-primary); }
+.weir-taste-decay-dot { width: 7px; height: 7px; border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-state-warn-primary); display: inline-block; }
+.weir-taste-detail-card { min-width: 0; display: flex; flex-direction: column; gap: 14px; padding: 18px 20px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-xl); background: var(--dsw-alias-settings-card-fill); box-shadow: var(--dsw-elevation-soft); color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
+.weir-taste-detail-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+.weir-taste-detail-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.weir-taste-detail-tier-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding-bottom: 12px; border-bottom: 0.5px solid var(--dsw-alias-border-l1); }
+.weir-taste-context-strip { display: flex; align-items: flex-start; gap: 8px; padding: 9px 12px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); color: var(--dsw-alias-label-primary); font-size: var(--weir-font-caption-size, 13px); line-height: var(--weir-font-caption-line, 18px); }
+.weir-taste-context-icon { flex: none; margin-top: 2px; color: var(--dsw-alias-label-secondary); display: inline-flex; }
+.weir-taste-context-label { color: var(--dsw-alias-label-secondary); font-weight: 600; margin-inline-end: 6px; }
+.weir-taste-compare { min-width: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.weir-taste-prefer-box { min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 13px 15px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 28%, transparent); border-radius: var(--dsw-radius-lg); background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 7%, var(--dsw-alias-settings-card-fill)); box-shadow: inset 3px 0 0 var(--dsw-alias-state-business-primary); }
+.weir-taste-over-box { min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 13px 15px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-card-fill); }
+.weir-taste-box-kicker { display: inline-flex; align-items: center; gap: 5px; font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); font-weight: 600; }
+.weir-taste-prefer-box .weir-taste-box-kicker { color: var(--dsw-alias-state-business-primary); }
+.weir-taste-over-box .weir-taste-box-kicker { color: var(--dsw-alias-label-secondary); }
+.weir-taste-prefer-heading { margin: 0; font-size: var(--weir-font-title-size, 16px); line-height: var(--weir-font-title-line, 24px); font-weight: 650; color: var(--dsw-alias-label-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.weir-taste-over-copy { margin: 0; font-size: var(--weir-font-body-size, 13px); line-height: var(--weir-font-body-line, 18px); color: var(--dsw-alias-label-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.weir-taste-exceptions-box { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); }
+.weir-taste-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); }
+.weir-taste-metric { min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.weir-taste-metric-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); color: var(--dsw-alias-label-secondary); }
+.weir-taste-metric-label { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.weir-taste-metric-value { font-weight: 650; color: var(--dsw-alias-label-primary); font-variant-numeric: tabular-nums; }
+.weir-taste-metric-track { width: 100%; height: 5px; border-radius: var(--dsw-radius-xs); background: var(--dsw-alias-bg-module-platform); overflow: hidden; }
+.weir-taste-metric-fill { height: 100%; border-radius: var(--dsw-radius-xs); }
+.weir-taste-metric[data-metric="applied"] .weir-taste-metric-label { color: var(--dsw-alias-state-success-primary); }
+.weir-taste-metric[data-metric="applied"] .weir-taste-metric-fill { background: var(--dsw-alias-state-success-primary); }
+.weir-taste-metric[data-metric="recalled"] .weir-taste-metric-label { color: var(--dsw-alias-state-done-primary); }
+.weir-taste-metric[data-metric="recalled"] .weir-taste-metric-fill { background: var(--dsw-alias-state-done-primary); }
+.weir-taste-metric[data-metric="overridden"] .weir-taste-metric-label { color: var(--dsw-alias-state-warn-label); }
+.weir-taste-metric[data-metric="overridden"] .weir-taste-metric-fill { background: var(--dsw-alias-state-warn-primary); }
+.weir-taste-sources-box { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); }
+.weir-taste-sources-title { margin: 0; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); }
+.weir-taste-drawer { display: flex; flex-direction: column; gap: 8px; }
+.weir-taste-drawer-panel > .weir-taste-sources-box { border: 0; padding: 0; }
+.weir-taste-drawer-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-top: 10px; border-top: 0.5px solid var(--dsw-alias-border-l1); }
+.weir-taste-drawer-tab { min-height: 28px; display: inline-flex; align-items: center; gap: 5px; padding: 0 10px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-card-fill); color: var(--dsw-alias-label-secondary); font: inherit; font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); font-weight: 500; cursor: pointer; }
+.weir-taste-drawer-tab[aria-expanded="true"] { background: var(--dsw-alias-state-business-tertiary); border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 35%, transparent); color: var(--dsw-alias-state-business-primary); font-weight: 600; }
+.weir-taste-drawer-tab:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
+@media (hover: hover) { .weir-taste-drawer-tab:hover:not([aria-expanded="true"]) { background: var(--dsw-alias-card-fill-hover); color: var(--dsw-alias-label-primary); } }
+.weir-taste-drawer-panel { min-width: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); }
+.weir-taste-markdown { min-width: 0; display: grid; gap: 8px; }
+.weir-taste-tuple { min-width: 0; display: grid; gap: 8px; margin: 0; }
+.weir-taste-tuple-row { min-width: 0; display: grid; gap: 2px; padding: 9px 12px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); }
 .weir-taste-tuple-row dt { color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); font-weight: 600; }
+.weir-taste-change { display: grid; gap: 4px; }
+.weir-taste-change del { color: var(--dsw-alias-label-secondary); }
+.weir-taste-change ins { text-decoration: none; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-state-business-tertiary); }
 .weir-taste-tuple-row dd { margin: 0; color: var(--dsw-alias-label-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
 .weir-taste-badges { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .weir-taste-chip-row { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.weir-taste-chip { min-height: 28px; padding: 0 10px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); cursor: pointer; }
-.weir-taste-chip[aria-pressed="true"] { background: var(--dsw-alias-bg-layer-3); border-color: var(--dsw-alias-border-selected); color: var(--dsw-alias-label-primary); font-weight: 600; }
+.weir-taste-chip { min-height: 28px; display: inline-flex; align-items: center; gap: 5px; padding: 0 10px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-card-fill); color: var(--dsw-alias-label-secondary); font: inherit; font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); cursor: pointer; }
+.weir-taste-chip[aria-pressed="true"] { background: var(--dsw-alias-state-business-tertiary); border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 40%, transparent); color: var(--dsw-alias-state-business-primary); font-weight: 600; }
 .weir-taste-chip:disabled { cursor: not-allowed; opacity: .55; }
 .weir-taste-chip:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
 .weir-taste-field-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.weir-taste-snippet { box-sizing: border-box; max-width: 100%; max-height: 280px; margin: 0; overflow: auto; padding: 12px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); font-family: var(--dsw-font-mono); font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); white-space: pre-wrap; overflow-wrap: anywhere; }
-.weir-taste-sync { min-width: 0; padding-top: 12px; border-top: 0.5px solid var(--dsw-alias-border-l1); }
-.weir-taste-sync-form { min-width: 0; display: grid; gap: 12px; }
-.weir-taste-sync-form input[type="file"] { max-width: 100%; }
-.weir-taste-sync [role="status"] { overflow-wrap: anywhere; }
-.weir-taste-sync [role="status"]:empty { display: none; }
-.weir-taste-revisions { min-width: 0; display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.weir-taste-revisions li { min-width: 0; display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); }
-.weir-taste-danger-row { margin-top: 12px; padding-top: 12px; border-top: 0.5px solid var(--dsw-alias-border-l1); display: flex; justify-content: flex-end; }
-.weir-taste-scroll-view { min-width: 0; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 16px; overflow-y: auto; overscroll-behavior: contain; }
-.weir-taste-scroll-view > * { flex: 0 0 auto; }
-.weir-taste-page .weir-ui-page-inner { min-height: min-content; }
-.weir-taste-page .weir-ui-page-inner > .weir-taste-scroll-view { min-height: 180px; }
-.weir-taste-scroll-view > .weir-taste-layout { flex: 1 1 0%; min-height: 180px; }
-.weir-taste-layout .weir-ui-record-list, .weir-taste-layout .weir-ui-record-detail-pane { gap: 12px; }
-.weir-taste-layout .weir-ui-record-back { align-self: flex-start; }
-.weir-taste-filters { padding: 2px; }
-.weir-taste-filters > .weir-ui-field { flex: 1 1 124px; }
+.weir-taste-snippet { box-sizing: border-box; max-width: 100%; margin: 0; padding: 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); font-family: var(--dsw-font-mono); font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); white-space: pre-wrap; overflow-wrap: anywhere; }
+.weir-taste-editor-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.weir-taste-revisions { min-width: 0; display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.weir-taste-revisions li { min-width: 0; display: grid; gap: 6px; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-settings-card-fill); }
+.weir-taste-sync-dialog { box-sizing: border-box; width: min(580px, calc(100vw - 32px)); max-height: min(680px, calc(100dvh - 32px)); }
+.weir-taste-sync-dialog[open] { display: flex; flex-direction: column; gap: 16px; }
+.weir-taste-sync-dialog > * { flex: 0 0 auto; }
+.weir-taste-sync-header > div { min-width: 0; overflow-wrap: anywhere; }
+.weir-taste-sync-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.weir-taste-sync-header h2 { margin: 0; font-size: var(--weir-font-section-size, 18px); line-height: var(--weir-font-section-line, 26px); font-weight: 650; }
+.weir-taste-sync-header .weir-ui-button { flex: none; min-width: 32px; min-height: 32px; padding: 0; }
+.weir-taste-sync-header p { margin: 4px 0 0; color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-caption-size, 13px); line-height: var(--weir-font-caption-line, 18px); }
+.weir-taste-sync-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.weir-taste-sync-card-btn { box-sizing: border-box; min-height: 58px; min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 4px; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); color: var(--dsw-alias-label-primary); font: inherit; font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); font-weight: 600; text-align: start; cursor: pointer; }
+@media (hover: hover) { .weir-taste-sync-card-btn:hover:not(:disabled) { background: var(--dsw-alias-card-fill-hover); border-color: var(--dsw-alias-border-l3); } }
+.weir-taste-sync-card-btn:disabled { cursor: not-allowed; opacity: .55; }
+.weir-taste-sync-card-btn:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
+.weir-taste-sync-form { min-width: 0; display: grid; gap: 10px; padding: 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); }
+.weir-taste-sync-file { min-width: 0; display: grid; justify-items: start; gap: 6px; }
+/* Keep the native keyboard-operable picker; render the status separately so it can wrap. */
+.weir-taste-sync-file input { min-width: 0; max-width: 100%; color: transparent; font: inherit; font-size: var(--weir-font-small-size, 12px); }
+.weir-taste-sync-file input::file-selector-button { box-sizing: border-box; max-width: 100%; min-height: 32px; margin: 0; padding: 4px 8px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font: inherit; cursor: pointer; }
+.weir-taste-sync-file input:disabled::file-selector-button { opacity: .55; cursor: not-allowed; }
+@media (hover: hover) {
+  .weir-taste-sync-file input:not(:disabled)::file-selector-button:hover { background: var(--dsw-alias-interactive-bg-hover); }
+}
+.weir-taste-history-answer { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); }
+.weir-taste-history-answer[data-applied="true"] { background: var(--dsw-alias-state-success-tertiary); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 30%, transparent); }
+.weir-taste-history-question { flex: 1 0 100%; }
+.weir-taste-history-answer-label { display: inline-flex; align-items: center; gap: 5px; font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); font-weight: 600; color: var(--dsw-alias-label-secondary); }
+.weir-taste-history-answer[data-applied="true"] .weir-taste-history-question { flex: 1 0 100%; }
+.weir-taste-history-answer[data-applied="true"] .weir-taste-history-answer-label { color: var(--dsw-alias-state-success-primary); }
+.weir-taste-history-answer-value { font-weight: 600; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
+.weir-taste-empty-box { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 16px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-card-fill); color: var(--dsw-alias-label-secondary); }
 .weir-taste-full-width { width: 100%; }
 .weir-taste-text-list { margin-block: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .weir-taste-title-button { min-width: 0; padding: 0; border: 0; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-weight: 600; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
 .weir-taste-title-button:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
+.weir-taste-inactive-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; overflow-wrap: anywhere; background: var(--dsw-alias-card-fill); border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); }
+.weir-taste-inactive-row:focus { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: -2px; }
+.weir-taste-inactive-actions { flex: 0 0 auto; max-width: 100%; margin-inline-start: auto; }
+.weir-taste-surface-card h3 { margin: 0; }
+.weir-taste-surface-card { min-width: 0; display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; border: 0.5px solid var(--dsw-alias-border-l2); box-shadow: var(--dsw-elevation-soft); }
+@media (max-width: 680px) {
+  .weir-taste-compare, .weir-taste-editor-grid, .weir-taste-sync-cards, .weir-taste-metrics { grid-template-columns: minmax(0, 1fr); }
+}
+/* Under a narrow/short viewport, scroll the whole page rather than letting
+   fixed chrome or notices consume the records' entire scrollport. */
+@media (max-width: 760px), (max-height: 520px) {
+  .weir-taste-page { overflow-y: auto; }
+  .weir-taste-page .weir-ui-page-inner { height: auto; min-height: 100%; overflow: visible; padding: 14px 16px; gap: 12px; }
+  .weir-taste-canvas, .weir-taste-attention, .weir-taste-view-scroll,
+  .weir-taste-layout, .weir-taste-layout .weir-ui-record-list, .weir-taste-layout .weir-ui-record-detail-pane { flex: 0 0 auto; overflow: visible; max-height: none; }
+  .weir-taste-notice-list { max-height: none; overflow: visible; }
+}
+@media (max-width: 760px) {
+  .weir-taste-layout { grid-template-columns: minmax(0, 1fr); }
+  .weir-taste-canvas[data-detail-open="true"] > .weir-taste-attention,
+  .weir-taste-canvas[data-detail-open="true"] > .weir-taste-toolbar { display: none; }
+  .weir-taste-search-wrap { flex-basis: 100%; }
+  .weir-taste-inactive-actions { flex-basis: 100%; }
+}
+/* Reserve clearance for the collapsed Desktop shell's top-left controls.
+   On narrow pages the clearance must sit outside the scrollport. */
+.weir-taste-page .weir-ui-page-inner { padding-top: 52px; }
+@media (max-width: 760px) {
+  .weir-taste-page:not([data-visual-viewport="compact"]) { border-block-start: 52px solid var(--dsw-alias-bg-base); }
+  .weir-taste-page:not([data-visual-viewport="compact"]) .weir-ui-page-inner { padding-top: 0; }
+}
+.weir-taste-page[data-visual-viewport="compact"] { overflow-y: auto; }
+.weir-taste-page[data-visual-viewport="compact"] .weir-ui-page-inner { height: auto; min-height: 100%; overflow: visible; padding: 10px; gap: 10px; }
+.weir-taste-page[data-visual-viewport="compact"] :is(.weir-taste-canvas, .weir-taste-attention, .weir-taste-view-scroll, .weir-taste-layout, .weir-ui-record-list, .weir-ui-record-detail-pane, .weir-taste-notice-list) { flex: 0 0 auto; overflow: visible; max-height: none; }
+.weir-taste-page[data-visual-viewport="compact"] .weir-taste-canvas[data-detail-open="true"] > :is(.weir-taste-attention, .weir-taste-toolbar) { display: none; }
+.weir-taste-page[data-visual-viewport="compact"] :is(.weir-taste-compare, .weir-taste-editor-grid, .weir-taste-metrics) { grid-template-columns: minmax(0, 1fr); }
+.weir-taste-page[data-visual-viewport="compact"] .weir-taste-search-wrap { flex-basis: 100%; }
+/* The native dialog lives in the top layer, but remains a descendant of the page. */
+.weir-taste-page[data-visual-viewport="compact"] .weir-taste-sync-cards { grid-template-columns: minmax(0, 1fr); }
 .weir-taste-card { position: relative; min-width: 0; display: grid; gap: 12px; border: 0.5px solid var(--dsw-alias-border-l2); }
 .weir-taste-card[data-taste-card-state="grace_countdown"] { border-color: var(--dsw-alias-state-business-primary); }
 .weir-taste-card[data-taste-card-state="held"] { border-color: var(--dsw-alias-state-warn-primary); }
@@ -263,7 +443,6 @@ window.__ModuleLoader__.load({
 .weir-taste-toggle-dot { width: 7px; height: 7px; border-radius: var(--dsw-radius-lg); flex: none; background: var(--dsw-alias-label-tertiary); }
 .weir-taste-toggle[aria-checked="true"] .weir-taste-toggle-dot { background: var(--dsw-alias-state-success-primary); }
 .weir-taste-toggle[data-error="true"] .weir-taste-toggle-dot { background: var(--dsw-alias-state-error-primary); }
-.weir-taste-history-list { min-width: 0; display: grid; gap: 12px; }
 .weir-taste-history-meta { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .weir-taste-card textarea:focus-visible, .weir-taste-card input:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
 @media (max-width: 600px) {
@@ -276,35 +455,128 @@ window.__ModuleLoader__.load({
       return jsx.jsx("style", { children: WEIR_UI_CSS, "data-weir-ui-styles": "" });
     }
 
+    const ICON_PATHS = {
+      "check": ["m3 8.5 3.1 3.1L13 4.8"],
+      "warning": ["M8 2.2 14.2 13H1.8L8 2.2ZM8 6v3.2M8 11.5v.1"],
+      "error": [["circle", 8, 8, 5.8], "m5.8 5.8 4.4 4.4m0-4.4-4.4 4.4"],
+      "info": [["circle", 8, 8, 5.8], "M8 7.2v4M8 4.8v.1"],
+      "branch-check": [["circle", 3.2, 3, 1.3], ["circle", 3.2, 13, 1.3], "M3.2 4.3v7.4M3.2 7.8h2.5c1.6 0 2.2-.8 2.2-2.1v-.4", "m8.5 10.7 1.8 1.8 3.2-4"],
+      "plus": ["M8 3.2v9.6M3.2 8h9.6"],
+      "search": [["circle", 7, 7, 4.3], "m10.3 10.3 3.2 3.2"],
+      "close": ["m4 4 8 8m0-8-8 8"],
+      "pin": ["M5.5 2.5h5l-.8 3.8 2 1.8v1.1H4.3V8.1l2-1.8-.8-3.8ZM8 9.2v4.3"],
+      "sparkles": ["M8 2.2 9.1 5.6 12.5 6.7 9.1 7.8 8 11.2 6.9 7.8 3.5 6.7 6.9 5.6 8 2.2ZM12.3 10.4l.5 1.4 1.4.5-1.4.5-.5 1.4-.5-1.4-1.4-.5 1.4-.5.5-1.4Z"],
+      "book": ["M2.5 3.4c1.6-.6 3.5-.6 5.5.4 2-.9 3.9-1 5.5-.4v9.2c-1.6-.6-3.5-.5-5.5.4-2-.9-3.9-1-5.5-.4V3.4ZM8 3.8v9.2"],
+      "globe": [["circle", 8, 8, 5.8], "M2.4 8h11.2M8 2.2c1.8 1.7 2.6 3.7 2.6 5.8S9.8 12.1 8 13.8C6.2 12.1 5.4 10.1 5.4 8S6.2 3.9 8 2.2Z"],
+      "folder": ["M2.2 4.3c0-.7.6-1.3 1.3-1.3h3l1.3 1.5h4.7c.7 0 1.3.6 1.3 1.3v6.2c0 .7-.6 1.3-1.3 1.3h-9c-.7 0-1.3-.6-1.3-1.3V4.3Z"],
+      "lock": ["M4.2 7.3h7.6c.5 0 .9.4.9.9v4.4c0 .5-.4.9-.9.9H4.2c-.5 0-.9-.4-.9-.9V8.2c0-.5.4-.9.9-.9ZM5.5 7.3V5.4a2.5 2.5 0 0 1 5 0v1.9"],
+      "sync": ["M13.2 7.5A5.2 5.2 0 0 0 4 4.8M2.8 8.5a5.2 5.2 0 0 0 9.2 2.7", "M3.8 2.6v2.4h2.4M12.2 13.4V11H9.8"],
+      "history": ["M3.2 8a4.8 4.8 0 1 0 1.4-3.4L2.8 6.4", "M2.8 3.8v2.6h2.6M8 5.2V8l2 1.2"],
+      "copy": ["M5.8 5.8h6.8c.5 0 .9.4.9.9v6c0 .5-.4.9-.9.9H5.8c-.5 0-.9-.4-.9-.9v-6c0-.5.4-.9.9-.9Z", "M3.4 10.2h-.3c-.5 0-.9-.4-.9-.9v-6c0-.5.4-.9.9-.9h6c.5 0 .9.4.9.9v.3"],
+      "edit": ["M10.7 2.8 13.2 5.3 6 12.5 2.8 13.2 3.5 10l7.2-7.2Z"],
+      "trash": ["M3 4.5h10M6 4.5V3.1c0-.4.3-.6.6-.6h2.8c.3 0 .6.2.6.6v1.4M4.4 4.5l.6 8.3c0 .4.4.7.8.7h4.4c.4 0 .8-.3.8-.7l.6-8.3"],
+      "pause": ["M5.3 3.5h1.8v9H5.3v-9ZM8.9 3.5h1.8v9H8.9v-9Z"],
+      "compass": [["circle", 8, 8, 5.8], "m10.4 5.6-1.4 3.4-3.4 1.4 1.4-3.4 3.4-1.4Z"],
+      "bulb": ["M6.2 11.4h3.6M6.6 13.3h2.8M8 2.3a4 4 0 0 0-2.2 7.3c.4.3.6.7.6 1.2v.6h3.2v-.6c0-.5.2-.9.6-1.2A4 4 0 0 0 8 2.3Z"],
+      "filter": ["M2.4 3.4h11.2L9.3 8.4v4.1l-2.6 1.1V8.4L2.4 3.4Z"],
+      "thumb-up": ["M5.2 7.2 7.6 2.8c.8 0 1.4.6 1.4 1.4v2.3h3.3c.7 0 1.3.6 1.1 1.4l-.8 3.9c-.1.6-.7 1-1.3 1H5.2V7.2ZM2.6 7.2h2.6v5.6H2.6V7.2Z"],
+      "refresh": ["M13 8a5 5 0 1 1-1.3-3.4L13.3 6M13.3 3.2V6h-2.8"],
+      "download": ["M8 2.6v7.6M5 7.4 8 10.4l3-3M2.8 12.8h10.4"],
+      "upload": ["M8 10.4V2.8M5 5.6 8 2.6l3 3M2.8 12.8h10.4"],
+      "arrow-right": ["M3.2 8h9.6M9.2 4.4 12.8 8l-3.6 3.6"],
+      "cat-architecture": ["M8 2.3 13.5 5.2 8 8.1 2.5 5.2 8 2.3ZM2.5 8.2 8 11.1l5.5-2.9M2.5 11.1 8 14l5.5-2.9"],
+      "cat-ui": ["M2.6 3.6c0-.6.5-1 1-1h8.8c.6 0 1 .4 1 1v8.8c0 .6-.4 1-1 1H3.6c-.5 0-1-.4-1-1V3.6ZM2.6 6.4h10.8M6.5 6.4v7"],
+      "cat-coding": ["M5.6 4.8 2.4 8l3.2 3.2M10.4 4.8 13.6 8l-3.2 3.2M8.9 3.6 7.1 12.4"],
+      "cat-writing": ["M3.4 2.6h6.4l2.8 2.8v8c0 .5-.4.8-.8.8H3.4c-.5 0-.8-.3-.8-.8V3.4c0-.5.3-.8.8-.8ZM5 7.5h6M5 10.3h4.2"],
+      "cat-workflow": [["circle", 3.6, 4.2, 1.4], ["circle", 12.4, 8, 1.4], ["circle", 3.6, 11.8, 1.4], "M5 4.2h2.2c1.4 0 2 .8 2 2.2v3.2c0 1.4-.6 2.2-2 2.2H5M9.2 8h1.8"],
+      "cat-communication": ["M2.6 3.8c0-.7.6-1.2 1.2-1.2h8.4c.7 0 1.2.5 1.2 1.2v6c0 .7-.5 1.2-1.2 1.2H6.5L3.6 13.4V11h-.2c-.5 0-.8-.4-.8-.9V3.8Z"],
+      "cat-general": ["M8 2.4 9.5 6l3.9.4-3 2.5.9 3.8L8 10.6l-3.3 2.1.9-3.8-3-2.5L6.5 6 8 2.4Z"],
+    };
+
     function WeirIcon(props = {}) {
       const size = Number.isFinite(props.size) ? props.size : 16;
       const name = props.name ?? "branch-check";
-      const children = name === "check"
-        ? [jsx.jsx("path", { d: "m3 8.5 3.1 3.1L13 4.8" }, "check")]
-        : name === "warning"
-          ? [jsx.jsx("path", { d: "M8 2.2 14.2 13H1.8L8 2.2ZM8 6v3.2M8 11.5v.1" }, "warning")]
-          : name === "error"
-            ? [jsx.jsx("circle", { cx: 8, cy: 8, r: 5.8 }, "circle"), jsx.jsx("path", { d: "m5.8 5.8 4.4 4.4m0-4.4-4.4 4.4" }, "cross")]
-            : name === "info"
-              ? [jsx.jsx("circle", { cx: 8, cy: 8, r: 5.8 }, "circle"), jsx.jsx("path", { d: "M8 7.2v4M8 4.8v.1" }, "info")]
-              : [
-                  jsx.jsx("circle", { cx: 3.2, cy: 3, r: 1.3 }, "branch-top"),
-                  jsx.jsx("circle", { cx: 3.2, cy: 13, r: 1.3 }, "branch-bottom"),
-                  jsx.jsx("path", { d: "M3.2 4.3v7.4M3.2 7.8h2.5c1.6 0 2.2-.8 2.2-2.1v-.4" }, "branch"),
-                  jsx.jsx("path", { d: "m8.5 10.7 1.8 1.8 3.2-4" }, "check"),
-                ];
+      const spec = Object.hasOwn(ICON_PATHS, name) ? ICON_PATHS[name] : ICON_PATHS["branch-check"];
+      const children = spec.map((item, idx) => Array.isArray(item)
+        ? jsx.jsx(item[0], { cx: item[1], cy: item[2], r: item[3] }, idx)
+        : jsx.jsx("path", { d: item }, idx));
       return jsx.jsxs("svg", {
         width: size, height: size, viewBox: "0 0 16 16", fill: "none",
-        stroke: "currentColor", strokeLinecap: "round", strokeLinejoin: "round",
+        stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round",
         className: props.className, style: props.style, "aria-hidden": "true",
         "data-weir-icon": name, children,
       });
     }
 
+    function SegmentedControl(props) {
+      const options = Array.isArray(props.options) ? props.options : [];
+      const optionRefs = react.useRef([]);
+      const disabledAll = props.disabled === true;
+      const selectIndex = index => {
+        const target = options[index];
+        if (!target || disabledAll || target.disabled || props.pending) return;
+        optionRefs.current[index]?.focus?.();
+        if (target.value !== props.value) return props.onChange?.(target.value);
+      };
+      const enabledIndices = options.map((opt, idx) => (!disabledAll && !opt.disabled ? idx : -1)).filter(idx => idx >= 0);
+      const activeIndex = enabledIndices.find(idx => options[idx].value === props.value) ?? enabledIndices[0];
+      const onKeyDown = (event, currentIndex) => {
+        if (!enabledIndices.length || props.pending) return;
+        const pos = enabledIndices.indexOf(currentIndex);
+        let nextIndex = -1;
+        if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+          nextIndex = enabledIndices[(pos + 1) % enabledIndices.length];
+        } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+          nextIndex = enabledIndices[(pos <= 0 ? enabledIndices.length - 1 : pos - 1)];
+        } else if (event.key === "Home") {
+          nextIndex = enabledIndices[0];
+        } else if (event.key === "End") {
+          nextIndex = enabledIndices[enabledIndices.length - 1];
+        } else {
+          return;
+        }
+        event.preventDefault?.();
+        return selectIndex(nextIndex);
+      };
+      return jsx.jsx("div", {
+        className: ["weir-ui-segmented", props.className].filter(Boolean).join(" "),
+        role: "radiogroup",
+        "aria-label": props.label,
+        "aria-describedby": props.describedBy,
+        "aria-busy": props.pending || undefined,
+        "data-size": props.size ?? "sm",
+        children: options.map((opt, idx) => {
+          const selected = opt.value === props.value;
+          const optDisabled = disabledAll || opt.disabled === true;
+          const tabIndex = idx === activeIndex ? 0 : -1;
+          return jsx.jsxs("button", {
+            ref: node => { optionRefs.current[idx] = node; },
+            type: "button",
+            role: "radio",
+            className: "weir-ui-segmented-option",
+            "aria-checked": selected,
+            "aria-disabled": props.pending || undefined,
+            "data-accent": opt.accent,
+            "data-value": opt.value,
+            title: opt.title,
+            disabled: optDisabled,
+            tabIndex,
+            onClick: () => selectIndex(idx),
+            onKeyDown: event => onKeyDown(event, idx),
+            children: [
+              opt.icon ? jsx.jsx(WeirIcon, { name: opt.icon, size: props.size === "md" ? 14 : 13 }, "icon") : null,
+              jsx.jsx("span", { children: opt.label }, "label"),
+            ],
+          }, opt.value);
+        }),
+      });
+    }
+
+    // React 18 reserves ref on function components; pass the native ref explicitly.
     function Button(props) {
-      const { variant = "secondary", className = "", children, ...rest } = props;
+      const { variant = "secondary", className = "", children, buttonRef, ...rest } = props;
       return jsx.jsx("button", {
-        type: "button", ...rest,
+        type: "button", ...rest, ref: buttonRef,
         className: ["weir-ui-button", className].filter(Boolean).join(" "),
         "data-variant": variant,
         "data-size": props.size ?? "sm",
@@ -608,8 +880,12 @@ window.__ModuleLoader__.load({
       };
       viewport.addEventListener?.("resize", contain);
       viewport.addEventListener?.("scroll", contain);
+      // The dialog can grow without a viewport event (e.g. import or preview).
+      const observer = typeof view.ResizeObserver === "function" ? new view.ResizeObserver(contain) : null;
+      observer?.observe(dialog);
       contain();
       return () => {
+        observer?.disconnect();
         viewport.removeEventListener?.("resize", contain);
         viewport.removeEventListener?.("scroll", contain);
         restore();
@@ -733,8 +1009,8 @@ window.__ModuleLoader__.load({
           jsx.jsx("h2", { id: `${props.id}-title`, children: props.title }, "title"),
           jsx.jsx("div", { id: `${props.id}-body`, children: props.body }, "body"),
           jsx.jsxs("div", { className: "weir-ui-actions", children: [
-            jsx.jsx(Button, { ref: cancelRef, variant: "secondary", disabled: props.pending, onClick: onCancel, children: props.cancelLabel }, "cancel"),
-            jsx.jsx(Button, { ref: confirmRef, variant: props.danger ? "danger" : "primary", disabled: props.pending, onClick: onConfirm, children: props.confirmLabel }, "confirm"),
+            jsx.jsx(Button, { buttonRef: cancelRef, variant: "secondary", disabled: props.pending, onClick: onCancel, children: props.cancelLabel }, "cancel"),
+            jsx.jsx(Button, { buttonRef: confirmRef, variant: props.danger ? "danger" : "primary", disabled: props.pending, onClick: onConfirm, children: props.confirmLabel }, "confirm"),
           ] }, "actions"),
         ],
       });
@@ -929,6 +1205,7 @@ window.__ModuleLoader__.load({
     exports.WEIR_UI_CSS = WEIR_UI_CSS;
     exports.WeirStyles = WeirStyles;
     exports.WeirIcon = WeirIcon;
+    exports.SegmentedControl = SegmentedControl;
     exports.Button = Button;
     exports.Badge = Badge;
     exports.Field = Field;

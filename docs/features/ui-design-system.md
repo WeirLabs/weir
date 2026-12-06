@@ -16,6 +16,7 @@ Weir 的浏览器半区（`plugins/weir-harness/lib/client.*.js`）不是一堆�
 - **禁止 `var(--dsw-x, fallback)`**：fallback 会掩盖拼错的令牌名。历史上正是靠 fallback 藏着 9 个不存在的令牌（`--dsw-alias-focus-ring`、`--dsw-alias-interactive-bg-solid` 等）。
 - 唯一允许的字面色是与主题无关的模态黑色蒙层 `rgba(0, 0, 0, .32)`。
 - 插件不通过 `ctx.theme.overrideTokens` 改写全局主题。
+- 状态与强调分别使用语义令牌：试运行警示用 `--dsw-alias-state-warn-*`，已应用答案用 `--dsw-alias-state-success-*`；偏好做法的强调面与中性对照面不可代替状态标记。保留状态文案与图标，不靠颜色独立传达含义。
 
 ## 3. 圆角与材质
 
@@ -36,6 +37,7 @@ Weir 的浏览器半区（`plugins/weir-harness/lib/client.*.js`）不是一堆�
 ## 4. 遮罩与浮层
 
 - 确认类模态使用原生 `<dialog>.showModal()`：黑色半透明遮罩、背景 inert、滚动锁（root/body/页面/实际滚动祖先）、焦点进入与归还、Esc 与点击遮罩关闭。
+- 非锚定模态以 `visualViewport` 为边界：视口缩小（如 200% 缩放）时限制宽高并让内容体滚动。展开导入等表单会改变对话框尺寸；用 `ResizeObserver` 重新夹取位置，关闭时解除观察。
 - 输入框旁的选择器同样是原生 dialog（保留焦点陷阱与滚动锁），但**锚定到触发器上方**：遮罩透明、宽度 320–360px、上方空间不足翻转到下方、每次定位保留 8px 视觉视口边距、由 ResizeObserver 在内容变化后重排。
 - 菜单/下拉统一材质：R16 外层 + 4px 内边距 + R12/H32 菜单项 + `--dsw-alias-bg-layer-2` + `--dsw-elevation-panel`。共用浮层与对话框内容面也使用这一实色主题底色；不使用玻璃填充、背景模糊或全局令牌覆盖。独立遮罩、无填充次要动作及实色底面上的菜单行状态不变。
 - 下拉菜单在视觉视口内留边距；下方空间不足时尝试翻到上方，再按需解除横向锚定、限制列表高度。在滚动容器内打开时，菜单不随容器边缘裁切。打开菜单或切换内页会把焦点移到首项（空内页聚焦菜单本身）；方向键移动，Esc、选择和点外关闭后归还焦点，Tab / Shift+Tab 继续正常的焦点顺序。
@@ -48,7 +50,11 @@ Weir 的浏览器半区（`plugins/weir-harness/lib/client.*.js`）不是一堆�
 
 ## 6. 原语
 
-`PageHeader`、`Section`、`Row`、`Button`（`sm`/`md`，`primary|secondary|ghost|danger`）、`Field`、`Badge`、`Notice`、`Skeleton`、`Tabs`、`Menu`/`MenuItem`/`MenuSeparator`、`Disclosure`、`ConfirmDialog`、`ModalFrame`、`LoadingState`/`EmptyState`/`ErrorState`。
+`PageHeader`、`Section`、`Row`、`Button`（`sm`/`md`，`primary|secondary|ghost|danger`）、`Field`、`Badge`、`Notice`、`Skeleton`、`Tabs`、`SegmentedControl`、`Menu`/`MenuItem`/`MenuSeparator`、`Disclosure`、`ConfirmDialog`、`ModalFrame`、`LoadingState`/`EmptyState`/`ErrorState`。
+
+`Tabs` 切换视图；`SegmentedControl` 用于作用域、调度层级等互斥值，采用 `radiogroup` / `radio` 和单一 Tab 停靠点。方向键循环、Home/End 跳到首末可用项并提交；异步提交期间保留焦点、阻止重复切换。
+
+`WeirIcon` 共用 16×16 线性矢量图标；领域、作用域、层级、动作与状态沿用同一套笔画。图标与文案并用；只有图标的按钮提供可访问名称。
 层级纪律：
 
 - **重点提醒**（需要用户行动或知情确认的状态，如升级原因、首次确认门）一律 `Notice` 的 `warn`/`error` 档，两档都带左侧重点条，禁止用普通段落呈现。
@@ -63,12 +69,14 @@ Weir 的浏览器半区（`plugins/weir-harness/lib/client.*.js`）不是一堆�
 ## 8. 验证与已知边界
 
 - 单元与契约测试覆盖原语行为、焦点/滚动锁/几何夹取。
-- 真实渲染证据用隔离 profile 的 Desktop 截图（`.weir/uiux-visual/`），覆盖明暗主题与锚定浮层定位。
-- 已知边界：状态圆点（6–8px）仍使用 `border-radius: 50%`，未配对 `corner-shape: round`（该尺寸下视觉差异不可辨，记为有意例外）；完整视觉矩阵（中英、360/768/1440、200% 缩放、键盘-only）在变更验收阶段补齐。
+- 真实渲染证据用隔离 profile 的 Desktop 截图。偏好与品味的 [Desktop 视觉测试](../../plugins/weir-test-harness/spikes/taste/uiux-visual.mjs) 用超过视口容量的实库列表，在中英、明暗、360/768/1440 CSS px 和 100%/200% 下检查列表及数据与同步对话框；另验证窄屏进入/返回详情、键盘切换层级和 Esc 归还焦点。证据以 `screenshots.json` 的绝对路径为索引，辅以 `checks.json` 和运行时错误、清理记录。原生下拉的 OS 弹出菜单不在键盘验证范围；200% 是视觉视口缩放，非 OS 放大。
+- 360px、200% 下另以 Tab 进入溢出导入表单的文本框，并检查对话框实际滚动；待确认、已停用与抑制、代答记录的截图另在 1440px、100% 采集。
+- 已知边界：状态圆点（6–8px）仍使用 `border-radius: 50%`，未配对 `corner-shape: round`（该尺寸下视觉差异不可辨，记为有意例外）。
 
 ## 9. 滚动堆叠容器与 chunk 缓存
 
-两条运行纪律，均来自 2026-11 判断记录重叠事故的三轮误诊：
+滚动堆叠与缓存键纪律来自 2026-11 判断记录重叠事故的三轮误诊：
 
 - **滚动堆叠必须是 flex 列**（`docs/spikes.md` S50）：任何自身 `overflow` 滚动的堆叠容器（记录/助手列表、详情窗格、选择器列表体、收件箱/指标视图）禁止单列 grid——内容总高超过容器后 Chromium 把 auto 轨道压到条目 `min-height`，行互相压盖；一律 `display:flex; flex-direction:column` 且子元素 `flex: 0 0 auto`。契约测试钉死。验证此类修复必须用「内容总高超过容器」的真实数据量，注入两三行不算数。
+- **响应式滚动归属**：偏好与品味宽屏用 grid 分列，内部列表与详情各自用 flex 列滚动；窄屏以进入详情／返回列表替代并排，页面本身滚动。视觉视口缩小时也将内部滚动交还页面；模态打开时则锁定背景，只允许对话框内容体滚动。
 - **chunk 缓存键 = 入口 rev**（`docs/spikes.md` S49）：宿主以入口 `lib/client.js` 的 fs 元数据生成 rev 作为全部 lazy chunk URL 的唯一缓存键且 `cache-control: immutable`。客户端修复合入后必须重建 digest 顶起 rev，并让用户完全退出重开 App；排查「代码已修但界面没变」先验证渲染端实际字节，再谈缓存理论。记录行的 `display`/`width`/`box-sizing` 内联在元素上作为兜底。

@@ -17,6 +17,9 @@ const ALLOWED_TOKENS = new Set([
   '--dsw-alias-bg-layer-3',
   '--dsw-alias-bg-overlay',
   '--dsw-alias-bg-skeleton',
+  '--dsw-alias-bg-module-platform',
+  '--dsw-alias-card-fill',
+  '--dsw-alias-card-fill-hover',
   '--dsw-alias-border-l1',
   '--dsw-alias-border-l2',
   '--dsw-alias-border-l3',
@@ -26,6 +29,7 @@ const ALLOWED_TOKENS = new Set([
   '--dsw-alias-button-primary-fill',
   '--dsw-alias-button-primary-hover',
   '--dsw-alias-interactive-bg-hover',
+  '--dsw-alias-interactive-bg-hover-danger',
   '--dsw-alias-label-deep-diving',
   '--dsw-alias-label-on-color',
   '--dsw-alias-label-primary-foreground',
@@ -41,6 +45,10 @@ const ALLOWED_TOKENS = new Set([
   '--dsw-alias-state-success-primary',
   '--dsw-alias-state-warn-label',
   '--dsw-alias-state-warn-primary',
+  '--dsw-alias-state-business-tertiary',
+  '--dsw-alias-state-done-primary',
+  '--dsw-alias-state-success-tertiary',
+  '--dsw-alias-state-warn-tertiary',
   '--dsw-alias-toast-bg',
   '--dsw-alias-toast-label',
   '--dsw-elevation-panel',
@@ -158,4 +166,15 @@ test('design system: filled selectors and elevated content use opaque tokens wit
   assert.match(rule(String.raw`\.weir-ui-menu::backdrop`), /background: transparent/)
   assert.doesNotMatch(css, /data-platform|overrideTokens|^\s*--dsw-[\w-]+\s*:/m)
   eachFile((name, source) => assert.doesNotMatch(source, /--dsw-specific-menu|backdrop-?filter/i, name))
+})
+
+test('design system: taste scrolling stacks obey S50 flex-column + non-shrinking children and segmented control contract', () => {
+  const css = readFileSync(new URL('client.weir-ui.js', LIB), 'utf8')
+  assert.match(css, /\.weir-ui-record-list, \.weir-ui-record-detail-pane \{[^}]*display: flex; flex-direction: column/)
+  assert.match(css, /\.weir-ui-record-list > \*, \.weir-ui-record-detail-pane > \* \{ flex: 0 0 auto/)
+  assert.match(css, /\.weir-taste-view-scroll \{[^}]*display: flex; flex-direction: column/)
+  assert.match(css, /\.weir-taste-view-scroll > \* \{ flex: 0 0 auto/)
+  assert.match(css, /\.weir-ui-segmented \{[^}]*background: var\(--dsw-alias-bg-module-platform\)/)
+  assert.match(css, /\.weir-ui-segmented-option\[aria-checked="true"\]/)
+  assert.match(css, /\.weir-taste-sync-dialog \{/)
 })

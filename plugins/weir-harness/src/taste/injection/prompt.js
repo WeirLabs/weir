@@ -18,26 +18,40 @@ export function compareTasteEntries(a, b) {
     weight(b) - weight(a) || (a.entryId < b.entryId ? -1 : a.entryId > b.entryId ? 1 : 0)
 }
 
-export function renderBoundedTasteEntries(entries, { header, footer = '', maxEntries, maxChars }) {
+function selectBoundedTasteEntries(entries, { header, footer = '', maxEntries, maxChars }) {
   let text = header
-  let count = 0
+  const included = []
   for (const entry of entries) {
-    if (count >= maxEntries) break
+    if (included.length >= maxEntries) break
     const exceptions = entry.exceptions?.length ? `; Except: ${entry.exceptions.map(oneLine).join('; ')}` : ''
     const tags = entry.categories?.length ? `|${entry.categories.join(',')}` : ''
     const line = `\n- [${entry.scope}${tags}] When ${oneLine(entry.when)}: Prefer ${oneLine(entry.prefer)} over ${oneLine(entry.over)}. (Because: ${oneLine(entry.because)}${exceptions})`
     if (text.length + line.length + footer.length > maxChars) continue
     text += line
-    count++
+    included.push(entry)
   }
-  return count ? text + footer : ''
+  return { included, text: included.length ? text + footer : '' }
+}
+
+export function renderBoundedTasteEntries(entries, options) {
+  return selectBoundedTasteEntries(entries, options).text
 }
 
 export function hotTasteEntries(entries) {
   return entries.filter(entry => entry.deletedAt == null && LIVE_STATUSES.includes(entry.status) && entry.tier !== 'warm').sort(compareTasteEntries)
 }
 
+function selectTasteCard(entries, { enabled, hotMaxEntries, hotMaxTokens }) {
+  if (!enabled) return { included: [], text: '' }
+  return selectBoundedTasteEntries(hotTasteEntries(entries), { header: HEADER, maxEntries: hotMaxEntries, maxChars: hotMaxTokens * 4 })
+}
+
+export function summarizeTasteCard({ entries, enabled = true, hotMaxEntries = DEFAULT_HOT_MAX_ENTRIES, hotMaxTokens = DEFAULT_HOT_MAX_TOKENS }) {
+  const { included, text } = selectTasteCard(entries, { enabled, hotMaxEntries, hotMaxTokens })
+  return { includedCount: included.length, pinnedCount: included.filter(entry => entry.tier === 'hot').length,
+    maxEntries: hotMaxEntries, estimatedTokens: Math.ceil(text.length / 4), maxTokens: hotMaxTokens }
+}
+
 export function renderTasteCard({ entries, context, enabled = true, hotMaxEntries = DEFAULT_HOT_MAX_ENTRIES, hotMaxTokens = DEFAULT_HOT_MAX_TOKENS }) {
-  if (!enabled || isDelegatedChild(context)) return ''
-  return renderBoundedTasteEntries(hotTasteEntries(entries), { header: HEADER, maxEntries: hotMaxEntries, maxChars: hotMaxTokens * 4 })
+  return selectTasteCard(entries, { enabled: enabled && !isDelegatedChild(context), hotMaxEntries, hotMaxTokens }).text
 }

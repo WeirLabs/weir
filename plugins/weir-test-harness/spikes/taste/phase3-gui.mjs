@@ -76,6 +76,9 @@ async function prepare() {
   report('home/profiles/desktop/cordis.patch.yml', [
     { id: 'agent-default-model', config: { provider: 'mock', model: 'mock-1' } },
     { id: 'agent-preset-registry', config: { default: 'weir' } },
+    // Use the supported 10-second ceiling for this timed GUI fixture, leaving
+    // headroom for CDP and window animation without changing the product defaults.
+    { id: 'weir-settings', config: { tasteGraceMinMs: 10_000, tasteGraceMaxMs: 10_000 } },
     { insert: [{ id: 'taste-gui-mock-llm', name: 'weir-test-harness/mock-llm' }] },
   ])
   writeFileSync(join(profile, 'pnpm-workspace.yaml'), 'packages:\n  - .\nnodeLinker: hoisted\nautoInstallPeers: false\n')
@@ -280,9 +283,7 @@ async function review() {
   await click(action(applyState, 'apply-now'))
   check('apply-now ends the second countdown before its deadline and delivers the proposal', await waitForReceipt('gui-apply', proposal) &&
     await until('applied proposal', () => visible(cardAt('applied', applyId), proposal)) &&
-    cases(sessionB).find(row => row.case_id === applyId)?.updated_at < applyRow?.grace_deadline_at)
-  await click(action(cardAt('applied', applyId), 'acknowledge'))
-  check('acknowledging the applied card updates its feedback badge', await until('acknowledged feedback', () => visible(cardAt('applied', applyId), '已认可')))
+    applyRow?.grace_deadline_at != null && cases(sessionB).find(row => row.case_id === applyId)?.updated_at < applyRow.grace_deadline_at)
 
   const disclosure = 'button[data-turn-process="3"]'
   const cardLayout = () => cdp.evaluate(`(() => {
@@ -296,6 +297,10 @@ async function review() {
     const value = await cardLayout()
     return value.expanded === 'false' && value
   })
+  // The receipt can appear before the turn finishes folding. Click only after
+  // the final layout is committed so the card cannot move under the pointer.
+  await click(action(cardAt('applied', applyId), 'acknowledge'))
+  check('acknowledging the applied card updates its feedback badge', await until('acknowledged feedback', () => visible(cardAt('applied', applyId), '已认可')))
   check('both receipts remain visible and unique while the completed turn is folded', unique(folded), folded)
   await click(disclosure)
   const open = await until('turn process expanded', async () => {
@@ -315,14 +320,14 @@ async function review() {
     const rows = [...document.querySelectorAll('[data-taste-history] article')];
     if (rows.length !== 2) return null;
     return rows.map(row => ({ state: row.dataset.historyState, time: row.querySelector('time')?.dateTime,
-      title: row.querySelector('strong')?.innerText, text: row.innerText,
-      answers: [...row.querySelectorAll('.weir-ui-answer-summary > div')].map(el => el.innerText),
+      title: row.querySelector('h2')?.innerText, text: row.innerText,
+      answers: [...row.querySelectorAll('.weir-taste-history-answer[data-applied="true"] .weir-taste-history-answer-value')].map(el => el.innerText),
       chips: [...row.querySelectorAll('.weir-taste-cited-chips button')].map(el => el.innerText) }));
   })()`))
   check('fourth tab shows newest-first cases, applied states, answers, rationale and cited preference chips',
     history[0].time > history[1].time && history[0].title === phases['gui-apply'][0].question && history[1].title === phases['gui-held'][0].question &&
     history.every((row, index) => row.state === 'applied' && row.text.includes(rationale) && row.chips.includes(preference.prefer) &&
-      isDeepStrictEqual(row.answers, [index ? manual : proposal])), history)
+      row.text.split(row.title).length === 2 && row.text.includes('已应用回答') && isDeepStrictEqual(row.answers, [index ? manual : proposal])), history)
   await screenshot('history-tab')
   report('session-evidence.json', { sessionA, sessionB, heldId, applyId, folded, open, closed, history })
 }

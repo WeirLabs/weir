@@ -77,6 +77,46 @@ window.__ModuleLoader__.load({
       return num(counts.trial) + num(counts.candidate) + num(counts.pendingSuggestions) + num(counts.docSuggestions);
     }
 
+    function hotCardMetricsOf(hotCard) {
+      if (!hotCard || typeof hotCard !== "object") return null;
+      const { includedCount, pinnedCount, maxEntries, estimatedTokens, maxTokens } = hotCard;
+      if (![includedCount, pinnedCount, maxEntries, estimatedTokens, maxTokens].every(value => Number.isSafeInteger(value) && value >= 0) ||
+          maxEntries === 0 || maxTokens === 0 || pinnedCount > includedCount || includedCount > maxEntries || estimatedTokens > maxTokens) return null;
+      const autoCount = includedCount - pinnedCount;
+      const pinnedPct = (pinnedCount / maxEntries) * 100;
+      const autoPct = (autoCount / maxEntries) * 100;
+      return { includedCount, pinnedCount, autoCount, maxEntries, pinnedPct, autoPct, estimatedTokens, maxTokens };
+    }
+
+    function usageMetricsOf(entry) {
+      const nonNeg = (value) => (Number.isFinite(value) && value > 0 ? Math.floor(value) : 0);
+      const applied = nonNeg(entry?.appliedCount);
+      const recalled = nonNeg(entry?.recallCount);
+      const overridden = nonNeg(entry?.overriddenCount);
+      const total = applied + recalled + overridden;
+      const max = Math.max(applied, recalled, overridden);
+      const pct = (count) => (max > 0 ? Math.round((count / max) * 100) : 0);
+      return {
+        total,
+        max,
+        items: [
+          { key: "applied", count: applied, pct: pct(applied) },
+          { key: "recalled", count: recalled, pct: pct(recalled) },
+          { key: "overridden", count: overridden, pct: pct(overridden) },
+        ],
+      };
+    }
+
+    function hasActiveFilter(filter) {
+      if (!filter || typeof filter !== "object") return false;
+      return [filter.scope, filter.category, filter.tier].some(value => value && value !== "all") ||
+        (typeof filter.query === "string" && filter.query.trim().length > 0);
+    }
+
+    function categoryIconOf(category) {
+      return TASTE_CATEGORIES.includes(category) ? `cat-${category}` : "cat-general";
+    }
+
     const SYNC_EXPORTS = Object.freeze([
       { action: "export-markdown", method: "exportMarkdown", field: "markdown", mime: "text/markdown", label: "tasteSyncMarkdown", summary: "tasteSyncMarkdownSaved" },
       { action: "export-json", method: "exportJsonBackup", field: "json", mime: "application/json", label: "tasteSyncBackup", summary: "tasteSyncBackupSaved" },
@@ -269,7 +309,6 @@ window.__ModuleLoader__.load({
         tasteDecayTitle: "Preferences to review ({count})",
         tasteDecayOverridden: "Overridden {count} times",
         tasteDecayUnused: "Not used in {days} days",
-        tasteSyncTitle: "Data & Sync",
         tasteSyncMarkdown: "Export Markdown",
         tasteSyncBackup: "Export JSON backup",
         tasteSyncOps: "Export sync ops (JSONL)",
@@ -280,7 +319,7 @@ window.__ModuleLoader__.load({
         tasteSyncCopy: "Copy export",
         tasteSyncOpenImport: "Import sync ops (JSONL)",
         tasteSyncSubmit: "Confirm import",
-        tasteSyncFile: "Choose a sync file",
+        tasteSyncFile: "No file selected",
         tasteSyncPaste: "Or paste a sync package (JSONL)",
         tasteSyncImported: "Created {created}, merged {merged}, skipped {skipped}, protected by user lock {protectedCount}.",
         tasteSyncInvalid: "This sync package is invalid. No preferences were changed.",
@@ -295,7 +334,6 @@ window.__ModuleLoader__.load({
         tasteNoticeTrialPromoted: "Repeated preference now in trial: {summary}",
         tasteNoticeLockedSuggestion: "Suggested change to a protected preference: {summary}",
         tasteNoticeAck: "Dismiss notification",
-        tasteSourceExcerpts: "Source excerpts",
         tasteSourcesLoading: "Loading excerpts…",
         tasteSourcesFailed: "Source excerpts could not be loaded.",
         tasteNoSources: "No source excerpts for this preference.",
@@ -355,16 +393,13 @@ window.__ModuleLoader__.load({
         tasteCatWorkflow: "Workflow",
         tasteCatCommunication: "Communication",
         tasteCatGeneral: "General",
-        tasteStatsLine: "Applied {applied} · Recalled {recalled} · Overridden {overridden}",
         tasteLockedBadge: "Protected by your edits",
         tasteDisable: "Disable",
         tasteReenable: "Re-enable",
-        tastePromoteDoc: "Turn into doc snippet",
         tastePromoteDocHint: "Copy this Markdown block into AGENTS.md or docs/design.md when a preference becomes a shared team convention.",
         tasteCopySnippet: "Copy Markdown",
         tasteCopied: "Copied",
         tasteCopyManually: "Clipboard unavailable. Select the Markdown to copy it manually.",
-        tasteRevisions: "Revision history",
         tasteRevisionsLoading: "Loading revisions…",
         tasteRevisionsEmpty: "No earlier revisions yet.",
         tasteRevisionLabel: "Revision {revision}",
@@ -460,6 +495,38 @@ window.__ModuleLoader__.load({
         tasteCardConflict: "This auto-answer card already changed state.",
         tasteCardReadFailed: "Auto-answer card could not be loaded.",
         tasteCardActionFailed: "Action could not be completed. Please try again.",
+        tasteSyncButton: "Data & Sync",
+        tasteSyncDialogTitle: "Data & Sync",
+        tasteSyncDialogDesc: "Export readable notes, full backups, or sync packages across devices.",
+        tasteClose: "Close",
+        tasteHotCardLabel: "Core card",
+        tasteHotCardRatio: "{included}/{max}",
+        tasteHotCardTooltip: "{included} of {max} entries active in Core Card ({pinned} pinned) · ~{tokens}/{maxTokens} tokens",
+        tasteClearFilters: "Clear filters",
+        tasteEmptyNoEntries: "No preferences yet. Create one or keep chatting to let Weir learn naturally.",
+        tasteFilterMore: "More filters",
+        tasteSearchClear: "Clear search",
+        tasteTrialStripExpand: "Show all {count}",
+        tasteTrialStripCollapse: "Show fewer",
+        tasteDecayBadge: "Needs review",
+        tasteUsageEmpty: "No usage recorded yet",
+        tasteUsageApplied: "Applied",
+        tasteUsageRecalled: "Recalled",
+        tasteUsageOverridden: "Overridden",
+        tasteTierShortHot: "Pinned",
+        tasteTierShortAuto: "Auto",
+        tasteTierShortWarm: "On demand",
+        tasteTierChangedAnnounce: "Moved to {tier}",
+        tasteDrawerSources: "Sources",
+        tasteDrawerRevisions: "History (v{count})",
+        tasteDrawerDoc: "Doc snippet",
+        tasteHistoryProposedLabel: "Proposed answer",
+        tasteHistoryAppliedLabel: "Applied answer",
+        tasteHistoryQuestionCount: "{count} questions",
+        tasteHistoryStatePending: "Awaiting application",
+        tasteHistoryStateUnknown: "Unknown status",
+        tasteCandidateProposal: "Proposed preference",
+        tasteLegacyReviewButton: "Review import",
       },
       zh: {
         tastePageTitle: "偏好与品味",
@@ -486,7 +553,6 @@ window.__ModuleLoader__.load({
         tasteDecayTitle: "建议检视的偏好（{count} 条）",
         tasteDecayOverridden: "已被纠正 {count} 次",
         tasteDecayUnused: "已有 {days} 天未使用",
-        tasteSyncTitle: "数据与同步",
         tasteSyncMarkdown: "导出 Markdown",
         tasteSyncBackup: "导出 JSON 备份",
         tasteSyncOps: "导出同步变更包 (JSONL)",
@@ -497,7 +563,7 @@ window.__ModuleLoader__.load({
         tasteSyncCopy: "复制导出内容",
         tasteSyncOpenImport: "导入同步变更包 (JSONL)",
         tasteSyncSubmit: "确认导入",
-        tasteSyncFile: "选择同步文件",
+        tasteSyncFile: "未选择文件",
         tasteSyncPaste: "或粘贴同步变更包 (JSONL)",
         tasteSyncImported: "已新建 {created}、合并 {merged}、跳过 {skipped}、用户锁保护 {protectedCount}。",
         tasteSyncInvalid: "同步变更包无效，未修改任何偏好。",
@@ -512,7 +578,6 @@ window.__ModuleLoader__.load({
         tasteNoticeTrialPromoted: "反复确认的偏好开始试运行：{summary}",
         tasteNoticeLockedSuggestion: "受保护偏好有更新建议：{summary}",
         tasteNoticeAck: "关闭通知",
-        tasteSourceExcerpts: "来源摘录",
         tasteSourcesLoading: "正在加载摘录…",
         tasteSourcesFailed: "来源摘录加载失败。",
         tasteNoSources: "这条偏好暂无来源摘录。",
@@ -572,16 +637,13 @@ window.__ModuleLoader__.load({
         tasteCatWorkflow: "工作流",
         tasteCatCommunication: "沟通",
         tasteCatGeneral: "通用",
-        tasteStatsLine: "生效 {applied} · 召回 {recalled} · 纠正 {overridden}",
         tasteLockedBadge: "受手动编辑保护",
         tasteDisable: "停用",
         tasteReenable: "重新启用",
-        tastePromoteDoc: "转为文档建议",
         tastePromoteDocHint: "当一条偏好上升为团队共享规范时，可复制下方 Markdown 片段粘贴到 AGENTS.md 或 docs/design.md。",
         tasteCopySnippet: "复制 Markdown",
         tasteCopied: "已复制",
         tasteCopyManually: "剪贴板不可用。请选中 Markdown 并手动复制。",
-        tasteRevisions: "修订历史",
         tasteRevisionsLoading: "正在读取修订历史…",
         tasteRevisionsEmpty: "暂无更早的修订记录。",
         tasteRevisionLabel: "第 {revision} 版",
@@ -677,6 +739,38 @@ window.__ModuleLoader__.load({
         tasteCardConflict: "这张反悔卡状态已更新。",
         tasteCardReadFailed: "反悔卡加载失败。",
         tasteCardActionFailed: "操作未能完成，请重试。",
+        tasteSyncButton: "数据与同步",
+        tasteSyncDialogTitle: "数据与同步",
+        tasteSyncDialogDesc: "导出可读文档、完整备份或跨设备同步变更包。",
+        tasteClose: "关闭",
+        tasteHotCardLabel: "核心品味卡",
+        tasteHotCardRatio: "{included}/{max}",
+        tasteHotCardTooltip: "核心品味卡已装载 {included}/{max} 条（手动置顶 {pinned} 条）· 约 {tokens}/{maxTokens} tokens",
+        tasteClearFilters: "清空筛选",
+        tasteEmptyNoEntries: "还没有生效中的偏好。你可以手动新建，或在日常对话中让 Weir 自然沉淀。",
+        tasteFilterMore: "筛选",
+        tasteSearchClear: "清空搜索",
+        tasteTrialStripExpand: "展开全部 {count} 条",
+        tasteTrialStripCollapse: "收起",
+        tasteDecayBadge: "建议检视",
+        tasteUsageEmpty: "尚无使用记录",
+        tasteUsageApplied: "已生效",
+        tasteUsageRecalled: "已召回",
+        tasteUsageOverridden: "被纠正",
+        tasteTierShortHot: "置顶核心",
+        tasteTierShortAuto: "自动",
+        tasteTierShortWarm: "按需",
+        tasteTierChangedAnnounce: "已切换为「{tier}」",
+        tasteDrawerSources: "来源摘录",
+        tasteDrawerRevisions: "修订历史 (v{count})",
+        tasteDrawerDoc: "复制文档建议",
+        tasteHistoryProposedLabel: "拟定回答",
+        tasteHistoryAppliedLabel: "已应用回答",
+        tasteHistoryQuestionCount: "{count} 个问题",
+        tasteHistoryStatePending: "等待应用",
+        tasteHistoryStateUnknown: "未知状态",
+        tasteCandidateProposal: "拟采纳的偏好",
+        tasteLegacyReviewButton: "查看导入选项",
       },
     };
 
@@ -689,6 +783,10 @@ window.__ModuleLoader__.load({
     exports.tasteRpc = tasteRpc;
     exports.filterEntries = filterEntries;
     exports.badgeCountOf = badgeCountOf;
+    exports.hotCardMetricsOf = hotCardMetricsOf;
+    exports.usageMetricsOf = usageMetricsOf;
+    exports.hasActiveFilter = hasActiveFilter;
+    exports.categoryIconOf = categoryIconOf;
     exports.NOTICE_KEYS = NOTICE_KEYS;
     exports.SYNC_EXPORTS = SYNC_EXPORTS;
     exports.SYNC_MAX_BYTES = SYNC_MAX_BYTES;
