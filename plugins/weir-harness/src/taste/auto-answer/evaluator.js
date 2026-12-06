@@ -58,8 +58,8 @@ function questionKeywords(questions) {
   return [...terms].join(' ')
 }
 
-export function retrieveRelevantTaste(entriesStore, { repoKey, questions, hotMaxEntries = DEFAULT_HOT_MAX_ENTRIES, hotMaxTokens = DEFAULT_HOT_MAX_TOKENS }) {
-  const filters = { repoKey: repoKey ?? null, statuses: LIVE_STATUSES }
+export function retrieveRelevantTaste(entriesStore, { ownerId, questions, hotMaxEntries = DEFAULT_HOT_MAX_ENTRIES, hotMaxTokens = DEFAULT_HOT_MAX_TOKENS }) {
+  const filters = { ownerId: ownerId ?? null, includeGlobal: true, statuses: LIVE_STATUSES }
   const pack = new Map()
   let used = 0
   for (const entry of hotTasteEntries(entriesStore.list({ ...filters, tier: ['hot', 'auto'] }))) {

@@ -1,6 +1,6 @@
 import { TASTE_SCOPES, TASTE_TIERS, TASTE_STATUSES, TASTE_ACTORS } from './contracts.js'
 
-export const CURRENT_SCHEMA_VERSION = 3
+export const CURRENT_SCHEMA_VERSION = 4
 const sqlEnum = values => values.map(value => `'${value}'`).join(', ')
 const scopeCheck = `CHECK ((scope = 'global' AND repo_key IS NULL) OR (scope = 'workspace' AND repo_key IS NOT NULL))`
 

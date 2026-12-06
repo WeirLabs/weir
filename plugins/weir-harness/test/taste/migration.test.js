@@ -9,14 +9,20 @@ import { createLegacyDecisionSchema } from '../helpers/legacy-decision-fixture.j
 import { inspectLegacyDecisionDb, importLegacyDecisionDb } from '../../src/taste/migration/legacy-decision.js'
 import { openTasteDatabase } from '../../src/taste/store/db.js'
 import { TasteEntriesStore } from '../../src/taste/store/entries.js'
-import { resolveRepoIdentity } from '../../src/taste/store/repo-key.js'
+import { TasteWorkspaces } from '../../src/taste/workspaces.js'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'weir-taste-migration-'))
   const dbPath = join(root, 'decision.db')
   const db = openTasteDatabase(':memory:')
   t.after(async () => { await db.close(); rmSync(root, { recursive: true, force: true }) })
-  return { root, dbPath, db, entriesStore: new TasteEntriesStore(db) }
+  const entriesStore = new TasteEntriesStore(db)
+  const workspaces = new TasteWorkspaces({ getRegistry: () => null })
+  const migrate = options => {
+    const pending = new Map()
+    return importLegacyDecisionDb({ dbPath, entriesStore, resolveOwner: (db, cwd) => workspaces.importTarget(db, cwd, pending), ...options })
+  }
+  return { root, dbPath, db, entriesStore, migrate }
 }
 const hash = file => createHash('sha256').update(readFileSync(file)).digest('hex')
 const principle = (principleId, text, state = 'active') => ({ principleId, text, state, scope: {}, sources: [] })
@@ -55,14 +61,14 @@ function legacyFixture(dbPath, a, b, version) {
 }
 
 for (const version of [1, 2]) test(`v${version} import uses latest eligible rows, preserves scope, and leaves source bytes untouched`, async t => {
-  const { root, dbPath, db, entriesStore } = fixture(t)
+  const { root, dbPath, db, entriesStore, migrate } = fixture(t)
   const a = join(root, 'workspace-a'), b = join(root, 'workspace-b')
   mkdirSync(a); mkdirSync(b)
   legacyFixture(dbPath, a, b, version)
   const before = hash(dbPath)
   const expected = version === 1 ? 2 : 4
   assert.deepEqual(inspectLegacyDecisionDb(dbPath), { ok: true, schemaVersion: version, count: expected })
-  const results = await Promise.all([importLegacyDecisionDb({ dbPath, entriesStore }), importLegacyDecisionDb({ dbPath, entriesStore })])
+  const results = await Promise.all([migrate(), migrate()])
   assert.deepEqual(results.map(r => [r.imported, r.skipped]), [[expected, 0], [0, expected]])
   const entries = entriesStore.list()
   assert.equal(entries.length, expected)
@@ -70,11 +76,12 @@ for (const version of [1, 2]) test(`v${version} import uses latest eligible rows
   assert.ok(entries.every(entry => entriesStore.revisions(entry.entryId)[0].actor === 'migration'))
   const desc = entries.find(entry => entry.prefer === '当前偏好')
   assert.equal(desc.scope, version === 1 ? 'workspace' : 'global')
-  const principle = entries.find(entry => entry.prefer === 'Private guidance at workspace-a')
-  assert.equal(principle.repoKey, resolveRepoIdentity(a).repoKey)
+  const principle = entries.find(entry => entry.prefer === 'Private guidance at the workspace')
+  assert.match(principle.ownerId, /^[\da-f-]{36}$/)
+  if (version === 1) assert.equal(desc.ownerId, principle.ownerId)
   if (version === 2) {
     assert.equal(entries.find(x => x.prefer === 'Public guidance').scope, 'global')
-    assert.equal(entries.find(x => x.prefer === 'Other workspace guidance').repoKey, resolveRepoIdentity(b).repoKey)
+    assert.notEqual(entries.find(x => x.prefer === 'Other workspace guidance').ownerId, principle.ownerId)
   }
   assert.ok(!JSON.stringify(entries).includes(root))
   const sources = db.db.prepare('SELECT legacy_source_key, excerpt FROM taste_evidence').all()
@@ -84,18 +91,18 @@ for (const version of [1, 2]) test(`v${version} import uses latest eligible rows
 })
 
 test('workspace-scoped migration does not rehome another workspace’s private guidance', async t => {
-  const { root, dbPath, entriesStore } = fixture(t)
+  const { root, dbPath, entriesStore, migrate } = fixture(t)
   const a = join(root, 'first'), b = join(root, 'second')
   legacyFixture(dbPath, a, b, 2)
-  assert.equal((await importLegacyDecisionDb({ dbPath, entriesStore, workspaceKey: b })).imported, 3)
-  assert.ok(!entriesStore.list().some(x => x.repoKey === resolveRepoIdentity(a).repoKey))
-  assert.deepEqual(await importLegacyDecisionDb({ dbPath, entriesStore }), { ok: true, schemaVersion: 2, imported: 1, skipped: 3 })
+  assert.equal((await migrate({ workspaceKey: b })).imported, 3)
+  assert.ok(!entriesStore.list().some(x => x.prefer.startsWith('Private guidance')))
+  assert.deepEqual(await migrate(), { ok: true, schemaVersion: 2, imported: 1, skipped: 3 })
 })
 
 test('missing, empty, unsupported and corrupt sources return explicit errors without destination writes', async t => {
-  const { dbPath, entriesStore } = fixture(t)
+  const { dbPath, entriesStore, migrate } = fixture(t)
   assert.equal(inspectLegacyDecisionDb(dbPath).error.code, 'LEGACY_MISSING')
-  assert.equal((await importLegacyDecisionDb({ dbPath, entriesStore })).error.code, 'LEGACY_MISSING')
+  assert.equal((await migrate()).error.code, 'LEGACY_MISSING')
   assert.equal(existsSync(dbPath), false)
   const empty = new DatabaseSync(dbPath)
   assert.equal(inspectLegacyDecisionDb(dbPath).error.code, 'LEGACY_EMPTY')
@@ -104,7 +111,7 @@ test('missing, empty, unsupported and corrupt sources return explicit errors wit
   assert.equal(inspectLegacyDecisionDb(dbPath).error.code, 'LEGACY_UNSUPPORTED')
   writeFileSync(dbPath, 'not SQLite')
   const before = hash(dbPath)
-  assert.equal((await importLegacyDecisionDb({ dbPath, entriesStore })).error.code, 'LEGACY_UNREADABLE')
+  assert.equal((await migrate()).error.code, 'LEGACY_UNREADABLE')
   assert.equal(hash(dbPath), before)
   assert.equal(entriesStore.storeVersion(), 0)
 })

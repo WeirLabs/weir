@@ -133,7 +133,7 @@ export class TasteCaptureScheduler {
     const { windowText, keywords } = buildCaptureWindow(humanEvents)
     const workspaceKey = session.header?.cwd
     const sessionRoute = session.requestHeader?.()?.config ?? session.requestContext?.()
-    const result = await this.#extract({ sessionId, workspaceKey, sessionRoute, windowText, keywords, ...capture, excerpt: capture.highlightText }, signal)
+    const result = await this.#extract({ sessionId, workspaceKey, session, sessionRoute, windowText, keywords, ...capture, excerpt: capture.highlightText }, signal)
     if (result && !signal.aborted && this.#enabled()) {
       await store.advanceCaptureCursor(sessionId, Math.max(capture.seqEnd, closedSeq), Date.now())
     }

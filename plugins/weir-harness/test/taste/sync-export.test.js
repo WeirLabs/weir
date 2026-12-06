@@ -46,7 +46,7 @@ test('Markdown and JSON backup export only authoritative data, with a canonical 
   const { device } = fixture(t)
   const { broker, store, remote, home } = device('alice-laptop')
   const workspaceKey = repoAt(home)
-  const scoped = await broker.createEntry({ ...tuple, scope: 'workspace', workspaceKey })
+  const scoped = await broker.remember({ ...tuple, scope: 'workspace' }, { header: { cwd: workspaceKey } })
   await store.addEvidence({ entryId: scoped.entryId, sessionId: 'secret-session-id', excerpt: `Secret excerpt at ${workspaceKey}`, triggerKind: 'explicit_preference' })
   await store.setSessionAutoAnswer('secret-session-id', true)
   await store.advanceCaptureCursor('secret-session-id', 1, 10)
@@ -59,7 +59,7 @@ test('Markdown and JSON backup export only authoritative data, with a canonical 
 
   const markdownView = exportMarkdown(store)
   assert.equal(markdownView.entryCount, 5)
-  for (const title of ['Global', 'Workspace: team/my-repo', 'Active', 'Trial', 'Candidate', 'Disabled', 'Suppressions (1)']) {
+  for (const title of ['Global', 'Workspace: my-repo', 'Active', 'Trial', 'Candidate', 'Disabled', 'Suppressions (1)']) {
     assert.ok(markdownView.markdown.includes(title), title)
   }
   for (const field of ['When', 'Prefer', 'Over', 'Because', 'Exceptions', 'Categories', 'Tier', 'Status']) assert.ok(markdownView.markdown.includes(`**${field}:**`))
@@ -69,7 +69,7 @@ test('Markdown and JSON backup export only authoritative data, with a canonical 
   assert.deepEqual(integrity, { algorithm: 'sha256', value: sha256(canonicalJson(body)) })
   assert.equal(canonicalJson({ z: [null, { b: 1, a: 2 }], 10: 1, 2: 0 }), '{"10":1,"2":0,"z":[null,{"a":2,"b":1}]}')
   assert.equal(backup.kind, 'weir-taste-backup')
-  assert.equal(backup.formatVersion, 1)
+  assert.equal(backup.formatVersion, 2)
   assert.equal(backup.exportedAt, 123)
   assert.equal(backup.originDeviceId, scoped.originDeviceId)
   assert.deepEqual(backup.counts, { entries: 8, revisions: 9, suppressions: 2 })
@@ -123,14 +123,16 @@ test('two clones sync lock-protected edits, exceptions, FTS tombstones and suppr
   const { device } = fixture(t)
   const a = device('alice-laptop'), b = device('bob-workstation')
   const alice = repoAt(a.home), bob = repoAt(b.home)
-  const initial = await a.store.create({ ...tuple, ...await a.broker.workspaceBinding(alice), scope: 'workspace', status: 'active', actor: 'auto_refine' })
+  const target = a.broker.workspaces.targetForSession({ header: { cwd: alice } })
+  const initial = await a.store.create({ ...tuple, status: 'active', actor: 'auto_refine' }, { resolveOwner: db => a.broker.workspaces.saveTarget(db, target) })
   const initialOps = a.broker.exportSyncOps({ writeFile: false })
   assert.doesNotMatch(initialOps.jsonl, /alice-laptop|workspaceKey|appliedCount/)
   assert.equal(initialOps.jsonl.endsWith('\n'), true)
   assert.equal(initialOps.sha256, sha256(initialOps.jsonl))
   assert.equal((await b.broker.importSyncOps(initialOps)).created, 1)
   const { entryId } = initial
-  const [visible] = await b.broker.listEntries({ workspaceKey: bob, status: 'active', query: 'small modules' })
+  await b.broker.reconcileWorkspaces({ session: { header: { cwd: bob } } })
+  const [visible] = await b.broker.listEntries({ ownerId: initial.ownerId, status: 'active', query: 'small modules' })
   assert.deepEqual(visible, initial)
   assert.match(b.broker.renderTier1({ agent: { session: { header: { cwd: bob } } } }), /Use small modules/)
   assert.notEqual(a.broker.exportJsonBackup({ writeFile: false }).counts.entries, 0)
@@ -279,9 +281,9 @@ test('invalid ops fail closed before any SQLite write; unsafe stored sync prose 
   t.mock.method(b.database, 'write', () => { writes++; throw new Error('A malformed packet opened the transaction') })
   const hostPath = '/alice-laptop/private/file.txt'
   const badPackets = ['{', ...[
-    null, { ...valid, formatVersion: 2 }, { ...valid, entryId: 'not-a-uuid' }, { ...valid, revision: 0 }, { ...valid, createdAt: valid.updatedAt + 1 },
+    null, { ...valid, formatVersion: 3 }, { ...valid, entryId: 'not-a-uuid' }, { ...valid, revision: 0 }, { ...valid, createdAt: valid.updatedAt + 1 },
     { ...valid, op: 'delete' }, { ...valid, extra: true }, { ...valid, payload: { ...valid.payload, status: 'unexpected' } },
-    { ...valid, payload: { ...valid.payload, userLocked: 1 } }, { ...valid, payload: { ...valid.payload, repoKey: 'repo_aabbccddeeff0011' } },
+    { ...valid, payload: { ...valid.payload, userLocked: 1 } }, { ...valid, payload: { ...valid.payload, ownerId: 'repo_aabbccddeeff0011' } },
     { ...valid, payload: { ...valid.payload, prefer: `Use ${hostPath}` } }, { ...valid, payload: { ...valid.payload, exceptions: ['/tmp'] } },
     { ...valid, payload: { ...valid.payload, pendingSuggestions: [{ suggestionId: randomUUID(), actor: 'sync', createdAt: 0, patch: { prefer: hostPath } }] } },
   ].map(value => JSON.stringify(value))]

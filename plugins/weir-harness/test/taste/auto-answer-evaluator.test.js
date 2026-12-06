@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { openTasteDatabase } from '../../src/taste/store/db.js'
 import { TasteEntriesStore } from '../../src/taste/store/entries.js'
+import { putOwner } from '../../src/taste/store/owners.js'
 import {
   ANSWER_CONTRACT_VERSION, ANSWER_SYSTEM, buildRecentSummary, retrieveRelevantTaste,
   validateProposedAnswers, validateCitedEntryIds, evaluateAutoAnswer,
@@ -42,21 +43,25 @@ test('combines budgeted hot and Top-12 FTS matches, includes trials and isolates
   const db = openTasteDatabase(':memory:')
   t.after(() => db.close())
   const store = new TasteEntriesStore(db)
-  const repoKey = 'repo_1111111111111111'
+  const ownerId = 'repo_1111111111111111'
+  await store.database.write(db => {
+    putOwner(db, { ownerId, name: 'Current' })
+    putOwner(db, { ownerId: 'repo_2222222222222222', name: 'Other' })
+  })
   const base = { when: 'Refactoring', prefer: 'Direct replacement', over: 'Alternatives', because: 'Less duplication' }
   const hot = await store.create({ ...base, tier: 'hot' })
   const analogy = await store.create({ ...base, prefer: 'Small cohesive units', tier: 'auto' })
-  const trial = await store.create({ ...base, when: 'Adapter choice', scope: 'workspace', repoKey, tier: 'warm', status: 'trial' })
-  const other = await store.create({ ...base, scope: 'workspace', repoKey: 'repo_2222222222222222' })
+  const trial = await store.create({ ...base, when: 'Adapter choice', scope: 'workspace', ownerId, tier: 'warm', status: 'trial' })
+  const other = await store.create({ ...base, scope: 'workspace', ownerId: 'repo_2222222222222222' })
   const disabled = await store.create({ ...base, status: 'disabled', tier: 'hot' })
-  const result = retrieveRelevantTaste(store, { repoKey, questions })
+  const result = retrieveRelevantTaste(store, { ownerId, questions })
   assert.deepEqual(result.map(x => x.entryId), [hot.entryId, analogy.entryId, trial.entryId])
-  const narrow = retrieveRelevantTaste(store, { repoKey, questions, hotMaxEntries: 0 })
+  const narrow = retrieveRelevantTaste(store, { ownerId, questions, hotMaxEntries: 0 })
   assert.ok(!narrow.some(x => [analogy.entryId, other.entryId, disabled.entryId].includes(x.entryId)))
   assert.ok(narrow.some(x => x.entryId === trial.entryId), 'option text alone can supply FTS terms')
   assert.ok(!retrieveRelevantTaste(store, { questions }).some(x => x.scope === 'workspace'))
   for (let i = 0; i < 15; i++) await store.create({ ...base, tier: 'warm' })
-  assert.equal(retrieveRelevantTaste(store, { repoKey, questions, hotMaxTokens: 0 }).length, 12)
+  assert.equal(retrieveRelevantTaste(store, { ownerId, questions, hotMaxTokens: 0 }).length, 12)
 })
 
 test('recent summary is bounded to two live turns of prose and discards tool and code dumps', () => {

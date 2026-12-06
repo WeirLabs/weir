@@ -16,7 +16,7 @@ const answerEnums = {
   state: ['grace_countdown', 'held', 'applied', 'cancelled', 'interrupted'],
   feedbackState: ['none', 'overridden', 'acknowledged', 'corrected'],
 }
-const ids = ['entryId', 'suppressionId', 'suggestionId', 'rootSessionId', 'repoKey', 'caseId']
+const ids = ['entryId', 'suppressionId', 'suggestionId', 'rootSessionId', 'ownerId', 'caseId']
 const counts = ['count', 'imported', 'skipped', 'revision', 'durationMs']
 const safeId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value)
 

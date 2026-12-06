@@ -1,12 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, lstatSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { legacyOwnerFields } from './legacy-owner.js'
+import { listOwners, portableOwner } from './owners.js'
 import { LIVE_STATUSES, TasteContractError, redactLocalPaths } from './contracts.js'
 
 export const TASTE_EXPORT_DIR = 'exports'
 export const TASTE_EXPORT_MAX_BYTES = 32 * 1024 * 1024
 export const TASTE_BACKUP_KIND = 'weir-taste-backup'
-export const TASTE_BACKUP_FORMAT_VERSION = 1
+export const TASTE_BACKUP_FORMAT_VERSION = 2
 
 export function canonicalJson(value) {
   if (Array.isArray(value)) return `[${Array.from(value, item => canonicalJson(item) ?? 'null').join(',')}]`
@@ -43,7 +45,7 @@ export function assertNoLocalPaths(value, field = 'Taste data') {
 
 export const tasteSha256 = content => createHash('sha256').update(content).digest('hex')
 export const suppressionColumns = `suppression_id AS suppressionId, entry_id AS entryId, fingerprint, summary_text AS summary,
-  scope, repo_key AS repoKey, origin_device_id AS originDeviceId, revision, created_at AS createdAt,
+  scope, owner_id AS ownerId, origin_device_id AS originDeviceId, revision, created_at AS createdAt,
   updated_at AS updatedAt, deleted_at AS deletedAt`
 
 const markdownStatuses = ['active', 'trial', 'candidate', 'disabled']
@@ -52,26 +54,29 @@ const inline = text => text.replace(/\s+/g, ' ').replace(/[\\`*_~\[\]<>!&]/g, '\
 const titleCase = text => text[0].toUpperCase() + text.slice(1)
 
 export function exportMarkdown(entriesStore) {
-  const storedEntries = entriesStore.list()
-  const entries = storedEntries.filter(entry => markdownStatuses.includes(entry.status))
-  const suppressions = entriesStore.listSuppressions().map(({ scope, repoKey, summary }) => ({ scope, repoKey, summary }))
-  const groups = new Map([['Global', []]])
-  const lines = ['# Preferences & Taste', '']
-  const labels = new Map()
-  for (const { scope, repoKey, repoLabel } of storedEntries) {
-    if (scope === 'workspace' && repoLabel && !labels.has(repoKey)) labels.set(repoKey, repoLabel)
+  const entries = entriesStore.list().filter(entry => markdownStatuses.includes(entry.status))
+  const suppressions = entriesStore.listSuppressions()
+  const owners = listOwners(entriesStore.database.db)
+  const labels = new Map(owners.map(({ ownerId, name }) => [ownerId, name]))
+  const colliding = new Set([...Map.groupBy(owners, owner => owner.name)].filter(([, groups]) => groups.length > 1).map(([name]) => name))
+  const labelOf = ownerId => {
+    if (ownerId === null) return 'Global'
+    const name = labels.get(ownerId) ?? ownerId
+    return `Workspace: ${name}${colliding.has(name) ? ` (${ownerId})` : ''}`
   }
-  for (const { scope, repoKey, repoLabel, when, prefer, over, because, exceptions, categories, tier, status } of entries) {
-    const group = scope === 'global' ? 'Global' : `Workspace: ${repoLabel || repoKey}`
+  const groups = new Map([[null, []]])
+  const lines = ['# Preferences & Taste', '']
+  for (const { ownerId, when, prefer, over, because, exceptions, categories, tier, status } of entries) {
+    const group = labelOf(ownerId)
     const fields = { When: when, Prefer: prefer, Over: over, Because: because, Exceptions: exceptions.join('; ') || 'None',
       Categories: categories.join(', ') || 'None', Tier: tier, Status: status }
     assertNoLocalPaths({ group, fields }, 'Markdown export')
-    if (!groups.has(group)) groups.set(group, [])
-    groups.get(group).push({ status, fields })
+    if (!groups.has(ownerId)) groups.set(ownerId, [])
+    groups.get(ownerId).push({ status, fields })
   }
-  for (const group of [...groups.keys()].sort()) {
-    lines.push(`## ${inline(group)}`, '')
-    const items = groups.get(group)
+  for (const ownerId of [...groups.keys()].sort((a, b) => labelOf(a).localeCompare(labelOf(b)))) {
+    lines.push(`## ${inline(labelOf(ownerId))}`, '')
+    const items = groups.get(ownerId)
     if (!items.length) lines.push('No preferences.', '')
     for (const status of markdownStatuses) {
       const matching = items.filter(item => item.status === status)
@@ -84,8 +89,8 @@ export function exportMarkdown(entriesStore) {
   }
   lines.push(`## Suppressions (${suppressions.length})`, '')
   if (!suppressions.length) lines.push('No active suppressions.', '')
-  for (const { scope, repoKey, summary } of suppressions) {
-    const group = scope === 'global' ? 'Global' : `Workspace: ${labels.get(repoKey) || repoKey}`
+  for (const { ownerId, summary } of suppressions) {
+    const group = labelOf(ownerId)
     assertNoLocalPaths({ group, summary }, 'Markdown export')
     lines.push(`- **${inline(group)}:** ${inline(summary)}`)
   }
@@ -97,12 +102,12 @@ export function exportJsonBackup(entriesStore, { exportedAt = Date.now() } = {})
   const entries = entriesStore.list({ includeDeleted: true })
   const revisions = db.prepare(`SELECT revision_id AS revisionId, entry_id AS entryId, revision, actor, snapshot_json,
     summary, origin_device_id AS originDeviceId, created_at AS createdAt, updated_at AS updatedAt, deleted_at AS deletedAt
-    FROM taste_revisions ORDER BY entry_id, revision`).all().map(({ snapshot_json, ...row }) => ({ ...row, snapshot: JSON.parse(snapshot_json) }))
+    FROM taste_revisions ORDER BY entry_id, revision`).all().map(({ snapshot_json, ...row }) => ({ ...row, snapshot: legacyOwnerFields(JSON.parse(snapshot_json)) }))
   const suppressions = db.prepare(`SELECT ${suppressionColumns} FROM taste_suppressions ORDER BY suppression_id`).all()
   const envelope = {
     kind: TASTE_BACKUP_KIND, formatVersion: TASTE_BACKUP_FORMAT_VERSION, exportedAt,
     originDeviceId: db.prepare("SELECT value FROM meta WHERE key='device_id'").get().value,
-    entries, revisions, suppressions, counts: { entries: entries.length, revisions: revisions.length, suppressions: suppressions.length },
+    owners: listOwners(db).map(portableOwner), entries, revisions, suppressions, counts: { entries: entries.length, revisions: revisions.length, suppressions: suppressions.length },
   }
   assertNoLocalPaths(envelope, 'Taste backup')
   return { ...envelope, integrity: { algorithm: 'sha256', value: tasteSha256(canonicalJson(envelope)) } }

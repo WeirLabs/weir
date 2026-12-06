@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { resolveRepoIdentity } from '../store/repo-key.js'
+import { canonicalWorkspace } from '../store/repo-key.js'
 import { redactLocalPaths } from '../store/contracts.js'
 
 const unavailable = (code, message) => ({ ok: false, error: { code, message } })
@@ -32,15 +32,14 @@ function collect(db, version) {
   const snapshots = db.prepare(`SELECT * FROM memory_snapshots WHERE agent_id=? AND state='published' ORDER BY version DESC, snapshot_id`)
   const append = (key, value, workspace, kind) => {
     if (typeof value !== 'string' || !value.trim()) return
-    const identity = workspace && isAbsolute(workspace) ? resolveRepoIdentity(workspace) : undefined
     // Neither the legacy absolute namespace nor source text goes into metadata.
-    const text = workspace ? value.replaceAll(workspace, identity?.repoLabel ?? 'the workspace') : value
+    const text = workspace ? value.replaceAll(workspace, 'the workspace') : value
     const segments = preferenceParts(redactLocalPaths(text).replaceAll('\0', '\uFFFD').trim())
     for (const [index, prefer] of segments.entries()) {
-      entries.push({ legacySourceKey: sourceKey(key, index), excerpt: value, input: {
+      entries.push({ legacySourceKey: sourceKey(key, index), excerpt: value, workspaceKey: workspace, input: {
         when: 'When the imported guidance applies', prefer, over: 'Using the default approach instead',
         because: kind === 'description' ? 'This was an explicit user preference in Decision Agents.' : 'This was a published Decision Agents principle.',
-        scope: identity ? 'workspace' : 'global', ...identity, categories: ['general'], status: 'active', userLocked: true,
+        scope: workspace ? 'workspace' : 'global', categories: ['general'], status: 'active', userLocked: true,
       } })
     }
   }
@@ -93,12 +92,12 @@ export function inspectLegacyDecisionDb(dbPath) {
   return result.ok ? { ok: true, schemaVersion: result.schemaVersion, count: result.entries.length } : result
 }
 
-export async function importLegacyDecisionDb({ dbPath, entriesStore, workspaceKey }) {
+export async function importLegacyDecisionDb({ dbPath, entriesStore, workspaceKey, resolveOwner }) {
   const result = readLegacy(dbPath)
   if (!result.ok) return result
-  // A workspace filter selects that repository and global entries but does not
-  // reassign a private preference to the importing session's repository.
-  const repoKey = workspaceKey ? resolveRepoIdentity(workspaceKey).repoKey : undefined
-  const entries = repoKey ? result.entries.filter(({ input }) => input.scope === 'global' || input.repoKey === repoKey) : result.entries
-  return { ok: true, schemaVersion: result.schemaVersion, ...await entriesStore.importLegacy(entries) }
+  // The source namespace is a directory, never a remote hint. Leave private
+  // data with its exact source owner or unassociated on this machine.
+  const key = canonicalWorkspace(workspaceKey) ?? workspaceKey
+  const entries = key ? result.entries.filter(row => !row.workspaceKey || (canonicalWorkspace(row.workspaceKey) ?? row.workspaceKey) === key) : result.entries
+  return { ok: true, schemaVersion: result.schemaVersion, ...await entriesStore.importLegacy(entries, { resolveOwner }) }
 }

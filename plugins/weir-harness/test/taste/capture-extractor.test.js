@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
@@ -105,13 +105,14 @@ test('noop and malformed/degenerate actions do not write; high confidence and st
 
 test('scope-aware fingerprint and near-duplicate Jaccard gates block even a suppression not sent to the model', async t => {
   const { broker, home, calls, run } = fixture(t)
-  const local = await broker.workspaceBinding(home)
-  const foreign = await broker.workspaceBinding(join(home, 'other'))
-  const source = await broker.entries.create({ ...tuple, ...foreign, scope: 'workspace' })
+  const other = join(home, 'other')
+  mkdirSync(other)
+  const local = await broker.remember({ ...tuple, scope: 'workspace', prefer: 'Local rule' }, { header: { cwd: home } })
+  const source = await broker.remember({ ...tuple, scope: 'workspace' }, { header: { cwd: other } })
   await broker.entries.setStatus(source.entryId, 'rejected')
   const [foreignSuppression] = broker.entries.listSuppressions()
-  assert.equal(matchesSuppression({ ...tuple, repoKey: local.repoKey }, [foreignSuppression]), false)
-  assert.equal(matchesSuppression({ ...tuple, repoKey: foreign.repoKey }, [foreignSuppression]), true)
+  assert.equal(matchesSuppression({ ...tuple, ownerId: local.ownerId }, [foreignSuppression]), false)
+  assert.equal(matchesSuppression({ ...tuple, ownerId: source.ownerId }, [foreignSuppression]), true)
   const rejected = await broker.entries.create(tuple)
   await broker.entries.setStatus(rejected.entryId, 'rejected')
   const exact = create({ prefer: 'USE A SINGLE ROUTER!' })
@@ -180,11 +181,11 @@ test('refine keeps user-locked prose byte-identical, deduplicates pending notice
 
 test('model context is FTS-ranked, bounded and scoped; foreign and inactive targets cannot be mutated', async t => {
   const { broker, home, run, calls } = fixture(t)
-  const local = await broker.workspaceBinding(home)
-  const foreign = await broker.workspaceBinding(join(home, 'foreign'))
-  const hidden = await broker.entries.create({ ...tuple, scope: 'workspace', ...foreign })
+  const other = join(home, 'foreign')
+  mkdirSync(other)
+  const hidden = await broker.remember({ ...tuple, scope: 'workspace' }, { header: { cwd: other } })
   const disabled = await broker.entries.create({ ...tuple, status: 'disabled' })
-  const visible = await broker.entries.create({ ...tuple, scope: 'workspace', ...local })
+  const visible = await broker.remember({ ...tuple, scope: 'workspace' }, { header: { cwd: home } })
   for (let n = 0; n < 12; n++) await broker.entries.create({ ...tuple, prefer: `A router for module ${n}` })
   const result = await run([ { action: 'reinforce', targetEntryId: hidden.entryId }, { action: 'refine', targetEntryId: disabled.entryId, addExceptions: ['Exception'] } ],
     { citedEntryIds: [hidden.entryId, disabled.entryId, visible.entryId] })
@@ -205,16 +206,16 @@ test('repository facts become pending suggestions without file writes; dismissal
   assert.equal(result.docSuggested, 1)
   assert.equal(result.filtered, 1)
   assert.equal(existsSync(join(home, 'docs/spikes.md')), false)
-  const [doc] = await broker.listDocSuggestions({ workspaceKey: home })
+  const [doc] = await broker.listDocSuggestions()
   assert.equal(doc.title, title)
   assert.equal(doc.content, content)
   assert.equal(doc.status, 'pending')
   assert.equal(doc.targetDoc, action.targetDoc)
-  assert.equal((await broker.overview({ workspaceKey: home })).counts.docSuggestions, 1)
-  assert.equal((await broker.overview({ workspaceKey: join(home, 'other') })).counts.docSuggestions, 0)
+  assert.equal(broker.listDocSuggestions({ ownerId: doc.ownerId }).length, 1)
+  assert.equal((await broker.overview()).counts.docSuggestions, 0)
   assert.equal((await broker.dismissDocSuggestion({ suggestionId: doc.suggestionId })).dismissed, true)
-  assert.deepEqual(await broker.listDocSuggestions({ workspaceKey: home }), [])
-  assert.equal((await broker.listDocSuggestions({ workspaceKey: home, status: 'dismissed' }))[0].suggestionId, doc.suggestionId)
+  assert.deepEqual(await broker.listDocSuggestions(), [])
+  assert.equal((await broker.listDocSuggestions({ ownerId: doc.ownerId, status: 'dismissed' }))[0].suggestionId, doc.suggestionId)
   assert.equal(audits[0].type, 'weir/taste/capture')
   assert.deepEqual(audits[0].record.data, { action: 'extract', triggerKind: 'question_answer', outcome: 'success', created: 0, reinforced: 0, refined: 0, docSuggested: 1, filtered: 1 })
   const auditText = JSON.stringify(audits) + readFileSync(join(home, '.weir', 'audit.jsonl'), 'utf8')

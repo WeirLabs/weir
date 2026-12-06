@@ -29,7 +29,7 @@ export function matchesSuppression(candidate, suppressions) {
   const tuple = features(counterfactualText(candidate))
   const summary = typeof candidate.summary === 'string' ? features(candidate.summary) : null
   return suppressions.some(item => {
-    if (item.scope !== 'global' && (item.scope !== 'workspace' || !candidate.repoKey || item.repoKey !== candidate.repoKey)) return false
+    if (item.scope !== 'global' && (item.scope !== 'workspace' || !candidate.ownerId || item.ownerId !== candidate.ownerId)) return false
     if (item.fingerprint === fingerprint) return true
     if (typeof item.summary !== 'string') return false
     const rejected = features(item.summary)
@@ -41,7 +41,7 @@ const projectEntry = ({ entryId, status, scope, userLocked, when, prefer, over, 
   ({ entryId, status, scope, userLocked, when, prefer, over, because, exceptions: exceptions.slice(0, 8) })
 const countActions = () => ({ created: 0, reinforced: 0, refined: 0, docSuggested: 0, filtered: 0 })
 
-export async function runExtraction({ llm, route, timeoutMs, signal, broker, sessionId, workspaceKey,
+export async function runExtraction({ llm, route, timeoutMs, signal, broker, sessionId, workspaceKey, session,
   triggerKind, strength, windowText, keywords, seqStart, seqEnd, excerpt, citedEntryIds }) {
   const counts = countActions()
   const settled = outcome => {
@@ -50,27 +50,39 @@ export async function runExtraction({ llm, route, timeoutMs, signal, broker, ses
     return record
   }
   const cancelled = () => signal?.aborted || broker.config().tasteLearningEnabled !== true
-  const allowWrite = () => !cancelled()
   if (cancelled()) return null
   if (route?.kind === 'unavailable' || !route?.provider || !route?.model || !llm?.stream) return settled('unavailable')
   const store = broker.entries
-  const repo = await broker.workspaceBinding(workspaceKey)
+  const target = session ? broker.workspaces.targetForSession(session) : await broker.workspaces.targetForId(sessionId, workspaceKey)
   if (cancelled()) return null
-  const repoKey = repo?.repoKey ?? null
-  const filters = { repoKey, statuses: extractableStatuses }
+  let workspace = broker.workspaceFor(target)
+  let ownerId = workspace?.ownerId ?? null
+  const allowWrite = () => {
+    if (cancelled()) return false
+    const currentTarget = session ? broker.workspaces.targetForSession(session) : target
+    const current = broker.workspaceFor(currentTarget)
+    return (current?.ownerId ?? null) === ownerId && current?.workspaceId === workspace?.workspaceId
+  }
+  const filters = { ownerId, includeGlobal: true, statuses: extractableStatuses }
+  const resolveOwner = db => broker.workspaces.saveTarget(db, target)
+  const refresh = () => {
+    workspace = broker.workspaceFor(target)
+    ownerId = workspace?.ownerId ?? null
+    filters.ownerId = ownerId
+  }
   const related = store.list({ ...filters, query: keywords, matchAny: true, limit: 8 })
   const targets = new Map()
   for (const id of (Array.isArray(citedEntryIds) ? citedEntryIds.slice(0, 8) : [])) {
     const entry = store.get(id)
-    if (entry && entry.deletedAt === null && extractableStatuses.includes(entry.status) && (entry.scope === 'global' || entry.repoKey === repoKey)) targets.set(id, entry)
+    if (entry && entry.deletedAt === null && extractableStatuses.includes(entry.status) && (entry.scope === 'global' || entry.ownerId === ownerId)) targets.set(id, entry)
   }
   for (const entry of related) if (targets.size < 8) targets.set(entry.entryId, entry)
-  const suppressions = store.listSuppressions({ repoKey })
+  const suppressions = store.listSuppressions({ ownerId, includeGlobal: true })
   const searchTerms = features(keywords ?? '')
   const relevantSuppressions = suppressions.map(item => ({ item, relevance: similarity(searchTerms, features(item.summary)) }))
     .sort((a, b) => b.relevance - a.relevance).slice(0, 8).map(({ item: { scope, fingerprint, summary } }) => ({ scope, fingerprint, summary }))
   const pack = { system: EXTRACT_SYSTEM, messages: [{ role: 'user', content: JSON.stringify({ contract: EXTRACT_CONTRACT_VERSION,
-    triggerKind, strength, workspaceAvailable: Boolean(repo), dialogue: redactLocalPaths(windowText),
+    triggerKind, strength, workspaceAvailable: Boolean(workspace), dialogue: redactLocalPaths(windowText),
     highlight: excerpt ? redactLocalPaths(excerpt).slice(0, 600) : undefined,
     existing: [...targets.values()].map(projectEntry), suppressions: relevantSuppressions,
   }) }] }
@@ -94,18 +106,19 @@ export async function runExtraction({ llm, route, timeoutMs, signal, broker, ses
     try {
       switch (action.action) {
         case 'create': {
-          if (isDegenerateCounterfactual(action) || (action.scope === 'workspace' && !repo)) { counts.filtered++; break }
-          const candidate = { ...action, repoKey }
+          if (isDegenerateCounterfactual(action) || (action.scope === 'workspace' && !workspace)) { counts.filtered++; break }
+          const candidate = { ...action, ownerId }
           const fingerprint = tasteFingerprint(candidate)
           const status = action.confidence === 'high' || strength === 'strong' ? 'trial' : 'candidate'
-          const entry = await store.create({ ...action, ...repo, status, reinforcements: 1, actor: 'auto_extract' }, {
-            evidence,
+          const entry = await store.create({ ...action, status, reinforcements: 1, actor: 'auto_extract' }, {
+            evidence, resolveOwner: action.scope === 'workspace' ? resolveOwner : undefined,
             // Recheck under the serialized write: a withdrawal, or another
             // capture of the same tuple, may have committed during inference.
-            guard: () => !cancelled() && !matchesSuppression(candidate, store.listSuppressions({ repoKey })) &&
+            guard: () => allowWrite() && !matchesSuppression(candidate, store.listSuppressions({ ownerId, includeGlobal: true })) &&
               !store.list({ ...filters, scope: action.scope }).some(existing => tasteFingerprint(existing) === fingerprint),
           })
           if (!entry) { counts.filtered++; break }
+          if (action.scope === 'workspace') refresh()
           counts.created++
           if (status === 'trial') notify('trial_created', entry)
           break
@@ -119,17 +132,17 @@ export async function runExtraction({ llm, route, timeoutMs, signal, broker, ses
           const expectedRevision = target.revision
           if (action.action === 'reinforce') {
             const { entry, promotedToTrial, reinforced } = await store.reinforceEntry(targetEntryId, evidence, {
-              guard: current => allowWrite() && current.scope === target.scope && current.repoKey === target.repoKey &&
+              guard: current => allowWrite() && current.scope === target.scope && current.ownerId === target.ownerId &&
                 ['when', 'prefer', 'over', 'because'].every(key => current[key] === target[key]),
             })
             if (reinforced) counts.reinforced++
             if (promotedToTrial) notify('trial_promoted', entry)
           } else {
-            const revised = { ...target, ...action.patch, repoKey }
+            const revised = { ...target, ...action.patch, ownerId }
             const changesTuple = ['when', 'prefer', 'over', 'because'].some(key => Object.hasOwn(action.patch, key))
             if (changesTuple && isDegenerateCounterfactual(revised)) { counts.filtered++; break }
             const entry = await store.update(targetEntryId, action.patch, { actor: 'auto_refine', expectedRevision, evidence,
-              guard: () => allowWrite() && (!changesTuple || !matchesSuppression(revised, store.listSuppressions({ repoKey }))),
+              guard: () => allowWrite() && (!changesTuple || !matchesSuppression(revised, store.listSuppressions({ ownerId, includeGlobal: true }))),
             })
             if (!entry) { counts.filtered++; break }
             if (entry.revision !== expectedRevision) counts.refined++
@@ -138,9 +151,9 @@ export async function runExtraction({ llm, route, timeoutMs, signal, broker, ses
           break
         }
         case 'suggest_repo_doc':
-          if (!repo) { counts.filtered++; break }
-          const doc = await store.addDocSuggestion({ ...action, ...repo, sessionId }, { guard: allowWrite })
-          if (doc) counts.docSuggested++
+          if (!workspace) { counts.filtered++; break }
+          const doc = await store.addDocSuggestion({ ...action, sessionId }, { guard: allowWrite, resolveOwner })
+          if (doc) { refresh(); counts.docSuggested++ }
           break
       }
     } catch (error) {
