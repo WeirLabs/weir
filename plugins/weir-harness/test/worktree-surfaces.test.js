@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 // Worktree lane surfaces around the service: guard decisions, the session
 // projection, the tool and command adapters, the spawn-adapter lane guard,
 // the delegate binding, and the Worktree mode guard.
@@ -513,7 +514,8 @@ describe('spawn adapter lane guard', () => {
 })
 
 describe('delegate lane binding', () => {
-  function delegateWith({ lanes, target = { persona: 'p', label: 'quick', readOnly: false }, startActivation } = {}) {
+  function delegateWith({ lanes, target = { persona: 'p', label: 'quick', readOnly: false }, resultText = () => 'done', startActivation } = {}) {
+    const disposed = []
     const spawned = []
     const continued = []
     const children = new Map()
@@ -559,7 +561,7 @@ describe('delegate lane binding', () => {
           if (activation.delivery === 'caller') {
             spawned.push(activation)
             makeChild(id)
-            return { childId: id, result: Promise.resolve({ output: [{ type: 'text', text: 'done' }], stopReason: 'completed' }), dispose: async () => {} }
+            return { childId: id, result: Promise.resolve({ output: [{ type: 'text', text: resultText(activation) }], stopReason: 'completed' }), dispose: async () => disposed.push(id) }
           }
           continued.push(activation)
           makeChild(id)
@@ -576,7 +578,7 @@ describe('delegate lane binding', () => {
       // allocated 0.2.1 child identity), one counter across both lanes.
       reserveChildId: () => `child-${++reserved}`,
     })
-    return { tool, spawned, continued, coordinator, children }
+    return { tool, spawned, continued, coordinator, children, disposed }
   }
   const exec = { agent: { id: 'p', session: { id: 'p', header: { cwd: '/r', delegationDepth: 0 } } }, signal: new AbortController().signal }
 
@@ -595,6 +597,7 @@ describe('delegate lane binding', () => {
           contract: `<lane id="${laneId}">contract</lane>`,
           commit: async (childId) => log.push(['commit', childId]),
           rollback: async () => log.push(['rollback']),
+          transfer: async (from, to) => log.push(['transfer', from, to]),
         }
       },
       childSettled: async (childId, _session, options) => {
@@ -641,6 +644,48 @@ describe('delegate lane binding', () => {
       expect(error.message).toContain('next: wait for child-settle')
     })
     expect(spawned).toHaveLength(0)
+  })
+
+  it('transfers an escalated foreground binding and settles only the replacement id', async () => {
+    const lanes = fakeLanes()
+    const { tool, spawned } = delegateWith({ lanes, resultText: ({ label }) => label.endsWith('(escalated)') ? 'second report' : 'ESCALATE: deep-plus\nfindings' })
+    const value = await tool.execute({ category: 'deep', worktree: 'a-001', prompt: 'TASK: investigate' }, exec)
+    assert.deepEqual(lanes.log, [['bind', 'a-001', false], ['commit', 'child-1'], ['transfer', 'child-1', 'child-2'], ['settled', 'child-2', { silent: true }]])
+    assert.match(spawned[1].prompt[0].text, /findings/)
+    assert.equal(value.results[0].id, 'child-2')
+    assert.equal(value.results[0].text, 'second report')
+  })
+
+  it('disposes the escalation replacement before surfacing a refused transfer', async () => {
+    const lanes = fakeLanes()
+    const prepare = lanes.prepareBind
+    lanes.prepareBind = async (...args) => ({ ...await prepare(...args), transfer: async () => {
+      throw new WorktreeError('LANE_RESERVATION_LOST', 'binding was reclaimed')
+    } })
+    const { tool, disposed } = delegateWith({ lanes, resultText: () => 'ESCALATE: deep-plus' })
+    await assert.rejects(tool.execute({ category: 'deep', worktree: 'a-001', prompt: 'TASK: investigate' }, exec), { code: 'LANE_RESERVATION_LOST' })
+    assert.deepEqual(disposed, ['child-2'])
+    assert.deepEqual(lanes.log, [['bind', 'a-001', false], ['commit', 'child-1']])
+  })
+
+  it('dispatches one mixed implicit batch to distinct lane groups and ordinary children', async () => {
+    const lanes = fakeLanes()
+    const { tool, continued, spawned } = delegateWith({ lanes })
+    const value = await tool.execute({ tasks: [
+      { category: 'quick', prompt: 'a', mode: 'continuable', worktree: 'a-001' },
+      { category: 'quick', prompt: 'unbound', mode: 'continuable' },
+      { category: 'quick', prompt: 'b', mode: 'continuable', worktree: 'b-002' },
+      { category: 'quick', prompt: 'one-shot', worktree: 'c-003' },
+    ] }, exec)
+    assert.deepEqual(value.groups.map(({ lane, group, members }) => [lane, group, members[0].id]), [
+      ['a-001', 'lane:a-001', 'child-1'], ['b-002', 'lane:b-002', 'child-3'],
+    ])
+    assert.equal(value.children[0].childId, 'child-2')
+    assert.equal(value.results[0].id, 'child-4')
+    assert.equal(spawned[0].label, 'quick · lane:c-003')
+    assert.deepEqual(continued.map(({ label }) => label), ['quick · lane:a-001', 'quick', 'quick · lane:b-002'])
+    const text = tool.output.render({}, value)[0].text
+    for (const token of ['lane:a-001', 'lane:b-002', 'child-2', 'lane:c-003']) assert.ok(text.includes(token))
   })
 
   it('without the parameter and without Worktree mode nothing changes', async () => {

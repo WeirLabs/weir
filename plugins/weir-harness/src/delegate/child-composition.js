@@ -21,6 +21,7 @@
 import { AUDIT_TYPES, AUDIT_SUBTYPES } from '../shared/audit.js'
 import { auditFilePathOf, readAuditTail } from '../shared/terminal-evidence.js'
 import { CHILD_DENY_TOOLS, childToolFilter } from '../shared/child-scope.js'
+import { READONLY_BLACKBOARD_TOOLS } from './agents.js'
 import { attachReadOnlyBashGuard } from './robash-guard.js'
 import { attachLaneGuard } from '../worktree/guard.js'
 
@@ -160,11 +161,11 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
     const known = restrictableNamesOf(agent) ?? restrictableNames?.()
     const merged = childToolFilter(filter, known)
     const deny = Array.isArray(merged.deny) && known ? merged.deny.filter((name) => known.has(name)) : merged.deny
-    const effective = deny === merged.deny ? merged : { ...merged, deny }
-    const hasAllow = effective.allow !== undefined
-    const hasDeny = Array.isArray(effective.deny) && effective.deny.length > 0
-    if (!hasAllow && !hasDeny) return
-    tools.restrict(effective)
+    const allow = Array.isArray(merged.allow) && known
+      ? merged.allow.filter((name) => !READONLY_BLACKBOARD_TOOLS.includes(name) || known.has(name))
+      : merged.allow
+    if (allow === undefined && !deny?.length) return
+    tools.restrict({ ...(allow !== undefined ? { allow } : {}), ...(deny?.length ? { deny } : {}) })
   }
 
   /** Resolve the child scope's restrictable tool names (undefined when unavailable). */

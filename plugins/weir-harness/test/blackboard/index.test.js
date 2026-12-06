@@ -502,7 +502,13 @@ describe('agent contracts (design D7) and the remote bridge feed', () => {
     expect(childText).toMatch(/Search before create/)
     // The main agent never sees the write contract.
     expect(provider({ agent: { id: 'root', session: { header: { delegationDepth: 0 } } } })).toBe('')
-    // An allow-listed child without blackboard_write sees nothing either.
+    const reader = mountStub({ toolsView: () => ({ visible: new Set(['blackboard_list', 'blackboard_read']) }) })
+    const readerText = reader.variables.get('weir_blackboard_worker')({ agent: { id: 'c', session: { header: { delegationDepth: 1 } } } })
+    expect(readerText).toContain('Session blackboard (read-only)')
+    expect(readerText).toContain('blackboard_list')
+    expect(readerText).toContain('blackboard_read')
+    expect(/blackboard_(apply|write|delete|mark_promoted)/.test(readerText)).toBe(false)
+    // A child with no blackboard tools sees nothing.
     const curated = mountStub({ toolsView: () => ({ visible: new Set(['bash', 'read']) }) })
     const curatedProvider = curated.variables.get('weir_blackboard_worker')
     expect(curatedProvider({ agent: { id: 'c', session: { header: { delegationDepth: 1 } } } })).toBe('')

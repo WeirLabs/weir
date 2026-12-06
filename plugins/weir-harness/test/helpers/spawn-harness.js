@@ -11,7 +11,7 @@
 //   3. build a fake child agent whose composition application is observable,
 //   4. dispatch the REAL composition listener with that agent (the runtime
 //      announces agent/created before startActivation resolves),
-//   5. return the SubagentActivation shape { childId, messageId, result, dispose }.
+//   5. return the SubagentActivation shape { childId, name, messageId, result, dispose }.
 //
 // Tests therefore assert on what the child actually received
 // (`children[i].applied.sections/restrictions`) instead of on request fields
@@ -114,6 +114,7 @@ export function createSpawnSurface(options = {}) {
   const interrupted = []
   const children = []
   const handlers = options.handlers ?? {}
+  const addressOf = new Map()
   let sequence = 0
   const prefix = options.label ?? 'child'
   const childIdFor = options.childIdFor ?? ((n) => `${prefix}-${n}`)
@@ -145,17 +146,22 @@ export function createSpawnSurface(options = {}) {
       const child = makeChild(spec.childId ?? childIdFor(++sequence))
       // The runtime announces agent/created inside the start call, before the
       // initial prompt is delivered — dispatch the real listener here.
-      handlers['agent/created']?.({ agent: child.agent, source: 'startup' })
+      await handlers['agent/created']?.({ agent: child.agent, source: 'startup' })
+      const name = spec.name ?? `agent-${child.id}`
+      addressOf.set(child.agent, name)
       return {
         childId: child.id,
+        name,
         messageId: `msg-${child.id}`,
         result: Promise.resolve(resultOf(spec)),
         dispose: async () => {
           child.disposed += 1
           agentsById.delete(child.id)
+          addressOf.delete(child.agent)
         },
       }
     },
+    namesOf: (agent) => ({ self: addressOf.get(agent) }),
     interrupt(targetId, authority) {
       interrupted.push({ targetId, authority })
     },

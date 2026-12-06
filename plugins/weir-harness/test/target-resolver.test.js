@@ -68,6 +68,17 @@ describe('target-resolver agent branch', () => {
     await expect(async () => disabled.resolveTarget({ agent: 'broken', prompt: 'x' })).rejects.toThrow(/agent "broken" is disabled/)
   })
 
+  it('exposes only the two blackboard reads on all read-only specialists', async () => {
+    const { resolveTarget } = makeResolver({ agents: {
+      ...CURATED_AGENTS,
+      finder: { ...CURATED_AGENTS.finder, tools: [...CURATED_AGENTS.finder.tools, 'blackboard_delete', 'blackboard_write', 'blackboard_apply', 'blackboard_mark_promoted'] },
+    } })
+    for (const target of [{ agent: 'finder' }, { agent: 'scholar' }, { agent: 'advisor' }, { category: 'architect' }]) {
+      const { toolFilter } = await resolveTarget({ ...target, prompt: 'inspect' })
+      expect(toolFilter.allow.filter((name) => name.startsWith('blackboard_'))).toEqual(['blackboard_list', 'blackboard_read'])
+    }
+  })
+
   it('appends the persona note only when the guard is enabled', async () => {
     const on = makeResolver({ overlay: fakeOverlay({ robashEnabled: true, shellName: 'pwsh' }) })
     const resolved = await on.resolveTarget({ agent: 'finder', prompt: 'TASK: find' })
@@ -282,7 +293,7 @@ describe('target-resolver category branch', () => {
     const { resolveTarget } = makeResolver({ overlay: fakeOverlay({ shellName: 'pwsh' }) })
     const resolved = await resolveTarget({ category: 'architect', prompt: 'x' })
     expect(resolved.readOnly).toBe(true)
-    expect(resolved.toolFilter.allow).toEqual(['read', 'glob', 'grep', 'pwsh'])
+    expect(resolved.toolFilter.allow).toEqual(['read', 'glob', 'grep', 'blackboard_list', 'blackboard_read', 'pwsh'])
   })
 
   it('resolves the guard overlay exactly once per category delegation (D5)', async () => {

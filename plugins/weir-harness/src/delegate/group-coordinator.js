@@ -132,11 +132,13 @@ export function createGroupCoordinator(deps, config = {}) {
   }
 
   /** Seal a group after its batch is fully registered. */
-  function sealGroup(name) {
+  function sealGroup(name, memberIds) {
     const entry = groups.get(name)
     if (entry) {
+      if (memberIds) entry.memberIds = [...memberIds]
       entry.sealed = true
       deps.onFact?.({ kind: 'seal', group: name, memberIds: [...entry.memberIds] })
+      checkGroupCompletion(name)
     }
   }
 

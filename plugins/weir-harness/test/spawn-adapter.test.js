@@ -77,6 +77,19 @@ describe('spawn-adapter activation assembly', () => {
     expect(typeof started.dispose).toBe('function')
   })
 
+  it('forwards the requested name and uses the host address, not the label', async () => {
+    const h = createSpawnHarness()
+    const original = h.deps.subagents.startActivation
+    h.deps.subagents.startActivation = async (spec) => ({ ...await original(spec), name: `crew/${spec.name}` })
+    const assignment = assignmentOf(baseTarget(), { name: 'reviewer' })
+    const started = await spawnGuardedChild(assignment, continuableLane(), h.deps)
+    expect(h.continued[0].name).toBe('reviewer')
+    expect(started.agentName).toBe('crew/reviewer')
+    h.deps.subagents.startActivation = async (spec) => ({ ...await original(spec), name: '' })
+    const fallback = await spawnGuardedChild(assignment, continuableLane(), h.deps)
+    expect(fallback.agentName).toBe('reviewer')
+  })
+
   it('passes agentOptions through and carries labels from the assignment override', async () => {
     const agentOptions = { provider: 'deepseek', model: 'deepseek-chat' }
     const h = createSpawnHarness()

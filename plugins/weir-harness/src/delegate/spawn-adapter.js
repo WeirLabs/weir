@@ -33,6 +33,7 @@ import { CONTINUABLE_CONTRACT, WORKER_CONTRACT, childToolFilter } from '../share
  * @property {Array<object>} prompt - child prompt blocks
  * @property {object} parent - parent agent handle
  * @property {object} signal - abort signal for the spawn
+ * @property {string} [name] - optional runtime addressing name
  * @property {string} [label] - child label; defaults to target.label
  * @property {import('../worktree/guard.js').LaneGuardSpec} [laneGuard] - worktree lane guard for a lane-bound child
  */
@@ -56,7 +57,7 @@ import { CONTINUABLE_CONTRACT, WORKER_CONTRACT, childToolFilter } from '../share
  * @param {SpawnAssignment} assignment
  * @param {SpawnLane} lane
  * @param {object} deps - DelegateDeps subset { subagents, robash, agents, restrictableNames?, composition?, reserveChildId? }
- * @returns {Promise<{ id: string, childId: string, agent?: object, result: Promise<object>, dispose: () => Promise<void> | void, messageId?: string }>}
+ * @returns {Promise<{ id: string, childId: string, agent?: object, result: Promise<object>, dispose: () => Promise<void> | void, messageId?: string, agentName?: string }>}
  *   the normalized handle: `id` aliases the durable child id, `agent` is the
  *   live child agent captured at spawn (0.2.1 resolves `result` only after
  *   teardown, so the handle must be captured now).
@@ -112,6 +113,7 @@ export async function spawnGuardedChild(assignment, lane, deps) {
     raw = await deps.subagents.startActivation({
       provider: 'spawn',
       label,
+      ...(typeof assignment.name === 'string' && assignment.name.trim().length > 0 ? { name: assignment.name } : {}),
       childId,
       ...activationRequest,
       request: activationRequest,
@@ -243,10 +245,16 @@ function normalizeStarted(raw, reservedChildId, deps) {
   } catch {
     agent = undefined
   }
+  agent ??= raw?.agent
+  let agentName = raw?.name
+  if (!(typeof agentName === 'string' && agentName.length > 0) && agent) {
+    try { agentName = deps.subagents?.namesOf?.(agent)?.self } catch { /* Live authority can disappear. */ }
+  }
   return {
     id: childId,
     childId,
-    agent: agent ?? raw?.agent,
+    agent,
+    ...(typeof agentName === 'string' && agentName.length > 0 ? { agentName } : {}),
     result: raw?.result,
     dispose: () => (typeof raw?.dispose === 'function' ? raw.dispose() : Promise.resolve()),
     ...(raw?.messageId !== undefined ? { messageId: raw.messageId } : {}),
@@ -307,7 +315,7 @@ export function supervisedLane({ coordinator, groupName, members }) {
       // Register BEFORE the guard attach: a guard failure must leave the member
       // in the rollback list so it is terminated, never left running unguarded.
       const member = coordinator.registerMember({ id: started.childId, name: target.label, group: groupName })
-      members.push({ id: started.childId, name: target.label, member })
+      members.push({ id: started.childId, name: target.label, member, started })
     },
     // The live agent captured at spawn is the guard handle (same guard, same
     // fail-closed semantics as the one-shot lane).

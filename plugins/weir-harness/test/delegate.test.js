@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { describe, expect, it } from './helpers.js'
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -5,6 +6,7 @@ import { join } from 'node:path'
 import { CURATED_AGENTS } from '../src/delegate/agents.js'
 import { DEFAULT_CATEGORIES } from '../src/delegate/categories.js'
 import { parseEscalation } from '../src/delegate/escalate.js'
+import { createGroupCoordinator } from '../src/delegate/group-coordinator.js'
 import { modelFamily, pickVariant } from '../src/delegate/target-resolver.js'
 import { resolveTargetRoute, rungResolves, snapshotProviders } from '../src/delegate/resolver.js'
 import { createDelegateTool, normalizeItems, supervisedToolFilter, DELEGATE_DESCRIPTION } from '../src/delegate/tool.js'
@@ -591,12 +593,13 @@ describe('delegate continuable mode', () => {
     const deps = fakeDeps()
     const tool = createDelegateTool(deps)
     const value = await tool.execute({ category: 'quick', prompt: 'TASK: x', mode: 'continuable', name: 'alpha' }, fakeExec())
-    expect(value).toEqual({ continuable: true, children: [{ childId: 'child-c1', label: 'alpha', name: 'alpha' }] })
+    expect(value).toEqual({ continuable: true, children: [{ childId: 'child-c1', label: 'alpha', name: 'alpha', agent: 'alpha' }] })
     expect(deps.spawned).toHaveLength(0) // the one-shot lane stays untouched
     expect(deps.continued).toHaveLength(1)
     const spec = deps.continued[0]
     expect(spec.provider).toBe('spawn')
     expect(spec.label).toBe('alpha')
+    expect(spec.name).toBe('alpha')
     expect(spec.delivery).toBe('parent')
     expect('label' in spec.request).toBe(false)
     expect('signal' in spec.request).toBe(false)
@@ -610,7 +613,9 @@ describe('delegate continuable mode', () => {
     expect(deps.children[0].applied.restrictions[0].deny).toEqual([...CHILD_DENY_TOOLS])
     const rendered = tool.output.render({}, value)[0].text
     expect(rendered).toContain('continuable')
-    expect(rendered).toContain('child-c1')
+    expect(rendered).toContain('agent: alpha, childId: child-c1')
+    expect(rendered).toContain('send_message({ agent: "alpha", message })')
+    expect(rendered).not.toContain('list_agents')
     expect(rendered).toContain('settlement notice')
   })
 
@@ -663,8 +668,8 @@ describe('delegate continuable mode', () => {
     const contA = deps.continued.find((spec) => spec.label === 'cont-a').childId
     const contB = deps.continued.find((spec) => spec.label === 'cont-b').childId
     expect(value.children).toEqual([
-      { childId: contA, label: 'cont-a', name: 'cont-a' },
-      { childId: contB, label: 'cont-b', name: 'cont-b' },
+      { childId: contA, label: 'cont-a', name: 'cont-a', agent: 'cont-a' },
+      { childId: contB, label: 'cont-b', name: 'cont-b', agent: 'cont-b' },
     ])
     expect(value.results.map((result) => [result.label, result.text])).toEqual([
       ['one-a', 'one a done'],
@@ -1738,5 +1743,147 @@ describe('supervisedToolFilter', () => {
     expect(merged.deny).toEqual(['write', 'send_message'])
     const deduped = supervisedToolFilter({ deny: ['send_message', 'write'] })
     expect(deduped.deny).toEqual(['send_message', 'write'])
+  })
+})
+
+
+describe('batch lane orchestration', () => {
+  const fakeExec = () => ({ agent: { id: 'root', session: { id: 'root', header: { delegationDepth: 0 } } }, signal: new AbortController().signal })
+  const tasks = ['first', 'second'].map((lane) => ({ category: 'quick', prompt: lane, worktree: lane, name: lane }))
+
+  function kit({ resolveTarget, jobs, reserve } = {}) {
+    const h = createSpawnHarness()
+    const log = []
+    const coordinator = createGroupCoordinator({ sendTo: async () => {}, interruptChild: (id) => log.push(['interrupt', id]), schedule: () => {} })
+    const lanes = {
+      enabled: () => true,
+      resolveArgPath: (_cwd, path) => path,
+      async prepareBind(_session, lane, options) {
+        log.push(['reserve', lane, options.readOnly])
+        await reserve?.(lane)
+        let held = true
+        return {
+          lane: { id: lane }, spec: { laneId: lane, lanePath: `/repo/${lane}`, scope: null, readOnly: options.readOnly },
+          contract: `work in ${lane}`,
+          commit: async (id) => { held = false; log.push(['commit', lane, id]) },
+          rollback: async () => { if (held) log.push(['rollback', lane]); held = false },
+          transfer: async (from, to) => log.push(['transfer', lane, from, to]),
+        }
+      },
+      childSettled: async (id) => { log.push(['settle', id]); return null },
+    }
+    const deps = {
+      ...h.deps, jobs, lanes: () => lanes, coordinatorFor: async () => coordinator,
+      resolveTarget: resolveTarget ?? (async (item) => {
+        log.push(['resolve', item.name])
+        return { persona: '', label: item.name, ...(item.model ? { agentOptions: { model: item.model } } : {}) }
+      }),
+    }
+    const tool = createDelegateTool(deps)
+    return { ...h, tool, deps, log, coordinator }
+  }
+
+  it('reserves each lane before concurrent starts and seals in input order', async () => {
+    const { tool, deps, log, coordinator } = kit()
+    const first = Promise.withResolvers()
+    const start = deps.subagents.startActivation
+    deps.subagents.startActivation = async (spec) => {
+      log.push(['start', spec.name])
+      if (spec.name === 'first') await first.promise
+      return start(spec)
+    }
+    const exec = fakeExec()
+    const pending = tool.execute({ group: 'workers', tasks }, exec)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(log.slice(0, 6), [
+      ['resolve', 'first'], ['resolve', 'second'], ['reserve', 'first', false], ['reserve', 'second', false], ['start', 'first'], ['start', 'second'],
+    ])
+    await assert.rejects(tool.execute({ group: 'workers', tasks }, exec), /already live/)
+    first.resolve()
+    const { members } = await pending
+    assert.deepEqual(members.map(({ name }) => name), ['first', 'second'])
+    assert.deepEqual(coordinator.snapshot().groups[0].memberIds, members.map(({ id }) => id))
+  })
+
+  it('waits for every concurrent start before terminating and rolling back a failed batch', async () => {
+    const { tool, deps, log, children, coordinator } = kit()
+    const gate = Promise.withResolvers()
+    const start = deps.subagents.startActivation
+    deps.subagents.startActivation = async (spec) => {
+      if (spec.name === 'first') throw new Error('first startup failed')
+      await gate.promise
+      return start(spec)
+    }
+    const exec = fakeExec()
+    const pending = tool.execute({ group: 'workers', tasks }, exec)
+    const rejected = assert.rejects(pending, /first startup failed/)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.ok(!log.some(([kind]) => kind === 'rollback'))
+    gate.resolve()
+    await rejected
+    assert.deepEqual(log.slice(-3), [['commit', 'second', children[0].id], ['rollback', 'first'], ['interrupt', children[0].id]])
+    assert.equal(children[0].disposed, 1)
+    assert.equal(coordinator.memberOf(children[0].id).status, 'terminated')
+    deps.subagents.startActivation = start
+    assert.equal((await tool.execute({ group: 'workers', tasks }, exec)).members.length, 2)
+  })
+
+  it('resolves batch agent model overrides independently of inherited lanes', async () => {
+    const h = kit()
+    const value = await h.tool.execute({ worktree: 'default', model: 'default-model', tasks: [
+      { agent: 'finder', name: 'a', prompt: 'a', worktree: 'own', model: 'own-model' },
+      { agent: 'advisor', name: 'b', prompt: 'b' },
+    ] }, fakeExec())
+    assert.deepEqual(value.results.map(({ label }) => label), ['a · lane:own', 'b · lane:default'])
+    assert.deepEqual(h.spawned.map(({ agentOptions }) => agentOptions.model), ['own-model', 'default-model'])
+  })
+
+  it('starts no background jobs when a target or a later lane fails preflight', async () => {
+    let starts = 0
+    const jobs = { start: () => ++starts }
+    const invalid = kit({ jobs, resolveTarget: async (item) => {
+      if (item.name === 'second') throw new Error('unknown_target')
+      return { persona: '', label: 'first' }
+    } })
+    await assert.rejects(invalid.tool.execute({ tasks, run_in_background: true }, fakeExec()), /unknown_target/)
+    assert.deepEqual(invalid.log, [])
+    const busy = kit({ jobs, reserve: async (lane) => { if (lane === 'second') throw new Error('LANE_BUSY') } })
+    await assert.rejects(busy.tool.execute({ tasks, run_in_background: true }, fakeExec()), /LANE_BUSY/)
+    assert.deepEqual(busy.log.slice(-3), [['reserve', 'first', false], ['reserve', 'second', false], ['rollback', 'first']])
+    assert.equal(starts, 0)
+  })
+
+  it('rolls back registry refusal without launching any registered background child', async () => {
+    let hooks
+    const jobs = {
+      start(spec) {
+        if (hooks) throw new Error('job admission refused')
+        hooks = spec.run({})
+        return 'job-1'
+      },
+      async wait() { return hooks.done },
+      remove: (id, owner) => removed.push([id, owner]),
+    }
+    const removed = []
+    const h = kit({ jobs })
+    const exec = fakeExec()
+    await assert.rejects(h.tool.execute({ tasks, run_in_background: true }, exec), /job admission refused/)
+    assert.deepEqual(removed, [['job-1', exec.agent.id]])
+    assert.deepEqual(h.log.slice(-2), [['rollback', 'first'], ['rollback', 'second']])
+    assert.equal(h.spawned.length, 0)
+  })
+
+  it('transfers and settles the escalated id in a background job', async () => {
+    let job
+    const h = kit({ jobs: { start(spec) { job = spec.run({ updateProgress: () => {} }); return 'job-1' } } })
+    const start = h.deps.subagents.startActivation
+    h.deps.subagents.startActivation = async (spec) => ({
+      ...await start(spec),
+      result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: spec.label.endsWith('(escalated)') ? 'done' : 'ESCALATE: deep-plus' }] }),
+    })
+    const value = await h.tool.execute({ category: 'deep', name: 'worker', worktree: 'first', prompt: 'start', run_in_background: true }, fakeExec())
+    assert.equal(value.jobs[0].job_id, 'job-1')
+    assert.equal((await job.done).result, 'done')
+    assert.deepEqual(h.log.slice(-2), [['transfer', 'first', 'child-1', 'child-2'], ['settle', 'child-2']])
   })
 })

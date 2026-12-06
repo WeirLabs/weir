@@ -102,6 +102,20 @@ describe('child-composition fresh spawn', () => {
     expect(deny.every((name) => KNOWN.has(name))).toBe(true)
   })
 
+  it('intersects only optional blackboard read tools with the child catalog', () => {
+    const { composition, handlers } = mount()
+    for (const [known, expected] of [
+      [new Set(['read']), ['read', 'missing_core']],
+      [new Set(['read', 'blackboard_read']), ['read', 'missing_core', 'blackboard_read']],
+      [new Set(['read', 'blackboard_list', 'blackboard_read']), ['read', 'missing_core', 'blackboard_list', 'blackboard_read']],
+    ]) {
+      const { agent, applied } = fakeAgent({ toolsKnown: known })
+      composition.beginSpawn({ childId: agent.id, persona: '', toolFilter: { allow: ['read', 'missing_core', 'blackboard_list', 'blackboard_read'] } })
+      handlers['agent/created']({ agent })
+      assert.deepEqual(applied.restrictions, [{ allow: expected }])
+    }
+  })
+
   it('reports a failed outcome and rethrows when the application fails', () => {
     const { composition, handlers } = mount()
     const registration = composition.beginSpawn({

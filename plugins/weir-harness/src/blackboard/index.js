@@ -18,7 +18,7 @@
 
 import { runtimeBlackboard, createRuntimeMount, installForkProvenance } from './durable.js'
 import { ENTRY_TYPES, PROMOTION_DESTINATIONS } from './kernel.js'
-import { BLACKBOARD_RETRIEVAL_SECTION, BLACKBOARD_SECTION_NAME, BLACKBOARD_SECTION_ORDER_OFFSET, BLACKBOARD_VARIABLE_NAME, BLACKBOARD_WORKER_SECTION_NAME, BLACKBOARD_WORKER_SECTION_ORDER, BLACKBOARD_WORKER_VARIABLE_NAME, BLACKBOARD_WRITE_CONTRACT } from './contracts.js'
+import { BLACKBOARD_READONLY_CONTRACT, BLACKBOARD_RETRIEVAL_SECTION, BLACKBOARD_SECTION_NAME, BLACKBOARD_SECTION_ORDER_OFFSET, BLACKBOARD_VARIABLE_NAME, BLACKBOARD_WORKER_SECTION_NAME, BLACKBOARD_WORKER_SECTION_ORDER, BLACKBOARD_WORKER_VARIABLE_NAME, BLACKBOARD_WRITE_CONTRACT } from './contracts.js'
 import { createReleaseNotifier } from './notify.js'
 import { createPromotionRequester } from './promote.js'
 import { feedBlackboardRemoteBridge } from './remote.js'
@@ -314,14 +314,13 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
       order: BLACKBOARD_WORKER_SECTION_ORDER,
       text: `{{${BLACKBOARD_WORKER_VARIABLE_NAME}}}`,
     })
-    // The tools service's per-agent view (the viewing scope IS the assembled
-    // agent) admits deny-filter category children and excludes allow-listed
-    // read-only curated agents — a child never reads a contract about tools
-    // it does not have. Fail-closed: an unqueryable view renders ''.
+    // Only describe capabilities the delegated child's tool view admits.
     const disposeWorkerVariable = ctx.systemPrompt.variable(BLACKBOARD_WORKER_VARIABLE_NAME, (context) => {
       if (!isDelegatedChild(context)) return ''
       const visible = ctx.tools?.view?.(context.agent)?.visible
-      return visible?.has?.('blackboard_write') ? BLACKBOARD_WRITE_CONTRACT : ''
+      if (visible?.has?.('blackboard_write')) return BLACKBOARD_WRITE_CONTRACT
+      if (visible?.has?.('blackboard_read')) return BLACKBOARD_READONLY_CONTRACT
+      return ''
     })
 
     // The TTL is read live per apply: a volatile settings commit takes effect
