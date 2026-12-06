@@ -455,19 +455,21 @@ window.__ModuleLoader__.load({
       ] });
     }
 
-    function InactiveRow({ ui, name, title, subtitle, actions }) {
-      return hs("article", { className: "weir-taste-inactive-row", children: [
+    function InactiveRow({ ui, name, title, subtitle, actions, rowRef }) {
+      return hs("article", { className: "weir-taste-inactive-row", ref: rowRef, tabIndex: rowRef ? -1 : undefined,
+        "aria-label": rowRef ? title : undefined, children: [
         h("span", { className: "weir-taste-icon-badge", children: icon(ui, name) }),
         hs("div", { className: "weir-taste-row-body", children: [h("strong", { children: title }), h("span", { className: "weir-ui-caption", children: subtitle })] }),
         h("div", { className: "weir-ui-actions weir-taste-inactive-actions", children: actions }),
       ] });
     }
 
-    function InactiveView({ ui, t, entries, suppressions, busy, status, remove, mutate }) {
+    function InactiveView({ ui, t, entries, suppressions, busy, status, remove, mutate, selectedId, detailRef }) {
       if (!entries.length && !suppressions.length) return h(ui.EmptyState, { children: t("tasteEmptyInactive") });
       return hs("div", { className: "weir-taste-view-scroll", children: [
         entries.length ? h(ui.Section, { id: `${PAGE_ID}-disabled`, title: t("tasteDisabledSectionTitle"), children: entries.map(entry => h(InactiveRow, {
           ui, name: "pause", title: entry.prefer, subtitle: `${scopeLabel(entry, t)} · ${entry.when}`,
+          rowRef: entry.entryId === selectedId ? detailRef : undefined,
           actions: [
             h(ui.Button, { disabled: busy, onClick: () => status(entry, "active"), children: iconText(ui, "refresh", t("tasteReenable")) }, "restore"),
             h(ui.Button, { variant: "danger", disabled: busy, onClick: event => remove(event, entry), children: iconText(ui, "trash", t("tasteDeletePermanent")) }, "delete"),
@@ -679,6 +681,7 @@ window.__ModuleLoader__.load({
       const id = react.useId();
       const [openImport, setOpenImport] = react.useState(false);
       const [jsonl, setJsonl] = react.useState("");
+      const [fileName, setFileName] = react.useState("");
       const [feedback, setFeedback] = react.useState(null);
       const [preview, setPreview] = react.useState(null);
       const [reading, setReading] = react.useState(false);
@@ -692,6 +695,7 @@ window.__ModuleLoader__.load({
         const file = input.files?.[0];
         if (!file) return;
         input.value = ""; // Allow selecting the same file again.
+        setFileName(file.name);
         const generation = ++fileGeneration.current;
         setJsonl("");
         setFeedback(null);
@@ -716,6 +720,7 @@ window.__ModuleLoader__.load({
         setFeedback(null);
         return run("importSyncOps", { jsonl }, result => {
           setJsonl("");
+          setFileName("");
           setOpenImport(false);
           setPreview(null);
           report("tasteSyncImported", result);
@@ -745,9 +750,11 @@ window.__ModuleLoader__.load({
             "aria-controls": openImport ? `${id}-import` : undefined,
             onClick: () => { setOpenImport(!openImport); setFeedback(null); }, children: iconText(ui, "upload", t("tasteSyncOpenImport")) }) }, "import-toggle"),
           openImport ? hs("form", { id: `${id}-import`, className: "weir-taste-sync-form", onSubmit: submit, children: [
-            h(ui.Field, { id: `${id}-file`, label: t("tasteSyncFile"), children: h("input", {
-              id: `${id}-file`, type: "file", accept: ".jsonl,.txt,application/x-ndjson", disabled, onChange: readFile,
-            }) }),
+            hs("div", { className: "weir-taste-sync-file", children: [
+              h("input", { type: "file", accept: ".jsonl,.txt,application/x-ndjson", disabled,
+                "aria-describedby": `${id}-file-status`, onChange: readFile }),
+              h("span", { id: `${id}-file-status`, className: "weir-ui-caption", role: "status", children: fileName || t("tasteSyncFile") }),
+            ] }),
             h(ui.Field, { id: `${id}-jsonl`, label: t("tasteSyncPaste"), children: h("textarea", {
               id: `${id}-jsonl`, rows: 5, value: jsonl, disabled, spellCheck: false, onChange: event => {
                 fileGeneration.current++;
@@ -894,8 +901,9 @@ window.__ModuleLoader__.load({
       };
       const jumpToEntry = (entryId) => {
         if (!entryId || busyRef.current) return;
+        const next = inactive.some(entry => entry.entryId === entryId) ? "inactive" : "active";
         setCorrectId(null);
-        setTab("active");
+        setTab(next);
         setFilter(NO_FILTER);
         setEditor(null);
         selectId(entryId);
@@ -1038,7 +1046,7 @@ window.__ModuleLoader__.load({
                 ] }, "records"),
               ] : editorPane ? h("div", { className: "weir-taste-view-scroll", children: editorPane }) :
                 tab === "pending" ? h(PendingView, { ...actions, entries: pending, docSuggestions, rpc }, "pending") :
-                  tab === "inactive" ? h(InactiveView, { ...actions, entries: inactive, suppressions }, "inactive") :
+                  tab === "inactive" ? h(InactiveView, { ...actions, entries: inactive, suppressions, selectedId, detailRef }, "inactive") :
                     h(HistoryView, { ...actions, history, sessionId, jumpToEntry, correctId, setCorrectId, modalOpen }, "history"),
             }, "canvas") : null,
             sync ? h(DataSync, { ui, model, t, disabled: busy, legacy, openLegacy, origin: sync.origin, close: () => setSync(null),

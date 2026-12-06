@@ -1,8 +1,12 @@
 // Real installed Desktop, with a fresh profile for each UI locale.
 // Run with bundled Node 24: node plugins/weir-test-harness/spikes/taste/uiux-visual.mjs
+// Targeted narrow view and citation checks: import verifyPanelCorrections() from this module.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { pathToFileURL } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 import { runIsolatedDesktop } from './phase2-gui.mjs'
 
 const PAGE = 'main[data-page="weir-taste"]'
@@ -244,9 +248,166 @@ async function matrix({ cdp, root, report, check, until, visible, click }, langu
   check('keyboard-only tier change announces the move and returns focus; no pointer events', cdp.inputPackets.slice(keyStart).every(packet => !packet.method.includes('Mouse')))
 }
 
-const localeArg = process.env.WEIR_TASTE_VISUAL_LOCALE
-const locales = localeArg ? [localeArg] : ['zh-CN', 'en-US']
-for (const locale of locales) {
-  assert(['zh-CN', 'en-US'].includes(locale), 'WEIR_TASTE_VISUAL_LOCALE must be zh-CN or en-US')
-  await runIsolatedDesktop({ locale, seed, exercise: context => matrix(context, locale === 'zh-CN' ? 'zh' : 'en') })
+export async function verifyPanelCorrections() {
+  for (const [locale, language] of [['zh-CN', 'zh'], ['en-US', 'en']]) {
+    await runIsolatedDesktop({ locale, seed, exercise: context => verifyNarrowCorrections(context, language) })
+  }
+}
+
+async function verifyNarrowCorrections({ cdp, root, report, check, until, visible, click }, language) {
+  const zh = language === 'zh'
+  const [active, , inactive, history] = KEYWORDS[language]
+  const switchTab = label => click(`${PAGE} nav button`, label, { prefix: true })
+  const focused = selector => cdp.evaluate(`document.activeElement?.matches(${JSON.stringify(selector)}) === true`)
+  const tabTo = async selector => {
+    for (let i = 0; i < 90 && !(await focused(selector)); i++) await cdp.key('Tab')
+    assert(await focused(selector), `Unreachable by Tab: ${selector}`)
+  }
+  const snap = name => cdp.screenshot(join(root, `${language}-${name}.png`))
+  const settlePaint = () => cdp.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+  const cite = `${VIEW} [data-history-state="applied"] .weir-taste-cited-chip`
+  const detail = `${PAGE} .weir-taste-prefer-heading`
+  const disabled = `${VIEW} .weir-taste-inactive-row`
+  const fileInput = `${SYNC} input[type="file"]`
+  const filePath = join(root, zh ? '同步变更包测试文件.jsonl' : 'preferences-from-a-second-device.jsonl')
+  const fileName = filePath.split('/').at(-1)
+  const noFile = zh ? '未选择文件' : 'No file selected'
+  const importText = '{"fixture":"local file"}\n'
+  writeFileSync(filePath, importText)
+  const snapshot = () => {
+    const db = new DatabaseSync(join(root, 'home/weir/profiles/desktop/taste/taste.db'), { readOnly: true })
+    try {
+      return {
+        entry: db.prepare('SELECT * FROM taste_entries WHERE prefer_text = ?').get(target),
+        storeVersion: db.prepare("SELECT value FROM meta WHERE key = 'store_version'").get().value,
+      }
+    } finally { db.close() }
+  }
+  const activate = async selector => { await tabTo(selector); await cdp.key('Enter') }
+
+  await click('button', zh ? '收起侧边栏' : 'Collapse sidebar')
+  await click('button,[role="button"]', zh ? '偏好与品味' : 'Preferences & Taste')
+  await until('scoped panel loaded', () => visible(ROWS, target))
+  await switchTab(history)
+  await until('applied record with active citation', () => visible(cite, target))
+  await activate(cite)
+  await until('active citation jump focuses the detail', async () => await focused(detail) && await visible(detail, target))
+  check('active citation still selects the Active tab', await visible(`${PAGE} nav button[aria-pressed="true"]`, active))
+
+  await cdp.setViewport(360, height)
+  await until('collapsed, 360px panel', () => cdp.evaluate(`innerWidth === 360 && document.querySelector('${PAGE}').clientWidth >= 340`))
+  for (const theme of ['light', 'dark']) {
+    await cdp.setColorScheme(theme)
+    await settlePaint()
+    const layout = await cdp.evaluate(`(() => {
+      const page = document.querySelector(${JSON.stringify(PAGE)});
+      const r = page.getBoundingClientRect();
+      const top = r.top + page.clientTop;
+      // Scroll the navigation up to the visible edge while the host chrome stays fixed.
+      const nav = page.querySelector('nav');
+      page.scrollTop += nav.getBoundingClientRect().top - top;
+      const controls = [...document.querySelectorAll('button')].filter(el => !page.contains(el)).flatMap(el => {
+        const b = el.getBoundingClientRect();
+        if (!b.width || b.bottom <= r.top || b.bottom > r.top + 52 || b.right > r.right || b.left < r.left) return [];
+        return el.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)) ? [{ label: el.ariaLabel, bottom: b.bottom }] : [];
+      });
+      const clearance = Math.max(...controls.map(el => el.bottom));
+      const touches = [];
+      for (let y = r.top + 2; y < clearance + 2; y += 2) for (let x = r.left + 2; x < r.right; x += 4) {
+        const el = document.elementFromPoint(x, y);
+        if (el?.closest('nav,header,article,button') && page.contains(el)) touches.push(el.tagName);
+      }
+      return { controls, touches: touches.length, top, clearance, scrollTop: page.scrollTop,
+        canvas: getComputedStyle(page).backgroundColor };
+    })()`)
+    await snap(`${theme}-360-scrolled-detail`)
+    check(`${theme}: scrolled detail clears the clickable host controls`, layout.scrollTop > 0 && layout.controls.length >= 2 &&
+      layout.touches === 0 && layout.top > layout.clearance, layout)
+  }
+
+  const status = `${PAGE} .weir-taste-detail-head .weir-ui-actions button:nth-child(2)`
+  await activate(status)
+  const before = await until('user disable persisted in isolated SQLite', async () => {
+    const stored = snapshot()
+    return stored.entry?.status === 'disabled' && !(await visible(detail, target)) && stored
+  })
+  await switchTab(history)
+  await until('applied record still cites disabled entry', () => visible(cite, target))
+  await activate(cite)
+  await until('inactive citation focuses its row', () => focused(disabled))
+  const focus = await cdp.evaluate(`(() => {
+    const node = document.activeElement;
+    const box = node.getBoundingClientRect();
+    const page = document.querySelector(${JSON.stringify(PAGE)});
+    const copy = node.querySelector('.weir-taste-row-body').getBoundingClientRect();
+    const actions = node.querySelector('.weir-taste-inactive-actions').getBoundingClientRect();
+    return { title: node.ariaLabel, tabindex: node.tabIndex, outline: getComputedStyle(node).outlineStyle,
+      outlineWidth: getComputedStyle(node).outlineWidth, stacked: copy.bottom <= actions.top,
+      visible: box.top >= page.getBoundingClientRect().top + page.clientTop && box.bottom <= innerHeight };
+  })()`)
+  await snap('dark-360-disabled-citation')
+  await cdp.key('Tab')
+  const next = await cdp.evaluate('({ inside: Boolean(document.activeElement?.closest(".weir-taste-inactive-row")), text: document.activeElement?.innerText })')
+  const after = snapshot()
+  report('disabled-citation.json', { before, after, focus, next })
+  check('disabled citation opens and visibly focuses the matching row without a stored change',
+    await visible(`${PAGE} nav button[aria-pressed="true"]`, inactive) && focus.title === target && focus.tabindex === -1 &&
+    focus.outline === 'solid' && focus.outlineWidth === '2px' && focus.visible && focus.stacked && next.inside &&
+    next.text === (zh ? '重新启用' : 'Re-enable') && isDeepStrictEqual(before, after), { focus, next })
+
+  await switchTab(active)
+  await cdp.setViewport(360, height, true)
+  await cdp.setPageZoom(2)
+  for (const theme of ['light', 'dark']) {
+    await cdp.setColorScheme(theme)
+    await activate(SYNC_BUTTON)
+    await until('native sync modal', () => visible(SYNC))
+    await activate(`${SYNC} button[data-action="open-import-ops"]`)
+    await tabTo(fileInput)
+    const packet = cdp.events.length
+    await cdp.request('Page.setInterceptFileChooserDialog', { enabled: true })
+    const readFileLayout = () => cdp.evaluate(`(() => {
+      const input = document.querySelector(${JSON.stringify(fileInput)});
+      const status = document.getElementById(input.getAttribute('aria-describedby'));
+      const b = input.getBoundingClientRect(), s = status.getBoundingClientRect();
+      const { scale, width, height, offsetLeft, offsetTop } = visualViewport;
+      const d = input.closest('dialog').getBoundingClientRect();
+      const fits = rect => rect.left >= Math.max(d.left, offsetLeft) && rect.right <= Math.min(d.right, offsetLeft + width) &&
+        rect.top >= Math.max(d.top, offsetTop) && rect.bottom <= Math.min(d.bottom, offsetTop + height);
+      return { scale, width, active: input === document.activeElement, fits: fits(b) && fits(s), status: status.innerText,
+        wraps: status.scrollWidth <= status.clientWidth + 1, canvas: getComputedStyle(input.closest('dialog')).backgroundColor };
+    })()`)
+    const showFileControl = () => cdp.evaluate(`document.querySelector(${JSON.stringify(fileInput)}).parentElement.scrollIntoView({ block: 'center', inline: 'nearest' })`)
+    await showFileControl()
+    await settlePaint()
+    const empty = await readFileLayout()
+    await snap(`${theme}-360-200-import-empty`)
+    await cdp.key('Enter')
+    const chooser = await until('Enter on the native file input opens the chooser', () =>
+      cdp.events.slice(packet).find(event => event.method === 'Page.fileChooserOpened')?.params)
+    await cdp.request('DOM.setFileInputFiles', { backendNodeId: chooser.backendNodeId, files: [filePath] })
+    await cdp.request('Page.setInterceptFileChooserDialog', { enabled: false })
+    await until('file read populates the real textarea', () => cdp.evaluate(
+      `document.querySelector(${JSON.stringify(`${SYNC} textarea`)}).value === ${JSON.stringify(importText)}`))
+    await showFileControl()
+    await settlePaint()
+    const chosen = await readFileLayout()
+    await snap(`${theme}-360-200-import-chosen`)
+    check(`${theme}: at 360px and 200%, native picker and both file statuses fit`, [empty, chosen].every(value =>
+      value.active && value.fits && value.wraps && value.width === 180 && value.scale === 2) && empty.status === noFile && chosen.status === fileName &&
+      (empty.canvas.match(/\d+/g).slice(0, 3).map(Number).reduce((a, b) => a + b, 0) > 380) === (theme === 'light'), { empty, chosen })
+    await cdp.key('Tab')
+    check(`${theme}: Tab continues from file picker to import textarea`, await focused(`${SYNC} textarea`))
+    await cdp.key('Escape')
+    await until('Escape returns to the sync trigger', () => focused(SYNC_BUTTON))
+  }
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const localeArg = process.env.WEIR_TASTE_VISUAL_LOCALE
+  const locales = localeArg ? [localeArg] : ['zh-CN', 'en-US']
+  for (const locale of locales) {
+    assert(['zh-CN', 'en-US'].includes(locale), 'WEIR_TASTE_VISUAL_LOCALE must be zh-CN or en-US')
+    await runIsolatedDesktop({ locale, seed, exercise: context => matrix(context, locale === 'zh-CN' ? 'zh' : 'en') })
+  }
 }

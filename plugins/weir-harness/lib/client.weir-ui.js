@@ -358,7 +358,14 @@ window.__ModuleLoader__.load({
 .weir-taste-sync-card-btn:disabled { cursor: not-allowed; opacity: .55; }
 .weir-taste-sync-card-btn:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
 .weir-taste-sync-form { min-width: 0; display: grid; gap: 10px; padding: 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); }
-.weir-taste-sync-form input[type="file"] { max-width: 100%; }
+.weir-taste-sync-file { min-width: 0; display: grid; justify-items: start; gap: 6px; }
+/* Keep the native keyboard-operable picker; render the status separately so it can wrap. */
+.weir-taste-sync-file input { min-width: 0; max-width: 100%; color: transparent; font: inherit; font-size: var(--weir-font-small-size, 12px); }
+.weir-taste-sync-file input::file-selector-button { box-sizing: border-box; max-width: 100%; min-height: 32px; margin: 0; padding: 4px 8px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font: inherit; cursor: pointer; }
+.weir-taste-sync-file input:disabled::file-selector-button { opacity: .55; cursor: not-allowed; }
+@media (hover: hover) {
+  .weir-taste-sync-file input:not(:disabled)::file-selector-button:hover { background: var(--dsw-alias-interactive-bg-hover); }
+}
 .weir-taste-history-answer { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); }
 .weir-taste-history-answer[data-applied="true"] { background: var(--dsw-alias-state-success-tertiary); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 30%, transparent); }
 .weir-taste-history-question { flex: 1 0 100%; }
@@ -372,6 +379,7 @@ window.__ModuleLoader__.load({
 .weir-taste-title-button { min-width: 0; padding: 0; border: 0; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-weight: 600; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
 .weir-taste-title-button:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
 .weir-taste-inactive-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; overflow-wrap: anywhere; background: var(--dsw-alias-card-fill); border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); }
+.weir-taste-inactive-row:focus { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: -2px; }
 .weir-taste-inactive-actions { flex: 0 0 auto; max-width: 100%; margin-inline-start: auto; }
 .weir-taste-surface-card h3 { margin: 0; }
 .weir-taste-surface-card { min-width: 0; display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; border: 0.5px solid var(--dsw-alias-border-l2); box-shadow: var(--dsw-elevation-soft); }
@@ -392,9 +400,15 @@ window.__ModuleLoader__.load({
   .weir-taste-canvas[data-detail-open="true"] > .weir-taste-attention,
   .weir-taste-canvas[data-detail-open="true"] > .weir-taste-toolbar { display: none; }
   .weir-taste-search-wrap { flex-basis: 100%; }
+  .weir-taste-inactive-actions { flex-basis: 100%; }
 }
-/* The collapsed Desktop shell leaves window controls over the top-left page area. */
+/* Reserve clearance for the collapsed Desktop shell's top-left controls.
+   On narrow pages the clearance must sit outside the scrollport. */
 .weir-taste-page .weir-ui-page-inner { padding-top: 52px; }
+@media (max-width: 760px) {
+  .weir-taste-page:not([data-visual-viewport="compact"]) { border-block-start: 52px solid var(--dsw-alias-bg-base); }
+  .weir-taste-page:not([data-visual-viewport="compact"]) .weir-ui-page-inner { padding-top: 0; }
+}
 .weir-taste-page[data-visual-viewport="compact"] { overflow-y: auto; }
 .weir-taste-page[data-visual-viewport="compact"] .weir-ui-page-inner { height: auto; min-height: 100%; overflow: visible; padding: 10px; gap: 10px; }
 .weir-taste-page[data-visual-viewport="compact"] :is(.weir-taste-canvas, .weir-taste-attention, .weir-taste-view-scroll, .weir-taste-layout, .weir-ui-record-list, .weir-ui-record-detail-pane, .weir-taste-notice-list) { flex: 0 0 auto; overflow: visible; max-height: none; }

@@ -509,6 +509,36 @@ test('Auto-answer history tab lists records in reverse chronological order and s
   assert.equal(textOf(h.one(n => n.type === 'h2', 'selected preference heading')), '直接硬替换')
 })
 
+test('an applied History citation follows a preference into Disabled without changing the store', async t => {
+  const h = await mount(t)
+  const preference = 'Review one change at a time'
+  const entry = await h.broker.createEntry({ ...tuple, prefer: preference })
+  const flight = h.broker.graceCoordinator.startGrace({
+    rootSessionId: 'fixture-session', callId: 'disable-citation', questions: [{ id: 'q', question: 'Split the review?' }],
+    proposedAnswers: [{ id: 'q', selected: ['Split it'] }], rationale: 'The preference favors small reviews.',
+    citedEntryIds: [entry.entryId], citedEntries: [entry], minMs: 5000, maxMs: 8000,
+  })
+  const record = await h.broker.waitForCase({ sessionId: 'fixture-session', callId: 'disable-citation', afterUpdatedAt: -1 })
+  await h.broker.applyCaseNow({ caseId: record.caseId })
+  await flight
+
+  await h.settle()
+  await h.tab('Auto-answer history')
+  await h.click(preference)
+  assert.equal(h.focused(), h.one(n => n.type === 'h2' && textOf(n) === preference, 'active preference heading').target)
+  await h.click('Disable')
+  const before = h.broker.getEntry({ entryId: entry.entryId })
+  assert.equal(before.status, 'disabled')
+  await h.tab('Auto-answer history')
+  const calls = h.calls.length
+  await h.click(preference)
+  const currentTab = h.one(n => n.type === 'button' && n['aria-pressed'] === true, 'selected tab', h.one(n => n.type === 'nav', 'nav'))
+  assert.equal(textOf(currentTab), 'Disabled & suppressed1')
+  const disabledRow = h.one(n => n.type === 'article' && textOf(n).includes(preference), 'cited disabled row')
+  assert.equal(h.focused(), disabledRow.target)
+  assert.equal(h.calls.length, calls, 'following a citation is local navigation')
+  assert.deepEqual(h.broker.getEntry({ entryId: entry.entryId }), before)
+})
 
 test('quiet decay disclosure offers editing and disabling without adding to the sidebar badge', async t => {
   const h = await mount(t, { language: 'zh' })
@@ -584,8 +614,12 @@ test('Data & Sync exports, previews, validates pasted input, then imports from a
   const { jsonl } = source.exportSyncOps({ writeFile: false })
   const chooser = h.one(n => n.type === 'input' && n.inputType === 'file', 'file chooser')
   assert.equal(chooser.accept, '.jsonl,.txt,application/x-ndjson')
-  await chooser.onChange({ currentTarget: { files: [{ size: Buffer.byteLength(jsonl), text: async () => jsonl }] } })
+  const fileStatus = () => h.one(n => n.id === chooser['aria-describedby'], 'file status')
+  assert.equal(textOf(fileStatus()), 'No file selected')
+  const name = 'preferences-from-another-device.jsonl'
+  await chooser.onChange({ currentTarget: { files: [{ name, size: Buffer.byteLength(jsonl), text: async () => jsonl }] } })
   await h.settle()
+  assert.equal(textOf(fileStatus()), name)
   assert.equal(field().value, jsonl)
   tree = await submit()
   assert.match(textOf(tree), /Created 1, merged 0, skipped 0, protected by user lock 0/)
