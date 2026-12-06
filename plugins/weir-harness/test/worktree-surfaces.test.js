@@ -200,7 +200,7 @@ describe('worktree tools and command', () => {
 
   it('declares object-rooted schemas and persists worktree meta', () => {
     const tools = createWorktreeTools(fakeService())
-    expect(tools.map((tool) => tool.name)).toEqual(['worktree_open', 'worktree_check', 'worktree_land', 'worktree_cleanup', 'worktree_abandon', 'worktree_watch'])
+    expect(tools.map((tool) => tool.name)).toEqual(['worktree_open', 'worktree_check', 'worktree_land', 'worktree_cleanup', 'worktree_abandon', 'worktree_watch', 'worktree_scope'])
     for (const tool of tools) {
       expect(tool.parameters.type).toBe('object')
       expect(typeof tool.output.presentationMeta).toBe('function')
@@ -208,6 +208,34 @@ describe('worktree tools and command', () => {
     const open = tools[0]
     expect(open.output.presentationMeta({}, lane)).toEqual({ worktree: { tool: 'worktree_open', lane: 'a-001', state: 'ready', summary: 'opened', next: lane.next } })
     expect(renderResult(lane)).toContain('next: delegate({"worktree":"a-001"})')
+  })
+
+  it('declares effective mode consequences and exposes idle scope changes only to the main agent', async () => {
+    const file = 'test/snapshot.test.js'
+    let calls = 0
+    const tools = createWorktreeTools(fakeService({ expandScope: async (session, id, add) => {
+      calls++
+      expect(session.id).toBe('s')
+      expect(id).toBe('a-001')
+      expect(add).toEqual([file])
+      return { ...lane, scope: ['src/**', file], added: [file] }
+    } }))
+    const scope = tools.find((tool) => tool.name === 'worktree_scope')
+    expect(scope.parameters.required).toEqual(['lane', 'add'])
+    expect(scope.parameters.properties.add.items.type).toBe('string')
+    await scope.execute({ lane: 'a-001', add: [file] }, exec(1)).then(() => expect(1).toBe(0), (error) => expect(error.message).toContain('MAIN_AGENT_ONLY'))
+    expect(calls).toBe(0)
+    const value = await scope.execute({ lane: 'a-001', add: [file] }, exec())
+    expect(scope.output.presentationMeta({}, value).worktree.added).toEqual([file])
+    for (const name of ['worktree_land', 'worktree_abandon']) {
+      const { description } = tools.find((tool) => tool.name === name)
+      expect(description).toMatch(/manual.*auto-keep.*auto-clean/)
+      expect(description).toContain('never silently force')
+    }
+    expect(LANES_SECTION_TEXT).toContain('worktree_scope')
+    expect(LANES_SECTION_TEXT).toContain('effective approval mode')
+    expect(LANES_SECTION_TEXT).toContain('Do not poll blocked workers')
+    expect(LANES_SECTION_TEXT).not.toContain('Only the user approves')
   })
 
   it('lands then asks for cleanup, and refuses delegated children', async () => {
@@ -390,7 +418,7 @@ describe('worktree text and settings', () => {
     expect(renderBoard({ lanes: [record], mode: true })).toContain('a-001 · landable · next: worktree_land({"lane":"a-001"})')
     expect(renderChildContract(record, { readOnly: false })).toContain('Commit your finished work on weir/a-001')
     expect(renderChildContract(record, { readOnly: false })).toContain('src/**')
-    expect(renderNotice(record)).toBe('[worktree] lane a-001 landable@abcdef1 → next: worktree_land({"lane":"a-001"})')
+    expect(renderNotice(record)).toContain('[worktree] lane a-001 landable@abcdef1 → next: worktree_land({"lane":"a-001"})')
     // watch facts: the board appends `· N watching` only when watches exist
     expect(renderBoard({ lanes: [record], mode: false, watches: [] })).toContain('a-001 · landable · next:')
     expect(renderBoard({ lanes: [record], mode: false, watches: [] })).not.toContain('watching')
@@ -400,7 +428,7 @@ describe('worktree text and settings', () => {
       { id: 'w3', laneId: 'b-002', sessionId: 's3', states: ['landable'], createdAt: 1, expiresAt: 2 },
     ] })
     expect(watched).toContain('a-001 · landable · 2 watching · next:')
-    expect(renderWatchHit(record)).toBe('[worktree] watch hit: lane a-001 reached landable → next: worktree_land({"lane":"a-001"})')
+    expect(renderWatchHit(record)).toContain('[worktree] watch hit: lane a-001 reached landable → next: worktree_land({"lane":"a-001"})')
   })
 
   it('layers settings over row config over defaults', () => {

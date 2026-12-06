@@ -10,14 +10,14 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync
 import { isAbsolute, join, resolve as resolvePath } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { WORKTREE_CODES, WorktreeError } from './errors.js'
-import { LANDABLE_FROM, isActive, nextFor } from './state.js'
+import { DISPATCHABLE, LANDABLE_FROM, isActive, nextFor } from './state.js'
 import { createWatch, normalizeWatchStates, upsertWatch, watchTimeoutMinutesOf } from './watches.js'
-import { branchFor, laneIdFor, parseRepoConfig, scopesOverlap, setupManagerFor, suggestChecks } from './rules.js'
+import { branchFor, laneIdFor, normalizeScope, parseRepoConfig, scopesOverlap, setupManagerFor, suggestChecks } from './rules.js'
 import { bareSetupCommand, setupMissingReason } from './pkgmgr.js'
 import { ensureExclude } from './exclude.js'
 import { renderChildContract, renderWatchHit } from './prompts.js'
 import { cardCopy, cardLocale, hasDirtyContent } from './cards.js'
-import { CONFIG_FILE, pathKey } from './lane-core.js'
+import { CONFIG_FILE, approvalKey, pathKey } from './lane-core.js'
 
 const SETUP_TIMEOUT_MS = 600_000
 
@@ -52,8 +52,7 @@ export function createLaneWorkflows(core) {
   async function open(session, args) {
     const settingsNow = config()
     if (typeof args?.title !== 'string' || args.title.trim().length === 0) throw new Error('worktree_open: title must be a non-empty string')
-    const scope = args.scope ?? []
-    if (!Array.isArray(scope) || scope.some((glob) => typeof glob !== 'string' || glob.trim().length === 0)) throw new Error('worktree_open: scope must be an array of non-empty path globs')
+    const scope = normalizeScope(args.scope === undefined ? [] : args.scope, 'worktree_open')
     const repo = await repoFor(cwdOf(session))
     const base = await git.currentBranch(repo.mainRoot)
     if (!base) throw new WorktreeError(WORKTREE_CODES.DETACHED_HEAD, 'the main worktree is on a detached HEAD; check out a branch first', { next: { waitFor: 'user', hint: 'the user checks out a base branch' } })
@@ -61,7 +60,7 @@ export function createLaneWorkflows(core) {
     await refresh(repo)
     ensureExclude(repo.commonDir, repo.root)
     const at = now()
-    const lane = await repo.ledger.update((/** @type {any} */ ledger) => {
+    const lane = await repo.ledger.update(async (/** @type {any} */ ledger) => {
       const active = ledger.lanes.filter(isActive)
       if (active.length >= settingsNow.maxActive) {
         const lanes = active.map((/** @type {any} */ lane) => ({
@@ -75,17 +74,7 @@ export function createLaneWorkflows(core) {
           data: { lanes }, next: { waitFor: 'user', hint },
         })
       }
-      const clash = active.find((/** @type {any} */ other) => scopesOverlap(scope, other.scope ?? []))
-      if (clash) {
-        const overlapping = {
-          scope: scope.filter((glob) => scopesOverlap([glob], clash.scope)),
-          laneScope: clash.scope.filter((glob) => scopesOverlap(scope, [glob])),
-        }
-        const hint = `narrow the new scope to avoid ${overlapping.laneScope.join(', ')} or wait for lane ${clash.id} to land before opening it`
-        throw new WorktreeError(WORKTREE_CODES.SCOPE_OVERLAP, `scope ${overlapping.scope.join(', ')} overlaps lane ${clash.id} (${overlapping.laneScope.join(', ')}); ${hint}`, {
-          lane: clash.id, data: { overlapping }, next: { waitFor: 'user', hint },
-        })
-      }
+      assertScopeAvailable(scope, active, 'opening the lane')
       const seq = ledger.seq + 1
       const id = laneIdFor(args.title, seq)
       const record = {
@@ -109,16 +98,13 @@ export function createLaneWorkflows(core) {
         updatedAt: at,
         history: [],
       }
+      // Publish the worktree before the reservation can be observed. A
+      // concurrent refresh must not mark a just-admitted scope as missing.
+      if (await git.branchExists(repo.mainRoot, record.branch)) throw new WorktreeError(WORKTREE_CODES.BRANCH_EXISTS, `branch ${record.branch} already exists`)
+      mkdirSync(repo.rootPath, { recursive: true })
+      await git.worktreeAdd(repo.mainRoot, record.path, record.branch, baseCommit)
       return { ledger: { ...ledger, seq, lanes: [...ledger.lanes, record] }, result: record }
     })
-    try {
-      if (await git.branchExists(repo.mainRoot, lane.branch)) throw new WorktreeError(WORKTREE_CODES.BRANCH_EXISTS, `branch ${lane.branch} already exists`)
-      mkdirSync(repo.rootPath, { recursive: true })
-      await git.worktreeAdd(repo.mainRoot, lane.path, lane.branch, baseCommit)
-    } catch (error) {
-      await repo.ledger.update((/** @type {any} */ ledger) => ({ ledger: { ...ledger, lanes: ledger.lanes.filter((/** @type {any} */ entry) => entry.id !== lane.id) } }))
-      throw error
-    }
     deps.audit('open', { lane: lane.id, title: lane.title, branch: lane.branch, base: lane.base, scope }, repo.mainRoot, lane.ownerSession)
     let command = null
     let display = null
@@ -234,6 +220,55 @@ export function createLaneWorkflows(core) {
     return result(lane, `setup restarted: ${display ?? command}`)
   }
 
+  /** @param {string[]} scope @param {any[]} active @param {string} operation */
+  function assertScopeAvailable(scope, active, operation) {
+    const clash = active.find((other) => scopesOverlap(scope, other.scope ?? []))
+    if (!clash) return
+    const overlapping = {
+      scope: scope.filter((glob) => scopesOverlap([glob], clash.scope)),
+      laneScope: clash.scope.filter((/** @type {string} */ glob) => scopesOverlap(scope, [glob])),
+    }
+    const hint = `narrow the requested globs to avoid ${overlapping.laneScope.join(', ')} or wait for lane ${clash.id} to finish before ${operation}`
+    throw new WorktreeError(WORKTREE_CODES.SCOPE_OVERLAP, `scope ${overlapping.scope.join(', ')} overlaps lane ${clash.id} (${overlapping.laneScope.join(', ')}); ${hint}`, {
+      lane: clash.id, data: { overlapping }, next: { waitFor: 'user', hint },
+    })
+  }
+
+  /** Declare extra write paths for the next binding, never for a live worker. @param {any} session @param {string} laneId @param {unknown} add */
+  async function expandScope(session, laneId, add) {
+    if ((session?.header?.delegationDepth ?? 0) >= 1) {
+      throw new WorktreeError(WORKTREE_CODES.MAIN_AGENT_ONLY, 'only the main agent may call worktree_scope', { lane: laneId, next: { waitFor: 'user', hint: 'report the omitted path to the lane owner' } })
+    }
+    const additions = normalizeScope(add, 'worktree_scope')
+    const repo = await repoFor(cwdOf(session))
+    const { lane, added } = await repo.ledger.update((/** @type {any} */ ledger) => {
+      const lane = ledger.lanes.find((/** @type {any} */ entry) => entry.id === laneId)
+      if (!lane) throw new WorktreeError(WORKTREE_CODES.UNKNOWN_LANE, `no lane "${laneId}" in ${repo.rootPath}`)
+      if (!session?.id || session.id !== lane.ownerSession) {
+        throw new WorktreeError(WORKTREE_CODES.NOT_LANE_OWNER, `only the owner session may expand lane ${laneId}`, { lane: laneId, next: { waitFor: 'user', hint: 'ask the lane owner to add the missing paths' } })
+      }
+      if (lane.state === 'working' && lane.boundChild) {
+        throw new WorktreeError(WORKTREE_CODES.LANE_BUSY, `lane ${laneId} has a bound worker (${lane.boundChild})`, { lane: laneId, next: nextFor(lane) })
+      }
+      if (!DISPATCHABLE.includes(lane.state) || lane.boundChild) {
+        throw new WorktreeError(WORKTREE_CODES.ILLEGAL_TRANSITION, `lane ${laneId} is ${lane.state}; only an idle dispatchable lane can expand its scope`, { lane: laneId, next: nextFor(lane) })
+      }
+      const scope = lane.scope ?? []
+      if (scope.length === 0) return { result: { lane, added: [] } }
+      const existing = new Set(normalizeScope(scope, 'worktree_open'))
+      const added = additions.filter((glob) => !existing.has(glob))
+      if (!added.length) return { result: { lane, added } }
+      assertScopeAvailable(added, ledger.lanes.filter((/** @type {any} */ other) => other.id !== laneId && isActive(other)), 'expanding the scope')
+      lane.scope = [...scope, ...added]
+      lane.updatedAt = now()
+      return { ledger, result: { lane, added } }
+    })
+    const scope = lane.scope ?? []
+    if (added.length) deps.audit('scope', { lane: laneId, added, scope }, repo.mainRoot, session.id)
+    const summary = added.length ? `added to the write scope for future bindings: ${added.join(', ')}` : scope.length ? 'scope unchanged: paths already declared' : 'scope unchanged: the lane is already unrestricted'
+    return result(lane, summary, { scope, added })
+  }
+
   // ─── binding (reserve a lane for a child; the disputed-binding card) ────
 
   /**
@@ -333,7 +368,7 @@ export function createLaneWorkflows(core) {
       rollback: async () => {
         await repo.ledger.update((/** @type {any} */ ledger) => {
           const index = ledger.lanes.findIndex((/** @type {any} */ entry) => entry.id === laneId)
-          if (index === -1 || ledger.lanes[index].boundChild !== nonce) return {}
+          if (index === -1 || ledger.lanes[index].state !== 'working' || ledger.lanes[index].boundChild !== nonce) return {}
           ledger.lanes[index] = before
           return { ledger }
         })
@@ -358,82 +393,106 @@ export function createLaneWorkflows(core) {
     if (!LANDABLE_FROM.includes(lane.state) || !lane.landableTree) {
       throw new WorktreeError(WORKTREE_CODES.NOT_LANDABLE, `lane ${laneId} is ${lane.state}${lane.reason ? ` (${lane.reason})` : ''}; only a checked, landable lane can be merged`, { lane: laneId, next: nextFor(lane) })
     }
-    const tree = await git.tree(lane.path)
-    if (tree !== lane.landableTree) throw new WorktreeError(WORKTREE_CODES.STALE_LANDABLE, `lane ${laneId} changed after it was checked`, { lane: laneId, next: { tool: 'worktree_check', args: { lane: laneId } } })
+    const stale = (/** @type {string} */ message, /** @type {any} */ current = lane) => new WorktreeError(WORKTREE_CODES.STALE_LANDABLE, message, {
+      lane: laneId, next: current === lane ? { tool: 'worktree_check', args: { lane: laneId } } : current.boundChild || !LANDABLE_FROM.includes(current.state) ? nextFor(current) : { tool: 'worktree_check', args: { lane: laneId } },
+    })
+    const stillAt = (/** @type {any} */ expected) => (/** @type {any} */ current) => {
+      if (current.boundChild || current.state !== expected.state || current.landableTree !== expected.landableTree || current.history?.length !== expected.history?.length) {
+        throw stale(`lane ${laneId} changed during landing; nothing was merged`, current)
+      }
+    }
+    const heads = { main: await git.revParse(repo.mainRoot, 'HEAD'), lane: await git.revParse(lane.path, 'HEAD') }
+    if (await git.tree(lane.path) !== lane.landableTree) throw stale(`lane ${laneId} changed after it was checked`)
     if (mainBranch !== lane.base.branch) {
       throw new WorktreeError(WORKTREE_CODES.BASE_MOVED, `the main worktree is on ${mainBranch ?? 'a detached HEAD'}, not ${lane.base.branch}`, { lane: laneId, next: { waitFor: 'user', hint: `the user checks out ${lane.base.branch} in the main worktree` } })
     }
-    const precheck = await git.mergeTreeCheck(repo.mainRoot, lane.base.branch, lane.branch)
+    const precheck = await git.mergeTreeCheck(repo.mainRoot, heads.main, heads.lane)
     if (!precheck.clean) {
-      const conflicted = await apply(repo, laneId, { type: 'conflict', reason: `conflicts with ${lane.base.branch}: ${precheck.conflicts.join(', ')}`, patch: { conflicts: precheck.conflicts } })
+      const conflicted = await apply(repo, laneId, { type: 'conflict', reason: `conflicts with ${lane.base.branch}: ${precheck.conflicts.join(', ')}`, patch: { conflicts: precheck.conflicts } }, stillAt(lane))
       return result(conflicted, `not merged: ${precheck.conflicts.length} conflicting path(s)`, { conflicts: precheck.conflicts })
     }
-    if (!(await git.indexEmpty(repo.mainRoot))) {
-      throw new WorktreeError(WORKTREE_CODES.MAIN_STAGED, 'the main worktree has staged changes; commit or unstage them before merging', { lane: laneId, next: { waitFor: 'user', hint: 'the user commits or unstages the staged changes' } })
+    const changed = await git.changedFiles(repo.mainRoot, heads.main, heads.lane)
+    const checkMainEdits = async () => {
+      if (!(await git.indexEmpty(repo.mainRoot))) {
+        throw new WorktreeError(WORKTREE_CODES.MAIN_STAGED, 'the main worktree has staged changes; commit or unstage them before merging', { lane: laneId, next: { waitFor: 'user', hint: 'the user commits or unstages the staged changes' } })
+      }
+      const overlap = (await git.status(repo.mainRoot)).map((entry) => entry.path).filter((path) => changed.includes(path))
+      if (overlap.length > 0) {
+        throw new WorktreeError(WORKTREE_CODES.MAIN_DIRTY_OVERLAP, `uncommitted changes in the main worktree touch lane files: ${overlap.join(', ')}`, { lane: laneId, data: { paths: overlap }, next: { waitFor: 'user', hint: 'the user commits or stashes those files' } })
+      }
     }
-    const changed = await git.changedFiles(repo.mainRoot, lane.base.branch, lane.branch)
-    const dirty = (await git.status(repo.mainRoot)).map((entry) => entry.path)
-    const overlap = dirty.filter((path) => changed.includes(path))
-    if (overlap.length > 0) {
-      throw new WorktreeError(WORKTREE_CODES.MAIN_DIRTY_OVERLAP, `uncommitted changes in the main worktree touch lane files: ${overlap.join(', ')}`, { lane: laneId, data: { paths: overlap }, next: { waitFor: 'user', hint: 'the user commits or stashes those files' } })
-    }
-    const heads = { main: await git.revParse(repo.mainRoot, 'HEAD'), lane: await git.revParse(lane.path, 'HEAD') }
-    const stat = await git.diffStat(repo.mainRoot, lane.base.branch, lane.branch)
+    await checkMainEdits()
+    const stat = await git.diffStat(repo.mainRoot, heads.main, heads.lane)
     const by = options.userApproved ? 'user' : 'host'
-    const approveMode = approveModeSafe(agent?.session)
+    const approveMode = approveModeSafe(session)
     const auto = approveMode !== 'manual'
-    // Auto-approve mode (design D3): the approval card is bypassed entirely —
-    // no `awaiting-approval`, no ask funnel, no card-open re-verification
-    // window (the entry tree check above already bound the merge target).
-    // Every precheck before this point is shared with the manual path. The
-    // manual path below stays byte-identical.
-    if (!options.userApproved && !auto) {
-      const declined = (/** @type {string} */ reason, /** @type {string | undefined} */ feedback) => apply(repo, laneId, { type: 'decline', reason, patch: { decline: { reason, feedback: feedback ?? null, at: now() } } })
-      if (!deps.ask) {
-        await apply(repo, laneId, { type: 'ask' })
-        const lane2 = await declined('no user-question answerer is available')
-        return result(lane2, 'not merged: nobody could be asked for approval')
-      }
-      await apply(repo, laneId, { type: 'ask', patch: { asking: { pid, at: now() } } })
-      asking.add(laneId)
-      const commits = await git.commits(repo.mainRoot, lane.base.branch, lane.branch)
-      const copy = cardCopy(cardLocale(deps.localeOf?.(session?.id)))
-      const mergeLabel = copy.mergeOption(lane.base.branch)
-      /** @type {any} */
-      let answer
-      try {
-        answer = await deps.ask(agent, [{
-          id: 'merge',
-          header: copy.mergeHeader,
-          question: copy.mergeQuestion(lane.title, lane.base.branch),
-          detail: copy.mergeDetail({ lane, commits, stat, verification: lane.check }),
-          options: [{ label: mergeLabel, description: copy.mergeOptionDescription(lane.branch) }, { label: copy.notNow, description: copy.notNowDescription }],
-        }], options.signal)
-      } catch (error) {
-        const lane2 = await declined(`approval not given (${/** @type {any} */ (error)?.code ?? /** @type {any} */ (error)?.message ?? 'cancelled'})`)
-        return result(lane2, 'not merged: the approval card was dismissed or unavailable')
-      } finally {
-        asking.delete(laneId)
-      }
-      const reply = answer?.answers?.find((/** @type {any} */ entry) => entry.id === 'merge')
-      const approved = reply?.selected?.length === 1 && reply.selected[0] === mergeLabel && !reply.custom
-      if (!approved) {
-        const lane2 = await declined(reply?.custom ? 'the user replied instead of approving' : 'the user chose not to merge now', reply?.custom)
-        return result(lane2, 'not merged: the user did not approve', reply?.custom ? { feedback: reply.custom } : {})
-      }
+    // One publication path for direct, automatic and answered-card merges.
+    // Check the exact conclusion and publish under the same cross-process lock
+    // as bind; the check alone cannot authorize a later git side effect.
+    const publish = (/** @type {any} */ expected) => apply(repo, laneId, async () => {
       const sameMain = (await git.revParse(repo.mainRoot, 'HEAD')) === heads.main && (await git.currentBranch(repo.mainRoot)) === lane.base.branch
-      const sameLane = (await git.revParse(lane.path, 'HEAD')) === heads.lane && (await git.tree(lane.path)) === lane.landableTree
-      if (!sameMain || !sameLane) {
-        await declined('the main worktree or the lane changed while the approval card was open')
-        throw new WorktreeError(WORKTREE_CODES.STALE_LANDABLE, 'the main worktree or the lane changed while the approval card was open; nothing was merged', { lane: laneId, next: { tool: 'worktree_check', args: { lane: laneId } } })
+      const sameLane = (await git.revParse(repo.mainRoot, lane.branch)) === heads.lane && (await git.revParse(lane.path, 'HEAD')) === heads.lane && (await git.tree(lane.path)) === lane.landableTree
+      if (!sameMain || !sameLane) throw stale(expected.state === 'awaiting-approval'
+        ? 'the main worktree or the lane changed while the approval card was open; nothing was merged'
+        : 'the main worktree or the lane changed before the merge; nothing was merged')
+      await checkMainEdits()
+      options.signal?.throwIfAborted()
+      if (auto && !options.userApproved && approveModeSafe(session) !== approveMode) {
+        throw new WorktreeError(WORKTREE_CODES.ILLEGAL_TRANSITION, 'the approval mode changed before the merge; call worktree_land again under the current mode', { lane: laneId, next: nextFor(lane) })
       }
+      const merged = await git.mergeNoFf(repo.mainRoot, heads.lane, `merge(lane): ${lane.title} (${lane.id})`)
+      if (!merged.ok) return { type: 'conflict', reason: `merge failed and was aborted: ${merged.detail}` }
+      return { type: 'land', by, audit: auto ? { auto: true, approveMode } : undefined, patch: { land: { commit: merged.commit, at: now(), by, stat } } }
+    }, stillAt(expected))
+    let landed
+    if (!options.userApproved && !auto) {
+      const key = approvalKey(repo, laneId)
+      let ownsAsk = false
+      try {
+        const waiting = await apply(repo, laneId, { type: 'ask', patch: { asking: { pid, at: now() } } }, (current) => {
+          options.signal?.throwIfAborted()
+          stillAt(lane)(current)
+          asking.add(key)
+          ownsAsk = true
+        })
+        const declined = (/** @type {string} */ reason, /** @type {string} */ feedback = '') => apply(repo, laneId, { type: 'decline', reason, patch: { decline: { reason, feedback: feedback || null, at: now() } } }, stillAt(waiting))
+        if (!deps.ask) return result(await declined('no user-question answerer is available'), 'not merged: nobody could be asked for approval')
+        const copy = cardCopy(cardLocale(deps.localeOf?.(session?.id)))
+        const mergeLabel = copy.mergeOption(lane.base.branch)
+        let answer
+        try {
+          const commits = await git.commits(repo.mainRoot, heads.main, heads.lane)
+          answer = await deps.ask(agent, [{
+            id: 'merge',
+            header: copy.mergeHeader,
+            question: copy.mergeQuestion(lane.title, lane.base.branch),
+            detail: copy.mergeDetail({ lane, commits, stat, verification: lane.check }),
+            options: [{ label: mergeLabel, description: copy.mergeOptionDescription(lane.branch) }, { label: copy.notNow, description: copy.notNowDescription }],
+          }], options.signal)
+        } catch (error) {
+          const lane2 = await declined(`approval not given (${/** @type {any} */ (error)?.code ?? /** @type {any} */ (error)?.message ?? 'cancelled'})`)
+          return result(lane2, 'not merged: the approval card was dismissed or unavailable')
+        }
+        const reply = answer?.answers?.find((entry) => entry.id === 'merge')
+        const approved = reply?.selected?.length === 1 && reply.selected[0] === mergeLabel && !reply.custom
+        if (!approved) {
+          const lane2 = await declined(reply?.custom ? 'the user replied instead of approving' : 'the user chose not to merge now', reply?.custom)
+          return result(lane2, 'not merged: the user did not approve', reply?.custom ? { feedback: reply.custom } : {})
+        }
+        try {
+          landed = await publish(waiting)
+        } catch (error) {
+          await declined(/** @type {Error} */ (error).message).catch(() => {})
+          throw error
+        }
+      } finally {
+        if (ownsAsk) asking.delete(key)
+      }
+    } else {
+      landed = await publish(lane)
     }
-    const merged = await git.mergeNoFf(repo.mainRoot, lane.branch, `merge(lane): ${lane.title} (${lane.id})`)
-    if (!merged.ok) {
-      const conflicted = await apply(repo, laneId, { type: 'conflict', reason: `merge failed and was aborted: ${merged.detail}` })
-      return result(conflicted, 'not merged: git refused the merge (aborted, main worktree unchanged)')
-    }
-    const landed = await apply(repo, laneId, { type: 'land', by, audit: auto ? { auto: true, approveMode } : undefined, patch: { land: { commit: merged.commit, at: now(), by, stat } } })
+    if (landed.state === 'conflicted') return result(landed, 'not merged: git refused the merge (aborted, main worktree unchanged)')
+    const merged = landed.land
     const diff = await git.diff(repo.mainRoot, `${merged.commit}^1`, merged.commit, 60_000).catch(() => '')
     if (!auto) {
       return result(landed, `merged ${lane.branch} into ${lane.base.branch} as ${merged.commit?.slice(0, 7)}`, { merge: { commit: merged.commit, stat }, diff })
@@ -577,6 +636,11 @@ export function createLaneWorkflows(core) {
     return result(next, `removed ${lane.path}${branchNote}${scratch ? `; scratch copied to ${scratch}` : ''}`)
   }
 
+  /** @param {any} lane */
+  function assertNoApproval(lane) {
+    if (lane.state === 'awaiting-approval') throw new WorktreeError(WORKTREE_CODES.ILLEGAL_TRANSITION, `lane ${lane.id} has an open merge approval`, { lane: lane.id, next: nextFor(lane) })
+  }
+
   /**
    * @param {any} agent @param {string} laneId
    * @param {{ mode?: 'keep' | 'worktree' | 'all', force?: boolean, signal?: AbortSignal }} [options] - a mode is the user's typed choice (command path); `force` is the typed `--force` override
@@ -585,6 +649,7 @@ export function createLaneWorkflows(core) {
     const repo = await repoFor(cwdOf(agent?.session))
     let lane = laneOf(repo, laneId)
     if (!isActive(lane)) throw new WorktreeError(WORKTREE_CODES.ILLEGAL_TRANSITION, `lane ${laneId} is already ${lane.state}`, { lane: laneId })
+    assertNoApproval(lane)
     // Zombie-binding reconciliation BEFORE the confirmation card (design
     // D1/D4): a binding with terminal evidence and no live side settles here
     // through the childSettled path; a standing one is disclosed on the card
@@ -659,7 +724,11 @@ export function createLaneWorkflows(core) {
     // Typed-mode and auto paths (auto never reaches the card) never force.
     const force = (options.force === true && !auto) || (cardChoice && dirtyCard)
     const auditExtra = { ...(auto ? { auto: true, approveMode } : {}), ...(force ? { forced: true } : {}) }
-    const abandoned = await apply(repo, laneId, { type: 'abandon', by: auto ? 'host' : 'user', reason: auto ? `abandoned automatically (${approveMode} mode)` : 'abandoned by the user', audit: Object.keys(auditExtra).length > 0 ? auditExtra : undefined, patch: { cleanup: { mode, at: now(), by: auto ? 'host' : 'user' } } })
+    const abandoned = await apply(repo, laneId, { type: 'abandon', by: auto ? 'host' : 'user', reason: auto ? `abandoned automatically (${approveMode} mode)` : 'abandoned by the user', audit: Object.keys(auditExtra).length > 0 ? auditExtra : undefined, patch: { cleanup: { mode, at: now(), by: auto ? 'host' : 'user' } } }, (current) => {
+      assertNoApproval(current)
+      if (current.boundChild) throw new WorktreeError(WORKTREE_CODES.LANE_BUSY, `lane ${laneId} now has a bound worker (${current.boundChild})`, { lane: laneId, next: nextFor(current) })
+      if (current.history?.length !== lane.history?.length) throw new WorktreeError(WORKTREE_CODES.ILLEGAL_TRANSITION, `lane ${laneId} changed while deciding to abandon it; nothing was removed`, { lane: laneId, next: nextFor(current) })
+    })
     if (mode === 'keep') return result(abandoned, `abandoned; ${abandoned.path} and ${abandoned.branch} are kept`)
     const scratch = existsSync(lane.path) ? syncScratch(repo, lane) : null
     if (existsSync(lane.path)) {
@@ -825,7 +894,7 @@ export function createLaneWorkflows(core) {
   }
 
   return {
-    open, setup, prepareBind, land, askCleanup, cleanup, abandon, watch,
+    open, expandScope, setup, prepareBind, land, askCleanup, cleanup, abandon, watch,
     initSuggestions, writeConfig, reconcile: reconcileCommand, resolveArgPath,
     approveGlobal: approveGlobalSafe,
   }

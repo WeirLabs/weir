@@ -405,7 +405,7 @@ describe('weir settings client half', () => {
       'conversation.input.right', 'tool.call.toolview', 'conversation.input.right',
       // worktree surfaces (U1/U2/U6) register at apply, right after Edit Lock
       'sidebar.session.row.leading', 'conversation.session.header.utilities',
-      'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview',
+      'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview',
       // the session capability Badge (12.1): order 95, apply-level registration
       'conversation.input.right',
       // the blackboard header quick entry (order 20, after the worktree pill)
@@ -461,7 +461,7 @@ describe('weir settings client half', () => {
 
     // the worktree surfaces: session row marker, header pill, and one keyed
     // tool view per lane tool
-    for (const index of [3, 4, 5, 6, 7, 8, 9, 10]) slotInjects[index].fn()
+    for (const index of [3, 4, 5, 6, 7, 8, 9, 10, 11]) slotInjects[index].fn()
     const marker = slotRegistrations.find((registration) => registration.definition.id === 'weir-worktree-marker')
     expect(marker.definition.name).toBe('sidebar.session.row.leading')
     expect(marker.definition.inject('s1')).toEqual({ sessionId: 's1' })
@@ -469,12 +469,12 @@ describe('weir settings client half', () => {
     expect(pill.definition.name).toBe('conversation.session.header.utilities')
     const laneToolViews = slotRegistrations.filter((registration) => registration.definition.name === 'tool.call.toolview' && registration.definition.key !== 'hash_edit')
     expect(laneToolViews.map((registration) => registration.definition.key).sort()).toEqual([
-      'worktree_abandon', 'worktree_check', 'worktree_cleanup', 'worktree_land', 'worktree_open', 'worktree_watch',
+      'worktree_abandon', 'worktree_check', 'worktree_cleanup', 'worktree_land', 'worktree_open', 'worktree_scope', 'worktree_watch',
     ])
 
     // the edit-lock conversation cards: one keyed tool view per edit_lock_*
-    // tool (indices 13..19), registered literally under the entry namespace
-    for (const index of [13, 14, 15, 16, 17, 18, 19]) slotInjects[index].fn()
+    // tool (indices 14..20), registered literally under the entry namespace
+    for (const index of [14, 15, 16, 17, 18, 19, 20]) slotInjects[index].fn()
     const leaseToolViews = slotRegistrations.filter((registration) => registration.definition.name === 'tool.call.toolview' && registration.definition.key.startsWith('edit_lock_'))
     expect(leaseToolViews.map((registration) => registration.definition.key)).toEqual([
       'edit_lock_acquire', 'edit_lock_release', 'edit_lock_hold', 'edit_lock_status', 'edit_lock_try_steal', 'edit_lock_reply', 'edit_lock_watch',
@@ -528,7 +528,7 @@ describe('weir settings client half', () => {
     expect(slotRegistrations.find((registration) => registration.definition.name === 'plugins.item')).toBeUndefined()
 
     // the session capability Badge slot registration (12.1)
-    slotInjects[11].fn()
+    slotInjects[12].fn()
     const badgeEntry = slotRegistrations.find((registration) => registration.definition.id === 'weir-capability-badge')
     expect(badgeEntry.definition.name).toBe('conversation.input.right')
     expect(badgeEntry.definition.order).toBe(95)
@@ -792,7 +792,7 @@ describe('weir settings client half', () => {
     expect(surface.inject).toContain('remote.commands')
     const { ctx, slotInjects, slotRegistrations, executed } = makeCtx()
     surface.apply(ctx)
-    expect(slotInjects.map((inject) => inject.name)).toEqual(['conversation.input.right', 'tool.call.toolview', 'conversation.input.right', 'sidebar.session.row.leading', 'conversation.session.header.utilities', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'conversation.input.right', 'conversation.session.header.utilities', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main'])
+    expect(slotInjects.map((inject) => inject.name)).toEqual(['conversation.input.right', 'tool.call.toolview', 'conversation.input.right', 'sidebar.session.row.leading', 'conversation.session.header.utilities', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'conversation.input.right', 'conversation.session.header.utilities', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main'])
     slotInjects[0].fn()
     const { definition } = slotRegistrations[0]
     expect(definition.id).toBe('weir-lsp-toggle')
@@ -894,7 +894,7 @@ describe('weir settings client half', () => {
     const { surface, reactStub, asyncCalls, fileLeaseToolViewChunk, fileLeaseToolModelChunk } = await loadEntry()
     const { ctx, slotInjects, slotRegistrations } = makeCtx()
     surface.apply(ctx)
-    for (const index of [13, 14, 15, 16, 17, 18, 19]) slotInjects[index].fn()
+    for (const index of [14, 15, 16, 17, 18, 19, 20]) slotInjects[index].fn()
     // registration carries the literal keys — no chunk pull just to register
     expect(asyncCalls.filter((spec) => spec !== NOTIFY_WEB_SPEC)).toEqual([])
     const { component } = slotRegistrations.find((registration) => registration.definition.key === 'edit_lock_acquire')
@@ -944,7 +944,7 @@ describe('weir settings client half', () => {
     slotInjects[3].fn()
     const marker = slotRegistrations.find((registration) => registration.definition.id === 'weir-worktree-marker')
     // the lane tool views are registered by their own injects (indices 5..10)
-    for (const index of [5, 6, 7, 8, 9, 10]) slotInjects[index].fn()
+    for (const index of [5, 6, 7, 8, 9, 10, 11]) slotInjects[index].fn()
     const laneTool = slotRegistrations.find((registration) => registration.definition.key === 'worktree_land')
 
     // session row marker: renders nothing until the chunks arrive, then the view
@@ -1177,7 +1177,7 @@ describe('weir settings client half', () => {
 
     // with the tab mounted, the Badge's inject gains openPanel (D4) and it
     // opens exactly this tab
-    slotInjects[11].fn()
+    slotInjects[12].fn()
     const badgeEntry = slotRegistrations.find((registration) => registration.definition.id === 'weir-capability-badge')
     const badgeVerbs = badgeEntry.definition.inject('s0')
     expect(typeof badgeVerbs.openPanel).toBe('function')
@@ -1192,7 +1192,7 @@ describe('weir settings client half', () => {
     const { surface, presetChunk } = await loadEntry()
     const { ctx, slotInjects, slotRegistrations, executed } = makeCtx()
     surface.apply(ctx)
-    slotInjects[11].fn()
+    slotInjects[12].fn()
     const badge = slotRegistrations.find(row => row.definition.id === 'weir-capability-badge')
     const verbs = badge.definition.inject('s7')
     const module = await verbs.loadPresets()
@@ -1230,7 +1230,7 @@ describe('weir settings client half', () => {
     failChunk('./client.mcp-manager.js', new Error('mcp chunk down'))
     const { ctx, slotInjects, slotRegistrations, localeRegistrations } = makeCtx()
     surface.apply(ctx)
-    slotInjects[11].fn()
+    slotInjects[12].fn()
     const badge = slotRegistrations.find((registration) => registration.definition.id === 'weir-capability-badge')
     reactStub.begin()
     expect(badge.component({ sessionId: 's1' })).toBe(null)
@@ -1250,7 +1250,7 @@ describe('weir settings client half', () => {
     const { surface } = await loadEntry()
     const { ctx, slotInjects, slotRegistrations, executed, rpcCalls, connection, eventSubscriptions } = makeCtx()
     surface.apply(ctx)
-    slotInjects[11].fn()
+    slotInjects[12].fn()
     const badgeEntry = slotRegistrations.find((registration) => registration.definition.id === 'weir-capability-badge')
     const verbs = badgeEntry.definition.inject('s7')
 
@@ -1322,7 +1322,7 @@ describe('weir settings client half', () => {
       return { ok: false, error: { code: 'gateway/unknown', message: 'unknown endpoint' } }
     }
     surface.apply(ctx)
-    slotInjects[11].fn()
+    slotInjects[12].fn()
     const badgeEntry = slotRegistrations.find((registration) => registration.definition.id === 'weir-capability-badge')
     const verbs = badgeEntry.definition.inject('s7')
     const previewRequest = { action: 'preview', config: { secretValues: { env: { TOKEN: 'client-canary' } } } }
@@ -1351,7 +1351,7 @@ describe('weir settings client half', () => {
     expect(unhandled).toBeNull()
     // everything else still registered
     expect(localeRegistrations).toHaveLength(1)
-    slotInjects[11].fn()
+    slotInjects[12].fn()
     const badgeEntry = slotRegistrations.find((registration) => registration.definition.id === 'weir-capability-badge')
     const verbs = badgeEntry.definition.inject('s1')
     expect(await verbs.fetchReceipt('s1')).toBe(null)
@@ -1367,7 +1367,7 @@ describe('weir settings client half', () => {
       return { ok: true, value: { result: { kind: 'error', text: JSON.stringify({ status: 'rejected', reason: 'same-name-conflict', conflicts: [{ name: 'research' }] }) } } }
     }
     surface.apply(ctx)
-    slotInjects[11].fn()
+    slotInjects[12].fn()
     const badge = slotRegistrations.find(item => item.definition.id === 'weir-capability-badge')
     const verbs = badge.definition.inject('s1')
     expect(await verbs.applySelection('s1', { skills: ['research'] })).toEqual({ status: 'rejected', reason: 'same-name-conflict', conflicts: [{ name: 'research' }] })
@@ -2297,6 +2297,9 @@ describe('weir settings client half', () => {
     'worktreeTool_worktree_land',
     'worktreeTool_worktree_open',
     'worktreeTool_worktree_watch',
+    'worktreeTool_worktree_scope',
+    'worktreeScopeAdded',
+    'worktreeScopeUnchanged',
     'worktreeUnavailable',
     'worktreeUnmanaged',
     'worktreeVerificationOff',

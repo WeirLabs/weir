@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
 		// switch, tool views). Zero dependencies; every wire value is narrowed
 		// defensively so a malformed view or replayed tool meta never throws.
 		const WORKTREE_PROJECTION_KEY = "weirWorktree";
-		const TOOLS = ["worktree_open", "worktree_check", "worktree_land", "worktree_cleanup", "worktree_abandon", "worktree_watch"];
+		const TOOLS = ["worktree_open", "worktree_check", "worktree_land", "worktree_cleanup", "worktree_abandon", "worktree_watch", "worktree_scope"];
 		const FINISHED = ["landed", "kept", "cleaned", "abandoned"];
 		const TRANSIENT = ["preparing", "working", "checking", "awaiting-approval"];
 		/** State → tone group (badge colour family). */
@@ -205,7 +205,8 @@ window.__ModuleLoader__.load({
 				diff: str(raw.diff),
 				cleanup: isObject(raw.cleanup) ? { state: str(raw.cleanup.state), summary: str(raw.cleanup.summary), error: str(raw.cleanup.error) } : null,
 				watch: narrowWatch(raw.watch),
-				hit: str(raw.hit)
+				hit: str(raw.hit),
+				added: raw.tool === "worktree_scope" && Array.isArray(raw.added) ? raw.added.filter((entry) => typeof entry === "string") : null
 			};
 		}
 		/** Classify unified-diff lines for colouring. */
@@ -277,10 +278,10 @@ window.__ModuleLoader__.load({
 				worktreeModeTitle: "Optional discipline: lanes work without this mode. Turned on, the assistant stops editing files directly and every change goes through isolated lanes.",
 				worktreeModeUnavailable: "Worktree mode unavailable:",
 				worktreeApproveLabel: "Auto-approve",
-				worktreeApproveTitle: "Lane auto-approve mode ({mode}): manual asks on every card; auto-keep merges/abandons without cards and removes the worktree but keeps the branch; auto-clean also deletes the branch. The new-session default lives in Settings › Worktree.",
+				worktreeApproveTitle: "Lane auto-approve mode ({mode}): manual asks before tool-initiated merge or abandon; auto-keep skips those cards and attempts to remove the worktree but keeps the branch; auto-clean also deletes the branch. Disputed worker bindings still require confirmation. The new-session default lives in Settings › Worktree.",
 				worktreeApproveOptionManual: "manual",
-				worktreeApproveOptionAutoKeep: "keep",
-				worktreeApproveOptionAutoClean: "clean",
+				worktreeApproveOptionAutoKeep: "auto-keep",
+				worktreeApproveOptionAutoClean: "auto-clean",
 				worktreeLoading: "Loading lanes…",
 				worktreeLoadFailed: "The lane view could not be read.",
 				worktreeUnavailable: "Worktree lanes are unavailable for this session.",
@@ -358,13 +359,16 @@ window.__ModuleLoader__.load({
 				worktreeTool_worktree_cleanup: "Worktree cleanup",
 				worktreeTool_worktree_abandon: "Abandon worktree lane",
 				worktreeTool_worktree_watch: "Watch worktree lane",
+				worktreeTool_worktree_scope: "Expand worktree write scope",
+				worktreeScopeAdded: "Added for future workers",
+				worktreeScopeUnchanged: "Write scope unchanged",
 				worktreeWatchStates: "Watching for",
 				worktreeWatchExpires: "until {time}",
 				worktreeWatchHit: "hit immediately",
 				worktreeWatching: "{n} watching",
 				worktreeNext_delegate: "assign a worker to this lane",
 				worktreeNext_worktree_check: "check the lane",
-				worktreeNext_worktree_land: "merge the lane (asks you to approve)",
+				worktreeNext_worktree_land: "review the lane, then merge or request revisions",
 				worktreeNext_worktree_cleanup: "choose the cleanup",
 				worktreeWait_lane_ready: "waiting for dependency setup",
 				worktreeWait_child_settle: "waiting for the lane worker",
@@ -382,10 +386,10 @@ window.__ModuleLoader__.load({
 				worktreeModeTitle: "可选纪律：车道随时可用，无需开启。开启后助手不再直接改文件，所有改动走隔离车道。",
 				worktreeModeUnavailable: "Worktree 模式不可用：",
 				worktreeApproveLabel: "自动授权",
-				worktreeApproveTitle: "车道自动授权模式（{mode}）：manual 每张卡片都要批准；auto-keep 自动批准合并/放弃并清理 worktree 但保留分支；auto-clean 连分支一起删除。新会话默认在设置 › Worktree 车道。",
+				worktreeApproveTitle: "车道自动授权模式（{mode}）：manual 在工具发起合并或放弃时先询问；auto-keep 跳过卡片，尝试清理 worktree 并保留分支；auto-clean 连分支一起删除。争议工人绑定仍需确认。新会话默认在设置 › Worktree 车道。",
 				worktreeApproveOptionManual: "手动",
-				worktreeApproveOptionAutoKeep: "保留",
-				worktreeApproveOptionAutoClean: "清理",
+				worktreeApproveOptionAutoKeep: "保留分支",
+				worktreeApproveOptionAutoClean: "删除分支",
 				worktreeLoading: "正在加载车道…",
 				worktreeLoadFailed: "车道视图读取失败。",
 				worktreeUnavailable: "本会话无法使用 Worktree 车道。",
@@ -463,13 +467,16 @@ window.__ModuleLoader__.load({
 				worktreeTool_worktree_cleanup: "worktree 收尾",
 				worktreeTool_worktree_abandon: "放弃 worktree 车道",
 				worktreeTool_worktree_watch: "订阅 worktree 车道",
+				worktreeTool_worktree_scope: "追加 worktree 写范围",
+				worktreeScopeAdded: "后续工人新增写范围",
+				worktreeScopeUnchanged: "写范围未变更",
 				worktreeWatchStates: "订阅状态",
 				worktreeWatchExpires: "有效期至 {time}",
 				worktreeWatchHit: "已立即命中",
 				worktreeWatching: "{n} 个订阅",
 				worktreeNext_delegate: "派子代理到该车道工作",
 				worktreeNext_worktree_check: "检查车道",
-				worktreeNext_worktree_land: "合并车道（需你批准）",
+				worktreeNext_worktree_land: "评审车道后合并或安排返工",
 				worktreeNext_worktree_cleanup: "选择收尾方式",
 				worktreeWait_lane_ready: "等待依赖安装完成",
 				worktreeWait_child_settle: "等待车道子代理完成",

@@ -106,11 +106,20 @@ export function createLedger(directory, options = {}) {
       } catch (error) {
         if (/** @type {any} */ (error)?.code !== 'EEXIST') throw error
       }
-      // A lock older than the stale window belongs to a crashed writer.
+      // Git publication may hold the ledger lock beyond the stale window.
+      // Age alone is not evidence that a still-live process lost its lock.
       try {
         if (now() - statSync(lockFile).mtimeMs > STALE_LOCK_MS) {
-          unlinkSync(lockFile)
-          continue
+          let owner
+          try { owner = JSON.parse(readFileSync(lockFile, 'utf8')).pid } catch { /* incomplete lock record */ }
+          let alive = false
+          if (Number.isSafeInteger(owner) && owner > 0) {
+            try { process.kill(owner, 0); alive = true } catch (error) { alive = /** @type {any} */ (error)?.code !== 'ESRCH' }
+          }
+          if (!alive) {
+            unlinkSync(lockFile)
+            continue
+          }
         }
       } catch {
         continue
@@ -146,14 +155,14 @@ export function createLedger(directory, options = {}) {
      * returns the new ledger (or undefined to keep it); a throw aborts the
      * update and leaves the file byte-identical.
      * @template T
-     * @param {(ledger: { schemaVersion: number, seq: number, lanes: any[], watches: any[] }) => ({ ledger?: any, result?: T } | void)} mutate
+     * @param {(ledger: { schemaVersion: number, seq: number, lanes: any[], watches: any[] }) => ({ ledger?: any, result?: T } | void | Promise<{ ledger?: any, result?: T } | void>)} mutate
      * @returns {Promise<T | undefined>}
      */
     async update(mutate) {
       await acquire()
       try {
         const current = structuredClone(read())
-        const outcome = mutate(current) ?? {}
+        const outcome = await mutate(current) ?? {}
         if (outcome.ledger) write(outcome.ledger)
         return outcome.result
       } finally {

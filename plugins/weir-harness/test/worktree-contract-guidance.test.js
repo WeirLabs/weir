@@ -73,8 +73,8 @@ test('SCOPE_OVERLAP serializes only overlapping globs from both scopes and recov
     assert.equal(payload.code, 'SCOPE_OVERLAP')
     assert.equal(payload.lane, 'lane-0')
     assert.deepEqual(payload.data.overlapping, { scope: ['src/**'], laneScope: ['src/auth/**', 'src/shared/**'] })
-    assert.match(payload.message, /narrow the new scope/)
-    assert.match(payload.message, /wait for lane lane-0 to land/)
+    assert.match(payload.message, /narrow the requested globs/)
+    assert.match(payload.message, /wait for lane lane-0 to finish/)
     assert.match(payload.next.hint, /src\/auth\/\*\*/)
     return true
   })

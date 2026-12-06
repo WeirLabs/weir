@@ -42,6 +42,7 @@ export const CHILD_DENY_TOOLS = [
   'worktree_cleanup',
   'worktree_abandon',
   'worktree_check',
+  'worktree_scope',
   'exit_plan_mode',
   'ask_user_question',
   'mcp_install',

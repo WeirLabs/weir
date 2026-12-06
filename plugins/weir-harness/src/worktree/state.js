@@ -28,7 +28,7 @@ export const STATES = Object.freeze([
 export const FINISHED = Object.freeze(['landed', 'kept', 'cleaned', 'abandoned'])
 
 /** States a writing child may be bound in. */
-export const DISPATCHABLE = Object.freeze(['ready', 'dirty', 'no-commits', 'branch-moved', 'check-failed', 'declined', 'conflicted'])
+export const DISPATCHABLE = Object.freeze(['ready', 'dirty', 'no-commits', 'branch-moved', 'check-failed', 'landable', 'declined', 'conflicted'])
 
 /** States whose recorded conclusion may still be landed (tree permitting). */
 export const LANDABLE_FROM = Object.freeze(['landable', 'declined', 'conflicted'])
@@ -132,10 +132,10 @@ export function nextFor(lane) {
       return delegateAgain('delegate the lane work with worktree set to this lane')
     case 'working':
       return lane.boundChild
-        ? { waitFor: 'child-settle', hint: 'the bound worker is running; the host checks the lane when it settles' }
+        ? { waitFor: 'child-settle', hint: `bound worker ${lane.boundChild}: wait for settlement if running; for a blocked supervised member, use supervised_status, then resume_agent or terminate_agent; do not poll` }
         : { tool: 'worktree_check', args: { lane: id }, hint: 'no worker is bound; check the lane' }
     case 'dirty':
-      return delegateAgain('the lane has uncommitted changes: have a worker commit them')
+      return delegateAgain('have a worker inspect and preserve inherited uncommitted changes before committing them')
     case 'no-commits':
       return delegateAgain('the lane has no commits ahead of its base: have a worker commit the work')
     case 'branch-moved':
@@ -145,7 +145,7 @@ export function nextFor(lane) {
     case 'check-failed':
       return delegateAgain('verification failed: have a worker fix the failure')
     case 'landable':
-      return { tool: 'worktree_land', args: { lane: id } }
+      return { tool: 'worktree_land', args: { lane: id }, hint: `mandatory checks passed${lane.check?.enabled === true ? '; configured verification passed' : '; verification did not run'}; review or verify before landing, or delegate(worktree="${id}") to revise in place` }
     case 'conflicted':
       return delegateAgain(`the lane conflicts with ${lane.base?.branch ?? 'its base'}: have a worker merge the base into the lane and resolve the conflicts`)
     case 'awaiting-approval':

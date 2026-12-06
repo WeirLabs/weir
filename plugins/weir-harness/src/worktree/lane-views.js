@@ -23,10 +23,10 @@ export function createLaneViews(core) {
     const exists = !['cleaned'].includes(lane.state) && !(lane.state === 'abandoned' && lane.cleanup?.mode !== 'keep')
     return {
       diff: lane.state === 'preparing' ? deny('setup is still running') : allow,
-      check: !CHECKABLE.includes(lane.state) ? deny(`not available while ${lane.state}`) : lane.boundChild ? deny('a worker is running in this lane') : allow,
+      check: !CHECKABLE.includes(lane.state) ? deny(`not available while ${lane.state}`) : lane.boundChild ? deny('a worker is bound to this lane') : allow,
       land: !LANDABLE_FROM.includes(lane.state) ? deny(`only a landable lane can be merged (now ${lane.state})`) : lane.baseMoved ? deny(`the main worktree is not on ${lane.base.branch}`) : allow,
       clean: ['landed', 'kept'].includes(lane.state) || (lane.state === 'abandoned' && lane.cleanup?.mode === 'keep') ? allow : deny('cleanup applies after merging'),
-      abandon: isActive(lane) ? (lane.boundChild ? deny('a worker is running in this lane') : allow) : deny(`already ${lane.state}`),
+      abandon: !isActive(lane) ? deny(`already ${lane.state}`) : lane.boundChild ? deny('a worker is bound to this lane') : lane.state === 'awaiting-approval' ? deny('a merge approval is open') : allow,
       setup: lane.state === 'setup-failed' ? allow : deny('setup only reruns after a failure'),
       copyPath: exists ? allow : deny('the worktree was removed'),
     }
@@ -122,10 +122,11 @@ export function createLaneViews(core) {
   function board(session) {
     const repo = repoCached(session)
     const mode = safeMode(session)
-    if (!repo) return mode ? renderBoard({ lanes: [], mode }) : ''
+    const approveMode = approveModeSafe(session)
+    if (!repo) return mode ? renderBoard({ lanes: [], mode, approveMode }) : ''
     try {
       const ledger = repo.ledger.read()
-      return renderBoard({ lanes: ledger.lanes, watches: ledger.watches, mode })
+      return renderBoard({ lanes: ledger.lanes, watches: ledger.watches, mode, approveMode })
     } catch {
       return ''
     }

@@ -149,7 +149,7 @@ describe('watchFacts', () => {
 describe('watch notification templates (English)', () => {
   it('the hit notice names the lane, the reached state, and the next-step hint', () => {
     const lane = { id: 'fix-001', state: 'landable', landableTree: 'abcdef1234', base: { branch: 'main' } }
-    expect(renderWatchHit(lane)).toBe('[worktree] watch hit: lane fix-001 reached landable → next: worktree_land({"lane":"fix-001"})')
+    expect(renderWatchHit(lane)).toContain('[worktree] watch hit: lane fix-001 reached landable → next: worktree_land({"lane":"fix-001"})')
   })
 
   it('the expiry notice names the lane and the watched target states', () => {

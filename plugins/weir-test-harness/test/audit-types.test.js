@@ -39,6 +39,12 @@ describe('event-tap audit subscriptions', () => {
     assert.deepEqual(auditEvents.sort(), expectedAuditEvents().sort())
   })
 
+  it('subscribes to effective worktree scope changes', () => {
+    const subscribed = []
+    apply({ on: (name) => subscribed.push(name) })
+    assert.equal(subscribed.filter((name) => name === 'weir/worktree/scope').length, 1)
+  })
+
   it('AUDIT_SUBTYPES keys are AUDIT_TYPES member names (expansion can never miss)', () => {
     for (const name of Object.keys(AUDIT_SUBTYPES)) {
       assert.equal(typeof AUDIT_TYPES[name], 'string', `AUDIT_SUBTYPES.${name} has no AUDIT_TYPES counterpart`)

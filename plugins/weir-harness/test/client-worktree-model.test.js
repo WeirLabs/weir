@@ -203,7 +203,7 @@ describe('worktree view model', () => {
 
   it('exposes the projection key the host registers', () => {
     expect(model.WORKTREE_PROJECTION_KEY).toBe('weirWorktree')
-    expect(model.WORKTREE_TOOLS).toEqual(['worktree_open', 'worktree_check', 'worktree_land', 'worktree_cleanup', 'worktree_abandon', 'worktree_watch'])
+    expect(model.WORKTREE_TOOLS).toEqual(['worktree_open', 'worktree_check', 'worktree_land', 'worktree_cleanup', 'worktree_abandon', 'worktree_watch', 'worktree_scope'])
     expect(model.ago(0, 90_000)).toBe('2m')
     expect(model.ago(0, 45_000)).toBe('45s')
   })

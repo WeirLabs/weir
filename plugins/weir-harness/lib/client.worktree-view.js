@@ -662,8 +662,8 @@ window.__ModuleLoader__.load({
 			if (state.error && view) children.push(jsxs("div", { style: { ...text.foot, marginTop: "8px", display: "flex", alignItems: "center", gap: "4px", color: WARN }, children: [jsx(Icon, { name: "warn", size: 11 }, "icon"), jsx("span", { children: t("staleData") }, "label")] }, "stale"));
 			return jsx("div", { "data-weir-worktree-panel": "", style: { padding: "8px 2px", minWidth: 0, maxWidth: "100%", overflowX: "hidden" }, children }, NS_LABEL);
 		}
-		/** U6 — conversation tool cards for the six lane tools. */
-		const TOOL_ICON = { worktree_open: "branch", worktree_check: "check", worktree_land: "arrowRight", worktree_cleanup: "x", worktree_abandon: "warn", worktree_watch: "eye" };
+		/** U6 — conversation tool cards for lane tools. */
+		const TOOL_ICON = { worktree_open: "branch", worktree_check: "check", worktree_land: "arrowRight", worktree_cleanup: "x", worktree_abandon: "warn", worktree_watch: "eye", worktree_scope: "branch" };
 		function WorktreeToolRow(props) {
 			const model = props.model;
 			const meta = model.narrowToolMeta(props.block?.meta);
@@ -681,6 +681,12 @@ window.__ModuleLoader__.load({
 					jsx("span", { style: { color: "var(--dsw-alias-label-tertiary)", display: "inline-flex" }, children: jsx(Icon, { name: "arrowRight", size: 11 }) }, "arrow"),
 					jsx(Badge, { label: t(`state_${state}`), color: model.colorOf(state) }, "to"),
 				] }, "states"));
+			}
+			if (meta.added) {
+				bodyRows.push(jsxs("div", { style: { ...text.foot, overflowWrap: "anywhere" }, "data-weir-worktree-scope": "", children: [
+					jsx("div", { children: t(meta.added.length ? "scopeAdded" : "scopeUnchanged") }, "label"),
+					...meta.added.map((path) => jsx("div", { style: mono, children: path }, path)),
+				] }, "scope"));
 			}
 			if (meta.watch) {
 				bodyRows.push(jsxs("div", { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }, children: [

@@ -71,7 +71,7 @@ export const AUDIT_SUBTYPES = Object.freeze({
   supervision: Object.freeze(['spawn', 'seal', 'settle', 'group-settled', 'resume', 'terminate', 'group-released']),
   // Lane transitions (git-worktree-lanes): one kind per state-machine event
   // family, plus reconciliation reports.
-  worktree: Object.freeze(['open', 'setup', 'bind', 'checked', 'check', 'invalidate', 'ask', 'decline', 'conflict', 'land', 'cleanup', 'abandon', 'reconcile', 'watch']),
+  worktree: Object.freeze(['open', 'setup', 'bind', 'checked', 'check', 'invalidate', 'ask', 'decline', 'conflict', 'land', 'cleanup', 'abandon', 'reconcile', 'watch', 'scope']),
   blackboard: Object.freeze(['released']),
   // Child-composition spawn facts: one record per spawn, replayed on cold
   // resume from this same channel (audit only — never a session log).

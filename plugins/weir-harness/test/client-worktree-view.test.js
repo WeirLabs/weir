@@ -111,6 +111,17 @@ describe('client.worktree-view chunk: lanes panel runLine guards', () => {
     return { tree: view.LanesPanel(props), calls }
   }
 
+  it('renders the scope result as added paths or an explicit no-op', async () => {
+    const { view, model, reactStub } = await loadView()
+    for (const added of [['test/snapshot.test.js', 1], []]) {
+      reactStub.begin()
+      const card = view.WorktreeToolRow({ model, t: (key) => key, block: { meta: { worktree: { tool: 'worktree_scope', lane: 'a-001', state: 'ready', added } } } })
+      expect(card['data-weir-worktree-tool']).toBe('worktree_scope')
+      const change = [...walk(card)].find((node) => node['data-weir-worktree-scope'] !== undefined)
+      expect(change.children.map((node) => node.children)).toEqual(added.length ? ['scopeAdded', 'test/snapshot.test.js'] : ['scopeUnchanged'])
+    }
+  })
+
   it('refuses a null command line: no dispatch, concise localized error', async () => {
     const loaded = await loadView()
     const { tree, calls } = await clickLaneAction(loaded, {

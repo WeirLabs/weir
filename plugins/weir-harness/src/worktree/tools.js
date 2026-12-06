@@ -1,17 +1,19 @@
-// The five model-facing lane tools. Pure-object ToolDefinitions with
+// The model-facing lane tools. Pure-object ToolDefinitions with
 // object-rooted schemas (S12); every result carries `next`, every refusal
 // carries its stable code and the recovery step. Successful root calls
 // persist `meta.worktree` for the conversation views and the session
 // projection (tool/result meta is the only durable channel a plugin has).
 import { WorktreeError } from './errors.js'
-import { renderNext } from './prompts.js'
+import { isDelegatedChild } from '../shared/child-scope.js'
+import { APPROVAL_TOOL_GUIDANCE, renderNext } from './prompts.js'
 
 /** @param {any} service */
 export function createWorktreeTools(service) {
   /** Map a lane error to a model-facing error that names the next step. @param {unknown} error */
   const rethrow = (error) => {
     if (error instanceof WorktreeError) {
-      throw new Error(`${error.message}${error.next ? `\nnext: ${renderNext(error.next)}` : ''}${error.data ? `\n${JSON.stringify(error.data)}` : ''}`)
+      if (error.next) error.message += `\nnext: ${renderNext(error.next)}`
+      if (error.data) error.message += `\n${JSON.stringify(error.data)}`
     }
     throw error
   }
@@ -38,6 +40,7 @@ export function createWorktreeTools(service) {
       ...(value.cleanup ? { cleanup: value.cleanup } : {}),
       ...(value.watch ? { watch: value.watch } : {}),
       ...(value.hit ? { hit: value.hit } : {}),
+      ...(value.added ? { added: value.added } : {}),
     },
   })
   const laneParam = { lane: { type: 'string', description: 'Lane id (e.g. fix-login-001).' } }
@@ -78,7 +81,7 @@ export function createWorktreeTools(service) {
     },
     {
       name: 'worktree_land',
-      description: 'Ask the user to approve merging a landable lane into its base branch (--no-ff). The host prechecks conflicts and the main worktree first; only the user\'s explicit approval merges. After a merge the user chooses the cleanup.',
+      description: `Merge a reviewed and accepted landable lane into its base (--no-ff) after conflict and main-worktree checks. ${APPROVAL_TOOL_GUIDANCE}`,
       parameters: { type: 'object', properties: laneParam, required: ['lane'] },
       output: { schema: { type: 'object' }, render, presentationMeta: meta('worktree_land') },
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
@@ -108,7 +111,7 @@ export function createWorktreeTools(service) {
     },
     {
       name: 'worktree_abandon',
-      description: 'Ask the user to confirm abandoning a lane and choose what to remove (the card states how many unmerged commits would be lost). A lane stuck on a dead worker binding is reconciled before the card: with terminal evidence and neither side live the binding settles automatically; otherwise the card shows the reconciliation outcome and offers a force-reclaim.',
+      description: `Abandon a lane without merging it. A disputed worker binding must be reconciled or explicitly force-reclaimed by the user in every mode. ${APPROVAL_TOOL_GUIDANCE}`,
       parameters: { type: 'object', properties: laneParam, required: ['lane'] },
       output: { schema: { type: 'object' }, render, presentationMeta: meta('worktree_abandon') },
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
@@ -131,6 +134,20 @@ export function createWorktreeTools(service) {
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
         mainOnly(exec, 'worktree_watch')
         return service.watch(exec.agent.session, args).catch(rethrow)
+      },
+    },
+    {
+      name: 'worktree_scope',
+      description: 'Append missing paths to a lane you own. The lane must be idle and dispatchable, not awaiting approval. Changes apply to future bindings only and cannot overlap another active reservation.',
+      parameters: {
+        type: 'object',
+        properties: { ...laneParam, add: { type: 'array', items: { type: 'string' }, description: 'One or more non-empty repository-relative path globs. * and ? match within a segment; a whole ** segment matches any depth.' } },
+        required: ['lane', 'add'],
+      },
+      output: { schema: { type: 'object' }, render, presentationMeta: meta('worktree_scope') },
+      async execute(/** @type {any} */ args, /** @type {any} */ exec) {
+        if (isDelegatedChild(exec)) throw new Error('MAIN_AGENT_ONLY: report omitted paths to the lane owner; only the main agent may call worktree_scope')
+        return service.expandScope(exec.agent.session, args.lane, args.add).catch(rethrow)
       },
     },
   ]

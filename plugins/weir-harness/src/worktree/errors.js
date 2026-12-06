@@ -9,6 +9,7 @@ export const WORKTREE_CODES = Object.freeze({
   GIT_TOO_OLD: 'GIT_TOO_OLD',
   DETACHED_HEAD: 'DETACHED_HEAD',
   MAX_ACTIVE: 'MAX_ACTIVE',
+  INVALID_SCOPE: 'INVALID_SCOPE',
   SCOPE_OVERLAP: 'SCOPE_OVERLAP',
   BRANCH_EXISTS: 'BRANCH_EXISTS',
   ROOT_OUTSIDE_REPO: 'ROOT_OUTSIDE_REPO',
@@ -32,6 +33,7 @@ export const WORKTREE_CODES = Object.freeze({
   SHELL_UNAVAILABLE: 'SHELL_UNAVAILABLE',
   REMOVE_BLOCKED: 'REMOVE_BLOCKED',
   MAIN_AGENT_ONLY: 'MAIN_AGENT_ONLY',
+  NOT_LANE_OWNER: 'NOT_LANE_OWNER',
   UNWATCHABLE_STATE: 'UNWATCHABLE_STATE',
   GIT_FAILED: 'GIT_FAILED',
 })
@@ -41,7 +43,7 @@ export class WorktreeError extends Error {
    * @param {string} code - one of WORKTREE_CODES
    * @param {string} message - human/model-facing explanation
    * @param {object} [details]
-   * @param {object | null} [details.next] - recovery step ({ tool, args } | { waitFor, hint })
+   * @param {object | null} [details.next] - recovery step ({ tool, args } | { waitFor, hint } | { hint })
    * @param {string} [details.lane] - lane id the error concerns
    * @param {object} [details.data] - extra structured facts (conflict paths, ...)
    */
