@@ -15,7 +15,7 @@ window.__ModuleLoader__.load({
 		// apply shows the holder and offers the client-side watch (poll apply
 		// until the key frees, then notify in-panel). There is no server push
 		// in this slice: the listing polls on an interval (paused while the
-		// page is hidden) and updatedAt drives detail staleness. Every list and
+		// page is hidden); updatedAt and lineage changes drive detail staleness. Every list and
 		// flow decision comes from the pure model chunk; this tree only paints
 		// state. All hooks run before any derived work — no early returns.
 		const ACCENT = "var(--dsw-alias-state-business-primary)";
@@ -187,6 +187,7 @@ window.__ModuleLoader__.load({
 					cursor: "pointer",
 					transition: TRANSITION
 				},
+				superseded: { color: LABEL2 },
 				text: { display: "flex", flexDirection: "column", gap: "1px", minWidth: 0, flex: 1 },
 				nameLine: { display: "flex", gap: "6px", alignItems: "center", minWidth: 0, flexWrap: "wrap" },
 				name: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 500 },
@@ -237,6 +238,8 @@ window.__ModuleLoader__.load({
 					background: "var(--dsw-alias-bg-layer-3)"
 				},
 				actions: { display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap", marginTop: "8px" },
+				links: { display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" },
+				link: { color: ACCENT, textDecoration: "underline", background: "none", border: 0, padding: "0 2px", font: "inherit", cursor: "pointer", overflowWrap: "anywhere", maxWidth: "100%" },
 				banner: {
 					display: "flex",
 					gap: "6px",
@@ -610,7 +613,7 @@ window.__ModuleLoader__.load({
 					setNotice({ tone: "warn", text: t("blackboard.tokenExpired", "Write authority expired — re-acquire before saving.") });
 				}
 			}, [nowMs, held]);
-			// Poll staleness: the open detail re-reads when its updatedAt moved
+			// Poll staleness: the open detail re-reads on a content or lineage change
 			// and degrades to gone when its key disappeared from the listing.
 			react.useEffect(() => {
 				if (board?.kind !== "ok" || detail?.phase !== "ok") return;
@@ -618,7 +621,7 @@ window.__ModuleLoader__.load({
 					setDetail({ key: detail.key, phase: "gone" });
 					return;
 				}
-				if (model.detailNeedsReread({ key: detail.key, updatedAt: detail.entry.updatedAt }, board.rows)) loadDetail(detail.key);
+				if (model.detailNeedsReread(detail.entry, board.rows)) loadDetail(detail.key);
 			}, [board]);
 			// ---- edit flow (2.4): apply → write/remove, never a bypass ----
 			const startCreate = () => {
@@ -863,7 +866,7 @@ window.__ModuleLoader__.load({
 			}
 			// ---- list view ----
 			const listRow = (row) => react_jsx_runtime.jsxs("div", {
-				style: S.row.base,
+				style: row.supersededBy?.length ? { ...S.row.base, ...S.row.superseded } : S.row.base,
 				...ring,
 				...hover(HOVER_BG, "transparent"),
 				role: "button",
@@ -875,7 +878,8 @@ window.__ModuleLoader__.load({
 						react_jsx_runtime.jsxs("span", { style: S.row.nameLine, children: [
 							react_jsx_runtime.jsx("span", { style: S.row.name, title: row.key, children: row.key }),
 							entryChip(row.entryType),
-							row.promoted ? promotedBadge(row.promoted) : null
+							row.promoted ? promotedBadge(row.promoted) : null,
+							row.supersededBy?.length ? react_jsx_runtime.jsx("span", { style: { ...S.tag.base, ...S.tag.neutral }, children: t("blackboard.superseded", "superseded") }) : null
 						] }),
 						row.summary !== "" ? react_jsx_runtime.jsx("span", { style: S.row.desc, title: row.summary, children: row.summary }) : null
 					] }),
@@ -949,6 +953,13 @@ window.__ModuleLoader__.load({
 						]
 					});
 			// ---- detail view ----
+			const lineageLinks = (keys) => keys.map((key) => react_jsx_runtime.jsx("button", {
+				type: "button",
+				style: S.detail.link,
+				...ring,
+				onClick: () => openDetail(key),
+				children: key
+			}, key));
 			const contentionBanner = contention !== null && detail !== null && contention.key === detail.key && (detailPhase === "ok" || detailPhase === "failed")
 				? (() => {
 					const watching = watch?.phase === "watching" && watch.key === contention.key;
@@ -1059,6 +1070,15 @@ window.__ModuleLoader__.load({
 												react_jsx_runtime.jsx("span", { style: S.row.meta, children: t("blackboard.rowMeta", "{read} reads · {watching} watching").replace("{read}", String(entry.readCount)).replace("{watching}", String(entry.subscribeCount)) }),
 												react_jsx_runtime.jsx("span", { style: S.row.meta, children: t("blackboard.updated", "updated {time}").replace("{time}", model.formatTimeOf(entry.updatedAt, nowMs)) })
 											] }),
+										entry.supersededBy?.length ? react_jsx_runtime.jsxs("div", { style: S.detail.banner, children: [
+											react_jsx_runtime.jsx(Icon, { name: "info", size: 12 }),
+											react_jsx_runtime.jsx("strong", { children: t("blackboard.supersededBy", "Superseded by") }),
+											...lineageLinks(entry.supersededBy)
+										] }) : null,
+										entry.supersedes?.length ? react_jsx_runtime.jsxs("div", { style: { ...S.detail.block, ...S.detail.links }, children: [
+											react_jsx_runtime.jsx("span", { style: S.detail.label, children: t("blackboard.supersedes", "Supersedes") }),
+											...lineageLinks(entry.supersedes)
+										] }) : null,
 										summaryBlock("blackboard.summary", "Summary", entry.summary),
 										react_jsx_runtime.jsxs("div", { style: S.detail.block, children: [
 											react_jsx_runtime.jsx("div", { style: S.detail.label, children: t("blackboard.content", "Content") }),
@@ -1101,17 +1121,20 @@ window.__ModuleLoader__.load({
 						const errors = editor.showErrors ? model.editorErrorsOf(draft) : {};
 						const busy = editor.phase === "saving" || editor.phase === "applying";
 						const heldHere = held !== null && held.key === (editor.mode === "update" ? editor.key : draft.key.trim()) && countdown?.phase === "held";
-						const fieldError = (code) => code === "invalid"
-							? t("blackboard.formKeyInvalid", "Letters, digits and . _ - / only; start with a letter or digit.")
-							: t("blackboard.formRequired", "Required.");
+						const fieldError = (code) => {
+							if (code === "self") return t("blackboard.formSupersedesSelf", "An entry cannot supersede itself.");
+							if (code === "invalid") return t("blackboard.formKeyInvalid", "Letters, digits and . _ - / only; start with a letter or digit.");
+							return t("blackboard.formRequired", "Required.");
+						};
 						const draftField = (field, labelKey, label, placeholder, options = {}) => react_jsx_runtime.jsxs("div", {
 							children: [
 								react_jsx_runtime.jsx("div", { style: S.detail.label, children: t(labelKey, label) }),
 								react_jsx_runtime.jsx("input", {
 									style: S.form.input,
-									value: draft[field],
+									value: draft[field] ?? "",
 									placeholder,
 									disabled: busy || options.disabled === true,
+									"aria-label": t(labelKey, label),
 									"aria-invalid": errors[field] ? true : undefined,
 									...ring,
 									onChange: (event) => setEditor((current) => (current ? { ...current, draft: { ...current.draft, [field]: event.target.value } } : current))
@@ -1138,6 +1161,7 @@ window.__ModuleLoader__.load({
 									]
 								}, "type"),
 								draftField("summary", "blackboard.summary", "Summary", t("blackboard.formSummaryPlaceholder", "One or two sentences: the finding, what it cost, how to verify it")),
+								draftField("supersedes", "blackboard.formSupersedes", "Supersedes (optional)", t("blackboard.formSupersedesPlaceholder", "Entry keys separated by commas or spaces")),
 								react_jsx_runtime.jsxs("div", {
 									children: [
 										react_jsx_runtime.jsx("div", { style: S.detail.label, children: t("blackboard.content", "Content") }),

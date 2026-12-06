@@ -32,8 +32,8 @@ window.__ModuleLoader__.load({
 		// DERIVED FROM src/blackboard/kernel.js (ENTRY_TYPES, KEY_PATTERN, SUMMARY_MAX_LENGTH
 		// and the write gate below) — the kernel is authoritative; this derived copy exists because
 		// same-package sync require is impossible in the ModuleLoader. Decision equivalence is
-		// pinned by test/client-blackboard-parity.test.js: a draft judged invalid here MUST throw
-		// kernel-side, one judged valid MUST be accepted. Change there = change here.
+		// pinned by test/client-blackboard-parity.test.js for local validation. Target existence
+		// and cycle detection require the server's current board.
 		/** The closed entryType enum. */
 		const ENTRY_TYPES = Object.freeze(["map", "contract", "deadend", "wiring", "recipe", "why"]);
 
@@ -69,12 +69,13 @@ window.__ModuleLoader__.load({
 				read: (keys) => call("read", { keys: Array.isArray(keys) ? keys : [] }),
 				/** apply({ key }) — acquires the one-shot write authority or reports the holder (auto-subscribed) or the promoted refusal. */
 				apply: (key) => call("apply", { key }),
-				/** write({ key, entryType, summary, content }) — consumes the held authority (create acquires inside). */
+				/** write({ key, entryType, summary, content, supersedes? }) — consumes the held authority (create acquires inside). */
 				write: (entry) => call("write", cleanArgs({
 					key: entry?.key,
 					entryType: entry?.entryType,
 					summary: entry?.summary,
 					content: entry?.content,
+					supersedes: Array.isArray(entry?.supersedes) ? entry.supersedes : undefined,
 				})),
 				/** remove({ key }) — delete under the held authority. */
 				remove: (key) => call("remove", { key }),
@@ -124,6 +125,10 @@ window.__ModuleLoader__.load({
 					destination: typeof raw.promoted.destination === "string" ? raw.promoted.destination : "",
 					at: typeof raw.promoted.at === "number" && Number.isFinite(raw.promoted.at) ? raw.promoted.at : 0,
 				};
+			}
+			for (const field of ["supersedes", "supersededBy"]) {
+				const targets = Array.isArray(raw?.[field]) ? raw[field].filter((key) => typeof key === "string") : [];
+				if (targets.length) row[field] = targets;
 			}
 			return row;
 		}
@@ -207,15 +212,18 @@ window.__ModuleLoader__.load({
 
 		// ---- list shaping (mirrors the kernel's list filter semantics) ----
 
-		/** Filter rows by exact entryType and a case-insensitive substring over key + summary — the kernel list haystack. */
+		/** Filter by exact entryType and case-insensitive AND terms over key + summary. */
 		function filterEntries(rows, { type, query } = {}) {
 			let list = Array.isArray(rows) ? rows : [];
 			if (typeof type === "string" && type !== "" && ENTRY_TYPES.includes(type)) {
 				list = list.filter((row) => row?.entryType === type);
 			}
-			const needle = typeof query === "string" && query.trim() !== "" ? query.trim().toLowerCase() : null;
-			if (needle !== null) {
-				list = list.filter((row) => `${row?.key ?? ""} ${row?.summary ?? ""}`.toLowerCase().includes(needle));
+			const tokens = typeof query === "string" ? query.trim().toLowerCase().split(/\s+/).filter(Boolean) : [];
+			if (tokens.length) {
+				list = list.filter((row) => {
+					const haystack = `${row?.key ?? ""} ${row?.summary ?? ""}`.toLowerCase();
+					return tokens.every((token) => haystack.includes(token));
+				});
 			}
 			return list;
 		}
@@ -296,11 +304,15 @@ window.__ModuleLoader__.load({
 			return { changed, removed };
 		}
 
-		/** The open detail must re-read when its row's updatedAt moved on the latest listing (absence is the gone branch, handled by the view). */
+		const sameKeys = (left = [], right = []) => left.length === right.length && left.every((key, index) => key === right[index]);
+
+		/** Re-read on content or lineage changes, including links from other entries. */
 		function detailNeedsReread(detail, nextRows) {
 			if (!detail || typeof detail.key !== "string") return false;
 			const row = (Array.isArray(nextRows) ? nextRows : []).find((candidate) => candidate?.key === detail.key);
-			return row !== undefined && row.updatedAt !== detail.updatedAt;
+			return row !== undefined && (row.updatedAt !== detail.updatedAt
+				|| !sameKeys(row.supersedes, detail.supersedes)
+				|| !sameKeys(row.supersededBy, detail.supersededBy));
 		}
 
 		/** Compact timestamp for the listing: same-day HH:MM:SS, else MM-DD. */
@@ -316,7 +328,7 @@ window.__ModuleLoader__.load({
 
 		// ---- editor draft ----
 
-		/** The blank create draft (entryType defaults to the first enum value so the segmented control always has a selection). */
+		/** Blank create draft. The optional supersedes field is absent until entered. */
 		function emptyEditorDraft() {
 			return { key: "", entryType: ENTRY_TYPES[0], summary: "", content: "" };
 		}
@@ -328,19 +340,16 @@ window.__ModuleLoader__.load({
 				entryType: ENTRY_TYPES.includes(entry?.entryType) ? entry.entryType : ENTRY_TYPES[0],
 				summary: typeof entry?.summary === "string" ? entry.summary : "",
 				content: typeof entry?.content === "string" ? entry.content : "",
+				...(entry?.supersedes?.length ? { supersedes: entry.supersedes.join(", ") } : {}),
 			};
 		}
 
-		// DERIVED FROM src/blackboard/kernel.js write gate (validateKey, validateEntryType,
-		// validateSummary, and write's content check) — decision equivalence with the kernel
-		// is pinned by test/client-blackboard-parity.test.js over one shared corpus.
-		/**
-		 * Per-field draft errors mirroring the kernel's write gate (validateKey,
-		 * the closed entryType enum, non-empty free-text summary within the
-		 * cap, non-empty content); an
-		 * empty object means the draft may be submitted. The server stays
-		 * authoritative — this only keeps obviously bad writes off the wire.
-		 */
+		/** Comma or whitespace separates keys. Omission is distinct from explicitly clearing the input. */
+		function parseSupersedesInput(input) {
+			return typeof input === "string" ? input.split(/[,\s]+/).filter(Boolean) : [];
+		}
+
+		/** Validate draft fields locally; the kernel also checks the referenced entries and graph. */
 		function editorErrorsOf(draft) {
 			const errors = {};
 			const key = typeof draft?.key === "string" ? draft.key.trim() : "";
@@ -350,6 +359,12 @@ window.__ModuleLoader__.load({
 			if (typeof draft?.summary !== "string" || draft.summary.trim() === "") errors.summary = "required";
 			else if (draft.summary.trim().length > SUMMARY_MAX_LENGTH) errors.summary = "invalid";
 			if (typeof draft?.content !== "string" || draft.content.trim() === "") errors.content = "required";
+			const targets = parseSupersedesInput(draft?.supersedes);
+			if (draft?.supersedes !== undefined && (typeof draft.supersedes !== "string" || targets.some((target) => !KEY_PATTERN.test(target)))) {
+				errors.supersedes = "invalid";
+			} else if (targets.includes(key)) {
+				errors.supersedes = "self";
+			}
 			return errors;
 		}
 
@@ -360,6 +375,7 @@ window.__ModuleLoader__.load({
 				entryType: draft?.entryType,
 				summary: draft?.summary?.trim() ?? "",
 				content: draft?.content ?? "",
+				...(typeof draft?.supersedes === "string" ? { supersedes: parseSupersedesInput(draft.supersedes) } : {}),
 			};
 		}
 
@@ -393,6 +409,9 @@ window.__ModuleLoader__.load({
 				"blackboard.type.why": "why",
 				"blackboard.rowMeta": "{read} reads · {watching} watching",
 				"blackboard.updated": "updated {time}",
+				"blackboard.superseded": "superseded",
+				"blackboard.supersededBy": "Superseded by",
+				"blackboard.supersedes": "Supersedes",
 				"blackboard.summary": "Summary",
 				"blackboard.content": "Content",
 				"blackboard.gone": "This entry is gone.",
@@ -414,6 +433,9 @@ window.__ModuleLoader__.load({
 				"blackboard.formRequired": "Required.",
 				"blackboard.formKeyInvalid": "Letters, digits and . _ - / only; start with a letter or digit.",
 				"blackboard.formSummaryPlaceholder": "One or two sentences: the finding, what it cost, how to verify it",
+				"blackboard.formSupersedes": "Supersedes (optional)",
+				"blackboard.formSupersedesPlaceholder": "Entry keys separated by commas or spaces",
+				"blackboard.formSupersedesSelf": "An entry cannot supersede itself.",
 				"blackboard.save": "Save",
 				"blackboard.saving": "Saving…",
 				"blackboard.cancel": "Cancel",
@@ -458,6 +480,9 @@ window.__ModuleLoader__.load({
 				"blackboard.type.why": "设计缘由",
 				"blackboard.rowMeta": "{read} 次读取 · {watching} 个等待者",
 				"blackboard.updated": "更新于 {time}",
+				"blackboard.superseded": "已被取代",
+				"blackboard.supersededBy": "取代此条目的条目",
+				"blackboard.supersedes": "取代的条目",
 				"blackboard.summary": "摘要",
 				"blackboard.content": "正文",
 				"blackboard.gone": "此条目已不存在。",
@@ -479,6 +504,9 @@ window.__ModuleLoader__.load({
 				"blackboard.formRequired": "必填。",
 				"blackboard.formKeyInvalid": "仅限字母、数字与 . _ - /；须以字母或数字开头。",
 				"blackboard.formSummaryPlaceholder": "一两句话：发现是什么、代价几何、如何复核",
+				"blackboard.formSupersedes": "取代的条目（可选）",
+				"blackboard.formSupersedesPlaceholder": "用逗号或空格分隔条目键",
+				"blackboard.formSupersedesSelf": "条目不能取代自身。",
 				"blackboard.save": "保存",
 				"blackboard.saving": "保存中…",
 				"blackboard.cancel": "取消",
@@ -527,6 +555,7 @@ window.__ModuleLoader__.load({
 		exports.formatTimeOf = formatTimeOf;
 		exports.emptyEditorDraft = emptyEditorDraft;
 		exports.editorDraftFromEntry = editorDraftFromEntry;
+		exports.parseSupersedesInput = parseSupersedesInput;
 		exports.editorErrorsOf = editorErrorsOf;
 		exports.editorWritePayload = editorWritePayload;
 		return module.exports;

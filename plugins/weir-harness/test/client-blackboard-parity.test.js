@@ -182,3 +182,95 @@ describe('client.blackboard-model write-gate parity (chunk derived from kernel)'
     }
   })
 })
+
+
+it('client and kernel use the same multi-word AND search over key and summary', async () => {
+  const { exports: model } = await loadClientChunk('lib/client.blackboard-model.js')
+  const kernel = createBlackboardKernel()
+  const entries = [
+    { key: 'worktree-publication', entryType: 'contract', summary: 'Fresh landable merge' },
+    { key: 'merge-guide', entryType: 'map', summary: 'Instructions for a WORKTREE' },
+    { key: 'merge-queue', entryType: 'why', summary: 'One path, not two' },
+  ]
+  for (const entry of entries) kernel.write('board', { ...VALID, ...entry, holderId: 'root', ttlMs: 60000, content: 'secret-content' })
+  const listing = kernel.list('board').entries
+  for (const [query, type, expected] of [
+    ['worktree merge', undefined, ['merge-guide', 'worktree-publication']],
+    ['  mErGe\t\nWORKTREE  ', 'contract', ['worktree-publication']],
+    ['fresh MERGE', undefined, ['worktree-publication']],
+    ['work merge Work', 'map', ['merge-guide']],
+    ['worktree missing', undefined, []],
+    ['secret-content', undefined, []],
+    ['merge worktree', 'why', []],
+    ['\t \n ', undefined, ['merge-guide', 'merge-queue', 'worktree-publication']],
+  ]) {
+    const keys = rows => rows.map(row => row.key)
+    const server = keys(kernel.list('board', { query, entryType: type }).entries)
+    const client = keys(model.filterEntries(listing, { query, type }))
+    expect(server, `kernel results for ${JSON.stringify(query)}`).toEqual(expected)
+    expect(client, `client results for ${JSON.stringify(query)}`).toEqual(server)
+  }
+})
+
+it('client and kernel agree on basic supersedes validation and explicit clearing', async () => {
+  const { exports: model } = await loadClientChunk('lib/client.blackboard-model.js')
+  const write = { ...VALID, holderId: 'root', ttlMs: 60000 }
+  const longKey = 'a'.repeat(160)
+  for (const [input, reason, expected] of [
+    [undefined, undefined, undefined],
+    [' , \t ', undefined, undefined],
+    [' z.k/a_0,\ta\n z.k/a_0 ,  a', undefined, ['a', 'z.k/a_0']],
+    [longKey, undefined, [longKey]],
+    ['a, -bad', 'invalid'],
+    ['a, 键', 'invalid'],
+    [longKey + 'b', 'invalid'],
+    ['a, alpha-map', 'self'],
+  ]) {
+    const kernel = createBlackboardKernel()
+    for (const key of ['a', 'z.k/a_0', longKey]) kernel.write('board', { ...write, key })
+    const draft = { ...VALID, key: ` ${VALID.key} `, supersedes: input }
+    const payload = model.editorWritePayload(draft)
+    expect(model.editorErrorsOf(draft).supersedes, `draft ${JSON.stringify(input)}`).toBe(reason)
+    if (reason) {
+      expect(() => kernel.write('board', { ...write, ...payload })).toThrow(reason === 'self' ? /own key/ : /key/)
+      continue
+    }
+    expect(kernel.write('board', { ...write, ...payload }).status).toBe('created')
+    expect(kernel.read('board', [VALID.key]).found[0].supersedes).toEqual(expected)
+  }
+
+  const kernel = createBlackboardKernel()
+  kernel.write('board', { ...write, key: 'baseline' })
+  kernel.write('board', { ...write, supersedes: ['baseline'] })
+  const [row] = kernel.read('board', [VALID.key]).found
+  const draft = model.editorDraftFromEntry(model.entryRowOf(row))
+  expect(draft.supersedes).toBe('baseline')
+  expect(model.parseSupersedesInput(draft.supersedes)).toEqual(['baseline'])
+  expect(model.emptyEditorDraft().supersedes).toBeUndefined()
+  const cleared = model.editorWritePayload({ ...draft, supersedes: '' })
+  expect(cleared.supersedes).toEqual([])
+  kernel.apply('board', write)
+  expect(kernel.write('board', { ...write, ...cleared }).status).toBe('updated')
+  expect(kernel.read('board', ['baseline']).found[0].supersededBy).toBeUndefined()
+})
+
+it('preserves both lineage fields and re-reads details when links change without a new timestamp', async () => {
+  const { exports: model } = await loadClientChunk('lib/client.blackboard-model.js')
+  const wire = { ...VALID, updatedAt: 1, supersedes: ['older'], supersededBy: ['newer'] }
+  const detail = model.entryRowOf(wire)
+  expect(detail.supersedes).toEqual(['older'])
+  expect(detail.supersededBy).toEqual(['newer'])
+  expect(model.detailNeedsReread(detail, [model.entryRowOf(wire)])).toBe(false)
+  expect(model.detailNeedsReread(detail, [model.entryRowOf({ ...wire, supersedes: [] })])).toBe(true)
+  expect(model.detailNeedsReread(detail, [model.entryRowOf({ ...wire, supersededBy: ['newest'] })])).toBe(true)
+  expect(model.detailNeedsReread(model.entryRowOf(VALID), [model.entryRowOf({ ...VALID, supersededBy: ['newer'] })])).toBe(true)
+
+  const calls = []
+  const channel = model.createBlackboardChannel(async (endpoint, payload) => { calls.push({ endpoint, payload }) }, 'board')
+  await channel.write(VALID)
+  await channel.write({ ...VALID, supersedes: ['older'] })
+  await channel.write({ ...VALID, supersedes: [] })
+  expect(calls).toEqual([VALID, { ...VALID, supersedes: ['older'] }, { ...VALID, supersedes: [] }].map(args => ({
+    endpoint: 'weirBlackboard/write', payload: { args: { agentId: 'board', args } },
+  })))
+})
