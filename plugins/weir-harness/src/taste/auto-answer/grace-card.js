@@ -20,8 +20,8 @@ export class GraceCardCoordinator {
   #closed = false
   #closing
 
-  constructor({ store, entries, audit, recordGraceOverride, getAgent }) {
-    Object.assign(this, { store, entries, audit, recordGraceOverride, getAgent })
+  constructor({ store, entries, audit, recordGraceOverride, getAgent, entryIdsFor = row => row.citedEntryIds }) {
+    Object.assign(this, { store, entries, audit, recordGraceOverride, getAgent, entryIdsFor })
   }
 
   #record(action, row, extra = {}) {
@@ -69,7 +69,7 @@ export class GraceCardCoordinator {
   }
 
   async #start({ agent, rootSessionId, workspaceKey, callId, questions, proposedAnswers, rationale, citedEntryIds, citedEntries,
-    signal, minMs, maxMs, canStart = () => true }) {
+    signal, minMs, maxMs, canStart = () => true, canApply = () => true }) {
     if (signal?.aborted || this.#closed) throw abortGrace(signal)
     const graceMs = computeGraceDurationMs({ questions, proposedAnswers, rationale, citedEntries, minMs, maxMs })
     const row = await this.store.createCase({ rootSessionId, workspaceKey, callId, questions, proposedAnswers, rationale, citedEntryIds, graceMs }, {
@@ -80,7 +80,7 @@ export class GraceCardCoordinator {
       throw conflict()
     }
     const { caseId, graceDeadlineAt } = row
-    const flight = { ...Promise.withResolvers(), signal, proposedAnswers, questions, citedEntryIds, rootSessionId, workspaceKey, agent }
+    const flight = { ...Promise.withResolvers(), signal, proposedAnswers, questions, citedEntryIds, rootSessionId, workspaceKey, agent, canApply }
     flight.onAbort = () => { void this.#stop(caseId, flight, 'cancelled') }
     this.pendingGraceFlights.set(caseId, flight)
     signal?.addEventListener('abort', flight.onAbort, { once: true })
@@ -129,9 +129,9 @@ export class GraceCardCoordinator {
     return [id, flight]
   }
 
-  async #transition(caseId, flight, expected, patch, action, effect) {
+  async #transition(caseId, flight, expected, patch, action, effect, canCommit = () => true) {
     const row = await this.store.transitionCase(caseId, [expected], { graceDeadlineAt: null, ...patch }, {
-      guard: () => !flight.signal?.aborted && !this.#closed, effect,
+      guard: () => !flight.signal?.aborted && !this.#closed && canCommit(), effect,
     })
     if (!row) throw conflict()
     clearTimeout(flight.timer)
@@ -143,8 +143,15 @@ export class GraceCardCoordinator {
 
   async applyNow({ caseId }, action = 'apply-now') {
     const [id, flight] = this.#flight(caseId)
-    return this.#transition(id, flight, 'grace_countdown', { state: 'applied', finalAnswers: flight.proposedAnswers }, action,
-      (db, row) => this.entries.incrementStatsInTransaction(db, row.citedEntryIds, 'applied_count'))
+    let stillVisible = true
+    try {
+      return await this.#transition(id, flight, 'grace_countdown', { state: 'applied', finalAnswers: flight.proposedAnswers }, action,
+        (db, row) => this.entries.incrementStatsInTransaction(db, row.citedEntryIds, 'applied_count'),
+        () => { stillVisible = flight.canApply(); return stillVisible })
+    } catch (error) {
+      if (!stillVisible) await this.#stop(id, flight, 'interrupted', conflict())
+      throw error
+    }
   }
 
   async hold({ caseId }) {
@@ -160,7 +167,7 @@ export class GraceCardCoordinator {
     const changed = !isDeepStrictEqual(comparableAnswers(answers), comparableAnswers(flight.proposedAnswers))
     const override = changed || updateTaste === true
     const row = await this.#transition(id, flight, 'held', { state: 'applied', finalAnswers: answers, feedbackState: changed ? 'overridden' : 'none' },
-      'submit-held', (db, current) => this.entries.incrementStatsInTransaction(db, current.citedEntryIds, override ? 'overridden_count' : 'applied_count'))
+      'submit-held', (db, current) => this.entries.incrementStatsInTransaction(db, this.entryIdsFor(current), override ? 'overridden_count' : 'applied_count'))
     if (override) {
       const excerpt = row.finalAnswers.map(answerText).join('\n')
       this.#capture(row, excerpt, flight.agent)
@@ -168,21 +175,21 @@ export class GraceCardCoordinator {
     return row
   }
 
-  async acknowledgeCase({ caseId, promoteTrial = false }) {
+  async acknowledgeCase({ caseId, promoteTrial = false }, entryIdsFor = this.entryIdsFor) {
     const row = await this.store.transitionCase(caseId, ['applied'], { feedbackState: 'acknowledged' }, {
       guard: current => !this.#closed && current.feedbackState === 'none',
-      effect: (db, current) => this.entries.acknowledgeInTransaction(db, current.citedEntryIds, promoteTrial === true),
+      effect: (db, current) => this.entries.acknowledgeInTransaction(db, entryIdsFor(current), promoteTrial === true),
     })
     if (!row) throw conflict()
     this.#record('acknowledge', row)
     return row
   }
 
-  async correctCase({ caseId, note }) {
+  async correctCase({ caseId, note }, entryIdsFor = this.entryIdsFor) {
     const correctionNote = canonicalText(note, 'note', 1000)
     const row = await this.store.transitionCase(caseId, ['applied'], { feedbackState: 'corrected', correctionNote }, {
       guard: current => !this.#closed && current.feedbackState !== 'corrected',
-      effect: (db, current) => this.entries.incrementStatsInTransaction(db, current.citedEntryIds, 'overridden_count'),
+      effect: (db, current) => this.entries.incrementStatsInTransaction(db, entryIdsFor(current), 'overridden_count'),
     })
     if (!row) throw conflict()
     this.#record('correct', row)

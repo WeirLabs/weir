@@ -83,7 +83,7 @@ test('taste audit mirrors only ids, actions, enums and counts, not prose, paths 
   assert.ok(mirror.includes(entry.entryId))
 })
 
-test('remote registers all 36 methods with bare JSON args and no agent lookup', async t => {
+test('remote registers all 39 methods with bare JSON args and no agent lookup', async t => {
   const { broker } = fixture(t)
   const serviceKey = 'weirTasteRemote'
   const endpoints = new Map()
@@ -99,8 +99,8 @@ test('remote registers all 36 methods with bare JSON args and no agent lookup', 
   assert.equal(applyRemote(ctx), service)
   assert.equal(registration.length, 1)
   assert.deepEqual(registration[0], tasteRemoteContribution())
-  assert.equal(endpoints.size, 36)
-  for (const method of ['listNotifications', 'ackNotification', 'listDocSuggestions', 'dismissDocSuggestion', 'listEvidence',
+  assert.equal(endpoints.size, 39)
+  for (const method of ['listWorkspaces', 'previewWorkspaceBinding', 'bindWorkspace', 'listNotifications', 'ackNotification', 'listDocSuggestions', 'dismissDocSuggestion', 'listEvidence',
     'exportMarkdown', 'exportJsonBackup', 'exportSyncOps', 'importSyncOps']) {
     assert.ok(endpoints.has(`weirTaste/${method}`), method)
   }
@@ -171,7 +171,7 @@ test('remote card endpoints wake on commits, forward cancellation and do not exp
   assert.deepEqual((await service.autoAnswerHistory({ sessionId: ids.sessionId, limit: 1 })).value, [card])
   assert.deepEqual((await service.autoAnswerHistory({ sessionId: 'other' })).value, [])
   assert.equal(Object.hasOwn(card, 'workspaceKey'), false)
-  assert.ok(card.repoKey)
+  assert.equal(card.ownerId, null)
   assert.equal(card.citedEntries[0].entryId, entryId)
   const waitingForHold = service.waitForCase({ ...ids, afterUpdatedAt: card.updatedAt })
   const { value: held } = await service.holdCase({ caseId, workspaceKey: '/not/a/caller/override' })
@@ -233,9 +233,9 @@ test('sessionId derives workspace binding from live agents and cold sessionQuery
     },
     sessionQuery: {
       readSession: async id => id === 'cold-root'
-        ? { session: { header: { id: 'cold-root', cwd: home, delegationDepth: 0 } } }
+        ? { session: { id: 'cold-root', cwd: home, delegationDepth: 0 }, inheritedEventCount: 0, events: [] }
         : id === 'cold-child'
-          ? { session: { header: { id: 'cold-child', cwd: join(home, 'lane'), delegationDepth: 1 } } }
+          ? { session: { id: 'cold-child', cwd: join(home, 'lane'), delegationDepth: 1 }, inheritedEventCount: 0, events: [] }
           : null,
       traceSession: async id => (id === 'live-child' || id === 'cold-child')
         ? { complete: true, root: { header: { id: 'root', cwd: home } } }
@@ -243,39 +243,27 @@ test('sessionId derives workspace binding from live agents and cold sessionQuery
     },
   })
 
-  const liveOverview = await broker.overview({ sessionId: 'live-root' })
-  assert.ok(liveOverview.workspace?.repoKey)
-  assert.ok(liveOverview.workspace?.repoLabel)
-  assert.deepEqual(Object.keys(liveOverview.workspace).sort(), ['repoKey', 'repoLabel'])
-  assert.ok(!JSON.stringify(liveOverview).includes(home))
-
-  const created = await broker.createEntry({ ...tuple, scope: 'workspace', sessionId: 'live-root' })
+  const empty = await broker.overview({ sessionId: 'live-root' })
+  assert.equal(empty.workspace.ownerId, null)
+  const created = await broker.createEntry({ entry: tuple, sessionId: 'live-root' })
   assert.equal(created.scope, 'workspace')
-  assert.equal(created.repoKey, liveOverview.workspace.repoKey)
-
-  const coldOverview = await broker.overview({ sessionId: 'cold-root' })
-  assert.equal(coldOverview.workspace.repoKey, liveOverview.workspace.repoKey)
-  assert.equal(coldOverview.counts.active, 1)
-
-  const childList = await broker.listEntries({ sessionId: 'live-child' })
-  assert.equal(childList.length, 1)
-  assert.equal(childList[0].entryId, created.entryId)
-
-  const coldChildList = await broker.listEntries({ sessionId: 'cold-child' })
-  assert.equal(coldChildList.length, 1)
-
-  const updated = await broker.updateEntry({ entryId: created.entryId, patch: { scope: 'workspace', prefer: 'Updated prose' }, sessionId: 'cold-root' })
-  assert.equal(updated.repoKey, liveOverview.workspace.repoKey)
-
-  const missingOverview = await broker.overview({ sessionId: 'missing-session' })
-  assert.equal(missingOverview.workspace, null)
-  const missingList = await broker.listEntries({ sessionId: 'missing-session' })
-  assert.ok(Array.isArray(missingList))
+  for (const sessionId of ['live-root', 'cold-root', 'live-child', 'cold-child']) {
+    const overview = await broker.overview({ sessionId })
+    assert.equal(overview.workspace.ownerId, created.ownerId)
+    assert.deepEqual(Object.keys(overview.workspace).sort(), ['ownerId', 'title', 'workspaceId'])
+    assert.ok(!JSON.stringify(overview).includes(home))
+    assert.equal(overview.counts.active, 1)
+  }
+  const updated = await broker.updateEntry({ entryId: created.entryId, patch: { prefer: 'Updated prose' }, sessionId: 'cold-root' })
+  assert.equal(updated.ownerId, created.ownerId)
+  assert.equal((await broker.overview({ sessionId: 'missing-session' })).workspace, null)
+  assert.deepEqual(broker.listEntries().map(item => item.entryId), [created.entryId])
 })
 
 test('overview().hotCard reports real pinned/auto counts, budget caps, and workspace isolation', async t => {
   const options = { tasteHotMaxEntries: 3, tasteHotMaxTokens: 800 }
-  const { broker, home } = fixture(t, { config: () => options })
+  const sessions = new Map()
+  const { broker, home } = fixture(t, { config: () => options, agents: { get: id => sessions.get(id) } })
   const repoA = join(home, 'repo-a')
   const repoB = join(home, 'repo-b')
   mkdirSync(repoA)
@@ -286,31 +274,33 @@ test('overview().hotCard reports real pinned/auto counts, budget caps, and works
   await broker.createEntry({ ...tuple, prefer: 'Global warm', tier: 'warm', scope: 'global' })
   const disabled = await broker.createEntry({ ...tuple, prefer: 'Global disabled', tier: 'hot', scope: 'global' })
   await broker.setStatus({ entryId: disabled.entryId, status: 'disabled' })
-  await broker.createEntry({ entry: { ...tuple, prefer: 'Repo A pinned', tier: 'hot', scope: 'workspace' }, workspaceKey: repoA })
-  await broker.createEntry({ entry: { ...tuple, prefer: 'Repo B auto', tier: 'auto', scope: 'workspace' }, workspaceKey: repoB })
+  sessions.set('a', { session: { header: { cwd: repoA } } })
+  sessions.set('b', { session: { header: { cwd: repoB } } })
+  await broker.createEntry({ entry: { ...tuple, prefer: 'Repo A pinned', tier: 'hot' }, sessionId: 'a' })
+  await broker.createEntry({ entry: { ...tuple, prefer: 'Repo B auto', tier: 'auto' }, sessionId: 'b' })
 
-  const ovA = await broker.overview({ workspaceKey: repoA })
+  const ovA = await broker.overview({ sessionId: 'a' })
   assert.equal(ovA.hotCard.includedCount, 3)
   assert.equal(ovA.hotCard.pinnedCount, 2)
   assert.equal(ovA.hotCard.maxEntries, 3)
   assert.equal(ovA.hotCard.maxTokens, 800)
   assert.ok(ovA.hotCard.estimatedTokens > 0)
 
-  const ovB = await broker.overview({ workspaceKey: repoB })
+  const ovB = await broker.overview({ sessionId: 'b' })
   assert.equal(ovB.hotCard.includedCount, 3)
   assert.equal(ovB.hotCard.pinnedCount, 1)
 
   const context = cwd => ({ agent: { session: { header: { cwd } } } })
   const unbound = await broker.overview()
   assert.equal(unbound.workspace, null)
-  assert.equal(unbound.counts.active, 5, 'management still lists both repositories')
+  assert.equal(unbound.counts.active, 3, 'badge counts only global preferences without a binding')
   assert.deepEqual(unbound.hotCard, { includedCount: 2, pinnedCount: 1, maxEntries: 3,
     estimatedTokens: Math.ceil(broker.renderTier1(context()).length / 4), maxTokens: 800 })
   assert.doesNotMatch(broker.renderTier1(context()), /Repo [AB]/)
   assert.equal(ovA.hotCard.estimatedTokens, Math.ceil(broker.renderTier1(context(repoA)).length / 4))
   options.tasteLearningEnabled = false
   for (const workspaceKey of [undefined, repoA]) {
-    const disabled = await broker.overview({ workspaceKey })
+    const disabled = await broker.overview({ sessionId: workspaceKey ? 'a' : undefined })
     assert.equal(disabled.tasteLearningEnabled, false)
     assert.ok(disabled.counts.active > 0)
     assert.deepEqual(disabled.hotCard, { includedCount: 0, pinnedCount: 0, maxEntries: 3, estimatedTokens: 0, maxTokens: 800 })
@@ -319,14 +309,14 @@ test('overview().hotCard reports real pinned/auto counts, budget caps, and works
   options.tasteLearningEnabled = true
 
   options.tasteHotMaxEntries = 1
-  const ovCapped = await broker.overview({ workspaceKey: repoA })
+  const ovCapped = await broker.overview({ sessionId: 'a' })
   assert.equal(ovCapped.hotCard.includedCount, 1)
   assert.equal(ovCapped.hotCard.pinnedCount, 1)
   assert.equal(ovCapped.hotCard.maxEntries, 1)
 
   options.tasteHotMaxEntries = 20
   options.tasteHotMaxTokens = 10
-  const ovTokenZero = await broker.overview({ workspaceKey: repoA })
+  const ovTokenZero = await broker.overview({ sessionId: 'a' })
   assert.deepEqual(ovTokenZero.hotCard, { includedCount: 0, pinnedCount: 0, maxEntries: 20, estimatedTokens: 0, maxTokens: 10 })
 })
 

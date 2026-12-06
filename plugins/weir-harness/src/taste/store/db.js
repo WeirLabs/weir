@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { TasteContractError } from './contracts.js'
 import { CURRENT_SCHEMA_VERSION, SCHEMA_V1, SCHEMA_V2_ADDITIONS, SCHEMA_V3_ADDITIONS } from './schema.js'
 import { recoverInterruptedCases } from './auto-answer.js'
+import { migrateOwners } from './migrate-v4.js'
 
 function supportedVersion(db) {
   const version = Number(db.prepare('PRAGMA user_version').get().user_version)
@@ -40,6 +41,7 @@ export class TasteDatabase {
           db.exec(SCHEMA_V3_ADDITIONS)
           db.exec('PRAGMA user_version=3')
         }
+        if (version < 4) migrateOwners(db)
         this.recoveredAutoAnswerCases = recoverInterruptedCases(db)
         db.prepare("INSERT OR IGNORE INTO meta VALUES ('device_id', ?), ('store_version', '0')").run(randomUUID())
       })

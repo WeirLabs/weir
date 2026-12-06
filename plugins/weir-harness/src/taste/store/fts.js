@@ -1,3 +1,5 @@
+import { ownerPredicate } from './owners.js'
+
 // Index Han characters as separate terms: unicode61 otherwise treats a whole
 // unspaced sentence as one token. Keeping their order also supports Han phrases.
 const indexText = text => text.normalize('NFC').replace(/\p{Script=Han}/gu, ' $& ')
@@ -28,7 +30,7 @@ function queryTerms(query) {
   return (query.slice(0, 1000).normalize('NFC').match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) ?? []).slice(0, 32)
 }
 
-export function searchTasteFts(db, { query = '', repoKey, categories, scopes, statuses, tier, includeDeleted = false, limit, matchAny = false } = {}) {
+export function searchTasteFts(db, { query = '', ownerId, includeGlobal = false, categories, scopes, statuses, tier, includeDeleted = false, limit, matchAny = false } = {}) {
   const params = []
   const where = []
   const inList = (column, values) => {
@@ -38,10 +40,9 @@ export function searchTasteFts(db, { query = '', repoKey, categories, scopes, st
     params.push(...list)
   }
   if (!includeDeleted) where.push('e.deleted_at IS NULL')
-  if (repoKey !== undefined) {
-    where.push("(e.scope = 'global' OR e.repo_key = ?)")
-    params.push(repoKey)
-  }
+  const owner = ownerPredicate('e.owner_id', ownerId, includeGlobal)
+  where.push(owner.clause)
+  params.push(...owner.params)
   if (categories !== undefined) inList('tags.value', categories)
   if (scopes !== undefined) inList('e.scope', scopes)
   if (statuses !== undefined) inList('e.status', statuses)

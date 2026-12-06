@@ -61,18 +61,28 @@ export function validateCategories(value) {
   return [...new Set(Array.from(value, category => canonicalEnum(category, TASTE_CATEGORIES, 'category')))].sort()
 }
 
-export function validateRepoKey(value) {
-  if (typeof value !== 'string' || !/^repo_[a-f0-9]{16}$/.test(value)) {
-    throw new TasteContractError('INVALID_INPUT', 'Workspace taste requires a canonical repository key.')
+export const UUID_PATTERN = /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i
+const LEGACY_OWNER_PATTERN = /^repo_[a-f0-9]{16}$/
+
+export function validateOwnerId(value) {
+  if (typeof value !== 'string' || !(UUID_PATTERN.test(value) || LEGACY_OWNER_PATTERN.test(value))) {
+    throw new TasteContractError('INVALID_INPUT', 'A portable preference owner ID is required.')
   }
   return value
 }
 
-export function validateRepoLabel(value) {
-  const label = canonicalText(value, 'repoLabel', 256)
-  // Only relative display components, never an absolute path, URL or credential.
-  if (!label.split('/').every(part => part && part !== '.' && part !== '..' && !/[:@\\\u0000-\u001f]/.test(part))) {
-    throw new TasteContractError('INVALID_INPUT', 'repoLabel must be a relative repository display name.')
+export function validateOwnerName(value) {
+  const name = canonicalText(value, 'owner name', 256)
+  // Relative display components only: never a drive, absolute path, URL, or credentials.
+  if (!name.split('/').every(part => part && part === part.trim() && part !== '.' && part !== '..' && !/[:@\\\u0000-\u001f]/.test(part))) {
+    throw new TasteContractError('INVALID_INPUT', 'The owner name must be a relative display name.')
   }
-  return label
+  return name
+}
+
+export function validateGitHint(value) {
+  if (typeof value !== 'string' || !LEGACY_OWNER_PATTERN.test(value)) {
+    throw new TasteContractError('INVALID_INPUT', 'Invalid Git match hint.')
+  }
+  return value
 }

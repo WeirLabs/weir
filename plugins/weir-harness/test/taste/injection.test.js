@@ -80,14 +80,14 @@ test('summarizeTasteCard mirrors Tier 1 selection under entry cap, token cap, pi
   assert.deepEqual(empty, { includedCount: 0, pinnedCount: 0, maxEntries: 20, estimatedTokens: 0, maxTokens: 10 })
 })
 
-test('broker renders a cache-stable card per repository, version and budget', async t => {
+test('broker renders a cache-stable card per workspace owner, version and budget', async t => {
   const { broker, cwd, other, options } = createFixture(t)
   const root = context(cwd)
   await broker.createEntry(tuple)
-  const scoped = await broker.createEntry({ entry: { ...tuple, prefer: 'Repository-only preference', scope: 'workspace' }, workspaceKey: cwd })
+  const scoped = await broker.remember({ ...tuple, prefer: 'Workspace-only preference', scope: 'workspace' }, root.agent.session)
   const first = broker.renderTier1(root)
-  assert.match(first, /Repository-only preference/)
-  assert.doesNotMatch(broker.renderTier1(context(other)), /Repository-only preference/)
+  assert.match(first, /Workspace-only preference/)
+  assert.doesNotMatch(broker.renderTier1(context(other)), /Workspace-only preference/)
   const version = broker.entries.storeVersion()
   await broker.recall({ query: '' }, root.agent.session)
   assert.equal(broker.entries.storeVersion(), version)

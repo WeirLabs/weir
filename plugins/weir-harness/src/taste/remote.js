@@ -3,7 +3,7 @@ import { TasteContractError } from './store/contracts.js'
 export const TASTE_REMOTE_NAMESPACE = 'weirTaste'
 export const TASTE_REMOTE_SERVICE_KEY = 'weirTasteRemote'
 export const TASTE_REMOTE_METHODS = Object.freeze([
-  'overview', 'listEntries', 'getEntry', 'createEntry', 'updateEntry', 'setStatus', 'setTier', 'rollbackEntry', 'deleteEntry',
+  'listWorkspaces', 'previewWorkspaceBinding', 'bindWorkspace', 'overview', 'listEntries', 'getEntry', 'createEntry', 'updateEntry', 'setStatus', 'setTier', 'rollbackEntry', 'deleteEntry',
   'revisions', 'listSuppressions', 'removeSuppression', 'acceptSuggestion', 'dismissSuggestion', 'sessionAutoAnswer',
   'setSessionAutoAnswer', 'inspectLegacyDecision', 'importLegacyDecision', 'autoAnswerHistory',
   'exportMarkdown', 'exportJsonBackup', 'exportSyncOps', 'importSyncOps',

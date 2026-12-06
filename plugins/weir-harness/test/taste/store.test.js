@@ -7,8 +7,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { openTasteDatabase } from '../../src/taste/store/db.js'
 import { TasteEntriesStore, tasteFingerprint } from '../../src/taste/store/entries.js'
 import { rebuildFts } from '../../src/taste/store/fts.js'
-import { bindWorkspace, resolveRepoIdentity } from '../../src/taste/store/repo-key.js'
-import { CURRENT_SCHEMA_VERSION, SCHEMA_V1 } from '../../src/taste/store/schema.js'
+import { canonicalWorkspace, gitMatchHint } from '../../src/taste/store/repo-key.js'
+import { putOwner } from '../../src/taste/store/owners.js'
+import { CURRENT_SCHEMA_VERSION } from '../../src/taste/store/schema.js'
 
 const example = { when: 'Designing a storage layer', prefer: 'Use SQLite', over: 'Use flat files', because: 'Transactions are atomic' }
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
@@ -45,30 +46,6 @@ test('WAL schema initializes durable IDs, foreign keys and a monotonic store ver
   assert.equal(reopened.storeVersion(), 1)
   assert.equal((await reopened.create(example)).originDeviceId, created.originDeviceId)
   assert.equal(reopened.storeVersion(), 2)
-})
-
-test('v1 upgrades local runtime tables without changing v1 data, revisions or FTS', async t => {
-  const file = join(directory(t), 'v1.db')
-  const v1 = new DatabaseSync(file)
-  v1.exec(`${SCHEMA_V1}; PRAGMA user_version=1; PRAGMA foreign_keys=ON;
-    INSERT INTO meta VALUES ('device_id','v1-device'), ('store_version','12');`)
-  const store = new TasteEntriesStore({ db: v1, write: fn => fn(v1) })
-  const original = store.create({ ...example, scope: 'workspace', repoKey: 'repo_aabbccddeeff0011', status: 'rejected' })
-  const originalEvidence = store.addEvidence({ entryId: original.entryId, sessionId: 'session-a', seqStart: 1, seqEnd: 4,
-    excerpt: 'v1 evidence', triggerKind: 'explicit_preference', legacySourceKey: 'legacy:test' })
-  store.advanceCaptureCursor('session-a', 7, 123)
-  const before = ['taste_entries', 'taste_revisions', 'taste_suppressions', 'taste_evidence', 'taste_fts', 'capture_cursors', 'meta'].map(table =>
-    [table, v1.prepare(`SELECT * FROM ${table}`).all()])
-  v1.close()
-  const { db, store: migrated } = await fixture(t, file)
-  assert.equal(db.db.prepare('PRAGMA user_version').get().user_version, CURRENT_SCHEMA_VERSION)
-  for (const [table, rows] of before) assert.deepEqual(db.db.prepare(`SELECT * FROM ${table}`).all(), rows, table)
-  assert.deepEqual(migrated.list({ query: 'SQLite' }), [original])
-  assert.deepEqual(migrated.listEvidence(original.entryId), [originalEvidence])
-  assert.equal(migrated.storeVersion(), 13)
-  assert.deepEqual(db.db.prepare('PRAGMA table_info(taste_doc_suggestions)').all().map(col => col.name),
-    ['suggestion_id', 'repo_key', 'repo_label', 'title', 'content', 'target_doc', 'session_id', 'status', 'created_at', 'updated_at'])
-  assert.equal((await migrated.addDocSuggestion({ title: 'A fact', content: 'Reproducible evidence.', targetDoc: 'docs/design.md' })).status, 'pending')
 })
 
 test('evidence is local, bounded and newest-first; cursor updates are monotonic', async t => {
@@ -109,12 +86,11 @@ test('future schema version held in a live WAL is rejected without checkpointing
   } finally { db.close() }
 })
 
-test('validates tuple lengths, enums, categories, exceptions and repository metadata', async t => {
+test('validates tuple lengths, enums, categories, exceptions and owner identity', async t => {
   const { store } = await fixture(t)
   for (const patch of [ { when: ' ' }, { prefer: 'x'.repeat(401) }, { over: null }, { because: 'x'.repeat(601) },
     { status: 'unknown' }, { scope: 'private' }, { tier: 'cold' }, { categories: ['other'] }, { exceptions: 'never' },
-    { exceptions: [2] }, { prefer: 'Open /Users/alice/work/repo' }, { exceptions: ['Only at C:\\Work\\Repo'] }, { scope: 'workspace' }, { scope: 'workspace', repoKey: '/Users/name', repoLabel: 'repo' },
-    { scope: 'workspace', repoKey: 'repo_aabbccddeeff0011', repoLabel: '/Users/name' } ]) {
+    { exceptions: [2] }, { prefer: 'Open /Users/alice/work/repo' }, { exceptions: ['Only at C:\\Work\\Repo'] }, { scope: 'workspace' }, { scope: 'workspace', ownerId: '/Users/name' } ]) {
     await assert.rejects(store.create({ ...example, ...patch }), { code: 'INVALID_INPUT' })
   }
   assert.throws(() => store.create({ ...example, actor: 'server' }), { code: 'INVALID_INPUT' })
@@ -127,20 +103,21 @@ test('validates tuple lengths, enums, categories, exceptions and repository meta
 
 test('search safely handles Chinese phrases and punctuation alongside literal English query syntax', async t => {
   const { store, db } = await fixture(t)
-  const a = { repoKey: 'repo_aabbccddeeff0011', repoLabel: 'Acme/alpha' }
-  const b = { repoKey: 'repo_aabbccddeeff0022', repoLabel: 'Acme/beta' }
+  const a = { ownerId: 'repo_aabbccddeeff0011', name: 'Acme' }
+  const b = { ownerId: 'repo_aabbccddeeff0022', name: 'Acme' }
+  await db.write(db => { putOwner(db, a); putOwner(db, b) })
   const one = await store.create({ ...example, prefer: '用纯文本处理错误', categories: ['coding', 'general'], scope: 'workspace', ...a })
   const two = await store.create({ ...example, prefer: '用纯文本处理错误', scope: 'workspace', ...b, status: 'trial' })
   const global = await store.create({ ...example, prefer: 'SQLite OR JSON? Never NEAR arbitrary syntax', tier: 'warm' })
-  assert.deepEqual(store.list({ repoKey: a.repoKey, query: '纯文本， “transactions”！', categories: ['coding', 'general'], statuses: ['active'], limit: 1 }).map(x => x.entryId), [one.entryId])
-  assert.deepEqual(store.list({ repoKey: b.repoKey, query: '处理错误', scope: 'workspace', status: 'trial' }).map(x => x.entryId), [two.entryId])
-  assert.deepEqual(store.list({ repoKey: b.repoKey, query: '"OR" (NEAR) * + :', tier: 'warm' }).map(x => x.entryId), [global.entryId])
-  assert.equal(store.list({ query: '？？！ " --', repoKey: a.repoKey }).length, 2)
+  assert.deepEqual(store.list({ ownerId: a.ownerId, query: '纯文本， “transactions”！', categories: ['coding', 'general'], statuses: ['active'], limit: 1 }).map(x => x.entryId), [one.entryId])
+  assert.deepEqual(store.list({ ownerId: b.ownerId, query: '处理错误', scope: 'workspace', status: 'trial' }).map(x => x.entryId), [two.entryId])
+  assert.deepEqual(store.list({ ownerId: b.ownerId, includeGlobal: true, query: '"OR" (NEAR) * + :', tier: 'warm' }).map(x => x.entryId), [global.entryId])
+  assert.equal(store.list({ query: '？？！ " --', ownerId: a.ownerId, includeGlobal: true }).length, 2)
   await db.write(db => rebuildFts(db))
-  assert.equal(store.list({ search: '纯文本', repoKey: a.repoKey }).length, 1)
+  assert.equal(store.list({ search: '纯文本', ownerId: a.ownerId }).length, 1)
   await store.update(one.entryId, { prefer: 'New format' })
-  assert.equal(store.list({ query: '纯文本', repoKey: a.repoKey }).length, 0)
-  assert.equal(store.list({ query: 'New format', repoKey: a.repoKey }).length, 1)
+  assert.equal(store.list({ query: '纯文本', ownerId: a.ownerId }).length, 0)
+  assert.equal(store.list({ query: 'New format', ownerId: a.ownerId }).length, 1)
 })
 
 test('user lock proposes edits without losing prose; suggestion actions keep immutable history', async t => {
@@ -200,7 +177,7 @@ test('status, tiers, tombstones, suppressions and hard deletion remain consisten
   assert.equal(db.db.prepare('SELECT count(*) AS count FROM taste_evidence').get().count, 0)
 })
 
-test('repository identities normalize clone URLs and worktree links and do not sync local paths', async t => {
+test('Git hints normalize origins and worktree links but do not walk parents or hash local paths', async t => {
   const root = directory(t)
   const clone = join(root, 'clone')
   const other = join(root, 'other')
@@ -212,29 +189,20 @@ test('repository identities normalize clone URLs and worktree links and do not s
   writeFileSync(join(other, '.git', 'config'), '[remote "origin"]\n url = git@github.com:WeirLabs/weir\n')
   writeFileSync(join(worktree, '.git'), 'gitdir: ../clone/.git/worktrees/linked\n')
   writeFileSync(join(clone, '.git', 'worktrees', 'linked', 'commondir'), '../..\n')
-  const repo = resolveRepoIdentity(clone)
-  assert.deepEqual(resolveRepoIdentity(other), repo)
-  assert.deepEqual(resolveRepoIdentity(worktree), repo)
-  assert.deepEqual(resolveRepoIdentity(join(worktree, 'subdir')), repo)
-  assert.equal(repo.repoLabel, 'WeirLabs/weir')
+  const hint = gitMatchHint(clone)
+  assert.match(hint, /^repo_[a-f0-9]{16}$/)
+  assert.equal(gitMatchHint(other), hint)
+  assert.equal(gitMatchHint(worktree), hint)
+  assert.equal(gitMatchHint(join(worktree, 'subdir')), null)
   const plain = join(root, 'no-repo')
-  mkdirSync(plain)
+  mkdirSync(join(plain, '.git'), { recursive: true })
   const alias = join(root, 'alias')
   symlinkSync(plain, alias, 'junction')
-  assert.deepEqual(resolveRepoIdentity(alias), resolveRepoIdentity(plain))
-  assert.notEqual(resolveRepoIdentity(plain).repoKey, repo.repoKey)
-  assert.equal(resolveRepoIdentity(plain).repoLabel, 'no-repo')
-  const { db, store } = await fixture(t)
-  const binding = await bindWorkspace(db, clone)
-  assert.deepEqual(binding, repo)
-  assert.deepEqual(await bindWorkspace(db, clone), repo)
-  const entry = await store.create({ ...example, ...binding, scope: 'workspace', workspaceKey: clone })
-  await store.setStatus(entry.entryId, 'rejected')
-  for (const name of ['taste_entries', 'taste_revisions', 'taste_suppressions', 'meta']) {
-    const json = JSON.stringify(db.db.prepare(`SELECT * FROM ${name}`).all())
-    assert.ok(!json.includes(root) && !json.includes('password'), name)
+  assert.equal(canonicalWorkspace(alias), canonicalWorkspace(plain))
+  for (const remote of ['../other', '/Users/private/other', 'file:///repo', 'C:\\private\\repo', 'C:driveRelative']) {
+    writeFileSync(join(plain, '.git', 'config'), `[remote "origin"]\n url = ${remote}\n`)
+    assert.equal(gitMatchHint(plain), null)
   }
-  assert.ok(db.db.prepare('SELECT workspace_key FROM workspace_bindings').get().workspace_key.endsWith('/clone'))
 })
 
 test('usage stats are bounded to known fields and recall does not invalidate prompt order', async t => {

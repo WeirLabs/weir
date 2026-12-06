@@ -1,41 +1,44 @@
 import { randomUUID } from 'node:crypto'
 import {
   TASTE_ACTORS, TASTE_SCOPES, TASTE_STATUSES, TASTE_TIERS, TUPLE_LIMITS, TasteContractError,
-  canonicalEnum, portableText, validateCategories, validateExceptions, validateRepoKey, validateRepoLabel, validateTasteTuple,
+  canonicalEnum, portableText, validateCategories, validateExceptions, UUID_PATTERN, validateOwnerId, validateOwnerName, validateGitHint, validateTasteTuple,
 } from './contracts.js'
 import { assertNoLocalPaths, canonicalJson, suppressionColumns, tasteSha256, TASTE_EXPORT_MAX_BYTES } from './export.js'
 import { upsertFtsEntry } from './fts.js'
+import { legacyOwnerFields, validateLegacyLabel } from './legacy-owner.js'
+import { getOwner, portableOwner, putOwner, referencedOwnerIds, safeOwnerName } from './owners.js'
 
-export const TASTE_SYNC_FORMAT_VERSION = 1
+export const TASTE_SYNC_FORMAT_VERSION = 2
 export const TASTE_SYNC_KIND = 'weir-taste-op'
 const tupleKeys = Object.keys(TUPLE_LIMITS)
 const entryFields = {
-  scope: 'scope', repoKey: 'repo_key', repoLabel: 'repo_label', when: 'when_text', prefer: 'prefer_text',
+  scope: 'scope', ownerId: 'owner_id', when: 'when_text', prefer: 'prefer_text',
   over: 'over_text', because: 'because_text', exceptions: 'exceptions_json', categories: 'categories_json',
   tier: 'tier', status: 'status', userLocked: 'user_locked', reinforcements: 'reinforcements', pendingSuggestions: 'pending_suggestions_json',
 }
 const versionFields = { originDeviceId: 'origin_device_id', revision: 'revision', updatedAt: 'updated_at', createdAt: 'created_at', deletedAt: 'deleted_at' }
-const suppressionFields = { entryId: 'entry_id', fingerprint: 'fingerprint', summary: 'summary_text', scope: 'scope', repoKey: 'repo_key' }
+const suppressionFields = { entryId: 'entry_id', fingerprint: 'fingerprint', summary: 'summary_text', scope: 'scope', ownerId: 'owner_id' }
 const entryColumns = { entryId: 'entry_id', ...entryFields, ...versionFields }
 const suppressionWriteColumns = { suppressionId: 'suppression_id', ...suppressionFields, ...versionFields }
 const pick = (row, fields) => Object.fromEntries(Object.keys(fields).map(key => [key, row[key]]))
 const binaryOrder = (a, b) => a < b ? -1 : a > b ? 1 : 0
 const same = (a, b) => canonicalJson(a) === canonicalJson(b)
-const uuid = /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i
 const opId = op => op.entity === 'entry' ? op.entryId : op.suppressionId
 
-function asOp(row, entity) {
+function asOp(db, row, entity) {
+  const owners = referencedOwnerIds(row).sort().map(id => portableOwner(getOwner(db, id)))
   return { kind: TASTE_SYNC_KIND, formatVersion: TASTE_SYNC_FORMAT_VERSION, entity, op: row.deletedAt != null ? 'delete' : 'upsert',
     ...(entity === 'entry' ? { entryId: row.entryId } : { suppressionId: row.suppressionId }), ...pick(row, versionFields),
-    payload: pick(row, entity === 'entry' ? entryFields : suppressionFields) }
+    payload: pick(row, entity === 'entry' ? entryFields : suppressionFields), owners }
 }
 
 export function exportSyncOps(entriesStore, { sinceUpdatedAt = 0 } = {}) {
   if (!integer(sinceUpdatedAt)) throw new TasteContractError('INVALID_INPUT', 'sinceUpdatedAt must be a nonnegative integer timestamp.')
-  const entries = entriesStore.database.db.prepare('SELECT * FROM taste_entries WHERE updated_at >= ? ORDER BY updated_at, entry_id')
-    .all(sinceUpdatedAt).map(row => asOp(decodeEntry(row), 'entry'))
-  const suppressions = entriesStore.database.db.prepare(`SELECT ${suppressionColumns}
-    FROM taste_suppressions WHERE updated_at >= ? ORDER BY updated_at, suppression_id`).all(sinceUpdatedAt).map(row => asOp(row, 'suppression'))
+  const { db } = entriesStore.database
+  const entries = db.prepare('SELECT * FROM taste_entries WHERE updated_at >= ? ORDER BY updated_at, entry_id')
+    .all(sinceUpdatedAt).map(row => asOp(db, decodeEntry(row), 'entry'))
+  const suppressions = db.prepare(`SELECT ${suppressionColumns}
+    FROM taste_suppressions WHERE updated_at >= ? ORDER BY updated_at, suppression_id`).all(sinceUpdatedAt).map(row => asOp(db, row, 'suppression'))
   const ops = [...entries, ...suppressions].sort((a, b) => a.updatedAt - b.updatedAt || binaryOrder(opId(a), opId(b)) || binaryOrder(a.entity, b.entity))
   assertNoLocalPaths(ops, 'Taste sync export')
   const jsonl = ops.map(op => `${JSON.stringify(op)}\n`).join('')
@@ -44,7 +47,7 @@ export function exportSyncOps(entriesStore, { sinceUpdatedAt = 0 } = {}) {
 
 const integer = (value, min = 0) => Number.isSafeInteger(value) && value >= min
 const timestamp = value => integer(value) && value <= 8_640_000_000_000_000
-const id = value => typeof value === 'string' && uuid.test(value)
+const id = value => typeof value === 'string' && UUID_PATTERN.test(value)
 const invalid = () => { throw new Error('Invalid sync operation') }
 function record(value, keys, partial = false) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !keys.includes(key)) ||
@@ -52,14 +55,15 @@ function record(value, keys, partial = false) {
   return value
 }
 
-function validateScope(payload) {
+function validateScope(payload, legacy) {
   canonicalEnum(payload.scope, TASTE_SCOPES, 'scope')
-  if (payload.scope === 'workspace') validateRepoKey(payload.repoKey)
-  else if (payload.repoKey !== null || (Object.hasOwn(payload, 'repoLabel') && payload.repoLabel !== null)) invalid()
-  if (payload.repoLabel != null && validateRepoLabel(payload.repoLabel) !== payload.repoLabel) invalid()
+  const owner = legacy ? payload.repoKey : payload.ownerId
+  if (payload.scope === 'workspace') (legacy ? validateGitHint : validateOwnerId)(owner)
+  else if (owner !== null || (Object.hasOwn(payload, 'repoLabel') && payload.repoLabel !== null)) invalid()
+  if (legacy && payload.repoLabel != null && validateLegacyLabel(payload.repoLabel) !== payload.repoLabel) invalid()
 }
 
-function validateSuggestions(suggestions) {
+function validateSuggestions(suggestions, legacy) {
   if (!Array.isArray(suggestions)) invalid()
   const seen = new Set()
   for (const suggestion of suggestions) {
@@ -67,7 +71,7 @@ function validateSuggestions(suggestions) {
     if (!id(suggestion.suggestionId) || !timestamp(suggestion.createdAt) || seen.has(suggestion.suggestionId)) invalid()
     seen.add(suggestion.suggestionId)
     canonicalEnum(suggestion.actor, TASTE_ACTORS, 'actor')
-    const patch = record(suggestion.patch, [...tupleKeys, 'exceptions', 'categories', 'scope', 'repoKey', 'repoLabel', 'tier', 'status'], true)
+    const patch = record(suggestion.patch, [...tupleKeys, 'exceptions', 'categories', 'scope', ...(legacy ? ['repoKey', 'repoLabel'] : ['ownerId']), 'tier', 'status'], true)
     if (!Object.keys(patch).length) invalid()
     for (const key of tupleKeys) if (Object.hasOwn(patch, key) && portableText(patch[key], key, TUPLE_LIMITS[key]) !== patch[key]) invalid()
     if (Object.hasOwn(patch, 'exceptions') && !same(patch.exceptions, validateExceptions(patch.exceptions))) invalid()
@@ -75,33 +79,50 @@ function validateSuggestions(suggestions) {
     if (Object.hasOwn(patch, 'scope')) canonicalEnum(patch.scope, TASTE_SCOPES, 'scope')
     if (Object.hasOwn(patch, 'tier')) canonicalEnum(patch.tier, TASTE_TIERS, 'tier')
     if (Object.hasOwn(patch, 'status')) canonicalEnum(patch.status, TASTE_STATUSES, 'status')
-    if (patch.repoKey != null) validateRepoKey(patch.repoKey)
-    if (patch.repoLabel != null && validateRepoLabel(patch.repoLabel) !== patch.repoLabel) invalid()
-    if (patch.scope === 'global' && (patch.repoKey != null || patch.repoLabel != null)) invalid()
-    if (patch.scope === 'workspace' && patch.repoKey === null) invalid()
+    const owner = legacy ? patch.repoKey : patch.ownerId
+    if (owner != null) (legacy ? validateGitHint : validateOwnerId)(owner)
+    if (legacy && patch.repoLabel != null && validateLegacyLabel(patch.repoLabel) !== patch.repoLabel) invalid()
+    if (patch.scope === 'global' && (owner != null || patch.repoLabel != null)) invalid()
+    if (patch.scope === 'workspace' && owner === null) invalid()
   }
 }
 
 function validateOp(op) {
-  if (op?.kind !== TASTE_SYNC_KIND || op.formatVersion !== TASTE_SYNC_FORMAT_VERSION) invalid()
+  const legacy = op?.formatVersion === 1
+  if (op?.kind !== TASTE_SYNC_KIND || (!legacy && op.formatVersion !== TASTE_SYNC_FORMAT_VERSION)) invalid()
   const entry = op.entity === 'entry'
   if (!entry && op.entity !== 'suppression') invalid()
-  record(op, ['kind', 'formatVersion', 'entity', 'op', entry ? 'entryId' : 'suppressionId', ...Object.keys(versionFields), 'payload'])
+  record(op, ['kind', 'formatVersion', 'entity', 'op', entry ? 'entryId' : 'suppressionId', ...Object.keys(versionFields), 'payload', ...(legacy ? [] : ['owners'])])
   if (!id(opId(op)) || !id(op.originDeviceId) || !integer(op.revision, 1) || !timestamp(op.createdAt) || !timestamp(op.updatedAt) ||
       op.updatedAt < op.createdAt || (op.deletedAt !== null && (!timestamp(op.deletedAt) || op.deletedAt < op.createdAt || op.deletedAt > op.updatedAt)) ||
       op.op !== (op.deletedAt === null ? 'upsert' : 'delete')) invalid()
-  const payload = record(op.payload, Object.keys(entry ? entryFields : suppressionFields))
-  validateScope(payload)
+  const keys = Object.keys(entry ? entryFields : suppressionFields)
+  const payload = record(op.payload, legacy ? [...keys.filter(key => key !== 'ownerId'), 'repoKey', ...(entry ? ['repoLabel'] : [])] : keys)
+  validateScope(payload, legacy)
   if (entry) {
     const tuple = validateTasteTuple(payload)
     if (!tupleKeys.every(key => payload[key] === tuple[key]) || !same(payload.exceptions, validateExceptions(payload.exceptions)) ||
         !same(payload.categories, validateCategories(payload.categories)) || typeof payload.userLocked !== 'boolean' || !integer(payload.reinforcements)) invalid()
     canonicalEnum(payload.tier, TASTE_TIERS, 'tier')
     canonicalEnum(payload.status, TASTE_STATUSES, 'status')
-    validateSuggestions(payload.pendingSuggestions)
+    validateSuggestions(payload.pendingSuggestions, legacy)
   } else if ((payload.entryId !== null && !id(payload.entryId)) || typeof payload.fingerprint !== 'string' ||
       !/^[\da-f]{64}$/.test(payload.fingerprint) || portableText(payload.summary, 'summary', 1202) !== payload.summary) invalid()
   assertNoLocalPaths(op, 'Taste sync operation')
+  if (legacy) {
+    const owners = new Map()
+    const converted = legacyOwnerFields(payload, (ownerId, label) => {
+      if (!owners.has(ownerId) || label) owners.set(ownerId, { ownerId, name: safeOwnerName(label), gitHint: null })
+    })
+    return { ...op, formatVersion: TASTE_SYNC_FORMAT_VERSION, payload: converted, owners: [...owners.values()] }
+  }
+  const ids = new Set(referencedOwnerIds(payload))
+  if (!Array.isArray(op.owners) || op.owners.length !== ids.size) invalid()
+  for (const owner of op.owners) {
+    record(owner, ['ownerId', 'name', 'gitHint'])
+    if (!ids.delete(validateOwnerId(owner.ownerId)) || validateOwnerName(owner.name) !== owner.name) invalid()
+    if (owner.gitHint !== null) validateGitHint(owner.gitHint)
+  }
   return op
 }
 
@@ -246,6 +267,10 @@ export async function importSyncOps(entriesStore, jsonl) {
   const counts = { totalOps: ops.length, created: 0, merged: 0, skipped: 0, protectedCount: 0 }
   if (!ops.length) return counts
   return entriesStore.database.write(db => {
+    // Owner descriptions travel independently from entry/suppression versions.
+    // Sort descriptions explicitly so reordered operations cannot choose a different default name.
+    const descriptions = ops.flatMap(op => op.owners).sort((a, b) => binaryOrder(canonicalJson(a), canonicalJson(b)))
+    for (const owner of descriptions) putOwner(db, owner)
     const merge = { entry: entryMerger(db), suppression: suppressionMerger(db) }
     for (const op of ops) merge[op.entity]({ ...op.payload, ...pick(op, versionFields),
       ...(op.entity === 'entry' ? { entryId: op.entryId } : { suppressionId: op.suppressionId }) }, counts)

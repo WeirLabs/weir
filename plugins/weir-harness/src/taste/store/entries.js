@@ -2,19 +2,21 @@ import { createHash, randomUUID } from 'node:crypto'
 import {
   TASTE_SCOPES, TASTE_TIERS, TASTE_STATUSES, TASTE_ACTORS, TASTE_TARGET_DOCS, TasteContractError, TUPLE_LIMITS,
   canonicalEnum, canonicalText, portableText, normalizeTasteText, validateTasteTuple, validateCategories,
-  validateExceptions, validateRepoKey, validateRepoLabel,
+  validateExceptions, validateOwnerId,
 } from './contracts.js'
+import { legacyOwnerFields } from './legacy-owner.js'
+import { ownerPredicate, requireOwner } from './owners.js'
 import { deleteFtsEntry, searchTasteFts, upsertFtsEntry } from './fts.js'
 
 const fields = {
-  entryId: 'entry_id', scope: 'scope', repoKey: 'repo_key', repoLabel: 'repo_label',
+  entryId: 'entry_id', scope: 'scope', ownerId: 'owner_id',
   when: 'when_text', prefer: 'prefer_text', over: 'over_text', because: 'because_text',
   exceptions: 'exceptions_json', categories: 'categories_json', tier: 'tier', status: 'status',
   userLocked: 'user_locked', reinforcements: 'reinforcements', appliedCount: 'applied_count',
   recallCount: 'recall_count', overriddenCount: 'overridden_count', pendingSuggestions: 'pending_suggestions_json',
   originDeviceId: 'origin_device_id', revision: 'revision', createdAt: 'created_at', updatedAt: 'updated_at', deletedAt: 'deleted_at',
 }
-const editable = [...Object.keys(TUPLE_LIMITS), 'exceptions', 'categories', 'scope', 'repoKey', 'repoLabel', 'tier', 'status', 'reinforcements']
+const editable = [...Object.keys(TUPLE_LIMITS), 'exceptions', 'categories', 'scope', 'ownerId', 'tier', 'status', 'reinforcements']
 const statFields = ['applied_count', 'recall_count', 'overridden_count']
 const autoActor = actor => actor === 'auto_extract' || actor === 'auto_refine'
 const jsonField = field => field.endsWith('_json')
@@ -45,8 +47,7 @@ function canonicalFields(input) {
   return {
     ...validateTasteTuple(input),
     exceptions: validateExceptions(input.exceptions), categories: validateCategories(input.categories), scope,
-    repoKey: scope === 'workspace' ? validateRepoKey(input.repoKey) : null,
-    repoLabel: scope === 'workspace' && input.repoLabel != null ? validateRepoLabel(input.repoLabel) : null,
+    ownerId: scope === 'workspace' ? validateOwnerId(input.ownerId) : null,
     tier: canonicalEnum(input.tier, TASTE_TIERS, 'tier'), status: canonicalEnum(input.status, TASTE_STATUSES, 'status'),
     reinforcements,
   }
@@ -58,12 +59,12 @@ function bump(db) {
 
 function suppress(db, previous, entry, summary) {
   const now = entry.updatedAt
-  if (previous?.status === 'rejected' && (entry.status !== 'rejected' || entry.repoKey !== previous.repoKey || tasteFingerprint(entry) !== tasteFingerprint(previous))) {
+  if (previous?.status === 'rejected' && (entry.status !== 'rejected' || entry.ownerId !== previous.ownerId || tasteFingerprint(entry) !== tasteFingerprint(previous))) {
     db.prepare('UPDATE taste_suppressions SET deleted_at=?, updated_at=?, revision=revision+1 WHERE entry_id=? AND deleted_at IS NULL').run(now, now, entry.entryId)
   }
-  if (entry.status !== 'rejected' || (previous?.status === 'rejected' && entry.repoKey === previous.repoKey && tasteFingerprint(entry) === tasteFingerprint(previous))) return
-  db.prepare(`INSERT INTO taste_suppressions(suppression_id, entry_id, fingerprint, summary_text, scope, repo_key, origin_device_id, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(randomUUID(), entry.entryId, tasteFingerprint(entry), summary ?? counterfactualText(entry), entry.scope, entry.repoKey, entry.originDeviceId, now, now)
+  if (entry.status !== 'rejected' || (previous?.status === 'rejected' && entry.ownerId === previous.ownerId && tasteFingerprint(entry) === tasteFingerprint(previous))) return
+  db.prepare(`INSERT INTO taste_suppressions(suppression_id, entry_id, fingerprint, summary_text, scope, owner_id, origin_device_id, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(randomUUID(), entry.entryId, tasteFingerprint(entry), summary ?? counterfactualText(entry), entry.scope, entry.ownerId, entry.originDeviceId, now, now)
 }
 
 export function tasteFingerprint(entry) {
@@ -95,7 +96,7 @@ function insertEvidence(db, entryId, input) {
 const evidenceFrom = (db, entryId, sessionId) => sessionId != null && Boolean(db.prepare(
   'SELECT 1 FROM taste_evidence WHERE entry_id=? AND session_id=? LIMIT 1').get(entryId, sessionId))
 
-const docColumns = `suggestion_id AS suggestionId, repo_key AS repoKey, repo_label AS repoLabel,
+const docColumns = `suggestion_id AS suggestionId, owner_id AS ownerId,
   title, content, target_doc AS targetDoc, session_id AS sessionId, status, created_at AS createdAt, updated_at AS updatedAt`
 
 function persist(db, previous, values, actor, summary) {
@@ -106,6 +107,7 @@ function persist(db, previous, values, actor, summary) {
     originDeviceId: meta(db, 'device_id'), createdAt: now, deletedAt: null,
     ...previous, ...values, revision: (previous?.revision ?? 0) + 1, updatedAt: now,
   }
+  if (entry.ownerId !== null) requireOwner(db, entry.ownerId)
   const cols = Object.values(fields)
   const args = Object.entries(fields).map(([key, col]) => {
     const value = entry[key]
@@ -132,26 +134,26 @@ export class TasteEntriesStore {
 
   storeVersion() { return Number(meta(this.database.db, 'store_version')) }
 
-  create(input, { evidence, guard } = {}) {
+  create(input, { evidence, guard, resolveOwner } = {}) {
     const actor = canonicalEnum(input.actor ?? 'user', TASTE_ACTORS, 'actor')
     return this.database.write(db => {
       if (guard && !guard()) return null
-      const entry = createEntry(db, input, actor)
+      const entry = createEntry(db, resolveOwner ? { ...input, ...resolveOwner(db) } : input, actor)
       if (evidence) insertEvidence(db, entry.entryId, evidence)
       return entry
     })
   }
 
   // Migration's source-key check and its inserts share one commit, even when two calls race.
-  importLegacy(entries) {
+  importLegacy(entries, { resolveOwner } = {}) {
     return this.database.write(db => {
       const existing = db.prepare('SELECT 1 FROM taste_evidence WHERE legacy_source_key=?')
       const evidence = db.prepare(`INSERT INTO taste_evidence(evidence_id, entry_id, excerpt, trigger_kind, created_at, legacy_source_key)
         VALUES (?, ?, ?, 'legacy_decision', ?, ?)`)
       let imported = 0
-      for (const { input, legacySourceKey, excerpt } of entries) {
+      for (const { input, legacySourceKey, excerpt, workspaceKey } of entries) {
         if (existing.get(legacySourceKey)) continue
-        const entry = createEntry(db, input, 'migration')
+        const entry = createEntry(db, workspaceKey ? { ...input, ...resolveOwner(db, workspaceKey) } : input, 'migration')
         evidence.run(randomUUID(), entry.entryId, excerpt, entry.createdAt, legacySourceKey)
         imported++
       }
@@ -159,13 +161,13 @@ export class TasteEntriesStore {
     })
   }
 
-  update(entryId, patch, { actor = 'user', expectedRevision, summary, evidence, guard } = {}) {
+  update(entryId, patch, { actor = 'user', expectedRevision, summary, evidence, guard, resolveOwner } = {}) {
     canonicalEnum(actor, TASTE_ACTORS, 'actor')
     return this.database.write(db => {
       const entry = requireEntry(db, entryId)
       if (guard && !guard(entry)) return null
       if (expectedRevision !== undefined && entry.revision !== expectedRevision) throw new TasteContractError('REVISION_CONFLICT', 'The taste entry has changed. Reload it and try again.')
-      const fields = pick(patch, editable)
+      const fields = { ...pick(patch, editable), ...resolveOwner?.(db, entry) }
       if (patch.addExceptions !== undefined) fields.exceptions = validateExceptions([...entry.exceptions, ...validateExceptions(patch.addExceptions)])
       const values = canonicalFields({ ...entry, ...fields })
       if (evidence) insertEvidence(db, entryId, evidence)
@@ -236,26 +238,27 @@ export class TasteEntriesStore {
     })
   }
 
-  addDocSuggestion({ repoKey, repoLabel, title, content, targetDoc, sessionId }, { guard } = {}) {
+  addDocSuggestion({ ownerId, title, content, targetDoc, sessionId }, { guard, resolveOwner } = {}) {
     const now = Date.now()
-    const suggestion = { suggestionId: randomUUID(), repoKey: repoKey == null ? null : validateRepoKey(repoKey),
-      repoLabel: repoLabel == null ? null : validateRepoLabel(repoLabel), title: portableText(title, 'title', 160),
+    const suggestion = { suggestionId: randomUUID(), ownerId: ownerId == null ? null : validateOwnerId(ownerId),
+      title: portableText(title, 'title', 160),
       content: portableText(content, 'content', 4000), targetDoc: canonicalEnum(targetDoc, TASTE_TARGET_DOCS, 'targetDoc'),
       sessionId: sessionId == null ? null : canonicalText(sessionId, 'sessionId', 128), status: 'pending', createdAt: now, updatedAt: now }
     return this.database.write(db => {
       if (guard && !guard()) return null
-      db.prepare(`INSERT INTO taste_doc_suggestions(suggestion_id, repo_key, repo_label, title, content, target_doc, session_id, status, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...Object.values(suggestion))
+      if (resolveOwner) suggestion.ownerId = resolveOwner(db).ownerId
+      if (suggestion.ownerId !== null) requireOwner(db, suggestion.ownerId)
+      db.prepare(`INSERT INTO taste_doc_suggestions(suggestion_id, owner_id, title, content, target_doc, session_id, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...Object.values(suggestion))
       return suggestion
     })
   }
 
-  listDocSuggestions({ repoKey, status = 'pending' } = {}) {
+  listDocSuggestions({ ownerId, includeGlobal, status = 'pending' } = {}) {
     canonicalEnum(status, ['pending', 'dismissed'], 'status')
-    const params = repoKey === undefined ? [status] : [status, repoKey === null ? null : validateRepoKey(repoKey)]
+    const { clause, params } = ownerPredicate('owner_id', ownerId, includeGlobal)
     return this.database.db.prepare(`SELECT ${docColumns} FROM taste_doc_suggestions
-      WHERE status=? ${repoKey === undefined ? '' : 'AND (repo_key IS NULL OR repo_key=?)'}
-      ORDER BY created_at DESC, rowid DESC`).all(...params).map(row => ({ ...row }))
+      WHERE status=? AND ${clause} ORDER BY created_at DESC, rowid DESC`).all(status, ...params).map(row => ({ ...row }))
   }
 
   dismissDocSuggestion(suggestionId) {
@@ -267,11 +270,11 @@ export class TasteEntriesStore {
     })
   }
 
-  remember(input) {
+  remember(input, { resolveOwner } = {}) {
     return this.database.write(db => {
       const values = canonicalFields({ exceptions: [], categories: ['general'], tier: 'auto', scope: 'global',
-        reinforcements: 0, ...pick(input, editable), status: 'active' })
-      const match = searchTasteFts(db, { repoKey: values.repoKey, scopes: [values.scope] }).map(decode)
+        reinforcements: 0, ...pick(input, editable), ...resolveOwner?.(db), status: 'active' })
+      const match = searchTasteFts(db, { ownerId: values.ownerId, scopes: [values.scope] }).map(decode)
         .find(entry => ['active', 'trial', 'candidate'].includes(entry.status) &&
           normalizeTasteText(entry.when) === normalizeTasteText(values.when) && normalizeTasteText(entry.prefer) === normalizeTasteText(values.prefer) &&
           normalizeTasteText(entry.over) === normalizeTasteText(values.over))
@@ -294,7 +297,7 @@ export class TasteEntriesStore {
       if (!Number.isSafeInteger(targetRevision) || targetRevision < 1) throw new TasteContractError('INVALID_INPUT', 'targetRevision must be a positive integer.')
       const row = db.prepare('SELECT snapshot_json FROM taste_revisions WHERE entry_id=? AND revision=?').get(entryId, targetRevision)
       if (!row) throw new TasteContractError('REVISION_NOT_FOUND', 'Taste revision not found.')
-      const snapshot = JSON.parse(row.snapshot_json)
+      const snapshot = legacyOwnerFields(JSON.parse(row.snapshot_json))
       return persist(db, entry, { ...canonicalFields(snapshot), userLocked: true, deletedAt: snapshot.deletedAt,
         pendingSuggestions: snapshot.pendingSuggestions }, 'user', 'Restored an earlier revision.')
     })
@@ -332,14 +335,14 @@ export class TasteEntriesStore {
     if (typeof entryId !== 'string' || !entryId) return []
     return this.database.db.prepare(`SELECT revision_id AS revisionId, entry_id AS entryId, revision, actor,
       snapshot_json, summary, origin_device_id AS originDeviceId, created_at AS createdAt
-      FROM taste_revisions WHERE entry_id=? ORDER BY revision DESC`).all(entryId).map(({ snapshot_json, ...row }) => ({ ...row, snapshot: JSON.parse(snapshot_json) }))
+      FROM taste_revisions WHERE entry_id=? ORDER BY revision DESC`).all(entryId).map(({ snapshot_json, ...row }) => ({ ...row, snapshot: legacyOwnerFields(JSON.parse(snapshot_json)) }))
   }
 
-  listSuppressions({ repoKey } = {}) {
-    const params = repoKey === undefined ? [] : [repoKey]
+  listSuppressions({ ownerId, includeGlobal } = {}) {
+    const { clause, params } = ownerPredicate('owner_id', ownerId, includeGlobal)
     return this.database.db.prepare(`SELECT suppression_id AS suppressionId, entry_id AS entryId, fingerprint, summary_text AS summary,
-      scope, repo_key AS repoKey, origin_device_id AS originDeviceId, revision, created_at AS createdAt, updated_at AS updatedAt
-      FROM taste_suppressions WHERE deleted_at IS NULL ${repoKey === undefined ? '' : "AND (scope='global' OR repo_key=?)"}
+      scope, owner_id AS ownerId, origin_device_id AS originDeviceId, revision, created_at AS createdAt, updated_at AS updatedAt
+      FROM taste_suppressions WHERE deleted_at IS NULL AND ${clause}
       ORDER BY created_at DESC, suppression_id`).all(...params).map(row => ({ ...row }))
   }
 

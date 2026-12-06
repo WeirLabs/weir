@@ -116,7 +116,7 @@ test('Hold removes the timer and does not settle until an explicit valid manual 
   assert.equal(coordinator.pendingGraceFlights.get(card.caseId).timer, undefined)
   assert.equal(await Promise.race([answer, sleep(80, 'still-held')]), 'still-held')
   await assert.rejects(broker.submitHeldCase({ ...card, answers: [{ id: 'wrong', selected: ['Merge'] }] }), { code: 'INVALID_INPUT' })
-  assert.equal(broker.getAutoAnswerCase(card).state, 'held')
+  assert.equal((await broker.getAutoAnswerCase(card)).state, 'held')
   const answers = [{ id: 'structure', selected: [], custom: 'Share an interface but not an implementation.' }]
   const applied = await broker.submitHeldCase({ caseId: card.caseId, answers })
   assert.equal(applied.feedbackState, 'overridden')
@@ -150,7 +150,7 @@ for (const shouldHold of [false, true]) {
     await assert.rejects(applying, { code: 'CASE_CONFLICT' })
     await assert.rejects(answer, { name: 'AbortError' })
     assert.equal((await changed).state, 'cancelled')
-    assert.equal(broker.getAutoAnswerCase(card).finalAnswers, null)
+    assert.equal((await broker.getAutoAnswerCase(card)).finalAnswers, null)
     assert.equal(broker.entries.get(entry.entryId).appliedCount, 0)
     assert.equal(coordinator.pendingGraceFlights.size, 0)
     assert.equal(getEventListeners(controller.signal, 'abort').length, 0)
@@ -250,7 +250,7 @@ test('idle corrections defer followup; delivery failure leaves saved feedback an
   assert.equal(invoked, false)
   assert.equal((await correction).delivered, false)
   assert.equal(invoked, true)
-  assert.equal(broker.getAutoAnswerCase(card).feedbackState, 'corrected')
+  assert.equal((await broker.getAutoAnswerCase(card)).feedbackState, 'corrected')
   assert.equal(captures.length, 1)
 })
 
@@ -284,7 +284,7 @@ test('mounted Hook hands off Off, delegated, excluded, unanchored and abstained 
   assert.equal(await hook(request, next), native)
   assert.equal(calls, 1)
   assert.equal(passed, 6)
-  assert.deepEqual(broker.autoAnswerHistory(), [])
+  assert.deepEqual(await broker.autoAnswerHistory(), [])
   let failures = 0
   await assert.rejects(hook({ ...request, wait: undefined }, () => {
     failures++
@@ -308,7 +308,7 @@ test('turning Off while inference is in progress prevents a new card from commit
   await broker.setSessionAutoAnswer({ rootSessionId, enabled: false })
   resume.resolve()
   assert.deepEqual(await pending, native)
-  assert.deepEqual(broker.autoAnswerHistory(), [])
+  assert.deepEqual(await broker.autoAnswerHistory(), [])
 })
 
 test('legacy correlation matches only an unambiguous pending native call in the live step', () => {

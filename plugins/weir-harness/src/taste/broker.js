@@ -1,10 +1,11 @@
+import { existsSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { LIVE_STATUSES, TASTE_CATEGORIES, TASTE_SCOPES, TASTE_TIERS, TasteContractError, canonicalEnum, canonicalText } from './store/contracts.js'
 import { openTasteDatabase } from './store/db.js'
 import { TasteEntriesStore } from './store/entries.js'
 import { computeDecayHints, exportJsonBackup, exportMarkdown, tasteExportMetadata, TASTE_EXPORT_DIR, writeTasteExportFile } from './store/export.js'
 import { exportSyncOps, importSyncOps } from './store/sync.js'
-import { bindWorkspace, boundRepoIdentity } from './store/repo-key.js'
+import { TasteWorkspaces } from './workspaces.js'
 import { inspectLegacyDecisionDb, importLegacyDecisionDb } from './migration/legacy-decision.js'
 import { renderTasteCard, summarizeTasteCard, DEFAULT_HOT_MAX_ENTRIES, DEFAULT_HOT_MAX_TOKENS } from './injection/prompt.js'
 import { renderChildTasteSlice } from './injection/slice.js'
@@ -21,12 +22,10 @@ export const TASTE_DEFAULTS = Object.freeze({
   tasteHotMaxTokens: DEFAULT_HOT_MAX_TOKENS, tasteGraceMinMs: 3000, tasteGraceMaxMs: 10000,
   tasteTimeoutMs: 30000, tasteStorePath: '',
 })
-const editable = ['when', 'prefer', 'over', 'because', 'exceptions', 'categories', 'scope', 'tier']
+const editable = ['when', 'prefer', 'over', 'because', 'exceptions', 'categories', 'tier']
 const editableOf = input => Object.fromEntries(editable.filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]]))
 
-function workspaceVisibility(identity) {
-  return identity ? { repoKey: identity.repoKey } : { scope: 'global' }
-}
+const workspaceVisibility = workspace => ({ ownerId: workspace?.ownerId ?? null, includeGlobal: true })
 
 export class TasteBroker {
   #database = null
@@ -40,11 +39,12 @@ export class TasteBroker {
   #closing
   #storePath
 
-  constructor({ profileContext, config, agents, sessionQuery, llm, debounceMs, onNotify, audit = () => {} } = {}) {
+  constructor({ profileContext, config, agents, sessionQuery, workspaceRegistry, llm, debounceMs, onNotify, audit = () => {} } = {}) {
     this.profileContext = profileContext
     this.readConfig = typeof config === 'function' ? config : () => config
     this.agents = agents
     this.sessionQuery = sessionQuery
+    this.workspaces = new TasteWorkspaces({ getRegistry: typeof workspaceRegistry === 'function' ? workspaceRegistry : () => workspaceRegistry, agents, sessionQuery })
     this.llm = llm
     this.audit = audit
     this.#storePath = this.config().tasteStorePath
@@ -78,6 +78,7 @@ export class TasteBroker {
         store: this.#autoAnswerStore, entries: this.#entries,
         audit: (data, row) => this.auditAutoAnswer(data, { id: row.rootSessionId, header: { cwd: row.workspaceKey || undefined } }),
         getAgent: id => this.agents?.get?.(id), recordGraceOverride: input => this.recordGraceOverride(input),
+        entryIdsFor: row => this.#visibleCitations(row, this.#liveCaseTarget(row)).map(entry => entry.entryId),
       })
       if (this.#database.recoveredAutoAnswerCases) this.#audit('recover', { action: 'interrupt', count: this.#database.recoveredAutoAnswerCases })
     }
@@ -121,71 +122,36 @@ export class TasteBroker {
   ackNotification({ notificationId }) { return this.notifications.ack(canonicalText(notificationId, 'notificationId', 128)) }
   listEvidence({ entryId }) { return this.entries.listEvidence(entryId) }
 
-  async listDocSuggestions({ sessionId, workspaceKey, repoKey, status } = {}) {
-    const key = await this.#resolveWorkspaceKey({ sessionId, workspaceKey })
-    const workspace = await this.workspaceBinding(key)
-    return this.entries.listDocSuggestions({ repoKey: workspace?.repoKey ?? repoKey ?? (sessionId || workspaceKey ? null : undefined), status })
-  }
-
+  listDocSuggestions({ ownerId, status } = {}) { return this.entries.listDocSuggestions({ ownerId, status }) }
   dismissDocSuggestion({ suggestionId }) { return this.entries.dismissDocSuggestion(suggestionId) }
 
-  async workspaceBinding(workspaceKey) {
-    if (workspaceKey === undefined || workspaceKey === null || workspaceKey === '') return null
-    return bindWorkspace(this.entries.database, workspaceKey)
+  reconcileWorkspaces({ session, existingOnly = false } = {}) {
+    if (existingOnly && !this.#entries && !existsSync(this.databasePath())) return Promise.resolve()
+    return this.workspaces.reconcile(this.entries.database, { session })
   }
 
-  async #resolveWorkspaceKey({ sessionId, workspaceKey } = {}) {
-    if (workspaceKey !== undefined && workspaceKey !== null && workspaceKey !== '') return workspaceKey
-    if (typeof sessionId !== 'string' || !sessionId.trim()) return undefined
-    const id = sessionId.trim()
-    try {
-      const live = this.agents?.get?.(id)?.session?.header
-      if (typeof live?.cwd === 'string' && isAbsolute(live.cwd)) {
-        if ((live.delegationDepth ?? 0) >= 1) {
-          const lineage = await this.sessionQuery?.traceSession?.(id)
-          const rootCwd = lineage?.complete ? lineage.root?.header?.cwd : undefined
-          if (typeof rootCwd === 'string' && isAbsolute(rootCwd)) return rootCwd
-        }
-        return live.cwd
-      }
-    } catch { /* Fall through to cold session query. */ }
-    try {
-      const read = await this.sessionQuery?.readSession?.(id)
-      const header = read?.session?.header
-      if ((header?.delegationDepth ?? 0) >= 1) {
-        const lineage = await this.sessionQuery?.traceSession?.(id)
-        const rootCwd = lineage?.complete ? lineage.root?.header?.cwd : undefined
-        if (typeof rootCwd === 'string' && isAbsolute(rootCwd)) return rootCwd
-      }
-      if (typeof header?.cwd === 'string' && isAbsolute(header.cwd)) return header.cwd
-    } catch { /* Session unavailable; degrade cleanly to global scope. */ }
-    return undefined
+  async listWorkspaces({ sessionId } = {}) {
+    const target = await this.workspaces.targetForId(sessionId)
+    return this.workspaces.inventory(this.entries.database.db, target)
   }
 
-  async #mutationInput(input, workspaceKey, current) {
-    const fields = editableOf(input)
-    if ((fields.scope ?? current?.scope) === 'workspace') {
-      const repo = await this.workspaceBinding(workspaceKey)
-      if (!repo && !current?.repoKey) throw new TasteContractError('INVALID_INPUT', 'Select a workspace for this preference.')
-      if (repo) Object.assign(fields, repo)
-    }
-    return fields
-  }
+  previewWorkspaceBinding(args) { return this.workspaces.preview(this.entries.database.db, args) }
+  bindWorkspace(args) { return this.workspaces.bind(this.entries.database, args) }
 
-  async overview({ sessionId, workspaceKey } = {}) {
-    const resolvedKey = await this.#resolveWorkspaceKey({ sessionId, workspaceKey })
-    const workspace = await this.workspaceBinding(resolvedKey)
-    const entries = this.entries.list(workspace ? { repoKey: workspace.repoKey } : {})
+  workspaceFor(target) { return this.workspaces.effective(this.entries.database.db, target) }
+
+  async overview({ sessionId } = {}) {
+    const workspace = this.workspaceFor(await this.workspaces.targetForId(sessionId))
+    const filters = workspaceVisibility(workspace)
+    const entries = this.entries.list(filters)
     const counts = { active: 0, trial: 0, candidate: 0, disabled: 0, rejected: 0, pendingSuggestions: 0,
-      docSuggestions: this.entries.listDocSuggestions({ repoKey: workspace?.repoKey ?? (sessionId || workspaceKey ? null : undefined) }).length }
+      docSuggestions: this.entries.listDocSuggestions(filters).length }
     for (const entry of entries) {
       counts[entry.status]++
       counts.pendingSuggestions += entry.pendingSuggestions.length
     }
     const { tasteLearningEnabled, tasteAutoAnswerDefault, tasteHotMaxEntries, tasteHotMaxTokens } = this.config()
-    // An unbound management list spans repositories, but Tier 1 is global-only.
-    const hotCard = summarizeTasteCard({ entries: workspace ? entries : entries.filter(entry => entry.scope === 'global'),
-      enabled: tasteLearningEnabled, hotMaxEntries: tasteHotMaxEntries, hotMaxTokens: tasteHotMaxTokens })
+    const hotCard = summarizeTasteCard({ entries, enabled: tasteLearningEnabled, hotMaxEntries: tasteHotMaxEntries, hotMaxTokens: tasteHotMaxTokens })
     return { workspace, counts, hotCard, decayHints: computeDecayHints(entries), storeVersion: this.entries.storeVersion(), tasteLearningEnabled, tasteAutoAnswerDefault }
   }
 
@@ -220,15 +186,14 @@ export class TasteBroker {
 
   async importSyncOps({ jsonl }) {
     const result = await importSyncOps(this.entries, jsonl)
+    if (result.totalOps) await this.reconcileWorkspaces()
     const { totalOps, created, merged, skipped, protectedCount } = result
     this.#audit('sync', { action: 'import-ops', count: totalOps, created, merged, skipped, protectedCount })
     return result
   }
 
-  async listEntries({ sessionId, workspaceKey, repoKey, query, search, status, statuses, scope, scopes, category, categories, tier, includeDeleted, limit } = {}) {
-    const resolvedKey = await this.#resolveWorkspaceKey({ sessionId, workspaceKey })
-    const workspace = await this.workspaceBinding(resolvedKey)
-    return this.entries.list({ repoKey: workspace?.repoKey ?? repoKey, query, search, status, statuses, scope, scopes, category, categories,
+  listEntries({ ownerId, query, search, status, statuses, scope, scopes, category, categories, tier, includeDeleted, limit } = {}) {
+    return this.entries.list({ ownerId, query, search, status, statuses, scope, scopes, category, categories,
       tier, includeDeleted: includeDeleted === true, limit })
   }
 
@@ -240,21 +205,28 @@ export class TasteBroker {
     return entry
   }
 
-  async createEntry(args) {
-    const resolvedKey = await this.#resolveWorkspaceKey(args)
-    const fields = await this.#mutationInput(args.entry ?? args, resolvedKey)
-    return this.#entryMutation('create', this.entries.create(fields))
+  async createEntry({ entry, target, sessionId, ...fields }) {
+    const input = entry ?? fields
+    const workspace = target === undefined ? await this.workspaces.targetForId(sessionId) : this.workspaces.selection(target)
+    return this.#entryMutation('create', this.entries.create(editableOf(input), { resolveOwner: db => this.workspaces.saveTarget(db, workspace) }))
   }
 
-  async updateEntry({ entryId, patch, expectedRevision, sessionId, workspaceKey, adopt = false }) {
+  async updateEntry({ entryId, patch, expectedRevision, target, adopt = false }) {
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new TasteContractError('INVALID_INPUT', 'An entry patch is required.')
-    const resolvedKey = await this.#resolveWorkspaceKey({ sessionId, workspaceKey })
+    if (target !== undefined && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1)) {
+      throw new TasteContractError('INVALID_INPUT', 'expectedRevision is required to change a preference’s scope.')
+    }
+    const workspace = target === undefined ? undefined : this.workspaces.selection(target)
     const current = this.entries.get(entryId)
     if (adopt === true && current?.status !== 'candidate') throw new TasteContractError('REVISION_CONFLICT', 'This preference is no longer a candidate.')
-    const fields = await this.#mutationInput(patch, resolvedKey, current)
-    // Edit and adopt in one revision; never leave a half-adopted draft on failure.
-    if (adopt === true) Object.assign(fields, { status: 'active' })
-    return this.#entryMutation('update', this.entries.update(entryId, fields, { expectedRevision: adopt === true ? expectedRevision ?? current.revision : expectedRevision }))
+    const fields = editableOf(patch)
+    // Edit and adopt in one revision; changing the target and its first owner
+    // also shares this transaction. A body-only edit never consults the session.
+    if (adopt === true) fields.status = 'active'
+    return this.#entryMutation('update', this.entries.update(entryId, fields, {
+      expectedRevision: adopt === true ? expectedRevision ?? current.revision : expectedRevision,
+      resolveOwner: workspace === undefined ? undefined : db => this.workspaces.saveTarget(db, workspace),
+    }))
   }
 
   setStatus({ entryId, status, summary, expectedRevision }) {
@@ -268,7 +240,7 @@ export class TasteBroker {
     return hard === true ? this.#entryMutation('purge', this.entries.hardDelete(entryId)) : this.#entryMutation('delete', this.entries.softDelete(entryId))
   }
   revisions({ entryId }) { return this.entries.revisions(entryId) }
-  listSuppressions() { return this.entries.listSuppressions() }
+  listSuppressions({ ownerId } = {}) { return this.entries.listSuppressions({ ownerId }) }
   async removeSuppression({ suppressionId }) {
     const result = await this.entries.removeSuppression(suppressionId)
     if (result.removed) this.#audit('entry', { action: 'remove-suppression', suppressionId })
@@ -278,9 +250,11 @@ export class TasteBroker {
   dismissSuggestion({ entryId, suggestionId }) { return this.#entryMutation('dismiss', this.entries.dismissPendingSuggestion(entryId, suggestionId)) }
 
   async remember(input, session) {
-    const fields = await this.#mutationInput(input, session?.header?.cwd)
-    const entry = await this.entries.remember(fields)
-    this.#audit('remember', { action: 'remember', entryId: entry.entryId, repoKey: entry.repoKey, revision: entry.revision }, session)
+    const scope = canonicalEnum(input.scope ?? 'global', TASTE_SCOPES, 'scope')
+    const target = scope === 'workspace' ? this.workspaces.targetForSession(session) : null
+    if (scope === 'workspace' && !target) throw new TasteContractError('WORKSPACE_NOT_FOUND', 'This session has no effective workspace.')
+    const entry = await this.entries.remember(editableOf(input), { resolveOwner: db => this.workspaces.saveTarget(db, target) })
+    this.#audit('remember', { action: 'remember', entryId: entry.entryId, ownerId: entry.ownerId, revision: entry.revision }, session)
     return entry
   }
 
@@ -289,12 +263,12 @@ export class TasteBroker {
     if (typeof query !== 'string') throw new TasteContractError('INVALID_INPUT', 'query must be a string.')
     if (category !== undefined) canonicalEnum(category, TASTE_CATEGORIES, 'category')
     if (scope !== undefined) canonicalEnum(scope, TASTE_SCOPES, 'scope')
-    const repo = await this.workspaceBinding(session?.header?.cwd)
-    if (scope === 'workspace' && !repo) return []
-    const entries = this.entries.list({ ...workspaceVisibility(repo), query, category,
+    const workspace = this.workspaceFor(this.workspaces.targetForSession(session))
+    if (scope === 'workspace' && !workspace?.ownerId) return []
+    const entries = this.entries.list({ ...workspaceVisibility(workspace), query, category,
       ...(scope ? { scope } : {}), statuses: LIVE_STATUSES, limit: Number.isSafeInteger(limit) ? Math.min(20, Math.max(1, limit)) : 8 })
     if (entries.length) await this.entries.incrementStats(entries.map(e => e.entryId), 'recall_count')
-    this.#audit('recall', { action: 'recall', repoKey: repo?.repoKey, count: entries.length }, session)
+    this.#audit('recall', { action: 'recall', ownerId: workspace?.ownerId, count: entries.length }, session)
     return entries
   }
 
@@ -302,24 +276,23 @@ export class TasteBroker {
     const { tasteLearningEnabled, tasteHotMaxEntries, tasteHotMaxTokens } = this.config()
     if (!tasteLearningEnabled || isDelegatedChild(context)) return ''
     const store = this.entries
-    const workspaceKey = context?.agent?.session?.header?.cwd
-    const repo = workspaceKey ? boundRepoIdentity(store.database.db, workspaceKey) : null
+    const workspace = this.workspaceFor(this.workspaces.targetForSession(context?.agent?.session))
     const version = store.storeVersion()
     if (version !== this.#cacheVersion) { this.#cache.clear(); this.#cacheVersion = version }
-    const key = JSON.stringify([repo?.repoKey, version, tasteHotMaxEntries, tasteHotMaxTokens])
+    const key = JSON.stringify([workspace?.ownerId ?? null, version, tasteHotMaxEntries, tasteHotMaxTokens])
     if (!this.#cache.has(key)) {
-      const entries = store.list({ ...workspaceVisibility(repo), statuses: LIVE_STATUSES })
+      const entries = store.list({ ...workspaceVisibility(workspace), statuses: LIVE_STATUSES })
       if (this.#cache.size >= 128) this.#cache.delete(this.#cache.keys().next().value)
       this.#cache.set(key, renderTasteCard({ entries, hotMaxEntries: tasteHotMaxEntries, hotMaxTokens: tasteHotMaxTokens }))
     }
     return this.#cache.get(key)
   }
 
-  async renderChildSlice({ workspaceKey, targetKind, targetName, maxEntries, maxChars }) {
+  async renderChildSlice({ workspaceKey, session, targetKind, targetName, maxEntries, maxChars }) {
     const { tasteLearningEnabled, tasteHotMaxEntries, tasteHotMaxTokens } = this.config()
     if (!tasteLearningEnabled) return ''
-    const repo = await this.workspaceBinding(workspaceKey)
-    const entries = this.entries.list({ ...workspaceVisibility(repo), statuses: LIVE_STATUSES })
+    const workspace = this.workspaceFor(session ? this.workspaces.targetForSession(session) : await this.workspaces.targetForId(undefined, workspaceKey))
+    const entries = this.entries.list({ ...workspaceVisibility(workspace), statuses: LIVE_STATUSES })
     return renderChildTasteSlice({ entries, targetKind, targetName, maxEntries: Math.min(tasteHotMaxEntries, maxEntries ?? Infinity),
       maxChars: Math.min(tasteHotMaxTokens * 4, maxChars ?? Infinity) })
   }
@@ -360,25 +333,25 @@ export class TasteBroker {
 
   #legacyPath() { return join(this.#profileDirectory(), 'decisions', 'decision.db') }
   inspectLegacyDecision() { return inspectLegacyDecisionDb(this.#legacyPath()) }
-  async importLegacyDecision({ sessionId, workspaceKey } = {}) {
-    const resolvedKey = await this.#resolveWorkspaceKey({ sessionId, workspaceKey })
-    const result = await importLegacyDecisionDb({
-      dbPath: this.#legacyPath(), workspaceKey: resolvedKey, entriesStore: { importLegacy: entries => this.entries.importLegacy(entries) },
-    })
+  async importLegacyDecision({ sessionId } = {}) {
+    const target = await this.workspaces.targetForId(sessionId)
+    const pending = new Map()
+    const result = await importLegacyDecisionDb({ dbPath: this.#legacyPath(), workspaceKey: target?.path,
+      entriesStore: this.entries, resolveOwner: (db, cwd) => this.workspaces.importTarget(db, cwd, pending) })
     this.#audit('migration', { action: 'import', outcome: result.ok ? 'success' : 'unavailable', imported: result.imported, skipped: result.skipped })
     return result
   }
 
   async handleQuestionHook({ agent, request, signal }) {
     const session = agent.session
+    const workspace = this.workspaceFor(this.workspaces.targetForSession(session))
     const { tasteSidecarChain, tasteTimeoutMs, tasteHotMaxEntries, tasteHotMaxTokens } = this.config()
     const started = Date.now()
     const abort = signal ? AbortSignal.any([signal, this.#lifetime.signal]) : this.#lifetime.signal
     const remaining = () => Math.max(1, tasteTimeoutMs - (Date.now() - started))
     const resolved = await withTasteDeadline(async preparationSignal => {
-      const workspace = await this.workspaceBinding(session.header?.cwd)
       preparationSignal.throwIfAborted()
-      const entries = retrieveRelevantTaste(this.entries, { repoKey: workspace?.repoKey, questions: request.questions,
+      const entries = retrieveRelevantTaste(this.entries, { ownerId: workspace?.ownerId, questions: request.questions,
         hotMaxEntries: tasteHotMaxEntries, hotMaxTokens: tasteHotMaxTokens })
       if (!entries.length) return { entries }
       const route = await resolveTasteModelRoute({ llm: this.llm, chain: tasteSidecarChain,
@@ -390,23 +363,43 @@ export class TasteBroker {
       : { outcome: 'ask_user', reason: resolved.kind }
     this.auditAutoAnswer({ action: 'evaluate', outcome: result.outcome, durationMs: Date.now() - started }, session)
     if (resolved.kind !== 'done' || result.outcome !== 'propose') return result
-    return { ...result, citedEntries: resolved.value.entries.filter(entry => result.citedEntryIds.includes(entry.entryId)) }
+    if (!this.sameEffectiveWorkspace(workspace, session, result.citedEntryIds)) return { outcome: 'ask_user', reason: 'workspace_changed' }
+    return { ...result, workspace, citedEntries: resolved.value.entries.filter(entry => result.citedEntryIds.includes(entry.entryId)) }
   }
 
-  #publicCase(row) {
-    if (!row) return null
-    const { workspaceKey, ...result } = row
-    const repo = workspaceKey ? boundRepoIdentity(this.#database.db, workspaceKey) : null
-    const citedEntries = (row.citedEntryIds ?? []).flatMap(entryId => {
+  sameEffectiveWorkspace(workspace, session, citedEntryIds = []) {
+    if (this.#closed) return false
+    const target = this.workspaces.targetForSession(session)
+    return (this.workspaceFor(target)?.ownerId ?? null) === (workspace?.ownerId ?? null) &&
+      this.#visibleCitations({ citedEntryIds }, target, { liveOnly: true }).length === citedEntryIds.length
+  }
+
+  #visibleCitations(row, target, { liveOnly = false } = {}) {
+    const ownerId = this.workspaceFor(target)?.ownerId
+    return (row.citedEntryIds ?? []).flatMap(entryId => {
       const entry = this.#entries.get(entryId)
-      return entry && entry.deletedAt === null && (entry.scope === 'global' || entry.repoKey === repo?.repoKey)
+      return entry && entry.deletedAt === null && (!liveOnly || LIVE_STATUSES.includes(entry.status)) && (entry.ownerId === null || entry.ownerId === ownerId)
         ? [{ entryId, prefer: entry.prefer, status: entry.status }] : []
     })
-    return { ...result, ...repo, citedEntries }
+  }
+
+  #caseTarget(row) { return this.workspaces.targetForId(row.rootSessionId, row.workspaceKey || undefined) }
+
+  #liveCaseTarget(row, fallback = null) {
+    const session = this.agents?.get?.(row.rootSessionId)?.session
+    return session ? this.workspaces.targetForSession(session) : fallback
+  }
+
+  async #publicCase(row) {
+    if (!row) return null
+    const { workspaceKey, ...result } = row
+    const target = this.#closed ? null : await this.#caseTarget(row)
+    if (this.#closed) return { ...result, ownerId: null, citedEntries: [] }
+    return { ...result, ownerId: this.workspaceFor(target)?.ownerId ?? null, citedEntries: this.#visibleCitations(row, target) }
   }
 
   autoAnswerHistory({ sessionId, limit } = {}) {
-    return this.autoAnswerStore.listCases({ rootSessionId: sessionId, limit }).map(row => this.#publicCase(row))
+    return Promise.all(this.autoAnswerStore.listCases({ rootSessionId: sessionId, limit }).map(row => this.#publicCase(row)))
   }
   caseForCall({ sessionId, callId }) { return this.#publicCase(this.autoAnswerStore.caseForCall({ rootSessionId: sessionId, callId })) }
   getAutoAnswerCase({ caseId }) { return this.#publicCase(this.autoAnswerStore.getCase(caseId)) }
@@ -416,9 +409,19 @@ export class TasteBroker {
   async applyCaseNow(args) { return this.#publicCase(await this.graceCoordinator.applyNow(args)) }
   async holdCase(args) { return this.#publicCase(await this.graceCoordinator.hold(args)) }
   async submitHeldCase(args) { return this.#publicCase(await this.graceCoordinator.submitHeld(args)) }
-  async acknowledgeCase(args) { return this.#publicCase(await this.graceCoordinator.acknowledgeCase(args)) }
+  async #feedbackEntryIds({ caseId }) {
+    const row = this.autoAnswerStore.getCase(caseId)
+    const target = row && await this.#caseTarget(row)
+    return current => this.#visibleCitations(current, this.#liveCaseTarget(current, target))
+      .map(entry => entry.entryId)
+  }
+  async acknowledgeCase(args) {
+    const entryIdsFor = await this.#feedbackEntryIds(args)
+    return this.#publicCase(await this.graceCoordinator.acknowledgeCase(args, entryIdsFor))
+  }
   async correctCase(args) {
-    const result = await this.graceCoordinator.correctCase(args)
-    return { case: this.#publicCase(result.case), delivered: result.delivered }
+    const entryIdsFor = await this.#feedbackEntryIds(args)
+    const result = await this.graceCoordinator.correctCase(args, entryIdsFor)
+    return { case: await this.#publicCase(result.case), delivered: result.delivered }
   }
 }
