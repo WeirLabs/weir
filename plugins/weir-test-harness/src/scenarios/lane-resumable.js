@@ -181,6 +181,9 @@ async function exerciseRefusals(ctx, sessionId, seedTrace, boot) {
       if (receipt.childId !== childId || receipt.parentId !== sessionId || !existsSync(permissions)) throw new Error('unexpected child receipt target')
       if (kind === 'legacy') writeFileSync(permissions, JSON.stringify(spawn.data))
       else if (kind === 'malformed') writeFileSync(permissions, '{')
+      else if (kind === 'contradictory') writeFileSync(permissions, JSON.stringify({
+        ...receipt, readOnly: true, toolFilter: { allow: ['read'] }, worktree: { ...receipt.worktree, readOnly: true },
+      }))
       else rmSync(permissions)
       const audit = kind === 'aged-out'
         ? `${JSON.stringify(spawn)}\n${JSON.stringify({ padding: 'x'.repeat(256 * 1024) })}\n${remaining}\n`
