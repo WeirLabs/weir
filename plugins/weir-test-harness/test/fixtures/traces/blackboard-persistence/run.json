@@ -1,8 +1,8 @@
 {
   "scenario": "blackboard-persistence",
-  "home": "/Users/young/Documents/Orrery/.weir/it-root/home",
+  "home": "/Users/young/Documents/Orrery/.weir/worktrees/blackboard-retrieval-promotion-l-421/.weir/it-root/home",
   "code": 0,
   "stdout": "blackboard cold recovery verified\n",
   "stderr": "",
-  "sessionId": "session-78eac4ea-a972-4ca2-b7f1-b6361433c3d6"
+  "sessionId": "session-7e7bd5bf-e126-43cd-a481-b01acd678768"
 }
