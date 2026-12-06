@@ -100,6 +100,8 @@ export function createGroupCoordinator(deps, config = {}) {
   const groups = new Map()
   /** Settlement notices observed in the parent log, per member id (ordering gate). */
   const noticesSeen = new Set()
+  const pendingSignals = new Map()
+  const pendingByMember = new Map()
   /** Coordination state (no outbox — parent signals go through deps.notifyParent). */
   let meta
 
@@ -123,7 +125,6 @@ export function createGroupCoordinator(deps, config = {}) {
     children.set(id, createMemberRecord({ id, name, group }))
     let entry = groups.get(group)
     if (!entry || entry.settled) {
-      if (entry) for (const id of entry.memberIds) noticesSeen.delete(id)
       entry = createGroupRecord(group)
       groups.set(group, entry)
     }
@@ -219,7 +220,7 @@ export function createGroupCoordinator(deps, config = {}) {
     if (!allSettled) return
     entry.settled = true
     deps.onFact?.({ kind: 'group-settled', group: groupName })
-    requestSignal(groupName)
+    requestSignal(entry)
   }
 
   /**
@@ -229,39 +230,47 @@ export function createGroupCoordinator(deps, config = {}) {
    * timer keeps the signal from being lost when a notice never arrives (e.g.
    * a bookkeeping-terminated member whose activation already settled).
    */
-  function requestSignal(groupName) {
-    const entry = groups.get(groupName)
-    if (!entry) return
-    const allNoticed = entry.memberIds.every((id) => noticesSeen.has(id))
-    if (allNoticed) {
-      deps.notifyParent?.(renderGroupSettled(groupName, entry.memberIds.length))
-      return
-    }
-    entry.signalPending = true
-    deps.schedule(SIGNAL_FALLBACK_MS, () => {
-      const current = groups.get(groupName)
-      if (current === entry && current.signalPending) {
-        current.signalPending = false
-        deps.notifyParent?.(renderGroupSettled(groupName, current.memberIds.length))
-      }
-    })
+  function requestSignal(entry) {
+    const queue = pendingSignals.get(entry.name) ?? []
+    pendingSignals.set(entry.name, queue)
+    const missing = new Set(entry.memberIds.filter(id => !noticesSeen.delete(id)))
+    const delivery = { entry, missing, ready: missing.size === 0 }
+    queue.push(delivery)
+    for (const id of missing) pendingByMember.set(id, delivery)
+    if (!delivery.ready) deps.schedule(SIGNAL_FALLBACK_MS, () => readySignal(delivery))
+    flushSignals(entry.name)
   }
 
-  /**
-   * Observe one built-in settlement notice in the parent log. Only a notice
-   * arriving AFTER the child reached its terminal status counts — a resumed
-   * or nudged child's earlier notice must not satisfy the ordering gate.
-   */
+  function readySignal(delivery) {
+    if (delivery.ready) return
+    delivery.ready = true
+    for (const id of delivery.missing) pendingByMember.delete(id)
+    delivery.missing.clear()
+    flushSignals(delivery.entry.name)
+  }
+
+  function flushSignals(name) {
+    const queue = pendingSignals.get(name)
+    while (queue?.[0]?.ready) {
+      const { entry } = queue.shift()
+      deps.notifyParent?.(renderGroupSettled(name, entry.memberIds.length))
+    }
+    if (queue?.length === 0) pendingSignals.delete(name)
+  }
+
+  /** Only log notices observed after the member's terminal status count. */
   function noteSettlementNotice(childId) {
     const child = children.get(childId)
-    if (!child) return
-    if (!isTerminalStatus(child.status)) return
-    noticesSeen.add(childId)
+    if (!isTerminalStatus(child?.status)) return
+    const delivery = pendingByMember.get(childId)
+    if (delivery) {
+      pendingByMember.delete(childId)
+      delivery.missing.delete(childId)
+      if (delivery.missing.size === 0) readySignal(delivery)
+      return
+    }
     const entry = groups.get(child.group)
-    if (!entry || !entry.settled || !entry.signalPending || !entry.memberIds.includes(childId)) return
-    if (!entry.memberIds.every((id) => noticesSeen.has(id))) return
-    entry.signalPending = false
-    deps.notifyParent?.(renderGroupSettled(entry.name, entry.memberIds.length))
+    if (entry && !entry.settled && entry.memberIds.includes(childId)) noticesSeen.add(childId)
   }
 
   /**

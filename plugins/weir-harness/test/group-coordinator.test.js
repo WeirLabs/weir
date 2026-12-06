@@ -96,6 +96,36 @@ describe('group coordinator', () => {
     expect(deps.notifications[1]).toContain('members="1"')
   })
 
+  for (const release of ['delayed notices', 'fallback']) {
+    it(`delivers each reused incarnation once, in order, via ${release}`, async () => {
+      const deps = fakeDeps()
+      const coordinator = groupOfTwo(deps)
+      async function complete(id) {
+        coordinator.noteAssistantText(id, 'STATUS: completed')
+        await coordinator.onTurnEnd(id, { kind: 'completed' })
+      }
+      await complete('c1')
+      await complete('c2')
+      coordinator.registerMember({ id: 'c3', name: 'new', group: 'scan' })
+      coordinator.sealGroup('scan')
+      await complete('c3')
+      coordinator.noteSettlementNotice('c3')
+      expect(deps.notifications).toHaveLength(0)
+      if (release === 'fallback') deps.scheduled[0].fn()
+      else {
+        coordinator.noteSettlementNotice('c2')
+        expect(deps.notifications).toHaveLength(0)
+        coordinator.noteSettlementNotice('c1')
+      }
+      expect(deps.notifications).toHaveLength(2)
+      expect(deps.notifications[0]).toContain('members="2"')
+      expect(deps.notifications[1]).toContain('members="1"')
+      for (const id of ['c1', 'c2', 'c3']) coordinator.noteSettlementNotice(id)
+      for (const job of deps.scheduled) job.fn()
+      expect(deps.notifications).toHaveLength(2)
+    })
+  }
+
   it('settles bare escalation as blocked with no nudges', async () => {
     const deps = fakeDeps()
     const coordinator = groupOfTwo(deps)
