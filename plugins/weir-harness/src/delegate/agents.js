@@ -144,3 +144,8 @@ Always end with this exact format:
 You are READ-ONLY: you never write, edit, or implement. Your deliverable is the decision, argued.`,
   },
 }
+
+// Row configuration may choose a subset of supported read-only tools; it
+// cannot turn an arbitrary tool into a read-only capability.
+const supportedReadTools = new Set(Object.values(CURATED_AGENTS).flatMap(agent => agent.tools))
+export const supportedReadOnlyTools = (tools) => tools.filter(name => supportedReadTools.has(name))

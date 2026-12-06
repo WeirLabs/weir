@@ -3,7 +3,7 @@
 // model-family variant tables. Pure module: the llm service, the adapter-update
 // subscription and the settings overlay bundle are all injected, so nothing
 // here touches ctx, `process` or node: builtins.
-import { READONLY_BLACKBOARD_TOOLS, READONLY_TOOLS, readOnlyShellNote } from './agents.js'
+import { READONLY_TOOLS, readOnlyShellNote, supportedReadOnlyTools } from './agents.js'
 import { filterUnsupportedEffort, resolveTargetRoute, snapshotProviders } from './resolver.js'
 
 // Model-family detection for prompt-append variant selection.
@@ -156,10 +156,11 @@ export function createTargetResolver({ agents, userCategories, overlay, llm, onA
 
       return {
         persona: agent.prompt + (robash.enabled ? readOnlyShellNote(overlay.shellName) : ''),
-        toolFilter: { allow: overlay.readOnlyTools(agent.tools.filter((name) => !name.startsWith('blackboard_') || READONLY_BLACKBOARD_TOOLS.includes(name)), robash) },
+        toolFilter: { allow: overlay.readOnlyTools(supportedReadOnlyTools(agent.tools), robash) },
         ...(Object.keys(agentOptions).length > 0 ? { agentOptions } : {}),
         label,
         readOnly: true,
+        robash,
       }
     }
 
@@ -209,7 +210,7 @@ export function createTargetResolver({ agents, userCategories, overlay, llm, onA
       ...(Object.keys(agentOptions).length > 0 ? { agentOptions } : {}),
       label,
       categoryName: item.category,
-      ...(category.readOnly ? { readOnly: true } : {}),
+      ...(category.readOnly ? { readOnly: true, robash } : {}),
     }
   }
 

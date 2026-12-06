@@ -702,61 +702,24 @@ describe('delegate continuable mode', () => {
     expect(rendered.indexOf('one a done') < rendered.indexOf('one b done')).toBe(true)
   })
 
-  it('keeps genuine residual child ids but never invents one for failed mixed-batch starts', async () => {
-    const boom = new Error('guard exploded')
-    const deps = fakeDeps({
-      resolveTarget: async (item) => ({ persona: 'persona', label: item.name, readOnly: item.name === 'residual' }),
-      robash: () => ({ enabled: true, lists: { bash: { allow: ['ls'], gitAllow: [], deny: [] }, pwsh: { allow: [], gitAllow: [], deny: [] } } }),
-    })
-    const originalStart = deps.subagents.startActivation
+  it('does not manufacture child ids when starts reject', async () => {
+    const deps = fakeDeps()
+    const start = deps.subagents.startActivation
     deps.subagents.startActivation = async (spec) => {
       if (spec.label === 'unpublished') throw new Error('spawn failed before publication')
-      return originalStart(spec)
+      return start(spec)
     }
-    const getAgent = deps.agents.get
-    deps.agents.get = (id) => {
-      const agent = getAgent(id)
-      if (deps.continued.some((spec) => spec.childId === id && spec.label === 'residual')) {
-        agent.ctx.tools.guard = () => { throw boom }
-      }
-      return agent
-    }
-    const interruptAttempts = []
-    deps.subagents.interrupt = (id) => {
-      interruptAttempts.push(id)
-      throw new Error('interrupt failed')
-    }
-
     const tool = createDelegateTool(deps)
-    const value = await tool.execute({
-      tasks: [
-        { category: 'quick', prompt: 'TASK: sibling', name: 'sibling' },
-        { category: 'quick', prompt: 'TASK: unpublished', name: 'unpublished', mode: 'continuable' },
-        { category: 'quick', prompt: 'TASK: residual', name: 'residual', mode: 'continuable' },
-        { category: 'quick', prompt: 'TASK: healthy', name: 'healthy', mode: 'continuable' },
-      ],
-    }, fakeExec())
-
-    expect(value.results.map((result) => [result.label, result.status])).toEqual([['sibling', 'completed']])
-    expect(value.children.map((child) => [child.label, child.status ?? 'started'])).toEqual([
-      ['unpublished', 'error'],
-      ['residual', 'error'],
-      ['healthy', 'started'],
-    ])
-    expect('childId' in value.children[0]).toBe(false)
-    const residualId = deps.continued.find((spec) => spec.label === 'residual').childId
-    const healthyId = deps.continued.find((spec) => spec.label === 'healthy').childId
-    expect(value.children[1].childId).toBe(residualId)
-    expect(value.children[2].childId).toBe(healthyId)
-    expect(interruptAttempts).toEqual([residualId])
-
-    const rendered = tool.output.render({}, value)[0].text
-    expect(rendered).not.toContain('(undefined)')
-    expect(rendered).toContain('spawn failed before publication')
-    expect(rendered).toContain(residualId)
-    expect(rendered).toMatch(/possibly residual.*needs cleanup/)
-    expect(rendered).toContain(healthyId)
-    expect(rendered).toContain('done the thing')
+    const result = await tool.execute({ tasks: [
+      { category: 'quick', prompt: 'TASK: sibling', name: 'sibling' },
+      { category: 'quick', prompt: 'TASK: unpublished', name: 'unpublished', mode: 'continuable' },
+      { category: 'quick', prompt: 'TASK: healthy', name: 'healthy', mode: 'continuable' },
+    ] }, fakeExec())
+    expect(result.results.map(({ status }) => status)).toEqual(['completed'])
+    expect(result.children.map(({ status }) => status)).toEqual(['error', undefined])
+    expect('childId' in result.children[0]).toBe(false)
+    expect(result.children[1].childId).toBe(deps.continued[0].childId)
+    expect(deps.interrupted).toHaveLength(0)
   })
 
   it('keeps resolve and capacity failures item-local without child ids or sibling cancellation', async () => {
@@ -839,26 +802,6 @@ describe('delegate continuable mode', () => {
     expect(error.message).toContain('one-shot')
     expect(error.message).toContain('wait for a resident continuable child to settle')
     expect(deps.interrupted).toHaveLength(0) // nothing was published, nothing to interrupt
-  })
-
-  it('best-effort interrupts the known child when the guard attach fails after a successful start', async () => {
-    const boom = new Error('no tools service')
-    const deps = fakeDeps({
-      resolveTarget: async () => ({ persona: 'p', label: 'ro', readOnly: true }),
-      agents: { get: () => ({ ctx: { tools: { guard: () => { throw boom } } } }) },
-      robash: () => ({ enabled: true, lists: { bash: { allow: ['ls'], gitAllow: [], deny: [] }, pwsh: { allow: [], gitAllow: [], deny: [] } } }),
-    })
-    const tool = createDelegateTool(deps)
-    const error = await tool.execute({ agent: 'finder', prompt: 'x', mode: 'continuable' }, fakeExec()).then(
-      () => { throw new Error('expected a rejection') },
-      (caught) => caught,
-    )
-    // the original error propagates untouched (continuable handles have no
-    // dispose); the catch side interrupted the residual child it knows.
-    expect(error).toBe(boom)
-    expect(deps.interrupted).toHaveLength(1)
-    expect(deps.interrupted[0].targetId).toBe('child-c1')
-    expect(deps.interrupted[0].authority.kind).toBe('ancestor')
   })
 
   it('the tool surface documents the mode option as an object-rooted enum at both levels', () => {
@@ -994,7 +937,7 @@ describe('delegate plugin apply', () => {
     expect(error.message).not.toContain('oracle')
     expect(spawned).toHaveLength(0)
   })
-  function applyHarness(config = {}, settingsSections = undefined, settingsService = undefined, llm = undefined) {
+  function applyHarness(config = {}, settingsSections = undefined, settingsService = undefined, llm = undefined, onInitialInput = undefined) {
     const registered = []
     const spawned = []
     const guards = []
@@ -1030,7 +973,8 @@ describe('delegate plugin apply', () => {
             },
           }
           children.set(childId, { agent, applied })
-          handlers['agent/created']?.({ agent, source: 'startup' })
+          await handlers['agent/created']?.({ agent, source: 'startup' })
+          onInitialInput?.({ applied, guards })
           return {
             childId,
             result: Promise.resolve({ output: [{ type: 'text', text: 'ro findings' }], stopReason: 'completed' }),
@@ -1164,6 +1108,26 @@ describe('delegate plugin apply', () => {
     expect([...children.values()][1].applied.restrictions[0].allow).not.toContain(shell)
   })
 
+  it('hot reload between target resolution and initial input cannot grant a naked shell', async () => {
+    const live = liveSettings()
+    const snapshots = []
+    const { tool } = applyHarness({}, undefined, live.service, {
+      listProviders: () => ['mock'],
+      listModels: async () => {
+        live.commit('robash', { enabled: false })
+        return []
+      },
+    }, ({ applied, guards }) => snapshots.push({ allow: applied.restrictions[0].allow, guard: guards.at(-1) }))
+    const shell = readOnlyShellName(process.platform)
+
+    await tool.execute({ agent: 'finder', prompt: 'first' }, execStub())
+    expect(snapshots[0].allow).toContain(shell)
+    expect(typeof snapshots[0].guard).toBe('function')
+    expect(snapshots[0].guard({ name: shell, arguments: { command: 'unlisted-reader' } })).toMatch(/read-only agent/)
+    await tool.execute({ agent: 'finder', prompt: 'second' }, execStub())
+    expect(snapshots[1].allow).not.toContain(shell)
+  })
+
   it('hot reload: a committed allow list governs the next delegation fail-closed', async () => {
     const live = liveSettings()
     const { tool, guards } = applyHarness({}, undefined, live.service)
@@ -1246,23 +1210,7 @@ describe('delegate plugin apply', () => {
     expect(guards[0]({ name: 'pwsh', arguments: { command: 'Get-ChildItem' } })).toBe(undefined)
   })
 
-  it('a failing guard attach disposes the child and fails the call', async () => {
-    const h = createSpawnHarness({
-      deps: { resolveTarget: async () => ({ persona: 'p', label: 'ro', readOnly: true }) },
-      onChild: (child) => {
-        child.agent.ctx.tools.guard = () => { throw new Error('no tools service') }
-      },
-    })
-    const deps = {
-      ...h.deps,
-      jobs: undefined,
-      // deps.robash is a live resolver resolved per delegation (see tool.js)
-      robash: () => ({ enabled: true, lists: { bash: { allow: ['ls'], gitAllow: [], deny: [] }, pwsh: { allow: ['Get-Content'], gitAllow: [], deny: [] } } }),
-    }
-    const guardedTool = createDelegateTool(deps)
-    await expect(async () => guardedTool.execute({ agent: 'finder', prompt: 'x' }, execStub())).rejects.toThrow(/failed to attach/)
-    expect(h.children[0].disposed).toBe(1)
-  })
+
 })
 
 describe('supervised groups (mount layer)', () => {

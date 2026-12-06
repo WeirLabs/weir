@@ -41,7 +41,6 @@ Children cannot delegate further. Curated agents are read-only and never write f
  * @property {(skillName: string) => Promise<string>} loadSkill
  * @property {object} subagents - ctx.subagents
  * @property {object | undefined} jobs - ctx.jobs when mounted
- * @property {() => { enabled: boolean, lists: { bash: { allow: string[], gitAllow: string[], deny: string[] }, pwsh: { allow: string[], gitAllow: string[], deny: string[] } } }} robash - live resolver for the read-only shell guard config (bash + pwsh list sets); resolved per delegation so a settings commit is visible to the next spawn
  * @property {(parentAgent: object) => object} coordinatorFor - supervised group coordinator for one parent agent
  * @property {object | undefined} agents - ctx.agents (live agent lookup by child id)
  * @property {() => any} [lanes] - live getter for the weirWorktreeLanes service (absent = no lane support)

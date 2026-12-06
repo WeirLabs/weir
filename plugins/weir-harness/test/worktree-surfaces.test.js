@@ -486,7 +486,7 @@ describe('spawn adapter lane guard', () => {
       (error) => error,
     )
     // The supervise-style teardown wraps the guard failure for one-shot lanes.
-    expect(spawned.message).toContain('read-only bash guard')
+    expect(spawned.message).toContain('lane guard')
   })
 
   it('rethrows for supervised members so the group rollback terminates them', async () => {
@@ -630,7 +630,7 @@ describe('delegate lane binding', () => {
     const writer = delegateWith({ lanes })
     await writer.tool.execute({ category: 'quick', prompt: 'TASK: x' }, exec).then(() => expect(1).toBe(0), (error) => expect(error.message).toContain('WORKTREE_REQUIRED'))
     expect(writer.spawned).toHaveLength(0)
-    const reader = delegateWith({ lanes, target: { persona: 'p', label: 'finder', readOnly: true } })
+    const reader = delegateWith({ lanes, target: { persona: 'p', label: 'finder', readOnly: true, robash: { enabled: false }, toolFilter: { allow: ['read'] } } })
     await reader.tool.execute({ agent: 'finder', prompt: 'TASK: find' }, exec)
     expect(reader.spawned).toHaveLength(1)
   })

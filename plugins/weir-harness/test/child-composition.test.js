@@ -40,7 +40,7 @@ function fakeAgent({ id = 'child-1', header = {}, toolsKnown = KNOWN } = {}) {
   return { agent, applied }
 }
 
-function mount({ toolsKnown = KNOWN, restrictableNames = () => toolsKnown, audit = () => {}, robash, lanes, replayStore, presetOf } = {}) {
+function mount({ toolsKnown = KNOWN, restrictableNames = () => toolsKnown, audit = () => {}, robash, lanes, replayStore, presetOf, ...policy } = {}) {
   const handlers = {}
   const warnings = []
   const ctx = {
@@ -60,6 +60,7 @@ function mount({ toolsKnown = KNOWN, restrictableNames = () => toolsKnown, audit
     lanes,
     replayStore,
     presetOf,
+    ...policy,
   })
   return { composition, handlers, warnings }
 }
@@ -162,7 +163,7 @@ describe('child-composition fresh spawn', () => {
 })
 
 describe('child-composition cold resume', () => {
-  const composition = { lane: 'supervised', childId: 'child-1', persona: 'WORKER', readOnly: false, toolFilter: { deny: [] } }
+  const composition = { lane: 'supervised', childId: 'child-1', target: { kind: 'category', name: 'quick' }, persona: 'WORKER', readOnly: false, toolFilter: { deny: [] } }
   function fixture(t) {
     const root = mkdtempSync(join(tmpdir(), 'weir-composition-'))
     t.after(() => rmSync(root, { recursive: true, force: true }))
@@ -172,7 +173,7 @@ describe('child-composition cold resume', () => {
     const file = join(cwd, '.weir', 'audit.jsonl')
     const authority = join(root, 'weir', 'profiles', 'it', 'delegate-children', 'child-1.json')
     const fresh = () => fakeAgent({ header: { cwd, agentPreset: 'weir' } })
-    const boot = (deps = {}) => mount({ replayStore: createChildReplayStore(profile), ...deps })
+    const boot = (deps = {}) => mount({ shellName: 'bash', replayStore: createChildReplayStore(profile), ...deps })
     function spawn(spec, deps = {}) {
       const live = boot({ audit: createAudit({ emit() {} }), ...deps })
       const registration = live.composition.beginSpawn({ ...composition, ...spec, session: { id: 'parent-1', header: { cwd } } })
@@ -186,7 +187,7 @@ describe('child-composition cold resume', () => {
 
   it('replays a read-only receipt with the live shell guard or removes the shell when disabled', (t) => {
     const f = fixture(t)
-    f.spawn({ readOnly: true, toolFilter: { allow: ['read', 'bash'] } })
+    f.spawn({ target: { kind: 'agent', name: 'finder' }, readOnly: true, toolFilter: { allow: ['read', 'bash'] } })
     const { agent, applied } = f.fresh()
     const live = f.boot({ robash: () => ({ enabled: true, lists: { bash: { allow: ['ls'], gitAllow: [], deny: ['touch'] } } }) })
     assert.equal(resume(live, agent), undefined)
@@ -231,6 +232,31 @@ describe('child-composition cold resume', () => {
     await assert.rejects(resume(f.boot(), agent), /no matching live guard spec.*Re-delegate/)
     const changed = () => ({ guardSpecOf: async () => ({ ...spec, scope: null }) })
     await assert.rejects(resume(f.boot({ lanes: changed }), agent), /no matching live guard spec.*Re-delegate/)
+  })
+
+  it('refuses parseable receipts that contradict the role, allowlist, or lane', (t) => {
+    const f = fixture(t)
+    f.spawn({ target: { kind: 'agent', name: 'finder' }, readOnly: true, toolFilter: { allow: ['read', 'bash'] } })
+    const receipt = JSON.parse(readFileSync(f.authority, 'utf8'))
+    for (const patch of [
+      { toolFilter: { allow: ['read', 'write'] } },
+      { toolFilter: { allow: ['read', 'web_fetch'] } },
+      { readOnly: false, toolFilter: { deny: [] } },
+      { lane: 'continuable', worktree: { laneId: 'a-001', lanePath: f.cwd, scope: null, readOnly: true } },
+    ]) {
+      writeFileSync(f.authority, JSON.stringify({ ...receipt, ...patch }))
+      const { agent, applied } = f.fresh()
+      assert.throws(() => resume(f.boot(), agent), /trusted evidence.*Re-delegate/)
+      assert.deepEqual(applied, { sections: [], restrictions: [], guards: [] })
+    }
+  })
+  it('preserves explicitly configured specialist tools without widening the receipt', (t) => {
+    const f = fixture(t)
+    const agents = { research: { tools: ['read', 'web_fetch'] } }
+    f.spawn({ target: { kind: 'agent', name: 'research' }, readOnly: true, toolFilter: { allow: ['web_fetch'] } })
+    const { agent, applied } = f.fresh()
+    resume(f.boot({ agents }), agent)
+    assert.deepEqual(applied.restrictions, [{ allow: ['web_fetch'] }])
   })
 
   for (const kind of ['absent', 'legacy', 'malformed', 'aged-out', 'audit-only']) {

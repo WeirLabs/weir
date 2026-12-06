@@ -17,7 +17,9 @@
 import { AUDIT_TYPES, AUDIT_SUBTYPES } from '../shared/audit.js'
 import { childToolFilter } from '../shared/child-scope.js'
 import { isAbsolute } from 'node:path'
-import { READONLY_BLACKBOARD_TOOLS } from './agents.js'
+import { CURATED_AGENTS, READONLY_BLACKBOARD_TOOLS, READONLY_TOOLS, supportedReadOnlyTools } from './agents.js'
+import { DEFAULT_CATEGORIES } from './categories.js'
+import { readOnlyShellName } from './settings-overlay.js'
 import { attachReadOnlyBashGuard } from './robash-guard.js'
 import { attachLaneGuard } from '../worktree/guard.js'
 
@@ -67,6 +69,8 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
  * @property {string} [tasteSlice] - private spawn-time text, never included in audit data
  * @property {{ allow?: string[], deny?: string[] }} [toolFilter] - requested child tool filter
  * @property {boolean} [readOnly]
+ * @property {{ kind: 'agent' | 'category', name: string }} [target] - stable profile target, not a display label
+ * @property {Parameters<typeof attachReadOnlyBashGuard>[1]} [shellGuard] - fresh-spawn snapshot, never serialized
  * @property {{ laneId: string, readOnly: boolean, lanePath: string, scope: string[] | null }} [worktree]
  */
 
@@ -83,10 +87,13 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
  * @param {() => Pick<ReturnType<typeof import('../worktree/lanes.js').createLaneService>, 'guardSpecOf'> | undefined} [deps.lanes]
  * @param {ReturnType<typeof import('./child-replay-store.js').createChildReplayStore>} [deps.replayStore]
  * @param {(agent: any) => string | undefined} [deps.presetOf] - host-recorded composition when the header is untagged
+ * @param {Record<string, any>} [deps.agents] - configured agent registry
+ * @param {Record<string, any>} [deps.categories] - configured category registry
+ * @param {string} [deps.shellName] - supported platform shell
  * @param {(parentId: string, message: string) => void} [deps.notifyRefusal] - report to the parent when DSH masks the creation error
  * @returns {{ beginSpawn: (composition: SpawnComposition & { session?: { id?: string, header?: { cwd?: string } } | null }) => { outcome: () => { ok: boolean, error?: Error }, forget: () => void }, dispose: () => void }}
  */
-export function createChildComposition({ ctx, audit, logger, restrictableNames, onSpawn, readTasteSlice, robash, lanes, replayStore, presetOf, notifyRefusal }) {
+export function createChildComposition({ ctx, audit, logger, restrictableNames, onSpawn, readTasteSlice, robash, lanes, replayStore, presetOf, notifyRefusal, agents = CURATED_AGENTS, categories = DEFAULT_CATEGORIES, shellName = readOnlyShellName(process.platform) }) {
   /** @type {Map<string, SpawnComposition & { session: object | null, applied: boolean, error?: Error }>} */
   const pending = new Map()
 
@@ -104,6 +111,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       label: composition.label ?? '',
       persona: withTasteSlice(composition.persona ?? '', composition.tasteSlice),
       toolFilter: composition.toolFilter,
+      shellGuard: composition.shellGuard,
       applied: false,
       error: undefined,
     }
@@ -124,7 +132,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
     }
     try {
       replayStore?.save(entry.childId, entry.session?.header?.cwd, {
-        ...fact, version: 1, parentId: entry.session?.id, worktree: composition.worktree ?? null,
+        ...fact, version: 1, parentId: entry.session?.id, target: composition.target, worktree: composition.worktree ?? null,
       })
     } catch (error) {
       // The pending in-process composition still controls fresh startup. A
@@ -213,11 +221,11 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
     try {
       const receipt = replayStore?.read(agent.id, header.cwd)
       if (!knownWeir && receipt === undefined) return
-      if (!validReceipt(receipt, agent.id, header.parentSession)) {
+      if (!validReceipt(receipt, agent.id, header.parentSession, { agents, categories, shellName })) {
         throw new Error('trusted evidence does not establish the original role and lane restrictions')
       }
       const liveRobash = receipt.readOnly ? robash?.() : undefined
-      if (liveRobash?.enabled) attachReadOnlyBashGuard(agent, liveRobash.lists)
+      if (liveRobash?.enabled && receipt.toolFilter.allow.includes(shellName)) attachReadOnlyBashGuard(agent, liveRobash.lists)
       // Never add a shell that was absent at spawn, or expose the old shell
       // allowlist when current settings have disabled the guard.
       const toolFilter = receipt.readOnly && !liveRobash?.enabled
@@ -268,6 +276,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
     if (entry) {
       pending.delete(childId)
       try {
+        if (entry.shellGuard) attachReadOnlyBashGuard(agent, entry.shellGuard)
         apply(agent, entry)
         entry.applied = true
       } catch (error) {
@@ -290,7 +299,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
   }
 }
 
-function validReceipt(receipt, childId, parentId) {
+function validReceipt(receipt, childId, parentId, { agents, categories, shellName }) {
   if (receipt?.version !== 1 || receipt.childId !== childId || !parentId || receipt.parentId !== parentId ||
       typeof receipt.readOnly !== 'boolean' || typeof receipt.persona !== 'string' ||
       !['one-shot', 'continuable', 'supervised'].includes(receipt.lane)) return false
@@ -298,8 +307,17 @@ function validReceipt(receipt, childId, parentId) {
   const filter = receipt.toolFilter
   if (receipt.readOnly ? !strings(filter?.allow) || filter.deny !== undefined
     : filter?.allow !== undefined || !strings(filter?.deny)) return false
+  const target = receipt.target
+  const registry = target?.kind === 'agent' ? agents : target?.kind === 'category' ? categories : null
+  if (typeof target?.name !== 'string' || !registry || !Object.hasOwn(registry, target.name)) return false
+  const role = registry[target.name]
+  if (!role || receipt.readOnly !== (target.kind === 'agent' || Boolean(role.readOnly))) return false
+  if (receipt.readOnly) {
+    const allowed = target.kind === 'agent' ? supportedReadOnlyTools(role.tools) : READONLY_TOOLS
+    if (!filter.allow.every(name => name === shellName || allowed.includes(name))) return false
+  }
   const lane = receipt.worktree
-  return lane === null || (typeof lane?.laneId === 'string' && lane.laneId.length > 0 &&
+  return lane === null || (receipt.lane !== 'continuable' && typeof lane?.laneId === 'string' && lane.laneId.length > 0 &&
     typeof lane.lanePath === 'string' && isAbsolute(lane.lanePath) && lane.readOnly === receipt.readOnly &&
     (lane.scope === null || strings(lane.scope)))
 }

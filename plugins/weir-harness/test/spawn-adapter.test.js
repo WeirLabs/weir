@@ -15,8 +15,9 @@ const LISTS = {
   bash: { allow: ['ls'], gitAllow: [], deny: [] },
   pwsh: { allow: ['Get-Content'], gitAllow: [], deny: [] },
 }
-const enabledRobash = () => ({ enabled: true, lists: LISTS })
-const disabledRobash = () => ({ enabled: false, lists: LISTS })
+const readOnlyTarget = (enabled = true) => baseTarget({
+  readOnly: true, toolFilter: { allow: enabled ? ['read', 'bash'] : ['read'] }, robash: { enabled, lists: LISTS },
+})
 
 function baseTarget(overrides = {}) {
   return { persona: 'PERSONA', label: 'child-label', ...overrides }
@@ -50,7 +51,7 @@ describe('spawn-adapter activation assembly', () => {
   it('starts through startActivation with the reserved child id, a flat spec plus the legacy request envelope, delivery caller and maxDepth 1', async () => {
     const h = createSpawnHarness({ label: 'child' })
     const assignment = assignmentOf(baseTarget())
-    const started = await spawnGuardedChild(assignment, oneShotLane(), { ...h.deps, robash: enabledRobash })
+    const started = await spawnGuardedChild(assignment, oneShotLane(), h.deps)
     expect(h.spawned).toHaveLength(1)
     const spec = h.spawned[0]
     expect(spec.provider).toBe('spawn')
@@ -135,9 +136,8 @@ describe('spawn-adapter composition shim', () => {
     const h = createSpawnHarness()
     let composition
     const laneGuard = { laneId: 'test-lane', lanePath: '/repo/lane', scope: ['src/**'], readOnly: true, resolve: (path) => path }
-    await spawnGuardedChild(assignmentOf(baseTarget({ readOnly: true }), { laneGuard }), oneShotLane(), {
+    await spawnGuardedChild(assignmentOf(readOnlyTarget(), { laneGuard }), oneShotLane(), {
       ...h.deps,
-      robash: enabledRobash,
       composition: { beginSpawn(entry) { composition = entry; return h.composition.beginSpawn(entry) } },
     })
     expect(composition.readOnly).toBe(true)
@@ -260,139 +260,52 @@ describe('spawn-adapter lane delivery mapping', () => {
   })
 })
 
-describe('spawn-adapter guard handle paths', () => {
-  it('one-shot lane attaches the guard to the agent captured at spawn', async () => {
+describe('spawn-adapter read-only activation', () => {
+  it('attaches the guard before initial input without a post-start handle lookup', async () => {
+    const h = createSpawnHarness({ deps: { agents: { get: () => undefined } } })
+    const start = h.deps.subagents.startActivation
+    h.deps.subagents.startActivation = async (spec) => {
+      const activation = await start(spec)
+      const { guards, restrictions } = h.children[0].applied
+      expect(restrictions[0].allow).toEqual(['read', 'bash'])
+      expect(guards).toHaveLength(1)
+      expect(guards[0]({ name: 'bash', arguments: { command: 'ls' } })).toBe(undefined)
+      return activation
+    }
+    await spawnGuardedChild(assignmentOf(readOnlyTarget()), continuableLane(), h.deps)
+  })
+
+  it('does not install a guard or grant a shell with the disabled snapshot', async () => {
     const h = createSpawnHarness()
-    await spawnGuardedChild(assignmentOf(baseTarget({ readOnly: true })), oneShotLane(), { ...h.deps, robash: enabledRobash })
-    const guards = h.children[0].applied.guards
-    expect(guards).toHaveLength(1)
-    expect(guards[0]({ name: 'bash', arguments: { command: 'ls' } })).toBe(undefined)
-    expect(guards[0]({ name: 'bash', arguments: { command: 'rm x' } })).toMatch(/read-only agent/)
-  })
-
-  it('supervised lane throws the verbatim missing-handle error when no live agent is available', async () => {
     const members = []
-    const h = createSpawnHarness({ deps: { agents: { get: () => undefined } } })
     const lane = supervisedLane({ coordinator: fakeCoordinator(), groupName: 'scan', members })
-    let caught
-    try {
-      await spawnGuardedChild(assignmentOf(baseTarget({ readOnly: true })), lane, { ...h.deps, robash: enabledRobash })
-    } catch (error) {
-      caught = error
-    }
-    expect(caught?.message).toBe('delegate: read-only supervised member spawned but no live agent handle is available for "child-1"')
-  })
-
-  it('continuable lane throws the verbatim missing-handle error with the child id attached', async () => {
-    const h = createSpawnHarness({ deps: { agents: { get: () => undefined } } })
-    let caught
-    try {
-      await spawnGuardedChild(assignmentOf(baseTarget({ readOnly: true })), continuableLane(), { ...h.deps, robash: enabledRobash })
-    } catch (error) {
-      caught = error
-    }
-    expect(caught?.message).toBe('delegate: read-only continuable child spawned but no live agent handle is available for "child-1"')
-    expect(caught?.childId).toBe('child-1')
-  })
-})
-
-describe('spawn-adapter disabled snapshot', () => {
-  it('skips the guard attach in both lanes without throwing, but still resolves the handle first', async () => {
-    // one-shot lane
-    const oneShot = createSpawnHarness()
-    const returned = await spawnGuardedChild(assignmentOf(baseTarget({ readOnly: true })), oneShotLane(), { ...oneShot.deps, robash: disabledRobash })
-    expect(returned.childId).toBe('child-1')
-    expect(oneShot.children[0].applied.guards).toHaveLength(0)
-
-    // supervised lane: no attach, but the member is still registered
-    const members = []
-    const supervised = createSpawnHarness()
-    const lane = supervisedLane({ coordinator: fakeCoordinator(), groupName: 'scan', members })
-    await spawnGuardedChild(assignmentOf(baseTarget({ readOnly: true })), lane, { ...supervised.deps, robash: disabledRobash })
-    expect(supervised.children[0].applied.guards).toHaveLength(0)
+    await spawnGuardedChild(assignmentOf(readOnlyTarget(false)), lane, h.deps)
+    expect(h.children[0].applied.guards).toHaveLength(0)
+    expect(h.children[0].applied.restrictions[0].allow).toEqual(['read'])
     expect(members).toHaveLength(1)
-
-    // A missing handle still throws (handle resolution precedes the disabled check).
-    const missing = createSpawnHarness({ deps: { agents: { get: () => undefined } } })
-    let caught
-    try {
-      await spawnGuardedChild(assignmentOf(baseTarget({ readOnly: true })), supervisedLane({ coordinator: fakeCoordinator(), groupName: 'scan', members: [] }), { ...missing.deps, robash: disabledRobash })
-    } catch (error) {
-      caught = error
-    }
-    expect(caught?.message).toBe('delegate: read-only supervised member spawned but no live agent handle is available for "child-1"')
-  })
-})
-
-describe('spawn-adapter guard failure teardown', () => {
-  it('one-shot lane disposes the child, awaits the teardown, and throws the wrapped error', async () => {
-    const h = createSpawnHarness({
-      onChild: (child) => {
-        child.agent.ctx.tools.guard = () => { throw new Error('no tools service') }
-      },
-    })
-    let caught
-    try {
-      await spawnGuardedChild(assignmentOf(baseTarget({ readOnly: true })), oneShotLane(), { ...h.deps, robash: enabledRobash })
-    } catch (error) {
-      caught = error
-    }
-    expect(caught?.message).toBe('delegate: failed to attach the read-only bash guard — no tools service')
-    expect(h.children[0].disposed).toBe(1)
   })
 
-  it('supervised lane rethrows the original error untouched and keeps the member for rollback', async () => {
-    const boom = new Error('guard boom')
-    const h = createSpawnHarness({
-      onChild: (child) => {
-        child.agent.ctx.tools.guard = () => { throw boom }
-      },
+  for (const [name, lane] of [
+    ['one-shot', oneShotLane()],
+    ['continuable', continuableLane()],
+  ]) {
+    it(`${name} rejects creation before granting tools when guard registration fails`, async () => {
+      const h = createSpawnHarness({ onChild: (child) => {
+        child.agent.ctx.tools.guard = () => { throw new Error('guard unavailable') }
+      } })
+      await expect(() => spawnGuardedChild(assignmentOf(readOnlyTarget()), lane, h.deps)).rejects.toThrow(/failed to apply.*guard unavailable/)
+      expect(h.children[0].applied.restrictions).toHaveLength(0)
     })
+  }
+
+  it('a supervised shell guard failure never registers a published member', async () => {
+    const h = createSpawnHarness({ onChild: (child) => {
+      child.agent.ctx.tools.guard = () => { throw new Error('guard unavailable') }
+    } })
     const members = []
     const lane = supervisedLane({ coordinator: fakeCoordinator(), groupName: 'scan', members })
-    let caught
-    try {
-      await spawnGuardedChild(assignmentOf(baseTarget({ readOnly: true })), lane, { ...h.deps, robash: enabledRobash })
-    } catch (error) {
-      caught = error
-    }
-    expect(caught).toBe(boom)
-    // The member was registered before the guard attach, so the lane-level
-    // rollback in tool.js can terminate it — never left running unguarded.
-    expect(members).toHaveLength(1)
-    expect(members[0].id).toBe('child-1')
-  })
-
-  it('runs beforeGuardAttach before the guard attach (structural register-first order)', async () => {
-    const log = []
-    const h = createSpawnHarness({
-      onChild: (child) => {
-        child.agent.ctx.tools.guard = () => { log.push('guard-attach'); return () => {} }
-      },
-    })
-    const members = []
-    const lane = supervisedLane({ coordinator: fakeCoordinator(log), groupName: 'scan', members })
-    await spawnGuardedChild(assignmentOf(baseTarget({ readOnly: true })), lane, { ...h.deps, robash: enabledRobash })
-    expect(log).toEqual(['register', 'guard-attach'])
-  })
-
-  it('continuable lane rethrows with the child id attached and registers nothing anywhere', async () => {
-    const boom = new Error('guard boom')
-    const h = createSpawnHarness({
-      onChild: (child) => {
-        child.agent.ctx.tools.guard = () => { throw boom }
-      },
-    })
-    let caught
-    try {
-      await spawnGuardedChild(assignmentOf(baseTarget({ readOnly: true })), continuableLane(), { ...h.deps, robash: enabledRobash })
-    } catch (error) {
-      caught = error
-    }
-    // Same error object (no wrapping), child id attached for the tool.js
-    // catch side: the residual continuable child is best-effort interrupted.
-    expect(caught).toBe(boom)
-    expect(caught?.childId).toBe('child-1')
+    await expect(() => spawnGuardedChild(assignmentOf(readOnlyTarget()), lane, h.deps)).rejects.toThrow(/failed to apply.*guard unavailable/)
+    expect(members).toHaveLength(0)
   })
 })
 

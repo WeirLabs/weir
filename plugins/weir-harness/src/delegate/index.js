@@ -5,6 +5,7 @@
 // evidence cold readers live in src/shared/terminal-evidence.js (shared with
 // the worktree plugin).
 import { CURATED_AGENTS } from './agents.js'
+import { DEFAULT_CATEGORIES } from './categories.js'
 import { createSettingsOverlay } from './settings-overlay.js'
 import { createTargetResolver } from './target-resolver.js'
 import { createStatusTool } from './status-tool.js'
@@ -108,6 +109,9 @@ function apply(ctx, config = {}) {
     audit,
     robash: overlay.robashNow,
     lanes,
+    agents,
+    categories: { ...DEFAULT_CATEGORIES, ...(config.categories ?? {}) },
+    shellName: overlay.shellName,
     replayStore: createChildReplayStore(ctx.get?.('profileContext')),
     presetOf: (agent) => ctx.get?.('agentPresets')?.presetForSession?.(agent.session) ?? undefined,
     notifyRefusal: (parentId, message) => {
@@ -130,9 +134,6 @@ function apply(ctx, config = {}) {
       subagents: ctx.subagents,
       agents: ctx.get('agents'),
       jobs: ctx.get('jobs'),
-      // A getter, not a snapshot: tool.js calls deps.robash() per delegation so
-      // the guard reflects whatever the settings committed at that moment.
-      robash: overlay.robashNow,
       coordinatorFor,
       lanes,
       tasteBroker,
