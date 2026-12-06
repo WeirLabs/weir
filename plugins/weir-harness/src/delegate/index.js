@@ -65,10 +65,10 @@ function apply(ctx, config = {}) {
     settings,
     supervisionNow: overlay.supervisionNow,
     onChildSettled: (childId, parent) => lanes()?.childSettled(childId, parent?.session),
-    onColdTerminal: (child, parent, stillCold) => {
+    onColdTerminal: (child, parent, stillCold, onProven) => {
       const receipt = replayStore.read(child.id, parent.session.header?.cwd)
       if (validReceipt(receipt, child.id, parent.id, receiptPolicy) && receipt.lane === 'supervised' && receipt.worktree && !receipt.readOnly) {
-        return lanes()?.recoverChildBinding(child.id, parent.session, receipt.worktree, child.status, stillCold)
+        return lanes()?.recoverChildBinding(child.id, parent.session, receipt.worktree, child.status, stillCold, onProven)
       }
     },
   })

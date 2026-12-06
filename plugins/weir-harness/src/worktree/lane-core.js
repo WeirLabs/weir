@@ -598,15 +598,16 @@ export function createLaneCore(deps) {
     })
   }
 
-  /** @param {string} childId @param {any} session @param {any} guard @param {string} status @param {() => boolean} stillCold */
-  async function recoverChildBinding(childId, session, guard, status, stillCold) {
+  /** @param {string} childId @param {any} session @param {any} guard @param {string} status @param {() => boolean} stillCold @param {() => void} [onProven] */
+  async function recoverChildBinding(childId, session, guard, status, stillCold, onProven) {
     if (!isTerminalStatus(status) || !deps.settings().enabled) return null
     const repo = await repoFor(cwdOf(session))
     const lane = await repo.ledger.update((/** @type {any} */ ledger) => {
-      const matches = ledger.lanes.filter((/** @type {any} */ row) => row.state === 'working' && row.boundChild === childId)
+      const matches = ledger.lanes.filter((/** @type {any} */ row) => row.boundChild === childId)
       const [bound] = matches
       if (matches.length !== 1 || !matchesWriter(bound, guard, childId, session?.id) ||
           !existsSync(bound.path) || !coldHostStopped(bound) || stillCold() !== true) return {}
+      onProven?.()
       bound.boundChild = null
       delete bound.boundHostPid
       bound.updatedAt = now()

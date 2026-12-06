@@ -164,6 +164,44 @@ describe('mountSupervision eager lifecycle', () => {
     }
   })
 
+  it('recovers an unrecorded parent abort only after exact cold handoff proof', async (t) => {
+    for (const sample of ['proven', 'live-host', 'blocked', 'user', 'unknown-cause', 'newer-start', 'mismatched-turn', 'other-owner', 'live-child', 'pending-input']) {
+      const parent = durableParent(t)
+      const live = [parent]
+      if (sample === 'live-child') live.push({ id: 'c1' })
+      if (sample === 'blocked') {
+        const data = { kind: 'settle', childId: 'c1', report: 'waiting', status: 'blocked' }
+        appendFileSync(join(parent.session.header.cwd, '.weir', 'audit.jsonl'), '\n' + JSON.stringify({ session: parent.id, type: 'weir/supervision/settle', data }))
+      }
+      const calls = []
+      const { mount, audits } = makeMount({
+        live,
+        subagents: { listDescendants: async () => [{ kind: 'child', id: 'c1', parentId: parent.id, mode: 'continuable', activity: 'inactive' }] },
+        sessionQuery: { readSession: async () => ({
+          session: { id: 'c1', parentSession: sample === 'other-owner' ? 'other' : parent.id, origin: 'subagent' },
+          inheritedEventCount: 0,
+          events: [
+            { type: 'turn/start', data: { turn: 1 } },
+            { type: 'turn/end', data: { turn: sample === 'mismatched-turn' ? 2 : 1, reason: { kind: 'aborted', reason: { kind: sample === 'user' ? 'user' : sample === 'unknown-cause' ? 'legacy' : 'parent' } } } },
+            ...(sample === 'newer-start' ? [{ type: 'turn/start', data: { turn: 2 } }] : []),
+            ...(sample === 'pending-input' ? [{ type: 'agent/inbox/spliced', data: { inserted: [{ id: 'queued' }] } }] : []),
+          ],
+        }) },
+        onColdTerminal(child, _parent, stillCold, onProven) {
+          calls.push([child.id, child.status, stillCold()])
+          if (sample === 'proven') onProven?.()
+        },
+      })
+      const coordinator = await mount.coordinatorFor(parent)
+      const proven = sample === 'proven'
+      assert.equal(coordinator.memberOf('c1').status, proven ? 'terminated' : sample === 'blocked' ? 'blocked' : 'running', sample)
+      assert.equal(coordinator.snapshot().groups[0].settled, proven, sample)
+      assert.deepEqual(calls, proven || sample === 'live-host' ? [['c1', 'terminated', true]] : [], sample)
+      assert.equal(audits.filter(row => row.type === 'supervision/terminate' && row.payload.recovered).length, Number(proven), sample)
+      mount.dispose()
+    }
+  })
+
   it('uses just the direct child catalog rows, excluding diagnostics', async () => {
     const rows = await listDirectChildren({ listDescendants: async (parentId) => [
       { kind: 'child', id: 'c1', parentId, mode: 'continuable', name: 'worker' },
@@ -276,6 +314,52 @@ describe('mountSupervision notifyParent policy', () => {
     expect(warnings).toHaveLength(1)
     expect(warnings[0]).toContain('attempt 1')
   })
+
+  for (const mode of ['transient', 'exhausted', 'disposed']) {
+    it(`orders delivery of reused groups through ${mode} failure`, async () => {
+      const attempts = []
+      const delivered = []
+      const first = Promise.withResolvers()
+      const started = Promise.withResolvers()
+      const parent = fakeParent({ status: 'streaming', async steer(message) {
+        const text = message.content[0].text
+        const key = text.includes('group="other"') ? 'other' : text.includes('members="1"') ? 'old' : 'new'
+        attempts.push(key)
+        if (key === 'old' && attempts.filter(item => item === 'old').length === 1) {
+          started.resolve()
+          await first.promise
+        }
+        if (key === 'old' && mode === 'exhausted') throw new Error('fixture rejection')
+        delivered.push(key)
+      } })
+      const { mount, audits, handlers } = makeMount()
+      const c = await mount.coordinatorFor(parent)
+      const wave = async (group, ids) => {
+        for (const id of ids) c.registerMember({ id, group })
+        c.sealGroup(group)
+        for (const id of ids) {
+          c.noteAssistantText(id, 'STATUS: completed\nREPORT: fixture')
+          await c.onTurnEnd(id, { kind: 'completed' })
+          c.noteSettlementNotice(id)
+        }
+      }
+      const keepAlive = sleep(20)
+      await wave('g', ['old'])
+      await Promise.race([started.promise, keepAlive])
+      assert.deepEqual(attempts, ['old'])
+      await wave('g', ['new1', 'new2'])
+      await wave('other', ['other'])
+      await sleep(20)
+      assert.deepEqual(delivered, ['other'])
+      if (mode === 'disposed') handlers.get('agent/disposed')({ agent: parent })
+      first.reject(new Error('parent temporarily unavailable'))
+      await sleep(mode === 'exhausted' ? 700 : 280)
+      assert.deepEqual(delivered, mode === 'disposed' ? ['other'] : mode === 'exhausted' ? ['other', 'new'] : ['other', 'old', 'new'])
+      assert.equal(attempts.filter(item => item === 'old').length, mode === 'disposed' ? 1 : mode === 'exhausted' ? 3 : 2)
+      assert.equal(audits.filter(row => row.type === 'supervision' && row.payload.note?.includes('delivery failed after 3 attempts')).length, Number(mode === 'exhausted'))
+      mount.dispose()
+    })
+  }
 
   it('audits the final failure after three attempts', async () => {
     const parent = fakeParent({ status: 'streaming', steer: () => Promise.reject(new Error('nope')) })

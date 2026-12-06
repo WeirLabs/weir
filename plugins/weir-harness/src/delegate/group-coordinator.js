@@ -89,7 +89,7 @@ export function untrackedCatalogEntries(entries, isTracked, spawnFactOf) {
  * @param {(delayMs: number, fn: () => void) => void} deps.schedule - delayed retry scheduler
  * @param {(reason: string) => void} [deps.onAudit]
   * @param {(fact: object) => void} [deps.onFact] - structured supervision facts (durability)
- * @param {(text: string) => void} [deps.notifyParent] - deliver a parent-facing signal (timer-deferred followup)
+ * @param {(text: string, group: string) => void} [deps.notifyParent] - deliver a parent-facing signal (timer-deferred followup)
  * @param {(childId: string) => { lane?: string } | undefined} [deps.spawnFactOf] - durable delegate/spawn fact for one child id (lane decides orphan resurrection; see untrackedCatalogEntries)
   */
 export function createGroupCoordinator(deps, config = {}) {
@@ -253,7 +253,7 @@ export function createGroupCoordinator(deps, config = {}) {
     const queue = pendingSignals.get(name)
     while (queue?.[0]?.ready) {
       const { entry } = queue.shift()
-      deps.notifyParent?.(renderGroupSettled(name, entry.memberIds.length))
+      deps.notifyParent?.(renderGroupSettled(name, entry.memberIds.length), name)
     }
     if (queue?.length === 0) pendingSignals.delete(name)
   }
@@ -482,7 +482,7 @@ export function createGroupCoordinator(deps, config = {}) {
     for (const group of groups.values()) {
       if (group.sealed && group.settled && group.memberIds.length > 0 && !state.persistedGroupSettled?.has(group.name)) {
         deps.onFact?.({ kind: 'group-settled', group: group.name })
-        deps.notifyParent?.(renderGroupSettled(group.name, group.memberIds.length))
+        deps.notifyParent?.(renderGroupSettled(group.name, group.memberIds.length), group.name)
       }
     }
   }

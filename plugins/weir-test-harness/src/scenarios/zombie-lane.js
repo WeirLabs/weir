@@ -12,14 +12,19 @@
 // test — settle facts, re-emission, reconciliation, cards, audits — is the
 // real product path.
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { IT_ROOT, lastOfRole, textChunks, toolCallChunks, transcript, waitForMarker } from '../mock-kit.js'
+import { fileURLToPath } from 'node:url'
+import { IT_ROOT, lastOfRole, shellCall, textChunks, toolCallChunks, transcript, waitForMarker } from '../mock-kit.js'
 import { parseJsonlLines, readJsonl } from '../jsonl.js'
 import { assertContained, ensureWorkspaceRepo } from '../git-repo.js'
 
 const id = 'zombie-lane'
 const prompt = 'zombie-lane-probe'
+const ABORT_SEED = 'zombie-parent-abort-seed'
+const ABORT_RESTART = 'zombie-parent-abort-restart'
+const ABORT_LANE = 'zombie-parent-abort-004'
+const ABORT_GROUP = 'zombie-abort-group'
 const RECOVER_PROMPT = 'zombie-terminal-restart'
 const REHYDRATE_PROMPT = 'zombie-rehydrate-probe'
 const ABANDON_PROMPT = 'zombie-abandon-probe'
@@ -37,6 +42,25 @@ const AUDIT = join(WS, '.weir', 'audit.jsonl')
 function decide(options, obs) {
   const history = obs?.transcript ?? transcript(options)
   const lastTool = lastOfRole(options, 'tool')
+  if (history.includes('ZOMBIE_ABORT_WORKER') && !history.includes(ABORT_SEED)) {
+    if (!history.includes('ABORT_DRAFT_COMMITTED')) return toolCallChunks(process.platform === 'win32' ? 'pwsh' : 'bash', {
+      command: 'echo draft > abort-note.txt && git add abort-note.txt && git commit -qm "abort draft" && echo ABORT_DRAFT_COMMITTED',
+      workdir: join(LANE_ROOT, ABORT_LANE), description: 'Commit an inert draft before parent cancellation',
+    })
+    return shellCall('stay-busy', { seconds: 20 }, 'Wait for the parent interruption')
+  }
+  if (history.includes(ABORT_RESTART)) {
+    if (!lastTool.includes('Supervised registry of this session')) return toolCallChunks('supervised_status', {})
+    return textChunks(lastTool.includes('terminated') ? 'COLD_PARENT_ABORT_RECOVERED' : 'parent abort not recovered')
+  }
+  if (history.includes(ABORT_SEED)) {
+    if (lastTool.includes(`lane ${ABORT_LANE}: ready`)) return toolCallChunks('delegate', {
+      group: ABORT_GROUP, worktree: ABORT_LANE,
+      tasks: [{ category: 'quick', name: 'abort-worker', prompt: 'ZOMBIE_ABORT_WORKER\nTASK: commit a draft then wait\nDELIVERABLE: draft\nSCOPE: lane\nVERIFY: commit exists\nSTOP WHEN: interrupted' }],
+    })
+    if (history.includes('Supervised group')) return shellCall('stay-busy', { seconds: 20 }, 'Keep the root active for the isolated restart cut')
+    return toolCallChunks('worktree_open', { title: 'Zombie parent abort', scope: ['abort-note.txt'] })
+  }
   if (history.lastIndexOf(RECOVER_PROMPT) > history.lastIndexOf(REHYDRATE_PROMPT)) {
     const verdict = waitForMarker(history, `[worktree] lane ${LANE_A} landable`)
     return verdict.state === 'wait' ? verdict.chunks : textChunks(verdict.state === 'advance' ? 'COLD_TERMINAL_LANE_SETTLED' : 'cold terminal lane did not settle')
@@ -140,6 +164,51 @@ function zombify(laneId, { child, owner, create = false }) {
   writeFileSync(LEDGER, JSON.stringify(ledger, null, 2))
 }
 
+// Abort through DSH's ancestor API, without calling Weir's terminate tool.
+// The dev-only seed observer cuts the actual process after the genuine child
+// turn is flushed, while its settlement notification is still withheld.
+async function exerciseParentAbort(ctx, trace2) {
+  const seedTrace = join(ctx.IT_ROOT, 'trace-zombie-lane-parent-abort-seed.jsonl')
+  const env = ctx.scenarioEnv(id, seedTrace, { WEIR_IT_ZOMBIE_ABORT_CUT: '1', WEIR_IT_CAPTURE_ZOMBIE_BINDING: '1' })
+  const patch = join(ctx.IT_ROOT, 'home', 'profiles', 'weir-it', 'cordis.patch.yml')
+  const original = readFileSync(patch)
+  const probe = fileURLToPath(new URL('../zombie-abort-cut-probe.js', import.meta.url))
+  let seed
+  try {
+    writeFileSync(patch, JSON.stringify([{ id: 'weir-it-delegate', disabled: true }, { insert: [{ name: probe }] }]))
+    seed = await ctx.spawnHeadless(['weir-it', '--json', ABORT_SEED], env)
+  } finally { writeFileSync(patch, original) }
+  const rows = readJsonl(seedTrace)
+  const cut = rows.find(row => row.kind === 'zombie-abort-cut')
+  if (seed.code !== 76 || !cut?.flushed) throw new Error(`parent abort seed did not reach the durable cut: ${JSON.stringify({ code: seed.code, stderr: seed.stderr.slice(-1000), cut })}`)
+  const auditFor = () => readJsonl(AUDIT).filter(row => row.session === cut.parent)
+  const facts = row => row.data?.childId === cut.child && ['weir/supervision/terminate', 'weir/supervision/settle'].includes(row.type)
+  const checks = row => row.type === 'weir/worktree/checked' && row.data?.lane === ABORT_LANE
+  const lane = () => JSON.parse(readFileSync(LEDGER, 'utf8')).lanes.find(row => row.id === ABORT_LANE)
+  const head = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: join(LANE_ROOT, ABORT_LANE), encoding: 'utf8' }).trim()
+  const historyFiles = () => readdirSync(join(ctx.IT_ROOT, 'home', 'sessions')).flatMap(workspace => {
+    const dir = join(ctx.IT_ROOT, 'home', 'sessions', workspace, cut.child)
+    return existsSync(dir) ? readdirSync(dir).filter(file => /^session\.v\d+\.jsonl(?:\.zstd)?$/.test(file)).map(file => join(dir, file)) : []
+  })
+  if (historyFiles().length !== 1) throw new Error('expected one durable parent-abort child log')
+  const before = lane()
+  const beforeHead = head()
+  const beforeFacts = auditFor().filter(facts)
+  const beforeChecks = auditFor().filter(checks).length
+  const boot = async (name) => {
+    const trace = join(ctx.IT_ROOT, `trace-zombie-lane-parent-abort-${name}.jsonl`)
+    const outcome = await ctx.spawnHeadless(['weir-it', '--session-id', cut.parent, `${ABORT_RESTART} ${name}`],
+      ctx.scenarioEnv(id, trace, { WEIR_IT_CAPTURE_ZOMBIE_BINDING: '1' }))
+    const childEvents = readJsonl(trace).filter(row => row.session === cut.child && ['agent-created', 'subagent-ended', 'turn/end'].some(kind => row.kind === kind || row.type === kind))
+    return { code: outcome.code, observed: outcome.stdout.includes('COLD_PARENT_ABORT_RECOVERED'), childEvents, lane: lane(), head: head(),
+      terminalFacts: auditFor().filter(facts), checked: auditFor().filter(checks).length,
+      reconciled: auditFor().filter(row => row.type === 'weir/worktree/reconcile-binding' && row.data?.lane === ABORT_LANE) }
+  }
+  const recovered = await boot('recover')
+  const repeated = await boot('repeat')
+  appendFileSync(trace2, JSON.stringify({ kind: 'zombie-parent-abort-restart', seedExit: seed.code, cut, before, beforeHead, beforeFacts, beforeChecks, recovered, repeated }) + '\n')
+}
+
 /**
  * Three-boot runner override. ctx is supplied by the driver:
  *   - ctx.spawnHeadless(args, env) → Promise<{ code, stdout, stderr }>
@@ -218,6 +287,7 @@ async function run(ctx) {
     zombify(LANE_B, { child: FAKE_CHILD, owner: DEAD_OWNER, create: true })
     p3 = await ctx.spawnHeadless(['weir-it', ABANDON_PROMPT], ctx.scenarioEnv(id, trace3, { WEIR_IT_ZOMBIE_LANE: '1' }))
   }
+  if (p3?.code === 0) await exerciseParentAbort(ctx, trace2)
   const last = p3 ?? p2 ?? p1
   return { scenario: id, trace: trace3, trace2, sessionId: sessionA, childId, code: last.code, stdout: last.stdout, stderr: last.stderr, phase1: p1, phase2: p2 }
 }
@@ -247,6 +317,16 @@ function assert(view) {
       row.terminalFacts.length === 1 && Boolean(row.terminalFacts[0].data?.recovered) === (cut === 'before-audit') && row.groupFacts === 1,
     JSON.stringify(row))
   }
+  const abort = view.records2.find(row => row.kind === 'zombie-parent-abort-restart')
+  view.check('parent-abort cut: real parent-aborted turn flushed before any termination fact or host check',
+    abort?.seedExit === 76 && abort.cut?.flushed && abort.cut.reason?.kind === 'aborted' && abort.cut.reason?.reason?.kind === 'parent' &&
+    abort.before?.boundHostPid === abort.cut.pid && abort.before?.boundChild === abort.cut.child && abort.before?.ownerSession === abort.cut.parent &&
+    abort.before?.state === 'working' && abort.beforeFacts.length === 0 && abort.beforeChecks === 0, JSON.stringify(abort?.cut))
+  view.check('parent-abort cut: automatic check and termination fact exactly once across two boots, with no new child event',
+    abort?.cut?.child && [abort.recovered, abort.repeated].every(row => row?.code === 0 && row.observed && row.childEvents.length === 0 &&
+      row.lane?.state === 'landable' && row.lane.boundChild === null && row.head === abort.beforeHead && row.checked === 1 && row.terminalFacts.length === 1 &&
+      row.terminalFacts[0].data?.evidence === 'committed-parent-abort' && row.reconciled.length === 1 && row.reconciled[0].data?.quiescence === 'binding-host-exited'),
+    JSON.stringify(abort && [abort.recovered, abort.repeated]))
   view.check('phase 3 explicitly abandoned the cold lane after owner exit', cold?.code === 0 && cold?.stdout?.includes('COLD_ZOMBIE_RECONCILED') && cold?.requests?.some(record => record.emittedNames?.includes('worktree_abandon')) && laneC?.state === 'abandoned' && laneC?.boundChild === null, JSON.stringify({ cold, laneC }))
   view.check('lane C reconciliation used terminal audit evidence and dead sides, not force', forLane(LANE_C)?.data?.forced === false && forLane(LANE_C)?.data?.child === childId && forLane(LANE_C)?.data?.evidence?.source === 'audit' && forLane(LANE_C)?.data?.childAlive === false && forLane(LANE_C)?.data?.ownerAlive === false, JSON.stringify(forLane(LANE_C)))
   view.check('phase 3 abandon released the evidence zombie', laneA?.state === 'abandoned' && laneA?.boundChild === null, JSON.stringify(laneA))

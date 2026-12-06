@@ -1,8 +1,8 @@
 {
   "scenario": "zombie-lane",
-  "home": "/Users/young/Documents/Orrery/.weir/worktrees/multi-agent-collaboration-harden-422/plugins/weir-test-harness/test/.weir/release-review/it-zombie-qa/home",
+  "home": "/Users/young/Documents/Orrery/.weir/worktrees/multi-agent-collaboration-harden-422/plugins/weir-test-harness/test/.weir/rereview-record/zombie-lane/home",
   "code": 0,
   "stdout": "ZOMBIE_PROBE_DONE\n",
   "stderr": "",
-  "sessionId": "session-6f08e671-07a1-4cd4-9339-a41df97be20c"
+  "sessionId": "session-3cabf810-8fc3-4920-b2c7-6022368dbae7"
 }

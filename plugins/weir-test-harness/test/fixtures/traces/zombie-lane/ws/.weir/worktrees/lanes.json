@@ -1,19 +1,19 @@
 {
   "schemaVersion": 1,
-  "seq": 3,
+  "seq": 4,
   "lanes": [
     {
       "id": "zombie-evidence-001",
       "title": "Zombie evidence",
-      "path": "/Users/young/Documents/Orrery/.weir/worktrees/multi-agent-collaboration-harden-422/plugins/weir-test-harness/test/.weir/release-review/it-zombie-qa/ws/.weir/worktrees/zombie-evidence-001",
+      "path": "/Users/young/Documents/Orrery/.weir/worktrees/multi-agent-collaboration-harden-422/plugins/weir-test-harness/test/.weir/rereview-record/zombie-lane/ws/.weir/worktrees/zombie-evidence-001",
       "branch": "weir/zombie-evidence-001",
       "base": {
         "branch": "main",
-        "commit": "e82520776bc09454e593ed8c3be3005f554f83b3"
+        "commit": "2b00adf2e6cfffea58a2fb1b8d26c22575a02731"
       },
       "scope": [],
       "state": "abandoned",
-      "ownerSession": "session-6f08e671-07a1-4cd4-9339-a41df97be20c",
+      "ownerSession": "session-3cabf810-8fc3-4920-b2c7-6022368dbae7",
       "boundChild": null,
       "baseMoved": false,
       "landableTree": null,
@@ -27,47 +27,47 @@
       "land": null,
       "cleanup": {
         "mode": "all",
-        "at": 1796591758119,
+        "at": 1796593906698,
         "by": "host",
         "scratch": null
       },
       "reason": "abandoned automatically (auto-clean mode)",
-      "createdAt": 1796591753097,
-      "updatedAt": 1796591758175,
+      "createdAt": 1796593901290,
+      "updatedAt": 1796593906763,
       "history": [
         {
           "from": "preparing",
           "to": "ready",
           "event": "setup-ok",
-          "at": 1796591753143,
+          "at": 1796593901332,
           "by": "host"
         },
         {
           "from": "ready",
           "to": "working",
           "event": "bind",
-          "at": 1796591753166,
+          "at": 1796593901361,
           "by": "host"
         },
         {
           "from": "working",
           "to": "landable",
           "event": "checked",
-          "at": 1796591755747,
+          "at": 1796593904085,
           "by": "host"
         },
         {
           "from": "working",
           "to": "landable",
           "event": "checked",
-          "at": 1796591758095,
+          "at": 1796593906670,
           "by": "host"
         },
         {
           "from": "landable",
           "to": "abandoned",
           "event": "abandon",
-          "at": 1796591758119,
+          "at": 1796593906699,
           "by": "host",
           "reason": "abandoned automatically (auto-clean mode)"
         }
@@ -77,13 +77,13 @@
       "id": "zombie-rehydrate-002",
       "title": "zombie-rehydrate-002",
       "state": "abandoned",
-      "path": "/Users/young/Documents/Orrery/.weir/worktrees/multi-agent-collaboration-harden-422/plugins/weir-test-harness/test/.weir/release-review/it-zombie-qa/ws/.weir/worktrees/zombie-rehydrate-002",
+      "path": "/Users/young/Documents/Orrery/.weir/worktrees/multi-agent-collaboration-harden-422/plugins/weir-test-harness/test/.weir/rereview-record/zombie-lane/ws/.weir/worktrees/zombie-rehydrate-002",
       "branch": "weir/zombie-rehydrate-002",
       "base": {
         "branch": "main",
-        "commit": "e82520776bc09454e593ed8c3be3005f554f83b3"
+        "commit": "2b00adf2e6cfffea58a2fb1b8d26c22575a02731"
       },
-      "ownerSession": "session-6f08e671-07a1-4cd4-9339-a41df97be20c",
+      "ownerSession": "session-3cabf810-8fc3-4920-b2c7-6022368dbae7",
       "boundChild": null,
       "scope": [],
       "setup": {
@@ -91,21 +91,21 @@
       },
       "landableTree": null,
       "reason": "abandoned automatically (auto-clean mode)",
-      "createdAt": 1796505355845,
-      "updatedAt": 1796591757302,
+      "createdAt": 1796507504204,
+      "updatedAt": 1796593905833,
       "history": [
         {
           "from": "ready",
           "to": "working",
           "event": "bind",
-          "at": 1796505355845,
+          "at": 1796507504204,
           "by": "host"
         },
         {
           "from": "working",
           "to": "no-commits",
           "event": "checked",
-          "at": 1796591757223,
+          "at": 1796593905741,
           "by": "host",
           "reason": "no commits ahead of main"
         },
@@ -113,14 +113,14 @@
           "from": "no-commits",
           "to": "abandoned",
           "event": "abandon",
-          "at": 1796591757248,
+          "at": 1796593905770,
           "by": "host",
           "reason": "abandoned automatically (auto-clean mode)"
         }
       ],
       "cleanup": {
         "mode": "all",
-        "at": 1796591757247,
+        "at": 1796593905769,
         "by": "host",
         "scratch": null
       }
@@ -129,11 +129,11 @@
       "id": "zombie-forced-003",
       "title": "zombie-forced-003",
       "state": "abandoned",
-      "path": "/Users/young/Documents/Orrery/.weir/worktrees/multi-agent-collaboration-harden-422/plugins/weir-test-harness/test/.weir/release-review/it-zombie-qa/ws/.weir/worktrees/zombie-forced-003",
+      "path": "/Users/young/Documents/Orrery/.weir/worktrees/multi-agent-collaboration-harden-422/plugins/weir-test-harness/test/.weir/rereview-record/zombie-lane/ws/.weir/worktrees/zombie-forced-003",
       "branch": "weir/zombie-forced-003",
       "base": {
         "branch": "main",
-        "commit": "e82520776bc09454e593ed8c3be3005f554f83b3"
+        "commit": "2b00adf2e6cfffea58a2fb1b8d26c22575a02731"
       },
       "ownerSession": "session-eeeeeeee-dead-dead-dead-eeeeeeeeeeee",
       "boundChild": null,
@@ -143,21 +143,21 @@
       },
       "landableTree": null,
       "reason": "abandoned by the user",
-      "createdAt": 1796505357373,
-      "updatedAt": 1796591758274,
+      "createdAt": 1796507505908,
+      "updatedAt": 1796593906862,
       "history": [
         {
           "from": "ready",
           "to": "working",
           "event": "bind",
-          "at": 1796505357373,
+          "at": 1796507505908,
           "by": "host"
         },
         {
           "from": "working",
           "to": "no-commits",
           "event": "checked",
-          "at": 1796591758260,
+          "at": 1796593906847,
           "by": "host",
           "reason": "no commits ahead of main"
         },
@@ -165,16 +165,69 @@
           "from": "no-commits",
           "to": "abandoned",
           "event": "abandon",
-          "at": 1796591758274,
+          "at": 1796593906862,
           "by": "user",
           "reason": "abandoned by the user"
         }
       ],
       "cleanup": {
         "mode": "keep",
-        "at": 1796591758274,
+        "at": 1796593906862,
         "by": "user"
       }
+    },
+    {
+      "id": "zombie-parent-abort-004",
+      "title": "Zombie parent abort",
+      "path": "/Users/young/Documents/Orrery/.weir/worktrees/multi-agent-collaboration-harden-422/plugins/weir-test-harness/test/.weir/rereview-record/zombie-lane/ws/.weir/worktrees/zombie-parent-abort-004",
+      "branch": "weir/zombie-parent-abort-004",
+      "base": {
+        "branch": "main",
+        "commit": "2b00adf2e6cfffea58a2fb1b8d26c22575a02731"
+      },
+      "scope": [
+        "abort-note.txt"
+      ],
+      "state": "landable",
+      "ownerSession": "session-9b1fef2d-8988-42ef-aa7e-062a96cb6281",
+      "boundChild": null,
+      "baseMoved": false,
+      "landableTree": "21f20a7c7df2700ff57eb316bf010c213a6de60a",
+      "setup": {
+        "status": "none"
+      },
+      "check": {
+        "enabled": false,
+        "tree": "21f20a7c7df2700ff57eb316bf010c213a6de60a"
+      },
+      "land": null,
+      "cleanup": null,
+      "reason": null,
+      "createdAt": 1796593907634,
+      "updatedAt": 1796593908648,
+      "history": [
+        {
+          "from": "preparing",
+          "to": "ready",
+          "event": "setup-ok",
+          "at": 1796593907677,
+          "by": "host"
+        },
+        {
+          "from": "ready",
+          "to": "working",
+          "event": "bind",
+          "at": 1796593907701,
+          "by": "host"
+        },
+        {
+          "from": "working",
+          "to": "landable",
+          "event": "checked",
+          "at": 1796593908648,
+          "by": "host"
+        }
+      ]
     }
   ],
   "watches": []

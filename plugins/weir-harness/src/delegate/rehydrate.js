@@ -211,7 +211,7 @@ async function safeRead(readChildFinalText, childId) {
 }
 
 /** Recompute every group's settled flag from member statuses (post-L3). */
-function recomputeGroupSettle(state) {
+export function recomputeGroupSettle(state) {
   const byId = new Map(state.children.map((child) => [child.id, child]))
   for (const group of state.groups) {
     const terminal = group.memberIds.every((id) => isTerminalStatus(byId.get(id)?.status))
