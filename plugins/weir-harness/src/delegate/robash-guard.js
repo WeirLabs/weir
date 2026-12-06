@@ -342,7 +342,11 @@ function checkSegment(segment, sets) {
 
   const commandWord = unquote(words[cursor]).replace(/^\\+/, '')
   const command = basenameOf(commandWord)
-  const args = words.slice(cursor + 1).map(unquote)
+  const argumentWords = words.slice(cursor + 1)
+  if (command === 'git' && argumentWords.some(word => /^~|[\x00$*?\[\]{}]/.test(word))) {
+    return 'read-only agent: Git requires literal argument words'
+  }
+  const args = argumentWords.map(unquote)
 
   return gateExecutable({ name: command, rawName: command, args, sets, shell: 'bash' })
 }
