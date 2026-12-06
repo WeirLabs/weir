@@ -55,7 +55,7 @@ function observe(obs) {
     sawRobashChild: obs.transcript.includes('ROBASH_CHILD'),
     roBashWaitSeen: obs.transcript.includes('ROBASH_WAIT_RAN'),
     roBashRmDenied: obs.transcript.includes('explicitly denied'),
-    ...(process.platform !== 'win32' && obs.transcript.includes('fixture.txt\nROBASH_LITERAL_READ') ? { roBashLiteralSeen: true } : {}),
+    roBashLiteralSeen: obs.transcript.includes('fixture.txt\nROBASH_LITERAL_READ'),
   }
 }
 

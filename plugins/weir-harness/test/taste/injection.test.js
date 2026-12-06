@@ -198,7 +198,7 @@ test('delegate applies the private slice and cold replay uses the exact spawn sn
   } })
   const listen = withBroker => {
     let created
-    const composition = createChildComposition({ ctx: { on: (_event, fn) => { created = fn } }, audit, replayStore: createChildReplayStore(profileContext), readTasteSlice: id => withBroker.loadChildSlice(id) })
+    const composition = createChildComposition({ ctx: { on: (_event, fn) => { created = fn } }, audit, replayStore: createChildReplayStore(profileContext), lanes: () => ({ writerBindingOf: async () => 'unbound' }), readTasteSlice: id => withBroker.loadChildSlice(id) })
     return { composition, created }
   }
   const { composition, created } = listen(broker)
@@ -229,7 +229,7 @@ test('delegate applies the private slice and cold replay uses the exact spawn sn
   const reopened = makeBroker()
   const replay = listen(reopened)
   const replayed = new Map()
-  replay.created({ agent: child(first, replayed), source: 'resume' })
+  await replay.created({ agent: child(first, replayed), source: 'resume' })
   assert.equal(replayed.get(first), fresh)
   await reopened.close()
 })

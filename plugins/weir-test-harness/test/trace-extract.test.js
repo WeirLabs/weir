@@ -39,6 +39,7 @@ const PRE_MIGRATION_KEYS = [
   'sawRobashChild',
   'roBashWaitSeen',
   'roBashRmDenied',
+  'roBashLiteralSeen',
   'sawClassifyCall',
   'sawGroupProbe',
   'groupRetrySeen',

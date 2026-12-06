@@ -1,6 +1,6 @@
 {
   "scenario": "robash",
-  "home": "/Users/young/Documents/Orrery/.weir/worktrees/multi-agent-collaboration-harden-422/plugins/weir-test-harness/test/.weir/rereview-record/robash-corrected/home",
+  "home": "/Users/young/Documents/Orrery/.weir/worktrees/multi-agent-collaboration-harden-422/plugins/weir-test-harness/test/.weir/rereview-robash-key/profile/home",
   "code": 0,
   "stdout": "parent observed robash child result\n",
   "stderr": "",
