@@ -8,14 +8,18 @@ export function safeOwnerName(value) {
 }
 
 const ownerColumns = 'owner_id AS ownerId, name, git_hint AS gitHint'
+// Existing v4 rows may predate portable name validation. Keep their IDs and
+// hints and project the same safe display name as for newly created owners.
+const displayOwner = row => ({ ...row, name: safeOwnerName(row.name) })
 
 export function listOwners(db) {
   return db.prepare(`SELECT ${ownerColumns}, (SELECT count(*) FROM taste_entries AS e WHERE e.owner_id=o.owner_id AND e.deleted_at IS NULL) AS entryCount
-    FROM taste_owners AS o ORDER BY name, owner_id`).all().map(row => ({ ...row }))
+    FROM taste_owners AS o ORDER BY name, owner_id`).all().map(displayOwner)
 }
 
 export function getOwner(db, ownerId) {
-  return db.prepare(`SELECT ${ownerColumns} FROM taste_owners WHERE owner_id=?`).get(ownerId)
+  const row = db.prepare(`SELECT ${ownerColumns} FROM taste_owners WHERE owner_id=?`).get(ownerId)
+  return row && displayOwner(row)
 }
 
 export function putOwner(db, { ownerId, name, gitHint = null }) {

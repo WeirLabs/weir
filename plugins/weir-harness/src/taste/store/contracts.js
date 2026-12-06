@@ -72,9 +72,11 @@ export function validateOwnerId(value) {
 }
 
 export function validateOwnerName(value) {
-  const name = canonicalText(value, 'owner name', 256)
-  // Relative display components only: never a drive, absolute path, URL, or credentials.
-  if (!name.split('/').every(part => part && part === part.trim() && part !== '.' && part !== '..' && !/[:@\\\u0000-\u001f]/.test(part))) {
+  const name = portableText(value, 'owner name', 256)
+  // Relative display components only. Also reject embedded rooted components
+  // (e.g. a DSH title like "Writing (/Drafts)"), without changing prose rules.
+  if (/(?<![\p{L}\p{N}_:/])\/[\p{L}\p{N}._~%-]+/u.test(name) ||
+      !name.split('/').every(part => part && part === part.trim() && part !== '.' && part !== '..' && !/[:@\\\u0000-\u001f]/.test(part))) {
     throw new TasteContractError('INVALID_INPUT', 'The owner name must be a relative display name.')
   }
   return name

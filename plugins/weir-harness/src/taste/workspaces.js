@@ -14,7 +14,8 @@ const bindingColumns = 'owner_id AS ownerId, workspace_id AS workspaceId, path'
 
 function readBindings(db) { return db.prepare(`SELECT ${bindingColumns} FROM workspace_bindings`).all() }
 function bindingFor(db, target) {
-  return target ? db.prepare(`SELECT ${bindingColumns} FROM workspace_bindings WHERE path=? AND (workspace_id IS NULL OR workspace_id IS ?)`)
+  return target ? db.prepare(`SELECT ${bindingColumns} FROM workspace_bindings WHERE path=?
+    AND (workspace_id IS ? OR (workspace_id IS NULL AND source <> 'git'))`)
     .get(target.path, target.workspaceId) : undefined
 }
 function ownerFor(db, target) { return bindingFor(db, target)?.ownerId ?? null }
@@ -176,9 +177,7 @@ export class TasteWorkspaces {
     })
   }
 
-  #candidates(db, session) {
-    const registry = this.registry()
-    const bindings = readBindings(db)
+  #targets(registry, bindings, session) {
     const paths = new Map()
     const targets = this.#registered(registry)
     if (!registry) {
@@ -192,11 +191,16 @@ export class TasteWorkspaces {
       }
       targets.push(...paths.values())
     }
-    return { registry, bindings, targets }
+    return targets
   }
 
   #commitReconciliation(db, session) {
-    const { registry, bindings, targets } = this.#candidates(db, session)
+    const registry = this.registry()
+    // A Git match made without the registry is provisional. Once the registry
+    // publishes, reconsider it using all registered targets, not just its cwd.
+    if (registry) db.exec("DELETE FROM workspace_bindings WHERE workspace_id IS NULL AND source='git'")
+    const bindings = readBindings(db)
+    const targets = this.#targets(registry, bindings, session)
     const active = new Map(bindings.map(binding => [binding.ownerId, activeBinding(binding, targets, Boolean(registry))]))
     for (const binding of bindings) {
       const target = active.get(binding.ownerId)
