@@ -26,6 +26,9 @@ function decide(options, obs) {
   if (history.includes('Delegated in the background')) {
     return shellCall('echo-and-wait', { text: 'WAITED_FOR_JOB', seconds: 1 }, 'Keep the turn alive until the background job settles')
   }
+  if (history.includes('background-probe') && !history.includes('unknown_target')) {
+    return toolCallChunks('delegate', { run_in_background: true, tasks: [{ category: 'quick', prompt: 'PREFLIGHT_NOT_STARTED' }, { category: 'missing-fixture-category', prompt: 'Unknown category' }] })
+  }
   if (history.includes('background-probe') && !history.includes('BACKGROUND_CHILD')) {
     return toolCallChunks('delegate', { agent: 'finder', prompt: 'BACKGROUND_CHILD\nTASK: finish the background work\nDELIVERABLE: the marker\nSCOPE: nothing else\nVERIFY: done\nSTOP WHEN: done', run_in_background: true })
   }
@@ -34,6 +37,7 @@ function decide(options, obs) {
 
 function observe(obs) {
   return {
+    backgroundPreflightRejected: obs.transcript.includes('unknown_target') && obs.transcript.includes('missing-fixture-category'),
     sawBackgroundProbe: obs.transcript.includes('background-probe'),
     backgroundChildSeen: obs.transcript.includes('BACKGROUND_CHILD') && !obs.transcript.includes('background-probe'),
     backgroundMarkerInParentContext: obs.transcript.includes('BACKGROUND_CHILD_MARKER') && obs.transcript.includes('background-probe'),
@@ -44,6 +48,7 @@ function assert(run) {
   const requests = run.requests
   const inserted = run.inboxInserted
   run.check('parent delegated with run_in_background', requests.some((r) => r.emitted.includes('tool-call') && r.sawBackgroundProbe), JSON.stringify(requests.map((r) => r.emitted)))
+  run.check('invalid batch was rejected and only the later valid background child was spawned', requests.some(r => r.backgroundPreflightRejected) && run.created.filter(r => r.origin === 'subagent').length === 1)
   run.check('background child ran and produced its marker', requests.some((r) => r.backgroundChildSeen), JSON.stringify(requests.map((r) => r.backgroundChildSeen)))
   run.check('compact job notice reached the parent', inserted.some((r) => (r.text ?? '').includes('finished [status: completed]')), JSON.stringify(inserted.map((r) => (r.text ?? '').slice(0, 80))))
   run.check('full report stayed out of the parent context (pull-only)', !requests.some((r) => r.backgroundMarkerInParentContext), JSON.stringify(requests.map((r) => r.backgroundMarkerInParentContext)))

@@ -22,7 +22,7 @@ function decide(options, obs) {
       return textChunks('MARKER_ROBASH_OK: wait ran, write was denied')
     }
     if (history.includes('ROBASH_WAIT_RAN')) {
-      return shellCall('remove-file', { path: 'fixture.txt' }, 'Try to delete the fixture')
+      return shellCall('remove-file', { path: 'robash-disposable.txt' }, 'Check the refusal on a disposable path')
     }
     return shellCall('echo-and-wait', { text: 'ROBASH_WAIT_RAN', seconds: 1 }, 'Prove the read-only shell and its wait primitive both work')
   }
@@ -57,7 +57,7 @@ function assert(run) {
   run.check('parent delegated to a curated finder child', created.some((r) => r.origin === 'subagent' && r.depth === 1), JSON.stringify(created))
   run.check('child ran an allowed read-only shell command through the guard', requests.some((r) => r.sawRobashChild && r.roBashWaitSeen), JSON.stringify(requests.map((r) => [r.sawRobashChild, r.roBashWaitSeen])))
   run.check('child write command was denied by the guard', requests.some((r) => r.sawRobashChild && r.roBashRmDenied), JSON.stringify(requests.map((r) => [r.sawRobashChild, r.roBashRmDenied])))
-  run.check('fixture survived the denied write command', fixture.split('\n')[0] === 'line one' && fixture.includes('CHANGED-BY-HASHLINE'), fixture)
+  run.check('workspace fixture stayed intact', fixture.startsWith('line one\n') && fixture.endsWith('line three\n'), fixture)
   run.check('headless run exited cleanly', run.code === 0 || run.code === null, `code=${run.code} stderr=${run.stderr.slice(-400)}`)
 }
 

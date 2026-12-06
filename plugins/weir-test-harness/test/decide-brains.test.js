@@ -131,7 +131,7 @@ describe('grouped brain', () => {
   })
 
   it('parent answers the probe with a grouped delegate call', () => {
-    const chunks = run('grouped', userOptions('grouped-probe'))
+    const chunks = run('grouped', userOptions('grouped-probe\nlane grouped-alpha-001: ready\nlane grouped-beta-002: ready'))
     const blocks = blockEnds(chunks)
     assert.equal(blocks[0].name, 'delegate')
     const args = JSON.parse(blocks[0].arguments)

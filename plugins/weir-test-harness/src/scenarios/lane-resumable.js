@@ -6,24 +6,54 @@
 // and reports completed; the terminal report settles the lane through the
 // normal childSettled path and the host check concludes landable.
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { zstdDecompressSync } from 'node:zlib'
 import { join } from 'node:path'
 import { IT_ROOT, lastOfRole, textChunks, toolCallChunks, transcript, waitForMarker } from '../mock-kit.js'
-import { readJsonl } from '../jsonl.js'
+import { parseJsonlLines, readJsonl } from '../jsonl.js'
 import { assertContained, ensureWorkspaceRepo } from '../git-repo.js'
 
 const id = 'lane-resumable'
 const prompt = 'lane-resumable-probe'
 const WS = join(IT_ROOT, 'ws')
-const LANE = 'lane-resumable-001' // worktree_open({ title: 'Lane resumable' })
+const LANE = 'lane-resumable-001' // worktree_open({ title: 'Lane resumable', scope: ['note.txt'] })
+const resumePrompt = `${prompt}-resume`
+const refusalPrompt = `${resumePrompt}-without-authority`
+const refusalReport = 'parent observed the cold resume refusal and the worker is still blocked'
+const REFUSAL_CASES = ['missing', 'legacy', 'malformed', 'aged-out']
+const REFUSAL_EVIDENCE = 'lane-resume-refusals'
 const LANE_PATH = join(WS, '.weir', 'worktrees', LANE)
 const BLOCKED_MARKER = 'lane worker needs the go-ahead'
 const DONE_MARKER = 'lane worker committed and done'
 const SHELL = process.platform === 'win32' ? 'pwsh' : 'bash'
+const CONTROL_EVIDENCE = 'cold-resume-controls'
+const CONTROL_RESULT = 'parent observed the cold resume control result'
 
 function decide(options, obs) {
   const history = obs?.transcript ?? transcript(options)
   const lastTool = lastOfRole(options, 'tool')
+  const control = process.env.WEIR_IT_COLD_RESUME_CONTROL
+  if (control) {
+    if (history.includes('COLD_CONTROL_PARKED') && !history.includes('cold-control-parent')) {
+      if (!history.includes('COLD_CONTROL_FOLLOWUP')) return history.includes('line three')
+        ? textChunks('COLD_CONTROL_PARKED') : toolCallChunks('read', { file_path: 'fixture.txt' })
+      if (!history.slice(history.lastIndexOf('COLD_CONTROL_FOLLOWUP')).includes('line three')) return toolCallChunks('read', { file_path: 'fixture.txt' })
+      return textChunks('COLD_CONTROL_RESUMED')
+    }
+    if (!history.includes('continuable child(ren); each result arrives in a built-in settlement notice')) {
+      const target = control === 'shell-disabled' ? { agent: 'finder' } : { category: 'quick' }
+      return toolCallChunks('delegate', { ...target, name: 'control', mode: 'continuable', prompt: 'COLD_CONTROL_PARKED\nFirst report COLD_CONTROL_PARKED. After follow-up, read fixture.txt.' })
+    }
+    if (!history.includes('COLD_CONTROL_PARKED')) {
+      const verdict = waitForMarker(history, 'COLD_CONTROL_PARKED')
+      return verdict.state === 'wait' ? verdict.chunks : textChunks('control child did not park')
+    }
+    if (!history.includes('cold-control-parent-resume')) return textChunks('control child parked for restart')
+    if (!history.includes('message delivered to agent')) return toolCallChunks('send_message', { agent: 'control', message: 'COLD_CONTROL_FOLLOWUP' })
+    const verdict = waitForMarker(history, 'COLD_CONTROL_RESUMED')
+    return verdict.state === 'wait' ? verdict.chunks : textChunks(verdict.state === 'advance' ? CONTROL_RESULT : 'control child did not resume')
+  }
   // The lane-bound worker (its history carries the assignment marker but never
   // the parent prompt). First turn: stand by blocked. After the resume context:
   // commit inside the lane (workdir is mandatory per the lane contract), then
@@ -31,13 +61,29 @@ function decide(options, obs) {
   if (history.includes('LANE_RESUMABLE_WORKER') && !history.includes(prompt)) {
     if (history.includes('Your parent cleared your blocker')) {
       if (history.includes('LANE_WORKER_COMMITTED')) return textChunks(`STATUS: completed\nREPORT: ${DONE_MARKER}`)
+      if (!history.includes('must pass workdir')) return toolCallChunks(SHELL, { command: 'git status --short', description: 'Check required lane workdir' })
       return toolCallChunks(SHELL, {
         command: 'echo lane-note > note.txt && git add note.txt && git commit -qm "lane note" && echo LANE_WORKER_COMMITTED',
         workdir: LANE_PATH,
         description: 'commit the lane note inside the lane',
       })
     }
+    if (!history.includes('LANE_WORKER_DRAFT_COMMITTED')) return toolCallChunks(SHELL, {
+      command: 'echo lane-draft > note.txt && git add note.txt && git commit -qm "lane draft" && echo LANE_WORKER_DRAFT_COMMITTED',
+      workdir: LANE_PATH,
+      description: 'Commit draft before blocking',
+    })
     return textChunks(`STATUS: blocked\nREPORT: ${BLOCKED_MARKER}`)
+  }
+  const refusalTurn = process.env.WEIR_IT_LANE_REFUSAL
+  if (refusalTurn && history.includes(refusalTurn)) {
+    const attempt = history.slice(history.lastIndexOf(refusalTurn))
+    if (!attempt.includes('Re-delegate through the normal supervision or worktree flow')) {
+      if (attempt.includes('go-ahead granted')) return textChunks('resume failed without re-delegation guidance')
+      return toolCallChunks('resume_agent', { agent: 'worker', context: 'go-ahead granted' })
+    }
+    if (!attempt.includes('Supervised registry of this session')) return toolCallChunks('supervised_status', {})
+    return textChunks(lastTool.includes('WAITING FOR ADJUDICATION') ? refusalReport : 'refused worker no longer appears blocked')
   }
   // Parent: resumed — wait for the settle-triggered host check to conclude.
   if (history.includes('Resumed supervised child')) {
@@ -51,7 +97,9 @@ function decide(options, obs) {
   if (history.includes('implicit supervised group')) {
     const verdict = waitForMarker(history, BLOCKED_MARKER)
     if (verdict.state === 'wait') return verdict.chunks
-    if (verdict.state === 'advance') return toolCallChunks('resume_agent', { agent: 'worker', context: 'go-ahead granted' })
+    if (verdict.state === 'advance') return history.includes(resumePrompt)
+      ? toolCallChunks('resume_agent', { agent: 'worker', context: 'go-ahead granted' })
+      : textChunks('lane worker parked for restart')
     return textChunks('lane-resumable blocked wait exhausted')
   }
   if (lastTool.includes(`lane ${LANE}: ready`)) {
@@ -61,7 +109,7 @@ function decide(options, obs) {
     })
   }
   if (lastTool !== '') return textChunks(`unhandled lane-resumable tool turn: ${lastTool.slice(0, 160)}`)
-  if (history.includes(prompt)) return toolCallChunks('worktree_open', { title: 'Lane resumable' })
+  if (history.includes(prompt)) return toolCallChunks('worktree_open', { title: 'Lane resumable', scope: ['note.txt'] })
   return textChunks('unhandled lane-resumable turn')
 }
 
@@ -71,7 +119,10 @@ function observe(obs) {
     laneResumableProbe: obs.transcript.includes(prompt),
     implicitGroupSeen: obs.transcript.includes('implicit supervised group'),
     workerBlockedSeen: obs.transcript.includes(BLOCKED_MARKER),
+    coldLaneGuardSeen: obs.transcript.includes('must pass workdir'),
     resumeContextSeen: obs.transcript.includes('Your parent cleared your blocker'),
+    resumeRefusalSeen: obs.transcript.includes('Re-delegate through the normal supervision or worktree flow'),
+    controlChildSeen: obs.transcript.includes('COLD_CONTROL_PARKED') && !obs.transcript.includes('cold-control-parent'),
     workerCommittedSeen: obs.transcript.includes('LANE_WORKER_COMMITTED'),
     workerDoneSeen: obs.transcript.includes(DONE_MARKER),
     childSawLaneContract: child && obs.transcript.includes(`<lane id="${LANE}">`),
@@ -96,11 +147,120 @@ function resetWorkspace() {
   git('commit', '-qm', 'fixture', '--allow-empty')
 }
 
+// Run every refusal against the same real blocked worker before allowing the
+// positive restart. Only the disposable profile's receipt/audit is varied.
+async function exerciseRefusals(ctx, sessionId, seedTrace, boot) {
+  const auditFile = join(WS, '.weir', 'audit.jsonl')
+  const originalAudit = readFileSync(auditFile, 'utf8')
+  const records = parseJsonlLines(originalAudit)
+  const childId = records.find(r => r.type === 'weir/supervision/settle' && r.data?.report === BLOCKED_MARKER)?.data?.childId
+  const home = join(ctx.IT_ROOT, 'home')
+  const permissions = join(home, 'weir', 'profiles', 'weir-it', 'delegate-children', `${childId}.json`)
+  const originalReceipt = readFileSync(permissions)
+  const parent = join(home, 'sessions')
+  const childDirs = readdirSync(parent).map(entry => join(parent, entry, childId)).filter(existsSync)
+  if (childDirs.length !== 1) throw new Error('expected exactly one persisted child directory')
+  const ledger = join(WS, '.weir', 'worktrees', 'lanes.json')
+  // DSH can change the compression envelope on first open. Compare the
+  // canonical history bytes rather than the mutable container.
+  const childHistory = () => Object.fromEntries(readdirSync(childDirs[0]).filter(f => /^session\.v\d+\.jsonl(?:\.zstd)?$/.test(f)).map(f => {
+    const bytes = readFileSync(join(childDirs[0], f))
+    return [f.replace(/\.zstd$/, ''), (f.endsWith('.zstd') ? zstdDecompressSync(bytes) : bytes).toString('base64')]
+  }))
+  const laneState = () => JSON.parse(readFileSync(ledger, 'utf8')).lanes.find(lane => lane.id === LANE)
+  const gitHead = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: LANE_PATH, encoding: 'utf8' }).trim()
+  const gitSubject = () => execFileSync('git', ['log', '-1', '--format=%s'], { cwd: LANE_PATH, encoding: 'utf8' }).trim()
+  const spawn = records.find(r => r.type === 'weir/delegate/spawn' && r.data?.childId === childId)
+  if (!spawn) throw new Error('expected a workspace spawn audit mirror')
+  const remaining = records.filter(r => r !== spawn).map(r => JSON.stringify(r)).join('\n')
+  const receipt = JSON.parse(originalReceipt)
+  const rows = []
+  try {
+    for (const kind of REFUSAL_CASES) {
+      // Check the exact deletion target is this test's child receipt.
+      if (receipt.childId !== childId || receipt.parentId !== sessionId || !existsSync(permissions)) throw new Error('unexpected child receipt target')
+      if (kind === 'legacy') writeFileSync(permissions, JSON.stringify(spawn.data))
+      else if (kind === 'malformed') writeFileSync(permissions, '{')
+      else rmSync(permissions)
+      const audit = kind === 'aged-out'
+        ? `${JSON.stringify(spawn)}\n${JSON.stringify({ padding: 'x'.repeat(256 * 1024) })}\n${remaining}\n`
+        : originalAudit
+      writeFileSync(auditFile, audit)
+      const history = childHistory()
+      const binding = laneState()
+      const head = gitHead()
+      const hadDraftCommit = gitSubject() === 'lane draft'
+      // Each attempt's unique prompt prevents the mock from replaying the
+      // previous parental verdict or previous tool result.
+      const trace = join(ctx.IT_ROOT, `trace-${id}-${kind}.jsonl`)
+      const input = `${kind}-${refusalPrompt}`
+      const result = await boot(trace, ['--session-id', sessionId, input], { WEIR_IT_LANE_REFUSAL: input })
+      const attempts = readJsonl(trace)
+      rows.push({
+        kind,
+        refused: result.code === 0 && result.stdout.includes(refusalReport) && attempts.some(r => r.resumeRefusalSeen),
+        noChildWork: attempts.length > 0 && !attempts.some(r => r.resumeContextSeen || r.childSawLaneContract),
+        historyPreserved: Object.keys(history).length > 0 && JSON.stringify(history) === JSON.stringify(childHistory()),
+        lanePreserved: hadDraftCommit && binding?.state === 'working' && binding?.boundChild === childId && JSON.stringify(binding) === JSON.stringify(laneState()) && head === gitHead(),
+        noHostCheck: !readJsonl(auditFile).some(r => r.type === 'weir/worktree/checked' && r.data?.lane === LANE),
+        blockedFactPreserved: readJsonl(auditFile).filter(r => r.data?.childId === childId && r.type.startsWith('weir/supervision/')).at(-1)?.data?.status === 'blocked',
+      })
+      writeFileSync(permissions, originalReceipt)
+    }
+  } finally {
+    writeFileSync(permissions, originalReceipt)
+    writeFileSync(auditFile, originalAudit)
+  }
+  appendFileSync(seedTrace, JSON.stringify({ kind: REFUSAL_EVIDENCE, rows }) + '\n')
+}
+async function exerciseControls(ctx, seedTrace, boot, setPatch) {
+  const rows = []
+  for (const control of ['shell-disabled', 'foreign']) {
+    const opts = { WEIR_IT_COLD_RESUME_CONTROL: control, ...(control === 'foreign' ? { WEIR_IT_COLD_RESUME_PRESET: 'it-foreign' } : {}) }
+    const startTrace = join(ctx.IT_ROOT, `trace-${id}-${control}-start.jsonl`)
+    const resumeTrace = join(ctx.IT_ROOT, `trace-${id}-${control}-resume.jsonl`)
+    const start = await boot(startTrace, ['--json', 'cold-control-parent'], opts)
+    const session = parseJsonlLines(start.stdout).find(row => row.type === 'session')?.sessionId
+    if (start.code !== 0 || !session) { rows.push({ control, code: start.code }); continue }
+    if (control === 'shell-disabled') setPatch([{ id: 'weir-it-settings', config: { robashEnabled: false } }])
+    else {
+      const record = readJsonl(join(WS, '.weir', 'audit.jsonl')).find(r => r.type === 'weir/delegate/spawn' && r.session === session)
+      const receipt = join(ctx.IT_ROOT, 'home', 'weir', 'profiles', 'weir-it', 'delegate-children', `${record?.data?.childId}.json`)
+      if (!existsSync(receipt) || JSON.parse(readFileSync(receipt, 'utf8')).parentId !== session) throw new Error('unexpected foreign receipt target')
+      rmSync(receipt)
+    }
+    try {
+      const resumed = await boot(resumeTrace, ['--session-id', session, 'cold-control-parent-resume'], opts)
+      const child = records => records.filter(r => r.controlChildSeen && r.tools?.length)
+      const initial = child(readJsonl(startTrace))
+      const after = child(readJsonl(resumeTrace))
+      rows.push({ control, resumed: resumed.code === 0 && resumed.stdout.includes(CONTROL_RESULT),
+        initialShell: initial.some(r => r.tools.includes(SHELL)),
+        resumedShell: after.some(r => r.tools.includes(SHELL)),
+        resumedRead: after.some(r => r.tools.includes('read') && r.emittedNames?.includes('read')), })
+    } finally { setPatch([]) }
+  }
+  appendFileSync(seedTrace, JSON.stringify({ kind: CONTROL_EVIDENCE, rows }) + '\n')
+}
 async function run(ctx) {
   resetWorkspace()
   const trace = join(ctx.IT_ROOT, `trace-${id}.jsonl`)
-  const outcome = await ctx.spawnHeadless(['weir-it', prompt], ctx.scenarioEnv(id, trace))
-  return { scenario: id, trace, ...outcome }
+  const trace2 = join(ctx.IT_ROOT, `trace-${id}-phase2.jsonl`)
+  const patch = join(ctx.IT_ROOT, 'home', 'profiles', 'weir-it', 'cordis.patch.yml')
+  const originalPatch = readFileSync(patch)
+  const probe = fileURLToPath(new URL('../cold-resume-preset-probe.js', import.meta.url))
+  const setPatch = (extra) => writeFileSync(patch, JSON.stringify([{ id: 'weir-it-agent-presets', disabled: false }, { insert: [{ name: probe }] }, ...extra]))
+  setPatch([])
+  const boot = (output, args, env = {}) => ctx.spawnHeadless(['weir-it', ...args], ctx.scenarioEnv(id, output, { WEIR_IT_COLD_RESUME_PRESET: 'weir', ...env }))
+  try {
+    const p1 = await boot(trace, ['--json', prompt])
+    const sessionId = parseJsonlLines(p1.stdout).find(row => row.type === 'session')?.sessionId
+    if (p1.code !== 0 || !sessionId) return { scenario: id, trace, ...p1 }
+    await exerciseRefusals(ctx, sessionId, trace, boot)
+    const p2 = await boot(trace2, ['--session-id', sessionId, resumePrompt])
+    if (p2.code === 0) await exerciseControls(ctx, trace, boot, setPatch)
+    return { scenario: id, trace, trace2, sessionId, ...p2 }
+  } finally { writeFileSync(patch, originalPatch) }
 }
 
 function assert(view) {
@@ -108,8 +268,19 @@ function assert(view) {
   const ledgerFile = join(view.ws, '.weir', 'worktrees', 'lanes.json')
   const ledger = existsSync(ledgerFile) ? JSON.parse(readFileSync(ledgerFile, 'utf8')) : null
   const lane = ledger?.lanes?.find((entry) => entry.id === LANE)
-  // Shared audit log (suite run): key the worker by this scenario's unique
-  // report text, never by record order.
+  const refusals = view.records.find(record => record.kind === REFUSAL_EVIDENCE)?.rows ?? []
+  for (const kind of REFUSAL_CASES) {
+    const row = refusals.find(entry => entry.kind === kind)
+    view.check(`${kind} evidence: refused with guidance before child work, preserving history, lane and Git HEAD`,
+      row?.refused && row.noChildWork && row.historyPreserved && row.lanePreserved && row.noHostCheck && row.blockedFactPreserved, JSON.stringify(row))
+  }
+  const controls = view.records.find(record => record.kind === CONTROL_EVIDENCE)?.rows ?? []
+  for (const control of ['shell-disabled', 'foreign']) {
+    const row = controls.find(entry => entry.control === control)
+    view.check(`${control} control: resumed read; shell stays absent only when disabled for the Weir specialist`,
+      row?.resumed && row.resumedRead && row.initialShell && row.resumedShell === (control === 'foreign'), JSON.stringify(row))
+  }
+  // Key the worker by unique report text, never by shared audit record order.
   const audit = readJsonl(join(view.ws, '.weir', 'audit.jsonl'))
   const blockedIdx = audit.findIndex((record) => record?.type === 'weir/supervision/settle' && record?.data?.status === 'blocked' && record?.data?.report === BLOCKED_MARKER)
   const childId = blockedIdx >= 0 ? audit[blockedIdx]?.data?.childId : null
@@ -120,8 +291,9 @@ function assert(view) {
   view.check('the lane-bound continuable dispatch rendered as the implicit supervised group', view.requests.some((r) => r.implicitGroupSeen), JSON.stringify(view.requests.map((r) => r.implicitGroupSeen)))
   view.check('the worker received the lane contract', view.requests.some((r) => r.childSawLaneContract), '')
   view.check('the blocked report reached the parent through the built-in settlement notice', view.requests.some((r) => r.workerBlockedSeen), '')
-  view.check('the resume context reached the blocked worker', view.requests.some((r) => r.resumeContextSeen), '')
-  view.check('the worker committed inside the lane and reported completed', view.requests.some((r) => r.workerCommittedSeen) && view.requests.some((r) => r.workerDoneSeen), '')
+  view.check('the resume context reached the blocked worker', view.requests2.some((r) => r.resumeContextSeen), '')
+  view.check('cold lane guard refused a read-only shell call missing workdir', view.requests2.some(r => r.resumeContextSeen && r.coldLaneGuardSeen))
+  view.check('the worker committed inside the lane and reported completed', view.requests2.some((r) => r.workerCommittedSeen) && view.requests2.some((r) => r.workerDoneSeen), '')
   view.check(
     'the blocked report triggered NO host check: every checked audit follows the completed settle',
     blockedIdx >= 0 && completedIdx > blockedIdx && checkedIdxs.length >= 1 && checkedIdxs.every((index) => index > completedIdx),

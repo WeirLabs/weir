@@ -70,7 +70,7 @@ describe('assert replay over recorded green-run traces', () => {
     const view = makeRunView(run, { ws: join(dir, 'ws'), check: () => {} })
     const audit = readFileSync(join(dir, 'ws', '.weir', 'audit.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
     const facts = audit.filter(row => row.session === run.sessionId)
-    const spawned = facts.filter(row => row.type === 'weir/supervision/spawn').map(row => row.data.childId)
+    const spawned = facts.filter(row => row.type === 'weir/supervision/spawn' && row.data.group === 'probe-group').map(row => row.data.childId)
     assert.equal(spawned.length, 2)
     for (const childId of spawned) assert.ok(view.created.some(row => row.session === childId))
     const resumed = facts.find(row => row.type === 'weir/supervision/resume')

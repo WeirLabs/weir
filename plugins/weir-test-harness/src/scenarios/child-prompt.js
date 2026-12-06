@@ -68,6 +68,7 @@ function assert(run) {
   run.check('child system prompt has no Worktree lanes section or board', Boolean(child) && !child.sawLanes)
   const denied = child ? child.tools.filter((name) => CHILD_DENY_TOOLS.includes(name)) : CHILD_DENY_TOOLS
   run.check('child tools payload excludes every orchestrator-only tool', Boolean(child) && denied.length === 0, denied.join(','))
+  run.check('ordinary worker keeps shell, read and write tools', Boolean(child) && ['read', 'write', process.platform === 'win32' ? 'pwsh' : 'bash'].every(name => child.tools.includes(name) || (name === 'pwsh' && child.tools.includes('bash')) || (name === 'bash' && child.tools.includes('pwsh'))))
   run.check('child system prompt carries the worker contract', Boolean(child) && child.sawWorkerContract)
 
   // Sanity: the suppression is child-scoped only — the parent still sees the

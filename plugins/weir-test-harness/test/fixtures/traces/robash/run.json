@@ -1,6 +1,6 @@
 {
   "scenario": "robash",
-  "home": "/Users/young/Documents/Orrery/.weir/it-root/home",
+  "home": "/Users/young/Documents/Orrery/.weir/worktrees/multi-agent-collaboration-harden-422/.weir/verify-robash/home",
   "code": 0,
   "stdout": "parent observed robash child result\n",
   "stderr": "",

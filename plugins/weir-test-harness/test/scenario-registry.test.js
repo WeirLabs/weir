@@ -181,7 +181,7 @@ describe('scenario registry', () => {
   // Scenarios whose preconditions need driver-side work: rehydrate boots twice
   // with one session id; worktree initializes a git repository in the workspace.
   const RUN_OVERRIDE = ['blackboard-persistence', 'rehydrate', 'worktree', 'cold-session', 'lifecycle-inheritance', 'mcp-gateway', 'mcp-defer-loading', 'mcp-management', 'preset-defaults', 'capability-presets-surface', 'resume-incarnation', 'worktree-watch', 'notify-worktree', 'worktree-auto-approve', 'capability-remote', 'zombie-lane', 'lane-resumable']
-  RUN_OVERRIDE.push('preset-delegation-surface')
+  RUN_OVERRIDE.push('preset-delegation-surface', 'grouped', 'escalate')
   RUN_OVERRIDE.push('editlock-lsp-rename', 'editlock-lsp-uncertain')
 RUN_OVERRIDE.push('filelease-turn-release', 'filelease-degrade', 'filelease-negotiation', 'filelease-fault-injection')
 RUN_OVERRIDE.push('filelease-lineage', 'filelease-wake', 'filelease-holder-death')

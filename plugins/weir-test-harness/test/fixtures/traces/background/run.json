@@ -1,6 +1,6 @@
 {
   "scenario": "background",
-  "home": "/Users/young/Documents/Orrery/.weir/it-root/home",
+  "home": "/Users/young/Documents/Orrery/.weir/worktrees/multi-agent-collaboration-harden-422/.weir/verify-background/home",
   "code": 0,
   "stdout": "parent observed the compact notice; the full report stays pull-only\n",
   "stderr": "",
