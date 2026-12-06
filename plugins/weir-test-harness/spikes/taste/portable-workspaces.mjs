@@ -1,13 +1,11 @@
 // Task 4.1 — run with the installed Desktop's bundled Node 24 from the lane root.
 //   node plugins/weir-test-harness/spikes/taste/portable-workspaces.mjs
 //   node plugins/weir-test-harness/spikes/taste/portable-workspaces.mjs --legacy /absolute/v3-checkout --product /absolute/integrated-checkout
-// In integrated mode, a terminal operator performs the association in each
-// driver-owned Desktop window. No guessed RPC, label, or SQL binding write.
+// All mutations go through isolated Desktop controls. SQLite is read only for evidence.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
-import { createInterface } from 'node:readline/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { parseArgs } from 'node:util'
 import { lane, lsof, newRun, prepareProfile, product, readJson, runDesktop, writeJson } from './portable-workspace-fixture.mjs'
@@ -15,10 +13,9 @@ import { lane, lsof, newRun, prepareProfile, product, readJson, runDesktop, writ
 const { values: args } = parseArgs({ options: { legacy: { type: 'string' }, product: { type: 'string' }, port: { type: 'string', default: '9484' }, help: { type: 'boolean' } } })
 if (args.help) {
   console.log('portable-workspaces.mjs [--legacy /absolute/v3-checkout] [--product /absolute/integrated-checkout] [--port 9484]\n' +
-    'Without --product, characterize v3 and report BLOCKED (exit 2). With --product, run both independent restore legs; a TTY operator uses the real Desktop Data & Sync association controls.')
+    'Without --product, characterize v3 and report BLOCKED (exit 2). With --product, drive both independent restore legs through the real Desktop controls.')
   process.exit(0)
 }
-if (args.product) assert(process.stdin.isTTY, 'Integrated run needs a terminal operator for the real association controls')
 for (const path of [args.legacy, args.product].filter(Boolean)) assert(isAbsolute(path), 'Use absolute checkout paths')
 assert.equal(process.cwd(), lane, 'Run from the driver lane root')
 const port = Number(args.port)
@@ -38,7 +35,9 @@ const prefs = [
   { when: 'Revising a release note', prefer: 'Annotate each changed behavior with an example', over: 'Listing only component names', because: 'Examples clarify what the reader can expect' },
 ]
 const globalPref = { when: 'Writing an evidence summary', prefer: 'Include a reproducible check', over: 'Reporting an unsupported conclusion', because: 'The reader can verify the result independently' }
-const markers = [...prefs, globalPref].map(p => p.prefer)
+const restoredMarkers = [...prefs, globalPref].map(p => p.prefer)
+const crossPref = { ...globalPref, prefer: 'Lead research notes with observed results' }
+const markers = [...restoredMarkers, crossPref.prefer]
 const sha256 = file => createHash('sha256').update(readFileSync(file)).digest('hex')
 const parseLines = text => text.trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
 const digest = fixture => ({ path: fixture.db, sha256: sha256(fixture.db), bytes: statSync(fixture.db).size })
@@ -51,7 +50,7 @@ const readStore = fixture => {
       device: db.prepare("SELECT value FROM meta WHERE key='device_id'").get()?.value,
       entries: db.prepare('SELECT * FROM taste_entries ORDER BY entry_id').all(),
       revisions: db.prepare('SELECT * FROM taste_revisions ORDER BY entry_id, revision').all(),
-      tables: names, legacyBindings: names.includes('workspace_bindings') ? db.prepare('SELECT * FROM workspace_bindings').all() : null }
+      tables: names, bindings: names.includes('workspace_bindings') ? db.prepare('SELECT * FROM workspace_bindings ORDER BY 1').all() : null }
   } finally { db.close() }
 }
 const entryFacts = ({ entries }) => entries.map(row => Object.fromEntries([
@@ -75,15 +74,18 @@ async function probe(ui, fixture, workspace, stage, expected, resume) {
     if (await currentSession() !== resume || !(await visible(composer))) await click(sessionRow)
     await until('resumed correct session', async () => await currentSession() === resume)
   } else {
+    const previous = await currentSession()
     await click('button[aria-keyshortcuts="Meta+N"]', 'New session')
-    await until('new draft workspace chooser', () => visible(workspaceButton))
+    await until('new draft workspace chooser', async () => {
+      const draft = await currentSession()
+      return draft && draft !== previous && await visible(workspaceButton)
+    })
     if (!(await visible(workspaceButton, workspace.title))) {
       await click(workspaceButton, 'Choose workspace')
       await click('[role="menuitem"]', workspace.title)
     }
-    // Changing the draft's workspace can replace its composer asynchronously.
-    await until('draft registered in the chosen workspace', async () =>
-      await visible(workspaceButton, workspace.title) && Boolean(inWorkspace(await currentSession())))
+    await until('draft composer and sidebar agree on the chosen workspace', async () =>
+      await visible(workspaceButton, workspace.title) && await visible(composer) && Boolean(inWorkspace(await currentSession())))
   }
   await until('real composer ready', () => visible(composer))
   const marker = `PORTABLE_TASTE ${stage}`
@@ -96,7 +98,7 @@ async function probe(ui, fixture, workspace, stage, expected, resume) {
   const membership = await until('request session is the selected fixture member', async () =>
     await currentSession() === session && inWorkspace(session))
   report(`prompt-${stage}.json`, { stage, workspace, session, membership, requests })
-  if (resume) assert.equal(session, resume, 'Restart must continue the original DSH session')
+  if (resume) assert.equal(session, resume, 'Association must take effect in the existing DSH session')
   for (const { system } of requests) {
     assert.deepEqual(markers.filter(marker => system.includes(marker)), expected, `${stage}: wrong scope in actual assembled model request`)
     if (expected.length) assert(system.includes('# User Preferences & Taste (Active)'), `${stage}: missing rendered core card`)
@@ -109,24 +111,48 @@ const openSync = async ui => {
   await ui.click(syncTrigger, 'Data & Sync')
   await ui.until('sync dialog shown', () => ui.visible(sync))
 }
+const closeSync = async ui => {
+  await ui.click(`${sync} button[aria-label="Close"]`)
+  await ui.until('Data & Sync closed', async () => !(await ui.visible(sync)))
+}
 const tabTo = async (ui, selector) => {
   const focused = () => ui.cdp.evaluate(`document.activeElement?.matches(${JSON.stringify(selector)}) === true`)
   for (let i = 0; i < 80 && !(await focused()); i++) await ui.cdp.key('Tab')
   assert(await focused(), `Unreachable by Tab: ${selector}`)
 }
-async function createPreference(ui, fixture, tuple, workspace) {
+// The macOS native select popup isn't rendered by CDP. Tab to its actual
+// combobox, then drive the DOM selection/change; Enter activates actual buttons.
+async function chooseOption(ui, selector, name) {
+  await tabTo(ui, selector)
+  const evidence = await ui.cdp.evaluate(`(() => {
+    const field = document.querySelector(${JSON.stringify(selector)});
+    const option = Array.from(field.options).find(o => o.text === ${JSON.stringify(name)});
+    if (!option || field.disabled || document.activeElement !== field) return null;
+    const from = field.selectedOptions[0]?.text;
+    field.value = option.value;
+    field.dispatchEvent(new Event('change', { bubbles: true }));
+    return { from, to: option.text, label: field.labels[0]?.textContent || field.ariaLabel };
+  })()`)
+  assert(evidence, `Missing enabled option: ${name}`)
+  return evidence
+}
+
+async function createPreference(ui, fixture, tuple, workspace, productTitle) {
   const { cdp, click, until, visible } = ui
   await click(`${page} button`, '+ New preference')
   for (const [field, text] of Object.entries(tuple)) {
     await click(`${form} textarea[id$="-${field}"]`)
     await cdp.request('Input.insertText', { text })
   }
-  if (workspace) await click(`${form} button[role="radio"][data-value="workspace"]`, 'Current workspace')
+  const selection = productTitle ? await chooseOption(ui, `${form} select.weir-taste-scope-field`, productTitle) : null
+  if (workspace && !productTitle) await click(`${form} button[role="radio"][data-value="workspace"]`, 'Current workspace')
+  if (selection) { ui.report('cross-workspace-select.json', selection); await ui.screenshot('cross-workspace-editor') }
   await click(`${form} [role="radio"][data-value="hot"]`, 'Pinned')
   await click(`${form} button[type="submit"]`, 'Save')
   await until(`saved ${tuple.prefer}`, () => visible(rows, tuple.prefer))
   const entry = readStore(fixture).entries.find(r => r.prefer_text === tuple.prefer)
   assert.deepEqual([entry.scope, entry.status, entry.tier, entry.revision, entry.user_locked], [workspace ? 'workspace' : 'global', 'active', 'hot', 1, 1])
+  return entry
 }
 
 async function exportPackage(ui, fixture) {
@@ -182,7 +208,7 @@ async function loadPackage(ui, file) {
   await cdp.key('Enter')
   await until('real JSONL import receipt', () => visible(sync, 'Created 3, merged 0'))
   await screenshot('jsonl-import-result')
-  await cdp.key('Escape')
+  await closeSync(ui)
 }
 
 function transferClosed(source, destination, run) {
@@ -206,27 +232,80 @@ function transferClosed(source, destination, run) {
   return before
 }
 
-async function associate(ui, fixture) {
+const groupSelect = `${sync} .weir-taste-bindings select[id$="-group"]`
+const targetSelect = `${sync} .weir-taste-bindings select[id$="-target"]`
+const applyBinding = `${sync} .weir-taste-bindings button`
+const confirmBinding = `${page} dialog[open]:not(.weir-taste-sync-dialog)`
+async function associate(ui, pendingCount) {
   await openSync(ui)
-  assert(await ui.visible(sync, group), 'Data & Sync must show the unmatched source group before association')
+  assert(await ui.visible(sync, `${pendingCount} group(s) not associated`))
+  await chooseOption(ui, groupSelect, `${group} (not associated) · 2 preference(s)`)
+  const selection = await chooseOption(ui, targetSelect, target)
+  const chosenGroup = await ui.cdp.evaluate(`document.querySelector(${JSON.stringify(groupSelect)}).selectedOptions[0].text`)
+  assert.equal(chosenGroup, `${group} (not associated) · 2 preference(s)`)
   await ui.screenshot('pending-association')
-  const prompt = createInterface({ input: process.stdin, output: process.stdout })
-  try {
-    console.log(`\n${fixture.root}: in this fixture Desktop only, record the pending group count (expected 2). Choose “${target}” for “${group}” in Data & Sync, capture the preview, then confirm once. Do not edit individual preferences.`)
-    const ask = question => prompt.question(question, { signal: ui.signal })
-    const count = (await ask('Before confirming, enter the displayed group count: ')).trim()
-    assert.equal(count, '2')
-    await ask('Leave the preview open; press Return here to capture it. ')
-    const dialogs = () => ui.cdp.evaluate(`Array.from(document.querySelectorAll('dialog[open]'), d => d.innerText)`)
-    const preview = await dialogs()
-    assert(preview.some(text => text.includes(group) && text.includes(target)), 'Preview must identify the old group and chosen target')
-    await ui.screenshot('association-preview')
-    await ask('Confirm exactly once in Desktop. Leave Data & Sync open, then press Return here. ')
-    assert(await ui.visible(sync), 'Leave the result visible in Data & Sync')
-    ui.report('association-operator.json', { group, target, count: Number(count), preview, result: await dialogs() })
-    await ui.screenshot('association-confirmed')
-  } finally { prompt.close() }
-  await ui.cdp.key('Escape')
+  await tabTo(ui, applyBinding)
+  await ui.cdp.key('Enter')
+  await ui.until('unoccupied workspace associated from the first action', () => ui.visible(sync, `“${group}” is now associated with ${target}.`))
+  assert(!(await ui.visible(confirmBinding)), 'Unoccupied workspace needs no secondary confirmation')
+  ui.report('association-ui.json', { group: chosenGroup, selection, extraConfirmation: false })
+  await ui.screenshot('association-confirmed')
+  await closeSync(ui)
+}
+
+async function crossWorkspaceAndCancel(ui, fixture) {
+  const { cdp, report, screenshot, until, visible } = ui
+  await probe(ui, fixture, fixture.workspaces[0], 'cross-open-A', restoredMarkers)
+  await openPanel(ui)
+  const meterTitle = () => cdp.evaluate(`document.querySelector(${JSON.stringify(`${page} [role="meter"]`)})?.title`)
+  const originalMeter = await until('A’s scoped core card loaded', meterTitle)
+  const card = await createPreference(ui, fixture, crossPref, true, unrelated)
+  await chooseOption(ui, `${page} select[aria-label="Scope"]`, unrelated)
+  const newMeter = await cdp.evaluate(`document.querySelector(${JSON.stringify(`${page} [role="meter"]`)}).title`)
+  assert.equal(newMeter, originalMeter, 'Managing B must not change A’s runtime core card')
+  assert(await visible(rows, crossPref.prefer) && !(await visible(rows, prefs[0].prefer)))
+  await screenshot('cross-workspace-filter')
+  await openSync(ui)
+  if (!(await visible(groupSelect))) await ui.click(`${sync} button[aria-expanded="false"]`, 'Workspace associations')
+  await chooseOption(ui, groupSelect, `${group} · 2 preference(s)`)
+  const selection = await chooseOption(ui, targetSelect, unrelated)
+  await cdp.setViewport(360, 900, true)
+  await cdp.setPageZoom(2)
+  const narrow = () => cdp.evaluate(`(() => {
+    const v = visualViewport, control = document.activeElement, dialog = control.closest('dialog');
+    if (!dialog || innerWidth !== 360 || v.scale !== 2 || v.width !== 180) return null;
+    const r = control.getBoundingClientRect();
+    const visible = r.width > 0 && r.left >= v.offsetLeft - 1 && r.right <= v.offsetLeft + v.width + 1 &&
+      r.top >= v.offsetTop - 1 && r.bottom <= v.offsetTop + v.height + 1;
+    return { width: v.width, scale: v.scale, visible, noHorizontalOverflow: dialog.scrollWidth <= dialog.clientWidth + 1, focus: control.textContent };
+  })()`)
+  const before = readStore(fixture)
+  await tabTo(ui, applyBinding)
+  await cdp.key('Enter')
+  await until('replacement prompt', () => visible(confirmBinding, 'Change workspace association?'))
+  const preview = await cdp.evaluate(`document.querySelector(${JSON.stringify(confirmBinding)}).innerText`)
+  for (const text of [group, target, unrelated, 'will stop using', 'will no longer be associated', 'preferences are kept']) assert(preview.includes(text), text)
+  assert(await cdp.evaluate(`document.activeElement.textContent === 'Cancel'`))
+  await screenshot('replacement-preview')
+  const previewLayout = await until('preview focus at 360px / 200%', narrow)
+  assert(previewLayout.visible && previewLayout.noHorizontalOverflow)
+  await cdp.key('Tab')
+  assert(await cdp.evaluate(`document.activeElement.textContent === 'Change association'`))
+  await cdp.key('Tab')
+  assert(await cdp.evaluate(`document.activeElement.textContent === 'Cancel'`))
+  await screenshot('replacement-preview-360-at-200')
+  await cdp.key('Escape')
+  await until('cancel returns keyboard focus to association action', () => cdp.evaluate(`document.activeElement.matches(${JSON.stringify(applyBinding)})`))
+  assert.deepEqual(readStore(fixture), before, 'Replacement cancel must not change any entry, history, or local binding')
+  await screenshot('replacement-cancel-focus')
+  await tabTo(ui, `${sync} button[aria-label="Close"]`)
+  await cdp.key('Enter')
+  await until('keyboard closes Data & Sync', async () => !(await visible(sync)))
+  await cdp.setPageZoom(1)
+  await cdp.setViewport(1440, 960)
+  await probe(ui, fixture, fixture.workspaces[0], 'cross-A-after-filter-cancel', restoredMarkers)
+  await probe(ui, fixture, fixture.workspaces[1], 'cross-B-after-filter-cancel', [globalPref.prefer, crossPref.prefer])
+  report('cross-workspace-and-cancel.json', { entryId: card.entry_id, revision: card.revision, selection, preview, previewLayout, originalMeter, newMeter, cancelled: true })
 }
 
 const root = newRun()
@@ -253,7 +332,7 @@ try {
     for (const pref of prefs) await createPreference(ui, a, pref, true)
     await createPreference(ui, a, globalPref, false)
     await ui.screenshot('source-preferences')
-    await probe(ui, a, a.workspaces[0], 'source-A', markers)
+    await probe(ui, a, a.workspaces[0], 'source-A', restoredMarkers)
     await probe(ui, a, a.workspaces[1], 'source-B', [globalPref.prefer])
     await openPanel(ui)
     return exportPackage(ui, a)
@@ -308,12 +387,12 @@ try {
         return { imported, beforeA, beforeB }
       }
       assert.equal(imported.schema, 4, 'Integrated product must have the v3→v4 owner migration')
-      await associate(ui, fixture)
+      await associate(ui, leg === 'sqlite' ? 2 : 1)
       const associated = readStore(fixture)
       ui.report('after-association.json', associated)
       assert.deepEqual(associated.entries, imported.entries, 'Local association must not rewrite entries')
       assert.deepEqual(associated.revisions, imported.revisions, 'Local association must not change the restored revision history')
-      await probe(ui, fixture, fixture.workspaces[0], `${leg}-associated-A`, markers, beforeA)
+      await probe(ui, fixture, fixture.workspaces[0], `${leg}-associated-A`, restoredMarkers, beforeA)
       await probe(ui, fixture, fixture.workspaces[1], `${leg}-associated-B`, [globalPref.prefer], beforeB)
       check(`${leg}: the existing A session now injects both workspace cards after one UI association; B stays global-only`)
       return { imported, beforeA, beforeB }
@@ -322,7 +401,7 @@ try {
     await runDesktop(fixture, 'restart', port, async ui => {
       // Fresh sessions after a cold reboot prove the profile binding, not a
       // remembered session projection from the pre-association turns.
-      await probe(ui, fixture, fixture.workspaces[0], `${leg}-restart-A`, integrated ? markers : [globalPref.prefer])
+      await probe(ui, fixture, fixture.workspaces[0], `${leg}-restart-A`, integrated ? restoredMarkers : [globalPref.prefer])
       await probe(ui, fixture, fixture.workspaces[1], `${leg}-restart-B`, [globalPref.prefer])
       const reopened = readStore(fixture)
       ui.report('after-restart.json', reopened)
@@ -331,6 +410,11 @@ try {
       await openPanel(ui)
       await openSync(ui)
       await ui.screenshot('data-sync-after-restart')
+      if (integrated && leg === 'sqlite') {
+        await closeSync(ui)
+        await crossWorkspaceAndCancel(ui, fixture)
+        check('A→B UI creation and filter preserve A runtime scope; Escape cancels occupied-target replacement with no write')
+      }
     })
     check(`${leg}: cold restart ${integrated ? 'keeps single association effective in A only' : 'does not make the old path-keyed cards effective'}`)
   }

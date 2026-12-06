@@ -10,8 +10,8 @@ test('Taste model needs no imports and filters live entries, candidates, locked 
   assert.equal(definition.chunk, 'client.taste-model.js')
   assert.equal(model.TASTE_PAGE_ID, 'weir-taste')
   const entries = [
-    { ...tuple, status: 'active', scope: 'global', categories: ['coding'], tier: 'warm' },
-    { ...tuple, status: 'trial', scope: 'workspace', categories: ['ui'], tier: 'hot', exceptions: ['On large screens'] },
+    { ...tuple, status: 'active', ownerId: null, categories: ['coding'], tier: 'warm' },
+    { ...tuple, status: 'trial', ownerId: 'team-a', categories: ['ui'], tier: 'hot', exceptions: ['On large screens'] },
     { ...tuple, status: 'active', userLocked: true, pendingSuggestions: [{}] },
     { ...tuple, status: 'active', userLocked: false, pendingSuggestions: [{}] },
     { ...tuple, status: 'active', deletedAt: 1 },
@@ -20,9 +20,9 @@ test('Taste model needs no imports and filters live entries, candidates, locked 
   assert.equal(model.filterEntries(entries).length, 4)
   assert.deepEqual(model.filterEntries(entries, { tab: 'pending' }), [entries[2], entries[5]])
   assert.deepEqual(model.filterEntries(entries, { tab: 'inactive' }), [entries[6]])
-  assert.deepEqual(model.filterEntries(entries, { scope: 'workspace', category: 'ui', tier: 'hot', query: ' LARGE SCREENS ' }), [entries[1]])
-  assert.deepEqual(model.filterEntries(entries, { scope: 'global', category: 'coding', tier: 'warm', query: 'verify' }), [entries[0]])
-  assert.deepEqual(model.filterEntries(entries, { scope: 'global', query: 'unrelated' }), [])
+  assert.deepEqual(model.filterEntries(entries, { ownerId: 'team-a', category: 'ui', tier: 'hot', query: ' LARGE SCREENS ' }), [entries[1]])
+  assert.deepEqual(model.filterEntries(entries, { ownerId: null, category: 'coding', tier: 'warm', query: 'verify' }), [entries[0]])
+  assert.deepEqual(model.filterEntries(entries, { ownerId: null, query: 'unrelated' }), [])
 })
 
 test('pending badge counts trials, candidates, locked updates, and repository docs only', () => {
@@ -30,18 +30,18 @@ test('pending badge counts trials, candidates, locked updates, and repository do
   for (const value of [undefined, {}, { counts: { trial: -1, candidate: '2', pendingSuggestions: 2.5, docSuggestions: -2 } }]) assert.equal(model.badgeCountOf(value), 0)
 })
 
-test('draft validation trims prose, normalizes tags and exceptions, and enforces bounds and scope', () => {
+test('draft validation trims prose, normalizes tags and exceptions, and enforces bounds', () => {
   const valid = model.validateEntryDraft({ ...tuple, categories: ['ui', 'general', 'ui', 'unknown'], exceptions: [' Demo ', 'Demo', '', 'Prod'], tier: 'hot' })
-  assert.deepEqual(valid.payload, { when: 'During review', prefer: 'Small changes', over: 'Large patches', because: 'Easier to verify', scope: 'global', tier: 'hot', categories: ['general', 'ui'], exceptions: ['Demo', 'Prod'] })
-  const invalid = model.validateEntryDraft({ ...tuple, when: ' ', because: 'x'.repeat(601), prefer: 'x\0x', scope: 'workspace', exceptions: Array.from({ length: 33 }, (_, n) => String(n)) }, { hasWorkspace: false })
-  assert.deepEqual(invalid, { ok: false, payload: null, errors: { when: 'required', because: 'tooLong', prefer: 'invalid', scope: 'workspaceUnavailable', exceptions: 'tooMany' } })
+  assert.deepEqual(valid.payload, { when: 'During review', prefer: 'Small changes', over: 'Large patches', because: 'Easier to verify', tier: 'hot', categories: ['general', 'ui'], exceptions: ['Demo', 'Prod'] })
+  const invalid = model.validateEntryDraft({ ...tuple, when: ' ', because: 'x'.repeat(601), prefer: 'x\0x', exceptions: Array.from({ length: 33 }, (_, n) => String(n)) })
+  assert.deepEqual(invalid, { ok: false, payload: null, errors: { when: 'required', because: 'tooLong', prefer: 'invalid', exceptions: 'tooMany' } })
   assert.equal(model.validateEntryDraft({ ...tuple, exceptions: ['x'.repeat(401)] }).errors.exceptions, 'tooLong')
 })
 
 test('promotion text is portable, readable Markdown with no internal metadata', () => {
-  const snippet = model.formatPromotionSnippet({ ...tuple, scope: 'workspace', repoLabel: 'weir/examples', categories: ['coding'], exceptions: ['Generated code'], entryId: 'private-id', repoKey: 'private-key' })
+  const snippet = model.formatPromotionSnippet({ ...tuple, ownerId: 'private-owner', categories: ['coding'], exceptions: ['Generated code'], entryId: 'private-id' }, 'Writing')
   assert.equal(snippet, [
-    '### Small changes', '', '- **Scope**: workspace (weir/examples) · coding', '- **When**: During review',
+    '### Small changes', '', '- **Scope**: workspace (Writing) · coding', '- **When**: During review',
     '- **Prefer**: Small changes', '- **Over**: Large patches', '- **Because**: Easier to verify', '- **Exceptions**:', '  - Generated code',
   ].join('\n'))
 })
