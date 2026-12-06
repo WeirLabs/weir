@@ -97,3 +97,29 @@ test('supported browsers receive a named download with the exact export bytes', 
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.equal(revoked, 'blob:taste-fixture')
 })
+
+test('hotCardMetricsOf, usageMetricsOf, hasActiveFilter and categoryIconOf normalize safely', () => {
+  assert.equal(model.hotCardMetricsOf(null), null)
+  assert.deepEqual(model.hotCardMetricsOf({ includedCount: 5, pinnedCount: 2, maxEntries: 20, estimatedTokens: 180, maxTokens: 800 }), {
+    includedCount: 5, pinnedCount: 2, autoCount: 3, maxEntries: 20, pinnedPct: 10, autoPct: 15, estimatedTokens: 180, maxTokens: 800,
+  })
+  const empty = { includedCount: 0, pinnedCount: 0, maxEntries: 7, estimatedTokens: 0, maxTokens: 345 }
+  assert.deepEqual(model.hotCardMetricsOf(empty), { ...empty, autoCount: 0, pinnedPct: 0, autoPct: 0 })
+  for (const invalid of [{ maxEntries: undefined }, { maxTokens: 0 }, { maxTokens: Infinity }, { maxEntries: -7 },
+    { maxEntries: '7' }, { maxEntries: 2.5 }, { includedCount: 8 }, { pinnedCount: 1 }, { estimatedTokens: 346 }]) {
+    assert.equal(model.hotCardMetricsOf({ ...empty, ...invalid }), null)
+  }
+  assert.deepEqual(model.usageMetricsOf({ appliedCount: 0, recallCount: 0, overriddenCount: 0 }), {
+    total: 0, max: 0, items: [{ key: 'applied', count: 0, pct: 0 }, { key: 'recalled', count: 0, pct: 0 }, { key: 'overridden', count: 0, pct: 0 }],
+  })
+  assert.deepEqual(model.usageMetricsOf({ appliedCount: 4, recallCount: 2, overriddenCount: 1 }), {
+    total: 7, max: 4, items: [{ key: 'applied', count: 4, pct: 100 }, { key: 'recalled', count: 2, pct: 50 }, { key: 'overridden', count: 1, pct: 25 }],
+  })
+  assert.equal(model.hasActiveFilter({ scope: 'all', category: 'all', tier: 'all', query: '  ' }), false)
+  assert.equal(model.hasActiveFilter({ scope: 'global', category: 'all', tier: 'all', query: '' }), true)
+  assert.equal(model.hasActiveFilter({ scope: 'all', category: 'ui', tier: 'all', query: '' }), true)
+  assert.equal(model.hasActiveFilter({ scope: 'all', category: 'all', tier: 'hot', query: '' }), true)
+  assert.equal(model.hasActiveFilter({ scope: 'all', category: 'all', tier: 'all', query: 'review' }), true)
+  assert.equal(model.categoryIconOf('coding'), 'cat-coding')
+  assert.equal(model.categoryIconOf('unknown'), 'cat-general')
+})

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TasteBroker, TASTE_DEFAULTS } from '../../src/taste/broker.js'
@@ -271,4 +271,74 @@ test('sessionId derives workspace binding from live agents and cold sessionQuery
   assert.equal(missingOverview.workspace, null)
   const missingList = await broker.listEntries({ sessionId: 'missing-session' })
   assert.ok(Array.isArray(missingList))
+})
+
+test('overview().hotCard reports real pinned/auto counts, budget caps, and workspace isolation', async t => {
+  const options = { tasteHotMaxEntries: 3, tasteHotMaxTokens: 800 }
+  const { broker, home } = fixture(t, { config: () => options })
+  const repoA = join(home, 'repo-a')
+  const repoB = join(home, 'repo-b')
+  mkdirSync(repoA)
+  mkdirSync(repoB)
+
+  await broker.createEntry({ ...tuple, prefer: 'Global pinned', tier: 'hot', scope: 'global' })
+  await broker.createEntry({ ...tuple, prefer: 'Global auto', tier: 'auto', scope: 'global' })
+  await broker.createEntry({ ...tuple, prefer: 'Global warm', tier: 'warm', scope: 'global' })
+  const disabled = await broker.createEntry({ ...tuple, prefer: 'Global disabled', tier: 'hot', scope: 'global' })
+  await broker.setStatus({ entryId: disabled.entryId, status: 'disabled' })
+  await broker.createEntry({ entry: { ...tuple, prefer: 'Repo A pinned', tier: 'hot', scope: 'workspace' }, workspaceKey: repoA })
+  await broker.createEntry({ entry: { ...tuple, prefer: 'Repo B auto', tier: 'auto', scope: 'workspace' }, workspaceKey: repoB })
+
+  const ovA = await broker.overview({ workspaceKey: repoA })
+  assert.equal(ovA.hotCard.includedCount, 3)
+  assert.equal(ovA.hotCard.pinnedCount, 2)
+  assert.equal(ovA.hotCard.maxEntries, 3)
+  assert.equal(ovA.hotCard.maxTokens, 800)
+  assert.ok(ovA.hotCard.estimatedTokens > 0)
+
+  const ovB = await broker.overview({ workspaceKey: repoB })
+  assert.equal(ovB.hotCard.includedCount, 3)
+  assert.equal(ovB.hotCard.pinnedCount, 1)
+
+  const context = cwd => ({ agent: { session: { header: { cwd } } } })
+  const unbound = await broker.overview()
+  assert.equal(unbound.workspace, null)
+  assert.equal(unbound.counts.active, 5, 'management still lists both repositories')
+  assert.deepEqual(unbound.hotCard, { includedCount: 2, pinnedCount: 1, maxEntries: 3,
+    estimatedTokens: Math.ceil(broker.renderTier1(context()).length / 4), maxTokens: 800 })
+  assert.doesNotMatch(broker.renderTier1(context()), /Repo [AB]/)
+  assert.equal(ovA.hotCard.estimatedTokens, Math.ceil(broker.renderTier1(context(repoA)).length / 4))
+  options.tasteLearningEnabled = false
+  for (const workspaceKey of [undefined, repoA]) {
+    const disabled = await broker.overview({ workspaceKey })
+    assert.equal(disabled.tasteLearningEnabled, false)
+    assert.ok(disabled.counts.active > 0)
+    assert.deepEqual(disabled.hotCard, { includedCount: 0, pinnedCount: 0, maxEntries: 3, estimatedTokens: 0, maxTokens: 800 })
+    assert.equal(broker.renderTier1(context(workspaceKey)), '')
+  }
+  options.tasteLearningEnabled = true
+
+  options.tasteHotMaxEntries = 1
+  const ovCapped = await broker.overview({ workspaceKey: repoA })
+  assert.equal(ovCapped.hotCard.includedCount, 1)
+  assert.equal(ovCapped.hotCard.pinnedCount, 1)
+  assert.equal(ovCapped.hotCard.maxEntries, 1)
+
+  options.tasteHotMaxEntries = 20
+  options.tasteHotMaxTokens = 10
+  const ovTokenZero = await broker.overview({ workspaceKey: repoA })
+  assert.deepEqual(ovTokenZero.hotCard, { includedCount: 0, pinnedCount: 0, maxEntries: 20, estimatedTokens: 0, maxTokens: 10 })
+})
+
+test('remote tier changes reject a stale entry revision atomically', async t => {
+  const { broker } = fixture(t)
+  const remote = createTasteRemoteService({ broker: () => broker })
+  const entry = await broker.createEntry(tuple)
+  const latest = await broker.updateEntry({ entryId: entry.entryId, patch: { because: 'Concurrent edit' } })
+  const stale = await remote.setTier({ entryId: entry.entryId, expectedRevision: entry.revision, tier: 'hot' })
+  assert.equal(stale.error?.code, 'REVISION_CONFLICT')
+  assert.deepEqual(broker.getEntry(entry), latest)
+  const saved = await remote.setTier({ entryId: entry.entryId, expectedRevision: latest.revision, tier: 'hot' })
+  assert.equal(saved.value?.tier, 'hot')
+  assert.equal(saved.value?.revision, latest.revision + 1)
 })

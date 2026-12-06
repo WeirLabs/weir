@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { TasteBroker } from '../../src/taste/broker.js'
-import { renderTasteCard, TASTE_VARIABLE_NAME } from '../../src/taste/injection/prompt.js'
+import { renderTasteCard, summarizeTasteCard, TASTE_VARIABLE_NAME } from '../../src/taste/injection/prompt.js'
 import { renderChildTasteSlice } from '../../src/taste/injection/slice.js'
 import { apply } from '../../src/taste/index.js'
 import { parseRememberInput } from '../../src/taste/injection/tools.js'
@@ -42,6 +42,42 @@ test('Tier 1 orders hot, workspace, status, weight then id and enforces both cap
   assert.equal(renderTasteCard({ entries, hotMaxTokens: 10 }), '')
   assert.equal(renderTasteCard({ entries, enabled: false }), '')
   assert.equal(renderTasteCard({ entries, context: { agent: { session: { header: { delegationDepth: 1 } } } } }), '')
+})
+
+test('summarizeTasteCard mirrors Tier 1 selection under entry cap, token cap, pinned vs auto, warm and inactive statuses', () => {
+  const entries = [
+    sample('hot-1', { tier: 'hot', status: 'active' }),
+    sample('hot-2', { tier: 'hot', status: 'trial' }),
+    sample('auto-1', { tier: 'auto', status: 'active', scope: 'workspace' }),
+    sample('warm-1', { tier: 'warm', status: 'active' }),
+    sample('disabled-1', { tier: 'hot', status: 'disabled' }),
+    sample('candidate-1', { tier: 'hot', status: 'candidate' }),
+    sample('deleted-1', { tier: 'hot', status: 'active', deletedAt: 1 }),
+  ]
+  const full = summarizeTasteCard({ entries })
+  const renderedFull = renderTasteCard({ entries })
+  assert.equal(full.includedCount, 3)
+  assert.equal(full.pinnedCount, 2)
+  assert.equal(full.maxEntries, 20)
+  assert.equal(full.maxTokens, 800)
+  assert.equal(full.estimatedTokens, Math.ceil(renderedFull.length / 4))
+
+  const entryCapped = summarizeTasteCard({ entries, hotMaxEntries: 1 })
+  assert.equal(entryCapped.includedCount, 1)
+  assert.equal(entryCapped.pinnedCount, 1)
+  assert.equal(entryCapped.maxEntries, 1)
+
+  const tokenCapped = summarizeTasteCard({ entries, hotMaxTokens: 80 })
+  const renderedTokenCapped = renderTasteCard({ entries, hotMaxTokens: 80 })
+  assert.equal(tokenCapped.includedCount, renderedTokenCapped.split('\n- ').length - 1)
+  assert.equal(tokenCapped.estimatedTokens, Math.ceil(renderedTokenCapped.length / 4))
+  assert.ok(tokenCapped.estimatedTokens <= 80)
+
+  assert.deepEqual(summarizeTasteCard({ entries, enabled: false }), { includedCount: 0, pinnedCount: 0, maxEntries: 20, estimatedTokens: 0, maxTokens: 800 })
+  assert.equal(renderTasteCard({ entries, enabled: false }), '')
+
+  const empty = summarizeTasteCard({ entries, hotMaxTokens: 10 })
+  assert.deepEqual(empty, { includedCount: 0, pinnedCount: 0, maxEntries: 20, estimatedTokens: 0, maxTokens: 10 })
 })
 
 test('broker renders a cache-stable card per repository, version and budget', async t => {

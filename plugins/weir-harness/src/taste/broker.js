@@ -1,12 +1,12 @@
 import { dirname, isAbsolute, join } from 'node:path'
-import { LIVE_STATUSES, TASTE_CATEGORIES, TASTE_SCOPES, TasteContractError, canonicalEnum, canonicalText } from './store/contracts.js'
+import { LIVE_STATUSES, TASTE_CATEGORIES, TASTE_SCOPES, TASTE_TIERS, TasteContractError, canonicalEnum, canonicalText } from './store/contracts.js'
 import { openTasteDatabase } from './store/db.js'
 import { TasteEntriesStore } from './store/entries.js'
 import { computeDecayHints, exportJsonBackup, exportMarkdown, tasteExportMetadata, TASTE_EXPORT_DIR, writeTasteExportFile } from './store/export.js'
 import { exportSyncOps, importSyncOps } from './store/sync.js'
 import { bindWorkspace, boundRepoIdentity } from './store/repo-key.js'
 import { inspectLegacyDecisionDb, importLegacyDecisionDb } from './migration/legacy-decision.js'
-import { renderTasteCard, DEFAULT_HOT_MAX_ENTRIES, DEFAULT_HOT_MAX_TOKENS } from './injection/prompt.js'
+import { renderTasteCard, summarizeTasteCard, DEFAULT_HOT_MAX_ENTRIES, DEFAULT_HOT_MAX_TOKENS } from './injection/prompt.js'
 import { renderChildTasteSlice } from './injection/slice.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
 import { TasteCaptureScheduler } from './capture/scheduler.js'
@@ -182,8 +182,11 @@ export class TasteBroker {
       counts[entry.status]++
       counts.pendingSuggestions += entry.pendingSuggestions.length
     }
-    const { tasteLearningEnabled, tasteAutoAnswerDefault } = this.config()
-    return { workspace, counts, decayHints: computeDecayHints(entries), storeVersion: this.entries.storeVersion(), tasteLearningEnabled, tasteAutoAnswerDefault }
+    const { tasteLearningEnabled, tasteAutoAnswerDefault, tasteHotMaxEntries, tasteHotMaxTokens } = this.config()
+    // An unbound management list spans repositories, but Tier 1 is global-only.
+    const hotCard = summarizeTasteCard({ entries: workspace ? entries : entries.filter(entry => entry.scope === 'global'),
+      enabled: tasteLearningEnabled, hotMaxEntries: tasteHotMaxEntries, hotMaxTokens: tasteHotMaxTokens })
+    return { workspace, counts, hotCard, decayHints: computeDecayHints(entries), storeVersion: this.entries.storeVersion(), tasteLearningEnabled, tasteAutoAnswerDefault }
   }
 
   #exportResult(content, prefix, extension, writeFile) {
@@ -257,7 +260,9 @@ export class TasteBroker {
   setStatus({ entryId, status, summary, expectedRevision }) {
     return this.#entryMutation('status', this.entries.setStatus(entryId, status, { actor: 'user', summary, expectedRevision }))
   }
-  setTier({ entryId, tier }) { return this.#entryMutation('tier', this.entries.setTier(entryId, tier)) }
+  setTier({ entryId, tier, expectedRevision }) {
+    return this.#entryMutation('tier', this.entries.update(entryId, { tier: canonicalEnum(tier, TASTE_TIERS, 'tier') }, { expectedRevision }))
+  }
   rollbackEntry({ entryId, targetRevision, revision }) { return this.#entryMutation('rollback', this.entries.rollbackRevision(entryId, targetRevision ?? revision)) }
   deleteEntry({ entryId, hard }) {
     return hard === true ? this.#entryMutation('purge', this.entries.hardDelete(entryId)) : this.#entryMutation('delete', this.entries.softDelete(entryId))
