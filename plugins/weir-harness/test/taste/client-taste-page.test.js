@@ -16,7 +16,7 @@ const load = async (url, scope) => (await loadClientChunk(`lib/client.${url}.js`
 
 // Keep the hook state of each mounted element separately (especially the editor,
 // disclosures and confirmation). RPCs go to the real broker and SQLite store.
-async function mount(t, { bound = true, language = 'en', visualViewport, seedLegacy, config, projectOverview = value => value } = {}) {
+async function mount(t, { bound = true, registry = true, language = 'en', visualViewport, seedLegacy, config, projectOverview = value => value, beforeRpc } = {}) {
   const previousWindow = globalThis.window
   const runtimes = new Map()
   let runtime
@@ -41,7 +41,13 @@ async function mount(t, { bound = true, language = 'en', visualViewport, seedLeg
     old.exec("INSERT INTO agent_profile_revisions VALUES ('legacy-id', 'user', 1, 'Prefer short release notes', 0)")
     old.close()
   }
-  const broker = new TasteBroker({ profileContext: { home, name: 'test' }, config, agents: { get: () => bound ? { session: { header: { cwd: home } } } : null } })
+  const workspaces = ['workspace-a', 'workspace-b'].map((id, index) => ({
+    id, path: join(home, index ? 'writing-b' : 'writing-a'), title: 'Writing', sessionIds: index ? [] : ['fixture-session'],
+  }))
+  for (const workspace of workspaces) mkdirSync(workspace.path)
+  const broker = new TasteBroker({ profileContext: { home, name: 'test' }, config,
+    workspaceRegistry: registry ? { list: () => workspaces, get: id => workspaces.find(item => item.id === id) } : undefined,
+    agents: { get: () => bound ? { session: { id: 'fixture-session', header: { cwd: workspaces[0].path } } } : null } })
   const service = createTasteRemoteService({ broker: () => broker })
   const calls = [], counts = [], refreshes = []
   const props = {
@@ -51,6 +57,7 @@ async function mount(t, { bound = true, language = 'en', visualViewport, seedLeg
       const name = method.replace(/^weirTaste\//, '')
       const args = envelope.args.args
       calls.push({ name, args, signal })
+      await beforeRpc?.(name, args, broker)
       const result = await service[name](args)
       return { ok: true, value: name === 'overview' && result.ok ? { ...result, value: projectOverview(result.value) } : result }
     } } },
@@ -161,7 +168,8 @@ async function mount(t, { bound = true, language = 'en', visualViewport, seedLeg
   const change = (control, value) => { control.onChange({ target: { value } }); return render() }
   const fields = () => all(n => n.type === 'textarea')
   const save = async () => { await one(n => n.type === 'form', 'editor form').onSubmit({ preventDefault() {} }); return settle() }
-  return { broker, legacy, calls, counts, refreshes, props, one, all, button, click, tab, dialog, syncDialog, group, radio, choose, focused: () => focused, confirm, render, settle, row, select, change, fields, save, cleanup }
+  const selectField = label => one(n => n.type === 'select' && (n['aria-label'] === label || all(item => item.type === 'label' && item.htmlFor === n.id && textOf(item) === label).length), label)
+  return { broker, workspaces, legacy, calls, counts, refreshes, props, one, all, button, click, tab, dialog, syncDialog, group, radio, choose, focused: () => focused, confirm, render, settle, row, select, change, fields, save, selectField, cleanup }
 }
 
 test('four tabs show real counts with workspace scope, readable text, and no internal identifiers', async t => {
@@ -176,17 +184,18 @@ test('four tabs show real counts with workspace scope, readable text, and no int
   await h.broker.entries.create({ ...tuple, prefer: '另一条停用记录', status: 'disabled' })
   let tree = await h.settle()
   assert.equal(textOf(h.one(n => n.type === 'h1', 'page title')), '偏好与品味')
-  assert.match(textOf(tree), /全局 \+ 当前仓库/)
+  assert.match(textOf(tree), /会话使用全局偏好与「Writing」/)
   assert.deepEqual(h.all(n => n.type === 'button', h.one(n => n.type === 'nav', 'nav')).map(textOf), ['生效中2', '待确认2', '已停用与抑制2', '代答记录0'])
   assert.equal(h.all(n => n['data-variant'] === 'primary').length, 1)
   assert.deepEqual(h.counts.at(-1).slice(0, 2), [3, 'fixture-session'])
-  assert.deepEqual(h.calls.find(call => call.name === 'listEntries').args, { sessionId: 'fixture-session' })
+  assert.deepEqual(h.calls.find(call => call.name === 'overview').args, { sessionId: 'fixture-session' })
+  assert.deepEqual(h.calls.find(call => call.name === 'listEntries').args, {})
   await h.select(tuple.prefer)
   assert.match(textOf(h.render()), /尚无使用记录/)
   tree = await h.tab('待确认')
   assert.match(textOf(tree), /候选记录/)
   assert.match(textOf(tree), /新的例外/)
-  for (const secret of [entryId, active.repoKey, suggested.pendingSuggestions[0].suggestionId, active.originDeviceId]) {
+  for (const secret of [entryId, active.ownerId, suggested.pendingSuggestions[0].suggestionId, active.originDeviceId]) {
     assert.equal(JSON.stringify(tree).includes(secret), false, 'internal ID was rendered into a prop or text')
   }
   tree = await h.tab('已停用与抑制')
@@ -226,31 +235,35 @@ test('review surfaces show source excerpts and acknowledge notices without clear
   assert.deepEqual(h.calls.filter(call => call.name === 'listEvidence').map(call => call.args), [{ entryId: trial.entryId }, { entryId: candidate.entryId }])
 })
 
-test('Pending shows scoped repository documentation, copies verbatim Markdown, and reloads after marking handled', async t => {
+test('Pending shows both workspace docs but the runtime badge counts only A; Markdown copies verbatim', async t => {
   const h = await mount(t)
-  const { workspace } = await h.broker.overview({ sessionId: 'fixture-session' })
+  const make = workspaceId => h.broker.createEntry({ entry: tuple, target: { scope: 'workspace', workspaceId } })
+  const [a, b] = await Promise.all(h.workspaces.map(item => make(item.id)))
   const content = '## Review workflow\n\n-   Include an empty-workspace case.\n'
-  const suggestion = await h.broker.entries.addDocSuggestion({ ...workspace, title: 'Record the review workflow', content, targetDoc: 'docs/spikes.md' })
-  const otherRepoKey = workspace.repoKey.replace(/[0-9a-f]$/, last => last === 'f' ? 'e' : 'f')
-  await h.broker.entries.addDocSuggestion({ repoKey: otherRepoKey, title: 'Another repository', content, targetDoc: 'AGENTS.md' })
+  const suggestion = await h.broker.entries.addDocSuggestion({ ownerId: a.ownerId, title: 'Record the review workflow', content, targetDoc: 'docs/spikes.md' })
+  await h.broker.entries.addDocSuggestion({ ownerId: b.ownerId, title: 'Research workspace documentation', content, targetDoc: 'AGENTS.md' })
   const copied = []
   const oldClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => copied.push(text) } })
   t.after(() => { if (oldClipboard) Object.defineProperty(navigator, 'clipboard', oldClipboard); else delete navigator.clipboard })
   await h.settle()
   const tree = await h.tab('Pending review')
-  assert.match(textOf(tree), /Suggested repository documentation/)
+  assert.match(textOf(tree), /Suggested project documentation/)
   assert.match(textOf(tree), /Record the review workflow/)
   assert.match(textOf(tree), /Suggested file.*docs\/spikes\.md/)
-  assert.doesNotMatch(textOf(tree), /Another repository/)
-  assert.equal(h.one(n => n.type === 'pre' && n.className === 'weir-taste-snippet', 'Markdown').children, suggestion.content)
-  assert.deepEqual(h.calls.find(call => call.name === 'listDocSuggestions').args, { sessionId: 'fixture-session' })
+  assert.match(textOf(tree), /Research workspace documentation/)
+  const doc = h.one(n => n.type === 'article' && textOf(n).includes('Record the review workflow'), 'A document suggestion')
+  assert.equal(h.one(n => n.type === 'pre' && n.className === 'weir-taste-snippet', 'Markdown', doc).children, suggestion.content)
+  assert.deepEqual(h.calls.find(call => call.name === 'listDocSuggestions').args, {})
   assert.equal(h.counts.at(-1)[0], 1)
-  await h.click('Copy Markdown')
+  await h.click('Copy Markdown', doc)
   assert.deepEqual(copied, [suggestion.content])
-  assert.match(textOf(await h.click('Mark handled')), /Nothing waiting for your review/)
+  const currentDoc = h.one(n => n.type === 'article' && textOf(n).includes('Record the review workflow'), 'A document suggestion')
+  const remaining = await h.click('Mark handled', currentDoc)
+  assert.doesNotMatch(textOf(remaining), /Record the review workflow/)
+  assert.match(textOf(remaining), /Research workspace documentation/)
   assert.deepEqual(h.calls.find(call => call.name === 'dismissDocSuggestion').args, { suggestionId: suggestion.suggestionId })
-  assert.equal((await h.broker.listDocSuggestions({ sessionId: 'fixture-session' })).length, 0)
+  assert.equal((await h.broker.listDocSuggestions({ ownerId: a.ownerId })).length, 0)
   assert.equal(h.counts.at(-1)[0], 0)
   assert.equal(h.refreshes.length, 1)
 })
@@ -266,7 +279,7 @@ test('create, edit, pin, disable, re-enable, roll back and permanently delete in
   const fields = ['when', 'prefer', 'over', 'because']
   fields.forEach((field, i) => h.change(h.fields()[i], tuple[field]))
   assert.match(textOf(h.render()), /26\/600/)
-  await h.choose('Applies to', 'workspace', h.one(n => n.type === 'form', 'editor'))
+  assert.equal(h.selectField('Applies to').value, 'workspace:workspace-a')
   await h.click('Coding')
   await h.click('Add exception')
   h.change(h.one(n => n['aria-label'] === 'Exception 1', 'exception'), 'To meet a release')
@@ -398,7 +411,7 @@ test('compact drill-in tracks the 200% visual viewport without page timers or bo
     addEventListener: (name, callback) => listeners.set(name, callback),
     removeEventListener: (name, callback) => { assert.equal(listeners.get(name), callback); listeners.delete(name) },
   }
-  const h = await mount(t, { bound: false, visualViewport: viewport })
+  const h = await mount(t, { bound: false, registry: false, visualViewport: viewport })
   await h.broker.createEntry(tuple)
   const page = await h.settle()
   assert.equal(page['data-visual-viewport'], 'compact')
@@ -410,8 +423,9 @@ test('compact drill-in tracks the 200% visual viewport without page timers or bo
   await h.click('Back to list')
   assert.equal(drillIn(), false)
   await h.click('+ New preference')
-  assert.equal(h.radio('Applies to', 'workspace', h.one(n => n.type === 'form', 'editor')).disabled, true)
-  assert.match(textOf(h.render()), /Open a session inside a workspace/)
+  const scope = h.selectField('Applies to')
+  assert.deepEqual(h.all(n => n.type === 'option', scope).map(textOf), ['Global'])
+  assert.match(textOf(h.render()), /Add a folder as a workspace in Harness/)
   h.change(h.fields()[0], 'Unsaved draft')
   await h.click('Back to list')
   await h.confirm('Discard changes')
@@ -512,7 +526,7 @@ test('Auto-answer history tab lists records in reverse chronological order and s
 test('an applied History citation follows a preference into Disabled without changing the store', async t => {
   const h = await mount(t)
   const preference = 'Review one change at a time'
-  const entry = await h.broker.createEntry({ ...tuple, prefer: preference })
+  const entry = await h.broker.createEntry({ entry: { ...tuple, prefer: preference }, target: { scope: 'workspace', workspaceId: h.workspaces[0].id } })
   const flight = h.broker.graceCoordinator.startGrace({
     rootSessionId: 'fixture-session', callId: 'disable-citation', questions: [{ id: 'q', question: 'Split the review?' }],
     proposedAnswers: [{ id: 'q', selected: ['Split it'] }], rationale: 'The preference favors small reviews.',
@@ -535,6 +549,7 @@ test('an applied History citation follows a preference into Disabled without cha
   const currentTab = h.one(n => n.type === 'button' && n['aria-pressed'] === true, 'selected tab', h.one(n => n.type === 'nav', 'nav'))
   assert.equal(textOf(currentTab), 'Disabled & suppressed1')
   const disabledRow = h.one(n => n.type === 'article' && textOf(n).includes(preference), 'cited disabled row')
+  assert.match(textOf(disabledRow), /Writing · When reviewing patches/)
   assert.equal(h.focused(), disabledRow.target)
   assert.equal(h.calls.length, calls, 'following a citation is local navigation')
   assert.deepEqual(h.broker.getEntry({ entryId: entry.entryId }), before)
@@ -752,4 +767,125 @@ test('history labels every non-applied state as proposed and separates a multi-q
     assert.match(text, state === 'applied' ? /Applied answerFirst final/ : /Proposed answerFirst proposal/)
     assert.doesNotMatch(text, state === 'applied' ? /proposal/ : /Applied answer/)
   }
+})
+
+for (const bound of [true, false]) test(`concrete scope saves to B ${bound ? 'from A' : 'without an active session'} and an unchanged edit keeps B`, async t => {
+  const h = await mount(t, { bound })
+  const [a, b] = h.workspaces
+  await h.broker.createEntry({ entry: { ...tuple, prefer: 'Always global' }, target: { scope: 'global' } })
+  await h.settle()
+  await h.click('+ New preference')
+  const field = () => h.selectField('Applies to')
+  const options = h.all(n => n.type === 'option', field())
+  assert.deepEqual(options.map(textOf), ['Global', `Writing — ${a.path}`, `Writing — ${b.path}`])
+  assert.equal(field().value, options[bound ? 1 : 0].value)
+  h.change(field(), options[2].value)
+  for (const [i, key] of ['when', 'prefer', 'over', 'because'].entries()) h.change(h.fields()[i], tuple[key])
+  await h.save()
+  const inventory = await h.broker.listWorkspaces({})
+  const ownerId = inventory.workspaces.find(item => item.workspaceId === b.id).ownerId
+  assert.ok(ownerId)
+  const [entry] = h.broker.listEntries({ ownerId })
+  assert.equal(entry.prefer, tuple.prefer)
+  assert.deepEqual(h.calls.find(call => call.name === 'createEntry').args.target, { scope: 'workspace', workspaceId: b.id })
+  const meter = () => h.one(n => n.role === 'meter', 'core card').title
+  const beforeMeter = meter(), beforeBadge = h.counts.at(-1)[0]
+  const filter = h.selectField('Scope')
+  const onlyB = h.one(n => n.type === 'option' && textOf(n) === `Writing — ${b.path}`, 'B filter', filter)
+  h.change(filter, onlyB.value)
+  assert.ok(h.row(tuple.prefer))
+  assert.equal(h.all(n => n.className === 'weir-taste-row' && textOf(n).includes('Always global')).length, 0)
+  assert.equal(meter(), beforeMeter)
+  assert.equal(h.counts.at(-1)[0], beforeBadge)
+  const recalls = await h.broker.recall({}, { id: 'fixture-session', header: { cwd: a.path } })
+  assert.deepEqual(recalls.map(row => row.prefer), ['Always global'])
+  await h.click('Edit')
+  const current = h.one(n => n.type === 'option' && n.value === field().value, 'selected B scope', field())
+  assert.equal(textOf(current), `Writing — ${b.path}`)
+  h.change(h.fields()[1], 'Edited in place')
+  await h.save()
+  assert.equal(h.broker.getEntry(entry).ownerId, ownerId)
+  const update = h.calls.find(call => call.name === 'updateEntry').args
+  assert.equal('target' in update, false)
+  assert.equal('sessionId' in update, false)
+  assert.equal(update.expectedRevision, 1)
+})
+
+for (const language of ['en', 'zh']) test(`association confirms replacement, preserves pending edits, and rejects stale previews (${language})`, async t => {
+  const h = await mount(t, { language })
+  const tr = h.props.t
+  const [a, b] = h.workspaces
+  const make = (workspaceId, prefer) => h.broker.createEntry({ entry: { ...tuple, prefer }, target: { scope: 'workspace', workspaceId } })
+  const first = await make(a.id, 'First Writing preference')
+  const second = await make(a.id, 'Second Writing preference')
+  const occupied = await make(b.id, 'Other Writing preference')
+  // Export from these workspaces, then simulate a new registered folder for A.
+  a.id = 'different-registration'
+  await h.settle()
+  await h.select(first.prefer)
+  await h.click(tr('tasteEdit'))
+  const scope = h.selectField(tr('tasteFieldScope'))
+  assert.match(textOf(h.one(n => n.type === 'option' && n.value === scope.value, 'retained group')), language === 'en' ? /Writing \(not associated\)/ : /Writing（待关联）/)
+  h.change(h.fields()[3], 'Updated without a move')
+  await h.save()
+  assert.equal(h.broker.getEntry(first).ownerId, first.ownerId)
+  assert.equal(h.broker.getEntry(first).revision, 2)
+  const before = h.broker.listEntries({})
+
+  await h.click(tr('tasteSyncButton'))
+  assert.match(textOf(h.syncDialog()), language === 'en' ? /1 group.*not associated/ : /1 个.*待关联/)
+  const target = () => h.selectField(tr('tasteBindingTarget'))
+  const pick = workspace => h.change(target(), h.one(n => n.type === 'option' && textOf(n).includes(workspace.path), 'local target', target()).value)
+  pick(b)
+  await h.click(tr('tasteBindingAction'), h.syncDialog())
+  assert.match(textOf(h.dialog()), /Writing.*Writing/)
+  assert.equal(h.focused(), h.button(tr('tasteCancel'), h.dialog()).target)
+  const origin = h.button(tr('tasteBindingAction'), h.syncDialog()).target
+  await h.click(tr('tasteCancel'), h.dialog())
+  assert.equal(h.focused(), origin)
+  assert.equal(h.calls.filter(call => call.name === 'bindWorkspace').length, 0)
+
+  await h.click(tr('tasteBindingAction'), h.syncDialog())
+  // A different client changes the target after the user sees the warning.
+  const current = await h.broker.previewWorkspaceBinding({ ownerId: occupied.ownerId, workspaceId: a.id })
+  await h.broker.bindWorkspace({ ownerId: occupied.ownerId, workspaceId: a.id, confirmation: current.confirmation })
+  let rendered = await h.confirm(tr('tasteBindingConfirm'))
+  assert.match(textOf(rendered), language === 'en' ? /association changed/i : /关联.*变化/)
+  assert.equal(h.broker.listEntries({ ownerId: first.ownerId }).length, 2)
+  assert.equal((await h.broker.listWorkspaces({})).owners.find(item => item.ownerId === first.ownerId).workspaceId, null)
+
+  pick(b)
+  rendered = await h.click(tr('tasteBindingAction'), h.syncDialog())
+  assert.equal(h.all(n => n.type === 'dialog').length, 1, 'unoccupied folder needs no extra confirmation')
+  assert.match(textOf(rendered), /Writing/)
+  assert.equal((await h.broker.listWorkspaces({})).owners.find(item => item.ownerId === first.ownerId).workspaceId, b.id)
+  assert.deepEqual(h.broker.listEntries({}), before, 'association does not mutate either group’s content or revisions')
+  assert.equal(h.broker.getEntry(second).ownerId, first.ownerId)
+})
+
+test('a stale editor target keeps the draft and focuses the scope instead of silently saving globally', async t => {
+  let removeB = true
+  const h = await mount(t, { beforeRpc(name, args) {
+    if (name === 'createEntry' && removeB) {
+      assert.deepEqual(args.target, { scope: 'workspace', workspaceId: 'workspace-b' })
+      h.workspaces.pop()
+      removeB = false
+    }
+  } })
+  await h.settle()
+  await h.click('+ New preference')
+  const scope = () => h.selectField('Applies to')
+  const b = h.one(n => n.type === 'option' && n.value === 'workspace:workspace-b', 'B option', scope())
+  h.change(scope(), b.value)
+  for (const [i, key] of ['when', 'prefer', 'over', 'because'].entries()) h.change(h.fields()[i], tuple[key])
+  const rejected = await h.save()
+  assert.match(textOf(rejected), /That workspace is no longer available. Choose another scope./)
+  assert.equal(h.focused(), scope().target)
+  assert.equal(h.fields()[1].value, tuple.prefer)
+  assert.equal(h.broker.listEntries({}).length, 0)
+  h.change(scope(), 'global')
+  await h.save()
+  const [entry] = h.broker.listEntries({})
+  assert.equal(entry.ownerId, null)
+  assert.equal(entry.prefer, tuple.prefer)
 })

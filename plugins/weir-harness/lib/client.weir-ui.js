@@ -264,6 +264,9 @@ window.__ModuleLoader__.load({
 .weir-taste-filter-options:not([hidden]) { display: flex; flex-wrap: wrap; gap: 8px; }
 .weir-taste-filter-options { min-width: 0; }
 .weir-taste-filter-select { box-sizing: border-box; min-height: 32px; max-width: 160px; padding: 0 10px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); color: var(--dsw-alias-label-primary); font: inherit; font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); cursor: pointer; }
+.weir-taste-scope-filter { min-width: 80px; }
+.weir-taste-scope-field { width: 100%; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+.weir-taste-scope-field:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
 .weir-taste-layout { flex: 1 1 0%; min-height: 0; grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); gap: 16px; }
 .weir-taste-layout .weir-ui-record-list { gap: 6px; padding-right: 4px; }
 .weir-taste-layout .weir-ui-record-detail-pane { gap: 12px; padding-right: 2px; }
@@ -353,6 +356,9 @@ window.__ModuleLoader__.load({
 .weir-taste-sync-header .weir-ui-button { flex: none; min-width: 32px; min-height: 32px; padding: 0; }
 .weir-taste-sync-header p { margin: 4px 0 0; color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-caption-size, 13px); line-height: var(--weir-font-caption-line, 18px); }
 .weir-taste-sync-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.weir-taste-bindings { min-width: 0; display: grid; gap: 10px; }
+.weir-taste-bindings button { overflow-wrap: anywhere; }
+.weir-taste-sync-dialog .weir-ui-disclosure-trigger { text-align: start; overflow-wrap: anywhere; }
 .weir-taste-sync-card-btn { box-sizing: border-box; min-height: 58px; min-width: 0; overflow-wrap: anywhere; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 4px; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); color: var(--dsw-alias-label-primary); font: inherit; font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); font-weight: 600; text-align: start; cursor: pointer; }
 @media (hover: hover) { .weir-taste-sync-card-btn:hover:not(:disabled) { background: var(--dsw-alias-card-fill-hover); border-color: var(--dsw-alias-border-l3); } }
 .weir-taste-sync-card-btn:disabled { cursor: not-allowed; opacity: .55; }

@@ -49,7 +49,7 @@ window.__ModuleLoader__.load({
     function filterEntries(entries, filter = {}) {
       const list = Array.isArray(entries) ? entries : [];
       const tab = filter?.tab ?? "active";
-      const scope = filter?.scope && filter.scope !== "all" ? filter.scope : null;
+      const ownerId = filter?.ownerId;
       const category = filter?.category && filter.category !== "all" ? filter.category : null;
       const tier = filter?.tier && filter.tier !== "all" ? filter.tier : null;
       const query = filter?.query ?? "";
@@ -63,7 +63,7 @@ window.__ModuleLoader__.load({
         } else if (tab === "inactive") {
           if (entry.status !== "disabled") return false;
         }
-        if (scope && entry.scope !== scope) return false;
+        if (ownerId !== undefined && entry.ownerId !== ownerId) return false;
         if (category && !(Array.isArray(entry.categories) && entry.categories.includes(category))) return false;
         if (tier && entry.tier !== tier) return false;
         return matchesQuery(entry, query);
@@ -109,7 +109,7 @@ window.__ModuleLoader__.load({
 
     function hasActiveFilter(filter) {
       if (!filter || typeof filter !== "object") return false;
-      return [filter.scope, filter.category, filter.tier].some(value => value && value !== "all") ||
+      return Boolean(filter.scope && filter.scope !== "all") || [filter.category, filter.tier].some(value => value && value !== "all") ||
         (typeof filter.query === "string" && filter.query.trim().length > 0);
     }
 
@@ -148,7 +148,7 @@ window.__ModuleLoader__.load({
       locked_suggestion: "tasteNoticeLockedSuggestion",
     });
 
-    function validateEntryDraft(draft = {}, options = {}) {
+    function validateEntryDraft(draft = {}) {
       const errors = {};
       const cleaned = {};
       for (const [field, max] of Object.entries(TUPLE_LIMITS)) {
@@ -158,8 +158,6 @@ window.__ModuleLoader__.load({
         else if (raw.includes("\0")) errors[field] = "invalid";
         else cleaned[field] = raw;
       }
-      const scope = TASTE_SCOPES.includes(draft.scope) ? draft.scope : "global";
-      if (scope === "workspace" && options.hasWorkspace === false) errors.scope = "workspaceUnavailable";
       const tier = TASTE_TIERS.includes(draft.tier) ? draft.tier : "auto";
       const rawCategories = Array.isArray(draft.categories) ? draft.categories.filter((item) => TASTE_CATEGORIES.includes(item)) : [];
       const categories = [...new Set(rawCategories.length > 0 ? rawCategories : ["general"])].sort();
@@ -187,14 +185,13 @@ window.__ModuleLoader__.load({
               because: cleaned.because,
               exceptions,
               categories,
-              scope,
               tier,
             }
           : null,
       };
     }
 
-    function formatPromotionSnippet(entry) {
+    function formatPromotionSnippet(entry, ownerName) {
       if (!entry || typeof entry !== "object") return "";
       const when = typeof entry.when === "string" ? entry.when.trim() : "";
       const prefer = typeof entry.prefer === "string" ? entry.prefer.trim() : "";
@@ -202,7 +199,7 @@ window.__ModuleLoader__.load({
       const because = typeof entry.because === "string" ? entry.because.trim() : "";
       const exceptions = Array.isArray(entry.exceptions) ? entry.exceptions.map((item) => String(item).trim()).filter(Boolean) : [];
       const categories = Array.isArray(entry.categories) ? entry.categories.filter((item) => TASTE_CATEGORIES.includes(item)) : [];
-      const scopeTag = entry.scope === "workspace" && entry.repoLabel ? `workspace (${entry.repoLabel})` : entry.scope === "workspace" ? "workspace" : "global";
+      const scopeTag = entry.ownerId === null ? "global" : ownerName ? `workspace (${ownerName})` : "workspace";
       const lines = [
         `### ${prefer || "Preference"}`,
         "",
@@ -286,9 +283,9 @@ window.__ModuleLoader__.load({
     const dictionaries = {
       en: {
         tastePageTitle: "Preferences & Taste",
-        tastePageSummaryGlobal: "Global preferences",
-        tastePageSummaryWorkspace: "Global + current workspace ({repo})",
-        tastePageSummaryAll: "Global + repository preferences",
+        tastePageSummaryGlobal: "Session uses global preferences",
+        tastePageSummaryWorkspace: "Session uses global + {name}",
+        tastePageSummaryAll: "Manage preferences across workspaces",
         tasteNewPreference: "+ New preference",
         tasteLoading: "Loading preferences…",
         tasteLoadFailed: "Preferences could not be loaded.",
@@ -343,8 +340,6 @@ window.__ModuleLoader__.load({
         tasteEdit: "Edit",
         tasteFilterScope: "Scope",
         tasteFilterScopeAll: "All",
-        tasteFilterScopeGlobal: "Global",
-        tasteFilterScopeWorkspace: "Current workspace",
         tasteFilterCategory: "Category",
         tasteFilterCategoryAll: "All categories",
         tasteFilterTier: "Priority",
@@ -372,10 +367,10 @@ window.__ModuleLoader__.load({
         tasteExceptionNumber: "Exception {number}",
         tasteFieldScope: "Applies to",
         tasteScopeGlobal: "Global",
-        tasteScopeWorkspace: "Current workspace",
-        tasteScopeWorkspaceHint: "Open a session inside a workspace to save workspace-only preferences.",
-        tasteScopeRepository: "Repository",
-        tasteExistingScopeHint: "Without an active workspace, this preference stays in its original repository unless you move it to Global.",
+        tasteScopeWorkspace: "Workspace",
+        tasteScopeWorkspaceHint: "Add a folder as a workspace in Harness to use it here.",
+        tasteScopePending: "{name} (not associated)",
+        tasteScopeMissing: "Workspace no longer available",
         tasteFieldCategories: "Categories",
         tasteFieldTier: "Placement",
         tasteTierHot: "Pinned to core card",
@@ -429,10 +424,10 @@ window.__ModuleLoader__.load({
         tasteErrTooLong: "Exceeds the maximum length.",
         tasteErrInvalid: "Contains unsupported characters.",
         tasteErrTooManyExceptions: "At most 32 exceptions are allowed.",
-        tasteErrWorkspaceUnavailable: "Open a workspace session to save a workspace preference.",
+        tasteErrWorkspaceUnavailable: "That workspace is no longer available. Choose another scope.",
         tastePendingCandidatesTitle: "Suggested preferences",
         tastePendingSuggestionsTitle: "Suggested updates for locked preferences",
-        tasteDocSuggestionsTitle: "Suggested repository documentation",
+        tasteDocSuggestionsTitle: "Suggested project documentation",
         tasteDocTargetLabel: "Suggested file",
         tasteDocMarkHandled: "Mark handled",
         tasteDocCopy: "Copy Markdown",
@@ -497,7 +492,25 @@ window.__ModuleLoader__.load({
         tasteCardActionFailed: "Action could not be completed. Please try again.",
         tasteSyncButton: "Data & Sync",
         tasteSyncDialogTitle: "Data & Sync",
-        tasteSyncDialogDesc: "Export readable notes, full backups, or sync packages across devices.",
+        tasteSyncDialogDesc: "Export backups, exchange sync packages, or associate preferences with a workspace on this device.",
+        tasteBindings: "Workspace associations",
+        tasteBindingPending: "Workspace associations · {count} group(s) not associated",
+        tasteBindingGroup: "Preference group",
+        tasteBindingGroupCount: "{name} · {count} preference(s)",
+        tasteBindingCurrent: "Currently associated with {workspace} on this device.",
+        tasteBindingPendingHint: "This group won’t be used in any workspace until you associate it.",
+        tasteBindingTarget: "Local workspace",
+        tasteBindingChoose: "Choose a workspace",
+        tasteBindingAction: "Associate on this device",
+        tasteBindingConfirmTitle: "Change workspace association?",
+        tasteBindingConfirm: "Change association",
+        tasteBindingMove: "Associate “{group}” with {workspace} on this device.",
+        tasteBindingRelease: "{workspace} will stop using this group.",
+        tasteBindingDisplace: "“{group}” will no longer be associated. Its preferences are kept.",
+        tasteBindingSaved: "“{group}” is now associated with {workspace}.",
+        tasteBindingStale: "The association changed. Review the current choices and try again.",
+        tasteBindingWorkspaceMissing: "That workspace is no longer available. Choose another workspace.",
+        tasteBindingGroupMissing: "That preference group is no longer available.",
         tasteClose: "Close",
         tasteHotCardLabel: "Core card",
         tasteHotCardRatio: "{included}/{max}",
@@ -530,9 +543,9 @@ window.__ModuleLoader__.load({
       },
       zh: {
         tastePageTitle: "偏好与品味",
-        tastePageSummaryGlobal: "全局偏好",
-        tastePageSummaryWorkspace: "全局 + 当前仓库（{repo}）",
-        tastePageSummaryAll: "全局与各仓库的偏好",
+        tastePageSummaryGlobal: "会话使用全局偏好",
+        tastePageSummaryWorkspace: "会话使用全局偏好与「{name}」",
+        tastePageSummaryAll: "管理所有工作区的偏好",
         tasteNewPreference: "+ 新建偏好",
         tasteLoading: "正在加载偏好与品味…",
         tasteLoadFailed: "偏好与品味加载失败。",
@@ -587,8 +600,6 @@ window.__ModuleLoader__.load({
         tasteEdit: "编辑",
         tasteFilterScope: "范围",
         tasteFilterScopeAll: "全部",
-        tasteFilterScopeGlobal: "全局",
-        tasteFilterScopeWorkspace: "当前仓库",
         tasteFilterCategory: "领域",
         tasteFilterCategoryAll: "全部领域",
         tasteFilterTier: "层级",
@@ -616,10 +627,10 @@ window.__ModuleLoader__.load({
         tasteExceptionNumber: "例外 {number}",
         tasteFieldScope: "生效范围",
         tasteScopeGlobal: "全局",
-        tasteScopeWorkspace: "当前仓库",
-        tasteScopeWorkspaceHint: "请在某个工作区会话中打开，以保存仅限当前仓库的偏好。",
-        tasteScopeRepository: "仓库",
-        tasteExistingScopeHint: "未打开工作区时，这条偏好仍属于原仓库，除非改为全局。",
+        tasteScopeWorkspace: "工作区",
+        tasteScopeWorkspaceHint: "请先在 Harness 中将文件夹添加为工作区。",
+        tasteScopePending: "{name}（待关联）",
+        tasteScopeMissing: "工作区已不可用",
         tasteFieldCategories: "领域标签",
         tasteFieldTier: "调度层级",
         tasteTierHot: "置顶到核心品味卡",
@@ -673,10 +684,10 @@ window.__ModuleLoader__.load({
         tasteErrTooLong: "已超过字数上限。",
         tasteErrInvalid: "包含不支持的字符。",
         tasteErrTooManyExceptions: "最多只能添加 32 条例外。",
-        tasteErrWorkspaceUnavailable: "请先在工作区会话中打开，才能保存当前仓库偏好。",
+        tasteErrWorkspaceUnavailable: "该工作区已不可用，请重新选择适用范围。",
         tastePendingCandidatesTitle: "待确认的偏好候选",
         tastePendingSuggestionsTitle: "针对已锁定偏好的更新建议",
-        tasteDocSuggestionsTitle: "建议写入仓库文档",
+        tasteDocSuggestionsTitle: "建议写入项目文档",
         tasteDocTargetLabel: "建议文件",
         tasteDocMarkHandled: "已处理",
         tasteDocCopy: "复制 Markdown",
@@ -741,7 +752,25 @@ window.__ModuleLoader__.load({
         tasteCardActionFailed: "操作未能完成，请重试。",
         tasteSyncButton: "数据与同步",
         tasteSyncDialogTitle: "数据与同步",
-        tasteSyncDialogDesc: "导出可读文档、完整备份或跨设备同步变更包。",
+        tasteSyncDialogDesc: "导出备份、交换同步变更包，或将偏好关联到本机工作区。",
+        tasteBindings: "工作区关联",
+        tasteBindingPending: "工作区关联 · {count} 个偏好组待关联",
+        tasteBindingGroup: "偏好组",
+        tasteBindingGroupCount: "{name} · {count} 条偏好",
+        tasteBindingCurrent: "已关联到本机工作区「{workspace}」。",
+        tasteBindingPendingHint: "关联前，此偏好组不会在任何工作区生效。",
+        tasteBindingTarget: "本机工作区",
+        tasteBindingChoose: "请选择工作区",
+        tasteBindingAction: "关联到本机工作区",
+        tasteBindingConfirmTitle: "更改工作区关联？",
+        tasteBindingConfirm: "更改关联",
+        tasteBindingMove: "在本机将「{group}」关联到「{workspace}」。",
+        tasteBindingRelease: "「{workspace}」将不再使用此偏好组。",
+        tasteBindingDisplace: "「{group}」将变为待关联，组内偏好会保留。",
+        tasteBindingSaved: "已将「{group}」关联到「{workspace}」。",
+        tasteBindingStale: "关联已发生变化。请检查当前选择后重试。",
+        tasteBindingWorkspaceMissing: "该工作区已不可用，请重新选择工作区。",
+        tasteBindingGroupMissing: "该偏好组已不可用。",
         tasteClose: "关闭",
         tasteHotCardLabel: "核心品味卡",
         tasteHotCardRatio: "{included}/{max}",

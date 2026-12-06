@@ -29,10 +29,11 @@ export async function runIsolatedDesktop({ locale = 'zh-CN', seed, exercise } = 
   const userData = join(root, 'electron-data')
   const logPath = join(root, 'desktop.log')
   // A short per-run socket prevents attachment to the account's real lease daemon.
-  const leaseSocket = join(lane, '.weir', `taste-${randomUUID().slice(0, 8)}.sock`)
+  const leaseSocket = join(lane, '.weir', `${randomUUID().slice(0, 8)}.sock`)
   assert(Buffer.byteLength(leaseSocket) < 104 && !existsSync(leaseSocket), 'Invalid or occupied isolated lease socket')
   const env = { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: locale === 'en-US' ? 'en_US.UTF-8' : 'zh_CN.UTF-8', HOME: home, DSH_HOME: home,
     DSH_AGENTS_HOME: join(root, 'agents-home'), WEIR_EDITLOCKD_SOCKET: leaseSocket }
+  env.WEIR_IT_TRACE = join(root, 'phase2-model-requests.jsonl')
   const args = [`--remote-debugging-port=${port}`, '--remote-debugging-address=127.0.0.1', `--user-data-dir=${userData}`, `--lang=${locale}`]
   const checks = []
   const owned = new Map()
@@ -71,14 +72,27 @@ export async function runIsolatedDesktop({ locale = 'zh-CN', seed, exercise } = 
     }))
     // Desktop startup derives its UI language from the Host locale preference,
     // not Chromium's --lang alone on macOS.
-    writeFileSync(join(profile, 'cordis.patch.yml'), JSON.stringify([{ id: 'locale', config: { preference: locale === 'en-US' ? 'en' : 'zh' } }]))
+    const patch = [{ id: 'locale', config: { preference: locale === 'en-US' ? 'en' : 'zh' } }]
+    if (!seed) {
+      const probe = new URL('./portable-workspace-fixture.mjs', import.meta.url).href
+      writeFileSync(join(profile, 'request-probe.mjs'), `export { name, inject, apply } from ${JSON.stringify(probe)}\n`)
+      patch.push({ id: 'agent-default-model', config: { provider: 'taste-portable-probe', model: 'probe' } },
+        { id: 'agent-preset-registry', config: { default: 'weir' } },
+        { id: 'weir-settings', config: { tasteCaptureEnabled: false } }, // Fixture cards are already seeded.
+        { insert: [{ id: 'taste-portable-request-probe', name: './request-probe.mjs' }] })
+    }
+    writeFileSync(join(profile, 'cordis.patch.yml'), JSON.stringify(patch))
     writeFileSync(join(profile, 'pnpm-workspace.yaml'), 'packages:\n  - .\nnodeLinker: hoisted\nautoInstallPeers: false\n')
     execFileSync(process.execPath, [pnpm, 'install', '--dir', profile, '--offline', '--reporter', 'silent'], { cwd: lane, env, stdio: 'inherit', timeout: 30_000 })
     assert.equal(realpathSync(join(profile, 'node_modules/weir-harness')), bundle)
-    const broker = new TasteBroker({ profileContext: { name: 'desktop', home } })
+    const registered = { id: workspaceId, path: workspace, title: 'Phase 2 fixture', sessionIds: [] }
+    const broker = new TasteBroker({ profileContext: { name: 'desktop', home },
+      workspaceRegistry: { list: () => [registered], get: id => id === workspaceId ? registered : undefined } })
     try {
-      if (seed) return await seed({ broker, workspace })
-      const identity = await broker.workspaceBinding(workspace)
+      if (seed) return await seed({ broker, workspaceId })
+      const scope = { scope: 'workspace', workspaceId }
+      const target = broker.workspaces.selection(scope)
+      const ownerId = await broker.entries.database.write(db => broker.workspaces.saveTarget(db, target).ownerId)
       for (const [fixture, status] of [[trial, 'trial'], [withdraw, 'trial'], [candidate, 'candidate'], [locked, 'active']]) {
         const entry = await broker.entries.create({ when: '编写项目验收和交接说明时', prefer: fixture.prefer,
           over: '按事项出现的时间顺序摘要', because: '便于团队独立复核结果', status, categories: ['writing'],
@@ -88,10 +102,7 @@ export async function runIsolatedDesktop({ locale = 'zh-CN', seed, exercise } = 
           excerpt: fixture.excerpt, triggerKind: fixture === candidate ? 'question_answer' : 'explicit_preference' })
       }
       // Local-only fixture; no project file is created to stand in for a review suggestion.
-      await broker.entries.database.write(db => db.prepare(`INSERT INTO taste_doc_suggestions
-        (suggestion_id, repo_key, repo_label, title, content, target_doc, session_id, status, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`)
-        .run(randomUUID(), identity.repoKey, identity.repoLabel, suggestion.title, suggestion.content, suggestion.targetDoc, randomUUID(), Date.now(), Date.now()))
+      await broker.entries.addDocSuggestion({ ...suggestion, ownerId, sessionId: randomUUID() })
     } finally { await broker.close() }
   }
 
@@ -147,8 +158,12 @@ export async function runIsolatedDesktop({ locale = 'zh-CN', seed, exercise } = 
       while (trackOwned().length && Date.now() < until) await delay(100)
       if (fallback) for (const row of trackOwned()) signal(row, fallback)
     }
+    // The ps snapshot can see zero processes before Node dispatches ChildProcess exit.
+    if (app.exitCode === null && app.signalCode === null) {
+      await waitFor(() => app.exitCode !== null || app.signalCode !== null, 2000).catch(() => {})
+    }
     const receipt = { mainPid: app.pid, owned: [...owned.values()], actions, remaining: trackOwned(), port, listeners: portListeners(),
-      hostPort, hostListeners: hostPort ? portListeners(hostPort) : [], leaseSocket, leaseSocketRemains: existsSync(leaseSocket), exitCode: app.exitCode }
+      hostPort, hostListeners: hostPort ? portListeners(hostPort) : [], leaseSocket, leaseSocketRemains: existsSync(leaseSocket), exitCode: app.exitCode, signal: app.signalCode }
     report('cleanup.json', receipt)
     writeFileSync(join(root, 'shutdown.log'), readFileSync(logPath, 'utf8').slice(runtimeLog.length))
     await provePortFree()
@@ -182,6 +197,9 @@ export async function runIsolatedDesktop({ locale = 'zh-CN', seed, exercise } = 
   async function changeTab(text) { await click(`${page} nav button`, text, { prefix: true }) }
 
   async function review() {
+    await until('isolated composer', () => visible('[data-composer-input][contenteditable="true"]'))
+    await cdp.submit('PORTABLE_TASTE phase2-review')
+    await until('workspace-backed session ready', () => visible('body', 'Observed request: PORTABLE_TASTE phase2-review'))
     check('sidebar starts at exactly 5: two trials, a candidate, a locked suggestion and a repo-doc suggestion', await until('badge 5', () => badgeIs(5)))
     await click('button,[role="button"]', '偏好与品味')
     await until('second trial visible', () => visible(trialItems, withdraw.prefer))
@@ -230,7 +248,7 @@ export async function runIsolatedDesktop({ locale = 'zh-CN', seed, exercise } = 
       check('the reviewed statuses, suppression and locked exception survive reopening SQLite',
         kept?.status === 'active' && rejected?.status === 'rejected' && suppressed.some(item => item.entryId === rejected.entryId) &&
         merged?.userLocked && merged.exceptions.includes(locked.exception) && merged.pendingSuggestions.length === 0 &&
-        entries.get(candidate.prefer)?.status === 'candidate' && (await broker.listDocSuggestions({ workspaceKey: workspace })).length === 0)
+        entries.get(candidate.prefer)?.status === 'candidate' && (await broker.listDocSuggestions({})).length === 0)
     } finally { await broker.close() }
   }
 

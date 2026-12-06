@@ -23,7 +23,7 @@ const numberOfRows = 48
 const target = '01 Visual fixture — keep this review focused'
 const nameOf = index => `${String(index).padStart(2, '0')} Visual fixture — ${index === 1 ? 'keep this review focused' : 'review a narrow change with a long, readable title'}`
 
-async function seed({ broker, workspace }) {
+async function seed({ broker, workspaceId }) {
   const tuple = {
     when: 'During a patch review with a long title and a compact window',
     over: 'Batching unrelated changes into a single review request',
@@ -32,8 +32,8 @@ async function seed({ broker, workspace }) {
   }
   // All are real store rows. Reverse creation order gives deterministic first/last entries.
   for (let index = numberOfRows; index >= 1; index--) {
-    const entry = await broker.createEntry({ ...tuple, prefer: nameOf(index), tier: index <= 2 ? 'auto' : index % 5 === 0 ? 'hot' : 'warm',
-      ...(index % 3 === 0 ? { scope: 'workspace', workspaceKey: workspace } : {}) })
+    const entry = await broker.createEntry({ entry: { ...tuple, prefer: nameOf(index), tier: index <= 2 ? 'auto' : index % 5 === 0 ? 'hot' : 'warm' },
+      target: index % 3 === 0 ? { scope: 'workspace', workspaceId } : { scope: 'global' } })
     if (index === 1) {
       await broker.entries.addEvidence({ entryId: entry.entryId, excerpt: 'Make the smallest change we can review by itself.', triggerKind: 'explicit_preference' })
       for (const [stat, count] of [['applied_count', 4], ['recall_count', 2], ['overridden_count', 1]]) {

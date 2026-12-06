@@ -60,8 +60,17 @@ export function product(checkout) {
   const bundle = realpathSync(join(root, 'plugins/weir-harness'))
   assert.equal(bundle, join(root, 'plugins/weir-harness'), 'Product link must come from the supplied checkout')
   assert.equal(readJson(join(bundle, 'package.json')).name, 'weir-harness')
-  return { root, bundle, commit: execFileSync('/usr/bin/git', ['--no-optional-locks', '-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
-    status: execFileSync('/usr/bin/git', ['--no-optional-locks', '-C', root, 'status', '--porcelain', '--', 'plugins/weir-harness'], { encoding: 'utf8' }).trim() }
+  // git archive writes the source commit into its pax header, but that header
+  // is not extracted. Accept the explicit archive label written by the setup command.
+  const archive = join(root, '.taste-archive-commit');
+  const git = args => execFileSync('/usr/bin/git', ['--no-optional-locks', '-C', root, ...args], { encoding: 'utf8' }).trim();
+  if (existsSync(archive)) {
+    const commit = readFileSync(archive, 'utf8').trim();
+    assert(/^[0-9a-f]{40}$/.test(commit) && !existsSync(join(root, '.git')), 'Invalid archived fixture checkout');
+    return { root, bundle, commit, status: 'archived fixture' };
+  }
+  assert.equal(git(['rev-parse', '--show-toplevel']), root, 'Checkout must be a Git root or labeled archive');
+  return { root, bundle, commit: git(['rev-parse', 'HEAD']), status: git(['status', '--porcelain', '--', 'plugins/weir-harness']) };
 }
 
 export function prepareProfile(run, name, titles, build, locale) {

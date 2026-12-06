@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
     const draftOf = entry => ({
       ...Object.fromEntries(TUPLE.map(field => [field, entry?.[field] ?? ""])),
       exceptions: list(entry?.exceptions), categories: entry?.categories ?? ["general"],
-      scope: entry?.scope ?? "global", tier: entry?.tier ?? "auto",
+      tier: entry?.tier ?? "auto",
     });
 
     function visualPageOf(view) {
@@ -51,8 +51,28 @@ window.__ModuleLoader__.load({
       return visual;
     }
 
-    function scopeLabel(entry, t) {
-      return entry.scope === "global" ? t("tasteScopeGlobal") : entry.repoLabel || t("tasteScopeRepository");
+    const workspaceKey = id => `workspace:${id}`;
+    const pendingKey = id => `pending:${id}`;
+    const isGlobal = entry => entry.ownerId === null;
+
+    function workspaceLabel(workspace, workspaces) {
+      return workspaces.some(other => other.workspaceId !== workspace.workspaceId && other.title === workspace.title)
+        ? `${workspace.title} — ${workspace.path}` : workspace.title;
+    }
+
+    function scopeLabelOf(ownerId, inventory, t) {
+      if (ownerId === null) return t("tasteScopeGlobal");
+      const owner = inventory.owners.find(item => item.ownerId === ownerId);
+      return inventory.workspaces.find(item => item.ownerId === ownerId)?.title ??
+        (owner ? t("tasteScopePending", { name: owner.name }) : t("tasteScopeWorkspace"));
+    }
+
+    function ScopeSelect({ ui, id, label, hint, value, options, disabled, invalid, change, className, controlRef }) {
+      const select = h("select", { id, ref: controlRef, className, "aria-label": id ? undefined : label, "aria-invalid": invalid,
+        disabled, value, onChange: event => change(event.target.value),
+        children: options.map(({ key, name }) => h("option", { value: key, children: name }, key)),
+      });
+      return id ? h(ui.Field, { id, label, hint, children: select }) : select;
     }
 
     const tierOptions = t => [
@@ -63,13 +83,13 @@ window.__ModuleLoader__.load({
     const icon = (ui, name, size = 14) => h(ui.WeirIcon, { name, size });
     const iconText = (ui, name, text) => [h(ui.WeirIcon, { name, size: 14 }, "icon"), text];
 
-    function EntryMeta({ ui, model, t, entry }) {
+    function EntryMeta({ ui, model, t, entry, scopeLabel }) {
       const category = list(entry.categories).find(cat => model.TASTE_CATEGORIES.includes(cat)) ?? "general";
       const status = entry.status === "active" ? "success" : entry.status === "trial" || entry.status === "candidate" ? "warn" : undefined;
       return hs("div", { className: "weir-taste-detail-meta", children: [
         h("span", { className: "weir-taste-icon-badge", role: "img", "aria-label": t(`tasteCat${cap(category)}`), children: icon(ui, model.categoryIconOf(category)) }, "category"),
         h(ui.Badge, { role: "presentation", variant: status, children: t(`tasteStatus${cap(entry.status)}`) }, "status"),
-        h(ui.Badge, { role: "presentation", children: iconText(ui, entry.scope === "global" ? "globe" : "folder", scopeLabel(entry, t)) }, "scope"),
+        h(ui.Badge, { role: "presentation", children: iconText(ui, isGlobal(entry) ? "globe" : "folder", scopeLabel(entry.ownerId)) }, "scope"),
         entry.userLocked ? h(ui.Badge, { role: "presentation", children: iconText(ui, "lock", t("tasteLockedBadge")) }, "locked") : null,
       ] });
     }
@@ -133,7 +153,7 @@ window.__ModuleLoader__.load({
       ] });
     }
 
-    function FilterBar({ ui, model, t, filter, onChange, hasWorkspace, disabled, searchRef }) {
+    function FilterBar({ ui, model, t, filter, onChange, scopes, disabled, searchRef }) {
       const [more, setMore] = react.useState(false);
       const moreId = react.useId();
       const set = (field, value) => onChange({ ...filter, [field]: value });
@@ -142,13 +162,8 @@ window.__ModuleLoader__.load({
         onChange: event => set(field, event.target.value),
         children: options.map(([key, text]) => h("option", { value: key, children: text }, key)),
       }, field);
-      const scopes = [
-        { value: "all", label: t("tasteFilterScopeAll") },
-        { value: "global", label: t("tasteFilterScopeGlobal"), icon: "globe" },
-        { value: "workspace", label: t(hasWorkspace ? "tasteFilterScopeWorkspace" : "tasteScopeRepository"), icon: "folder" },
-      ];
       return hs("div", { className: "weir-taste-toolbar", role: "group", "aria-label": t("tasteFilterMore"), children: [
-        h(ui.SegmentedControl, { label: t("tasteFilterScope"), value: filter.scope, options: scopes, disabled, onChange: scope => set("scope", scope) }, "scope"),
+        h(ScopeSelect, { label: t("tasteFilterScope"), className: "weir-taste-filter-select weir-taste-scope-filter", value: filter.scope, options: scopes, disabled, change: scope => set("scope", scope) }, "scope"),
         hs("div", { className: "weir-taste-search-wrap", children: [
           h("span", { className: "weir-taste-search-icon", children: icon(ui, "search") }, "icon"),
           h("input", { ref: searchRef, type: "search", className: "weir-taste-search-input", value: filter.query, disabled,
@@ -166,14 +181,13 @@ window.__ModuleLoader__.load({
       ] });
     }
 
-    function Editor({ ui, model, t, editor, hasWorkspace, busy, change, save, cancel, fieldRef, modalOpen }) {
+    function Editor({ ui, model, t, editor, scopes, scopeValue, setScope, busy, change, save, cancel, fieldRef, scopeRef, modalOpen }) {
       const prefix = react.useId();
-      const { draft, initial, errors, entry, mode } = editor;
+      const { draft, errors, entry, mode } = editor;
       const fieldError = field => errors[field] ? h("span", { role: "alert", className: "weir-ui-field-error", children: t(ERROR_KEYS[errors[field]]) }) : null;
       const chip = (label, selected, onClick, disabled = busy) => h("button", {
         type: "button", className: "weir-taste-chip", "aria-pressed": selected, disabled, onClick, children: label,
       }, label);
-      const scopeHintId = `${prefix}-scope-hint`;
       const tupleField = field => {
         const id = `${prefix}-${field}`;
         const max = model.TUPLE_LIMITS[field];
@@ -207,16 +221,10 @@ window.__ModuleLoader__.load({
               h(ui.Button, { disabled: busy || draft.exceptions.length >= 32, onClick: () => change({ exceptions: [...draft.exceptions, ""] }), children: t("tasteAddException") }),
             ] }),
           ] }),
-          hs("div", { className: "weir-ui-field", children: [
-            h("span", { children: t("tasteFieldScope") }),
-            h(ui.SegmentedControl, { label: t("tasteFieldScope"), describedBy: hasWorkspace ? undefined : scopeHintId,
-              disabled: busy, value: draft.scope, onChange: scope => change({ scope }), options: [
-                { value: "global", label: t("tasteScopeGlobal"), icon: "globe" },
-                { value: "workspace", label: t("tasteScopeWorkspace"), icon: "folder", disabled: !hasWorkspace },
-              ] }),
-            !hasWorkspace ? h("span", { id: scopeHintId, className: "weir-ui-caption", children: t(initial.scope === "workspace" ? "tasteExistingScopeHint" : "tasteScopeWorkspaceHint") }) : null,
-            fieldError("scope"),
-          ] }, "scope"),
+          h(ScopeSelect, { ui, id: `${prefix}-scope`, label: t("tasteFieldScope"), controlRef: scopeRef, className: "weir-taste-filter-select weir-taste-scope-field",
+            disabled: busy, value: scopeValue, options: scopes, change: setScope, invalid: Boolean(errors.scope),
+            hint: fieldError("scope") ?? (scopes.length === 1 ? t("tasteScopeWorkspaceHint") : undefined),
+          }, "scope"),
           hs("fieldset", { className: "weir-ui-question weir-ui-scope-editor", children: [
             h("legend", { children: t("tasteFieldCategories") }),
             h("div", { className: "weir-taste-chip-row", children: model.TASTE_CATEGORIES.map(cat => {
@@ -248,7 +256,7 @@ window.__ModuleLoader__.load({
       ] });
     }
 
-    function RevisionList({ ui, t, entry, rpc, confirm, busy, mutate }) {
+    function RevisionList({ ui, t, entry, rpc, confirm, busy, mutate, scopeLabel }) {
       const [result, setResult] = react.useState(null);
       const [attempt, retry] = react.useState(0);
       react.useEffect(() => {
@@ -267,7 +275,7 @@ window.__ModuleLoader__.load({
         h("ol", { className: "weir-taste-revisions", children: revisions.map(({ revision, actor, snapshot }) => hs("li", { children: [
           h("strong", { children: t("tasteRevisionLabel", { revision }) }),
           ACTOR_KEYS[actor] ? h("span", { className: "weir-ui-caption", children: t(ACTOR_KEYS[actor]) }) : null,
-          snapshot ? h(EntryText, { t, entry: snapshot }) : null,
+          snapshot ? hs("div", { children: [h("span", { className: "weir-ui-caption", children: scopeLabel(snapshot.ownerId) }), h(EntryText, { t, entry: snapshot })] }) : null,
           h("div", { className: "weir-ui-actions", children: h(ui.Button, {
             disabled: busy, onClick: event => confirm(event, "tasteRestoreConfirmTitle", "tasteRestoreConfirmBody", "tasteRestoreConfirmAction",
               () => mutate("rollbackEntry", { entryId: entry.entryId, targetRevision: revision }), { values: { revision } }),
@@ -298,7 +306,7 @@ window.__ModuleLoader__.load({
       }, key)) });
     }
 
-    function DetailDrawer({ ui, model, t, entry, rpc, confirm, busy, mutate }) {
+    function DetailDrawer({ ui, model, t, entry, rpc, confirm, busy, mutate, scopeLabel, ownerName }) {
       const [active, setActive] = react.useState("sources");
       const id = react.useId();
       const sections = [
@@ -313,20 +321,20 @@ window.__ModuleLoader__.load({
         }, key)) }, "buttons"),
         active ? h("div", { className: "weir-taste-drawer-panel", id: `${id}-panel`, role: "region", "aria-labelledby": `${id}-${active}`,
           children: active === "sources" ? h(SourceExcerpts, { ui, t, entryId: entry.entryId, revision: entry.revision, rpc }) :
-            active === "revisions" ? h(RevisionList, { ui, t, entry, rpc, confirm, busy, mutate }) :
+            active === "revisions" ? h(RevisionList, { ui, t, entry, rpc, confirm, busy, mutate, scopeLabel }) :
               hs("div", { className: "weir-taste-markdown", children: [
                 h("p", { className: "weir-ui-caption", children: t("tastePromoteDocHint") }),
-                h(MarkdownSnippet, { ui, t, snippet: model.formatPromotionSnippet(entry), copyLabel: "tasteCopySnippet" }, entry.revision),
+                h(MarkdownSnippet, { ui, t, snippet: model.formatPromotionSnippet(entry, ownerName(entry.ownerId)), copyLabel: "tasteCopySnippet" }, entry.revision),
               ] }),
         }, active) : null,
       ] });
     }
 
-    function ActiveDetail({ ui, model, t, entry, rpc, confirm, busy, edit, mutate, status, remove, titleRef, onTier }) {
+    function ActiveDetail({ ui, model, t, entry, rpc, confirm, busy, edit, mutate, status, remove, titleRef, onTier, scopeLabel, ownerName }) {
       const exceptions = list(entry.exceptions);
       return hs("article", { className: "weir-taste-detail-card", children: [
         hs("div", { className: "weir-taste-detail-head", children: [
-          h(EntryMeta, { ui, model, t, entry }),
+          h(EntryMeta, { ui, model, t, entry, scopeLabel }),
           hs("div", { className: "weir-ui-actions", children: [
             h(ui.Button, { disabled: busy, onClick: event => edit(event, entry), children: iconText(ui, "edit", t("tasteEdit")) }),
             h(ui.Button, { disabled: busy, onClick: () => status(entry, "disabled"), children: iconText(ui, "pause", t("tasteDisable")) }),
@@ -353,11 +361,11 @@ window.__ModuleLoader__.load({
           h("strong", { className: "weir-taste-box-kicker", children: iconText(ui, "info", t("tasteFieldExceptions")) }), h(TextList, { items: exceptions }),
         ] }, "exceptions") : null,
         h(UsageMetrics, { ui, model, t, entry }, "usage"),
-        h(DetailDrawer, { ui, model, t, entry, rpc, confirm, busy, mutate }, "drawer"),
+        h(DetailDrawer, { ui, model, t, entry, rpc, confirm, busy, mutate, scopeLabel, ownerName }, "drawer"),
       ] });
     }
 
-    function EntryRow({ ui, model, t, entry, selected, decay, disabled, onClick }) {
+    function EntryRow({ ui, model, t, entry, selected, decay, disabled, onClick, scopeLabel }) {
       const category = list(entry.categories).find(cat => model.TASTE_CATEGORIES.includes(cat)) ?? "general";
       const mark = (name, label, className) => h("span", { className, title: label, role: "img", "aria-label": label, children: icon(ui, name, 12) }, name);
       return hs("button", { className: "weir-taste-row", type: "button", "aria-pressed": selected, "data-tier": entry.tier, disabled, onClick, children: [
@@ -368,17 +376,16 @@ window.__ModuleLoader__.load({
             hs("span", { className: "weir-taste-row-icons", children: [
               entry.tier === "hot" ? mark("pin", t("tasteTierShortHot"), "weir-taste-pin-mark") :
                 entry.tier === "warm" ? mark("book", t("tasteTierShortWarm"), "weir-taste-warm-mark") : null,
-              entry.scope === "workspace" ? mark("folder", scopeLabel(entry, t)) : null,
               entry.status === "trial" ? mark("warning", t("tasteStatusTrial"), "weir-taste-trial-mark") : null,
               decay ? h("span", { className: "weir-taste-decay-dot", title: t("tasteDecayBadge"), role: "img", "aria-label": t("tasteDecayBadge") }, "decay") : null,
             ] }),
           ] }),
-          h("span", { className: "weir-taste-row-when weir-ui-truncate", children: entry.when }),
+          h("span", { className: "weir-taste-row-when weir-ui-truncate", children: `${scopeLabel(entry.ownerId)} · ${entry.when}` }),
         ] }, "body"),
       ] });
     }
 
-    function TrialNotice({ ui, t, trials, busy, writeDisabled, select, edit, status, reject }) {
+    function TrialNotice({ ui, t, trials, busy, writeDisabled, select, edit, status, reject, scopeLabel }) {
       const [expanded, setExpanded] = react.useState(false);
       const id = react.useId();
       const collapsible = trials.length > 3;
@@ -393,7 +400,7 @@ window.__ModuleLoader__.load({
         h("div", { id, className: "weir-taste-trial-list", children: shown.map(entry => hs("article", { className: "weir-taste-trial-item", children: [
           hs("div", { className: "weir-taste-trial-copy", children: [
             h("button", { type: "button", className: "weir-taste-title-button weir-ui-clamp-2", disabled: busy, onClick: event => select(event, entry), children: entry.prefer }),
-            h("span", { className: "weir-ui-caption weir-ui-truncate", children: entry.when }),
+            h("span", { className: "weir-ui-caption weir-ui-truncate", children: `${scopeLabel(entry.ownerId)} · ${entry.when}` }),
           ] }),
           hs("div", { className: "weir-ui-actions", children: [
             h(ui.Button, { disabled: writeDisabled, onClick: () => status(entry, "active"), children: iconText(ui, "check", t("tasteKeepAndPromote")) }),
@@ -404,13 +411,13 @@ window.__ModuleLoader__.load({
       ] });
     }
 
-    function PendingView({ ui, model, t, entries, docSuggestions, rpc, busy, edit, status, reject, mutate }) {
+    function PendingView({ ui, model, t, entries, docSuggestions, rpc, busy, edit, status, reject, mutate, scopeLabel }) {
       const candidates = entries.filter(entry => entry.status === "candidate");
       const suggested = entries.filter(entry => entry.userLocked && list(entry.pendingSuggestions).length);
       if (candidates.length + suggested.length + docSuggestions.length === 0) return h(ui.EmptyState, { children: t("tasteEmptyPending") });
       return hs("div", { className: "weir-taste-view-scroll", children: [
         candidates.length ? h(ui.Section, { id: `${PAGE_ID}-candidates`, title: t("tastePendingCandidatesTitle"), children: candidates.map(entry => hs("article", { className: "weir-ui-card weir-taste-surface-card", children: [
-          h(EntryMeta, { ui, model, t, entry }),
+          h(EntryMeta, { ui, model, t, entry, scopeLabel }),
           h("h3", { children: t("tasteCandidateProposal") }), h(EntryText, { t, entry }),
           h(SourceExcerpts, { ui, t, entryId: entry.entryId, revision: entry.revision, rpc }),
           hs("div", { className: "weir-ui-actions", children: [
@@ -421,13 +428,14 @@ window.__ModuleLoader__.load({
         ] }, entry.entryId)) }) : null,
         suggested.length ? h(ui.Section, { id: `${PAGE_ID}-suggestions`, title: t("tastePendingSuggestionsTitle"), children: suggested.map(entry => hs("article", { className: "weir-ui-card weir-taste-surface-card", children: [
           h("h3", { children: entry.prefer }),
+          h(EntryMeta, { ui, model, t, entry, scopeLabel }),
           h(SourceExcerpts, { ui, t, entryId: entry.entryId, revision: entry.revision, rpc }),
           ...entry.pendingSuggestions.map(suggestion => {
             const patch = suggestion.patch ?? {};
             const added = list(patch.exceptions).filter(exception => !list(entry.exceptions).includes(exception));
             const changes = { ...patch, exceptions: added };
             const args = { entryId: entry.entryId, suggestionId: suggestion.suggestionId };
-            const badges = [patch.scope && scopeLabel(patch, t), model.TASTE_TIERS.includes(patch.tier) && t(`tasteTier${cap(patch.tier)}`),
+            const badges = [Object.hasOwn(patch, "ownerId") && scopeLabel(patch.ownerId), model.TASTE_TIERS.includes(patch.tier) && t(`tasteTier${cap(patch.tier)}`),
               model.TASTE_STATUSES.includes(patch.status) && t(`tasteStatus${cap(patch.status)}`),
               ...list(patch.categories).filter(cat => model.TASTE_CATEGORIES.includes(cat)).map(cat => t(`tasteCat${cap(cat)}`))].filter(Boolean);
             return hs("div", { className: "weir-ui-answer-summary", children: [
@@ -444,6 +452,7 @@ window.__ModuleLoader__.load({
         docSuggestions.length ? h(ui.Section, { id: `${PAGE_ID}-repo-docs`, title: t("tasteDocSuggestionsTitle"), children: docSuggestions.map(suggestion => hs("article", { className: "weir-ui-card weir-taste-surface-card", children: [
           h("strong", { children: suggestion.title }),
           hs("div", { className: "weir-taste-badges", children: [
+            h(ui.Badge, { role: "presentation", children: scopeLabel(suggestion.ownerId) }),
             h("span", { className: "weir-ui-caption", children: t("tasteDocTargetLabel") }),
             h(ui.Badge, { role: "presentation", children: suggestion.targetDoc }),
           ] }),
@@ -464,11 +473,11 @@ window.__ModuleLoader__.load({
       ] });
     }
 
-    function InactiveView({ ui, t, entries, suppressions, busy, status, remove, mutate, selectedId, detailRef }) {
+    function InactiveView({ ui, t, entries, suppressions, busy, status, remove, mutate, selectedId, detailRef, scopeLabel }) {
       if (!entries.length && !suppressions.length) return h(ui.EmptyState, { children: t("tasteEmptyInactive") });
       return hs("div", { className: "weir-taste-view-scroll", children: [
         entries.length ? h(ui.Section, { id: `${PAGE_ID}-disabled`, title: t("tasteDisabledSectionTitle"), children: entries.map(entry => h(InactiveRow, {
-          ui, name: "pause", title: entry.prefer, subtitle: `${scopeLabel(entry, t)} · ${entry.when}`,
+          ui, name: "pause", title: entry.prefer, subtitle: `${scopeLabel(entry.ownerId)} · ${entry.when}`,
           rowRef: entry.entryId === selectedId ? detailRef : undefined,
           actions: [
             h(ui.Button, { disabled: busy, onClick: () => status(entry, "active"), children: iconText(ui, "refresh", t("tasteReenable")) }, "restore"),
@@ -476,7 +485,7 @@ window.__ModuleLoader__.load({
           ],
         }, entry.entryId)) }) : null,
         suppressions.length ? h(ui.Section, { id: `${PAGE_ID}-suppressions`, title: t("tasteSuppressionsSectionTitle"), description: t("tasteSuppressionsHint"),
-          children: suppressions.map(item => h(InactiveRow, { ui, name: "lock", title: item.summary, subtitle: scopeLabel(item, t),
+          children: suppressions.map(item => h(InactiveRow, { ui, name: "lock", title: item.summary, subtitle: scopeLabel(item.ownerId),
             actions: h(ui.Button, { disabled: busy, onClick: () => mutate("removeSuppression", { suppressionId: item.suppressionId }), children: iconText(ui, "refresh", t("tasteRemoveSuppression")) }),
           }, item.suppressionId)),
         }) : null,
@@ -497,7 +506,7 @@ window.__ModuleLoader__.load({
       overridden: ["tasteCardFeedbackOverridden", "idle"],
     };
 
-    function HistoryView({ ui, model, t, history, sessionId, busy, mutate, jumpToEntry, correctId, setCorrectId, modalOpen }) {
+    function HistoryView({ ui, model, t, history, sessionId, busy, mutate, jumpToEntry, correctId, setCorrectId, modalOpen, scopeLabel, entries }) {
       const [note, setNote] = react.useState("");
       const [statusNote, setStatusNote] = react.useState({});
       if (!history.length) return h(ui.EmptyState, { children: t("tasteEmptyHistory") });
@@ -529,7 +538,7 @@ window.__ModuleLoader__.load({
                     children: [
                       h(ui.Badge, { role: "presentation", variant: stateVariant, children: t(stateKey) }, "state"),
                       feedbackMeta ? h(ui.Badge, { role: "presentation", variant: feedbackMeta[1], children: t(feedbackMeta[0]) }, "feedback") : null,
-                      item.repoLabel ? h(ui.Badge, { role: "presentation", children: item.repoLabel }, "repo") : null,
+                      item.ownerId ? h(ui.Badge, { role: "presentation", children: scopeLabel(item.ownerId) }, "scope") : null,
                       sessionId && item.rootSessionId === sessionId ? h(ui.Badge, { role: "presentation", children: t("tasteHistoryCurrentSession") }, "current") : null,
                       timeText ? h("time", { className: "weir-ui-caption", dateTime: created.toISOString(), children: timeText }, "time") : null,
                     ],
@@ -566,7 +575,7 @@ window.__ModuleLoader__.load({
                     type: "button",
                     className: "weir-taste-cited-chip",
                     disabled: busy,
-                    title: t("tasteHistoryJumpPreference"),
+                    title: `${t("tasteHistoryJumpPreference")} · ${scopeLabel(entries.get(entry.entryId)?.ownerId)}`,
                     onClick: () => jumpToEntry(entry.entryId),
                     children: entry.prefer,
                   }, entry.entryId)),
@@ -677,7 +686,73 @@ window.__ModuleLoader__.load({
       }) }) });
     }
 
-    function DataSync({ ui, model, t, disabled, run, legacy, openLegacy, origin, close, closeRef, returnFocusFallback, confirming }) {
+    function WorkspaceBindings({ ui, t, inventory, disabled, run, confirm }) {
+      const prefix = react.useId();
+      const groupRef = react.useRef(null);
+      const [choice, setChoice] = react.useState(null);
+      const [target, setTarget] = react.useState("");
+      const [notice, setNotice] = react.useState(null);
+      const [returnToGroup, setReturnToGroup] = react.useState(false);
+      const owners = [...inventory.owners].sort((a, b) => Number(a.workspaceId !== null) - Number(b.workspaceId !== null));
+      const pendingCount = owners.filter(owner => owner.workspaceId === null).length;
+      const group = owners.find(owner => owner.ownerId === choice) ?? owners[0];
+      const workspace = inventory.workspaces.find(item => item.workspaceId === target);
+      const localName = item => workspaceLabel(item, inventory.workspaces);
+      const changeGroup = value => { setChoice(value); setTarget(""); setNotice(null); };
+      const changeTarget = value => { setTarget(value); setNotice(null); };
+      react.useEffect(() => {
+        if (!disabled && returnToGroup) { groupRef.current?.focus(); setReturnToGroup(false); }
+      }, [disabled, returnToGroup]);
+      if (!group) return null;
+      const label = pendingCount ? t("tasteBindingPending", { count: pendingCount }) : t("tasteBindings");
+      const bound = inventory.workspaces.find(item => item.workspaceId === group.workspaceId);
+      const fail = reason => {
+        setNotice({ error: true, key: reason?.code === "BINDING_CONFIRMATION_REQUIRED" ? "tasteBindingStale" :
+          reason?.code === "WORKSPACE_NOT_FOUND" ? "tasteBindingWorkspaceMissing" : reason?.code === "OWNER_NOT_FOUND" ? "tasteBindingGroupMissing" : "tasteActionFailed" });
+        if (reason?.code === "WORKSPACE_NOT_FOUND" || reason?.code === "OWNER_NOT_FOUND") setTarget("");
+        setReturnToGroup(true);
+      };
+      const apply = event => {
+        if (!workspace || workspace.workspaceId === group.workspaceId) return;
+        const origin = event.currentTarget;
+        const args = { ownerId: group.ownerId, workspaceId: workspace.workspaceId };
+        setChoice(group.ownerId);
+        setNotice(null);
+        const commit = preview => run("bindWorkspace", { ...args, confirmation: preview.confirmation }, result => {
+          setTarget("");
+          setNotice({ key: "tasteBindingSaved", values: { group: result.owner.name, workspace: localName(result.workspace) } });
+          setReturnToGroup(true);
+        }, { onError: fail, refreshOnError: true });
+        // Finish the read before opening the confirmation or starting another mutation.
+        return run("previewWorkspaceBinding", args, undefined, { refresh: false, onError: fail, refreshOnError: true }).then(preview => {
+          if (!preview) return;
+          if (!preview.requiresConfirmation) return commit(preview);
+          const values = { group: preview.owner.name, workspace: localName(preview.workspace) };
+          const body = [t("tasteBindingMove", values),
+            preview.previousWorkspace ? t("tasteBindingRelease", { workspace: localName(preview.previousWorkspace) }) : null,
+            preview.displacedOwner ? t("tasteBindingDisplace", { group: preview.displacedOwner.name }) : null,
+          ].filter(Boolean).join(" ");
+          return confirm({ currentTarget: origin }, "tasteBindingConfirmTitle", null, "tasteBindingConfirm", () => commit(preview), { body });
+        });
+      };
+      return h(ui.Disclosure, { label, defaultOpen: pendingCount > 0, children: hs("div", { className: "weir-taste-bindings", children: [
+        h(ScopeSelect, { ui, id: `${prefix}-group`, label: t("tasteBindingGroup"), className: "weir-taste-filter-select weir-taste-scope-field",
+          controlRef: groupRef, disabled, value: group.ownerId, change: changeGroup, options: owners.map(owner => ({ key: owner.ownerId, name: t("tasteBindingGroupCount", {
+            name: owner.workspaceId === null ? t("tasteScopePending", { name: owner.name }) : owner.name, count: owner.entryCount,
+          }) })) }, "group"),
+        h("span", { className: "weir-ui-caption", children: bound ? t("tasteBindingCurrent", { workspace: bound.title }) : t("tasteBindingPendingHint") }, "current"),
+        h(ScopeSelect, { ui, id: `${prefix}-target`, label: t("tasteBindingTarget"), className: "weir-taste-filter-select weir-taste-scope-field",
+          disabled: disabled || !inventory.workspaces.length, value: workspace?.workspaceId ?? "", change: changeTarget,
+          options: [{ key: "", name: t("tasteBindingChoose") }, ...inventory.workspaces.map(item => ({ key: item.workspaceId, name: localName(item) }))],
+          hint: inventory.workspaces.length ? undefined : t("tasteScopeWorkspaceHint"),
+        }, "target"),
+        h("div", { className: "weir-ui-actions", children: h(ui.Button, { disabled: disabled || !workspace || workspace.workspaceId === group.workspaceId,
+          onClick: apply, children: t("tasteBindingAction") }) }, "apply"),
+        notice?.error ? h(ui.ErrorState, { children: t(notice.key) }, "error") :
+          notice ? h("div", { role: "status", className: "weir-ui-caption", children: t(notice.key, notice.values) }, "notice") : null,
+      ] }) });
+    }
+    function DataSync({ ui, model, t, disabled, run, legacy, openLegacy, origin, close, closeRef, returnFocusFallback, confirming, inventory, confirm }) {
       const id = react.useId();
       const [openImport, setOpenImport] = react.useState(false);
       const [jsonl, setJsonl] = react.useState("");
@@ -769,6 +844,7 @@ window.__ModuleLoader__.load({
           h("div", { role: "status", className: "weir-ui-caption", children: feedback && !feedback.error ? t(feedback.key, feedback.values) : null }),
           feedback?.error ? h(ui.ErrorState, { children: t(feedback.key) }) : null,
           preview ? h(ui.Disclosure, { label: t("tasteSyncPreview"), children: h(MarkdownSnippet, { ui, t, snippet: preview.content ?? "", copyLabel: "tasteSyncCopy" }) }, "preview") : null,
+          h(WorkspaceBindings, { ui, t, inventory, disabled, run, confirm }, "bindings"),
           legacy?.count > 0 ? h(ui.Notice, { children: hs("div", { className: "weir-taste-banner", children: [
             h("span", { children: t("tasteLegacyBannerBody", { count: legacy.count }) }),
             h("div", { className: "weir-ui-actions", children: h(ui.Button, { disabled, onClick: openLegacy(fail), children: t("tasteLegacyImportButton") }) }),
@@ -801,6 +877,7 @@ window.__ModuleLoader__.load({
       const syncCloseRef = react.useRef(null);
       const detailRef = react.useRef(null);
       const fieldRef = react.useRef(null);
+      const scopeRef = react.useRef(null);
       const originRef = react.useRef(null);
       const [focus, setFocus] = react.useState(null);
       const publishRef = react.useRef(publishPendingCount);
@@ -813,15 +890,15 @@ window.__ModuleLoader__.load({
         const scope = sessionId ? { sessionId } : {};
         setResource(current => current.sessionId === sessionId && current.data ? current : { sessionId, loading: true });
         try {
-          const [overview, entries, suppressions, docSuggestions, notifications, history] = await Promise.all([
-            rpc("overview", scope, request.signal), rpc("listEntries", scope, request.signal), rpc("listSuppressions", {}, request.signal),
-            rpc("listDocSuggestions", scope, request.signal), rpc("listNotifications", { unacknowledgedOnly: true }, request.signal),
+          const [overview, inventory, entries, suppressions, docSuggestions, notifications, history] = await Promise.all([
+            rpc("overview", scope, request.signal), rpc("listWorkspaces", scope, request.signal),
+            rpc("listEntries", {}, request.signal), rpc("listSuppressions", {}, request.signal),
+            rpc("listDocSuggestions", {}, request.signal), rpc("listNotifications", { unacknowledgedOnly: true }, request.signal),
             rpc("autoAnswerHistory", { limit: 100 }, request.signal).catch(() => []),
           ]);
           if (request.signal.aborted) return;
-          if (!overview?.counts || ![entries, suppressions, docSuggestions, notifications].every(Array.isArray)) throw new Error("Invalid taste overview");
-          const visible = overview.workspace ? suppressions.filter(item => item.scope === "global" || item.repoKey === overview.workspace.repoKey) : suppressions;
-          setResource({ sessionId, data: { overview, entries, suppressions: visible, docSuggestions, notifications, history: Array.isArray(history) ? history : [] } });
+          if (!overview?.counts || !inventory?.defaultTarget || ![inventory.workspaces, inventory.owners, entries, suppressions, docSuggestions, notifications].every(Array.isArray)) throw new Error("Invalid Taste inventory");
+          setResource({ sessionId, data: { overview, inventory, entries, suppressions, docSuggestions, notifications, history: list(history) } });
           publishRef.current?.(model.badgeCountOf(overview), sessionId, notifications, overview.storeVersion);
         } catch {
           if (!request.signal.aborted) setResource(current => ({ ...current, loading: false, failed: true }));
@@ -841,7 +918,7 @@ window.__ModuleLoader__.load({
       }, [rpc]);
       react.useEffect(() => {
         if (!focus || busy) return;
-        const targets = focus === "editor" ? [fieldRef.current] : focus === "detail" ? [detailRef.current, backRef.current, searchRef.current, newRef.current] :
+        const targets = focus === "editor" ? [fieldRef.current] : focus === "scope" ? [scopeRef.current] : focus === "detail" ? [detailRef.current, backRef.current, searchRef.current, newRef.current] :
           focus === "search" ? [searchRef.current, newRef.current] : [originRef.current, searchRef.current, newRef.current];
         targets.find(node => node?.isConnected && !node.disabled && node.getClientRects?.().length)?.focus?.();
         setFocus(null);
@@ -861,8 +938,19 @@ window.__ModuleLoader__.load({
       const docSuggestions = data?.docSuggestions ?? [];
       const history = data?.history ?? [];
       const workspace = data?.overview.workspace;
+      const inventory = data?.inventory ?? { workspaces: [], owners: [], defaultTarget: { scope: "global" } };
+      const scopeLabel = ownerId => scopeLabelOf(ownerId, inventory, t);
+      const ownerName = ownerId => inventory.owners.find(owner => owner.ownerId === ownerId)?.name;
+      const workspaceOptions = inventory.workspaces.map(item => ({ key: workspaceKey(item.workspaceId), name: workspaceLabel(item, inventory.workspaces), item }));
+      const globalOption = { key: "global", name: t("tasteScopeGlobal") };
+      const scopes = [{ key: "all", name: t("tasteFilterScopeAll") }, globalOption, ...workspaceOptions,
+        ...inventory.owners.filter(owner => owner.workspaceId === null).map(owner => ({ key: pendingKey(owner.ownerId), name: scopeLabel(owner.ownerId), owner }))];
+      const selectedScope = scopes.find(option => option.key === filter.scope);
+      if (!selectedScope) scopes.push({ key: filter.scope, name: t("tasteScopeMissing") });
+      const filterArgs = { ...filter, ownerId: filter.scope === "all" ? undefined : filter.scope === "global" ? null :
+        selectedScope?.item?.ownerId ?? selectedScope?.owner?.ownerId ?? "" };
       const active = model.filterEntries(entries, { tab: "active" });
-      const matching = model.filterEntries(active, { ...filter, tab: "active" });
+      const matching = model.filterEntries(active, { ...filterArgs, tab: "active" });
       const pending = model.filterEntries(entries, { tab: "pending" });
       const inactive = model.filterEntries(entries, { tab: "inactive" });
       const counts = {
@@ -876,8 +964,8 @@ window.__ModuleLoader__.load({
       const modalOpen = Boolean(sync || dialog);
       const decay = new Set(list(data?.overview.decayHints).map(hint => hint.entryId));
       const editorIsCurrent = editor?.sessionId === sessionId && editor != null;
-      const confirm = (event, title, body, label, run, { values, danger = false } = {}) => {
-        setDialog({ title, body, label, run, values, danger, origin: event.currentTarget });
+      const confirm = (event, title, bodyKey, label, run, { values, danger = false, body } = {}) => {
+        setDialog({ title, body: body ?? t(bodyKey, values), label, run, danger, origin: event.currentTarget });
       };
       const switchTarget = (event, next) => {
         if (busyRef.current) return;
@@ -913,7 +1001,8 @@ window.__ModuleLoader__.load({
         const origin = event.currentTarget;
         switchTarget(event, () => {
           if (!editorIsCurrent) originRef.current = origin;
-          const initial = draftOf(entry);
+          const { defaultTarget } = inventory;
+          const initial = { ...draftOf(entry), scope: entry ? "keep" : defaultTarget.scope === "workspace" ? workspaceKey(defaultTarget.workspaceId) : "global" };
           setEditor({ initial, draft: initial, errors: {}, entry, mode, sessionId });
           setFocus("editor");
         });
@@ -923,7 +1012,7 @@ window.__ModuleLoader__.load({
         if (tab === "active" && editor.entry && selected) setFocus("detail");
         else setFocus("origin");
       });
-      const mutate = async (method, args, onSaved, afterFocus, { refresh = true, onError } = {}) => {
+      const mutate = async (method, args, onSaved, afterFocus, { refresh = true, onError, refreshOnError = false } = {}) => {
         if (busyRef.current) return;
         busyRef.current = true;
         setBusy(true);
@@ -934,8 +1023,10 @@ window.__ModuleLoader__.load({
           onSaved?.(result);
           if (refresh) { await load(); refreshPending?.(); }
           if (afterFocus) setFocus(afterFocus);
+          return result;
         } catch (reason) {
-          if (onError) onError(reason);
+          if (refreshOnError) await load();
+          if (onError) await onError(reason);
           else {
             if (reason?.code === "REVISION_CONFLICT") await load();
             setActionError(reason?.code === "REVISION_CONFLICT" ? "tasteRevisionConflict" : "tasteActionFailed");
@@ -948,7 +1039,7 @@ window.__ModuleLoader__.load({
       const setTier = (entry, tier) => {
         announce("");
         return mutate("setTier", { ...entryArgs(entry), tier }, result => {
-          if (!model.filterEntries([result], filter).length) {
+          if (!model.filterEntries([result], filterArgs).length) {
             selectId(null);
             announce(t("tasteTierChangedAnnounce", { tier: t(`tasteTierShort${cap(result.tier)}`) }));
             setFocus("search");
@@ -963,27 +1054,47 @@ window.__ModuleLoader__.load({
       const remove = (event, entry) => confirm(event, "tasteDeleteConfirmTitle", "tasteDeleteConfirmBody", "tasteDeleteConfirmAction",
         () => mutate("deleteEntry", { entryId: entry.entryId, hard: true }, () => selectId(id => id === entry.entryId ? null : id)), { danger: true });
       const change = patch => setEditor(current => ({ ...current, draft: { ...current.draft, ...patch }, errors: { ...current.errors, ...Object.fromEntries(Object.keys(patch).map(field => [field, undefined])) } }));
+      // An untouched scope isn't a target: a group can be unbound or move while the editor is open.
+      const originalOption = editor?.entry && (isGlobal(editor.entry) ? globalOption :
+        workspaceOptions.find(option => option.item.ownerId === editor.entry.ownerId) ?? { key: "keep", name: scopeLabel(editor.entry.ownerId) });
+      const editorValue = editor?.draft.scope === "keep" ? originalOption?.key : editor?.draft.scope;
+      const editorOptions = [globalOption, ...workspaceOptions];
+      if (originalOption?.key === "keep") editorOptions.push(originalOption);
+      if (editorValue && !editorOptions.some(option => option.key === editorValue)) editorOptions.push({ key: editorValue, name: t("tasteScopeMissing") });
       const save = () => {
         if (!editorIsCurrent || busyRef.current) return;
         const { entry, draft, mode } = editor;
-        const checked = model.validateEntryDraft(draft, { hasWorkspace: Boolean(workspace) || (!sessionId && entry?.scope === "workspace") });
-        if (!checked.ok) { setEditor(current => ({ ...current, errors: checked.errors })); return; }
-        const scope = sessionId ? { sessionId } : {};
+        const checked = model.validateEntryDraft(draft);
+        const option = workspaceOptions.find(item => item.key === draft.scope);
+        const target = draft.scope === "global" ? { scope: "global" } : option ? { scope: "workspace", workspaceId: option.item.workspaceId } : undefined;
+        if (!target && draft.scope !== "keep") checked.errors.scope = "workspaceUnavailable";
+        if (Object.keys(checked.errors).length) { setEditor(current => ({ ...current, errors: checked.errors })); return; }
+        const handleError = async reason => {
+          if (reason?.code === "WORKSPACE_NOT_FOUND") {
+            await load();
+            setEditor(current => ({ ...current, errors: { ...current.errors, scope: "workspaceUnavailable" } }));
+            setFocus("scope");
+          } else {
+            if (reason?.code === "REVISION_CONFLICT") await load();
+            setActionError(reason?.code === "REVISION_CONFLICT" ? "tasteRevisionConflict" : "tasteActionFailed");
+          }
+        };
         return mutate(entry ? "updateEntry" : "createEntry", entry ? {
-          ...entryArgs(entry), ...scope, patch: checked.payload, ...(mode === "adopt" ? { adopt: true } : {}),
-        } : { ...scope, entry: checked.payload }, result => {
+          ...entryArgs(entry), patch: checked.payload, ...(target ? { target } : {}), ...(mode === "adopt" ? { adopt: true } : {}),
+        } : { entry: checked.payload, target }, result => {
           setTab("active");
           setEditor(null);
           selectId(result.entryId);
-          if (!model.filterEntries([result], filter).length) setFilter(NO_FILTER);
-        }, "detail");
+          if (!model.filterEntries([result], filterArgs).length) setFilter(NO_FILTER);
+        }, "detail", { onError: handleError });
       };
       const pageId = react.useId();
       const resetFilters = () => { setFilter(NO_FILTER); setFocus("search"); };
-      const editorPane = editorIsCurrent ? h(Editor, { ui, model, t, editor, busy, modalOpen, hasWorkspace: Boolean(workspace), fieldRef, change, save, cancel }) : null;
-      const actions = { ui, model, t, busy, edit, status, reject, remove, mutate };
-      const summary = workspace ? t("tastePageSummaryWorkspace", { repo: workspace.repoLabel || t("tasteScopeRepository") }) :
-        t(entries.some(entry => entry.scope === "workspace") ? "tastePageSummaryAll" : "tastePageSummaryGlobal");
+      const editorPane = editorIsCurrent ? h(Editor, { ui, model, t, editor, busy, modalOpen, fieldRef, scopeRef, change, save, cancel,
+        scopes: editorOptions, scopeValue: editorValue, setScope: value => change({ scope: value === originalOption?.key ? "keep" : value }),
+      }) : null;
+      const actions = { ui, model, t, busy, edit, status, reject, remove, mutate, scopeLabel, ownerName };
+      const summary = workspace ? t("tastePageSummaryWorkspace", { name: workspace.title }) : t(sessionId ? "tastePageSummaryGlobal" : "tastePageSummaryAll");
       const trials = active.filter(entry => entry.status === "trial");
       const openSync = event => setSync({ origin: event.currentTarget });
       const openLegacy = callback => event => confirm(event, "tasteLegacyConfirmTitle", "tasteLegacyConfirmBody", "tasteLegacyConfirmAction",
@@ -1033,10 +1144,10 @@ window.__ModuleLoader__.load({
                   trials.length ? h(TrialNotice, { ...actions, trials, select: (event, entry) => select(event, entry, true), writeDisabled: busy || editorIsCurrent }, "trial") : null,
                   decay.size ? h(DecayHints, { ...actions, hints: data.overview.decayHints, entries: active, writeDisabled: busy || editorIsCurrent }, "decay") : null,
                 ] }, "attention") : null,
-                h(FilterBar, { ui, model, t, filter, onChange: setFilter, hasWorkspace: Boolean(workspace), disabled: busy || editorIsCurrent, searchRef }, "filters"),
+                h(FilterBar, { ui, model, t, filter, onChange: setFilter, scopes, disabled: busy || editorIsCurrent, searchRef }, "filters"),
                 hs("div", { className: "weir-ui-records-layout weir-taste-layout", "data-drill-in": Boolean(selected || editorPane), children: [
                   h("div", { className: "weir-ui-record-list", children: matching.length ? matching.map(entry => h(EntryRow, {
-                    ui, model, t, entry, decay: decay.has(entry.entryId), selected: entry.entryId === selectedId, disabled: busy,
+                    ui, model, t, entry, scopeLabel, decay: decay.has(entry.entryId), selected: entry.entryId === selectedId, disabled: busy,
                     onClick: event => select(event, entry),
                   }, entry.entryId)) : listEmpty() }),
                   hs("div", { className: "weir-ui-record-detail-pane", children: [
@@ -1047,13 +1158,14 @@ window.__ModuleLoader__.load({
               ] : editorPane ? h("div", { className: "weir-taste-view-scroll", children: editorPane }) :
                 tab === "pending" ? h(PendingView, { ...actions, entries: pending, docSuggestions, rpc }, "pending") :
                   tab === "inactive" ? h(InactiveView, { ...actions, entries: inactive, suppressions, selectedId, detailRef }, "inactive") :
-                    h(HistoryView, { ...actions, history, sessionId, jumpToEntry, correctId, setCorrectId, modalOpen }, "history"),
+                    h(HistoryView, { ...actions, history, sessionId, jumpToEntry, correctId, setCorrectId, modalOpen, entries: new Map(entries.map(entry => [entry.entryId, entry])) }, "history"),
             }, "canvas") : null,
             sync ? h(DataSync, { ui, model, t, disabled: busy, legacy, openLegacy, origin: sync.origin, close: () => setSync(null),
+              inventory, confirm,
               closeRef: syncCloseRef, returnFocusFallback: () => syncRef.current, confirming: Boolean(dialog),
               run: (method, args, done, options) => mutate(method, args, done, undefined, options) }, "data-sync") : null,
             dialog ? h(ui.ConfirmDialog, {
-              id: `${pageId}-confirm`, title: t(dialog.title), body: t(dialog.body, dialog.values), confirmLabel: t(dialog.label), cancelLabel: t("tasteCancel"),
+              id: `${pageId}-confirm`, title: t(dialog.title), body: dialog.body, confirmLabel: t(dialog.label), cancelLabel: t("tasteCancel"),
               danger: dialog.danger, returnFocus: dialog.origin, returnFocusFallback: () => syncCloseRef.current ?? searchRef.current ?? newRef.current, openErrorLabel: t("tasteDialogFailed"), dismissLabel: t("tasteCancel"),
               onCancel: () => setDialog(null), onConfirm: () => { setDialog(null); return dialog.run(); },
             }, "dialog") : null,
