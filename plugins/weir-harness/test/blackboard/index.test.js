@@ -1,20 +1,25 @@
-// Session blackboard mount tests: the five tool definitions (object-rooted
+// Session blackboard mount tests: the tool definitions (object-rooted
 // JSON Schemas, closed entryType enum, English descriptions carrying the six
 // discriminators and the search-before-create discipline), the service
 // surface, board identity across the delegation tree, the settings-driven
 // TTL, and the terminate/dispose lifecycle hooks. Stub ctx — no cordis.
 import assert from 'node:assert/strict'
 import { afterEach } from 'node:test'
+import * as fs from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from '../helpers.js'
+import { blackboardRemoteBridge, createBlackboardRemoteService } from '../../src/blackboard/remote.js'
 import { createBlackboardKernel } from '../../src/blackboard/kernel.js'
 import { createBlackboardPlugin, DEFAULT_WRITE_TOKEN_TTL_MINUTES, resolveWriteTokenTtlMinutes } from '../../src/blackboard/index.js'
 
 const TTL = 60_000
 
-/** @param {{ settings?: object, sessions?: Map<string, object>, toolsView?: (agent: any) => { visible: Set<string> }, readSession?: (id: string) => Promise<any> }} [options] */
-function mountStub({ settings = {}, sessions = new Map(), toolsView, kernel = createBlackboardKernel, readSession } = {}) {
+/** @param {{ settings?: object, sessions?: Map<string, object>, toolsView?: (agent: any) => { visible: Set<string> }, kernel?: (() => any) | null, services?: object, readSession?: (id: string) => Promise<any> }} [options] */
+function mountStub({ settings = {}, sessions = new Map(), toolsView, kernel = createBlackboardKernel, services = {}, readSession } = {}) {
   /** @type {any[]} */
   const registered = []
+  const conditions = new Map()
   /** @type {Map<string, Function>} */
   const handlers = new Map()
   /** @type {Map<string, any>} */
@@ -29,12 +34,13 @@ function mountStub({ settings = {}, sessions = new Map(), toolsView, kernel = cr
   const variables = new Map()
   const ctx = {
     tools: {
-      register: (/** @type {any} */ definition) => { registered.push(definition); return () => {} },
+      register: (definition, options) => { registered.push(definition); conditions.set(definition.name, options?.when); return () => {} },
       view: toolsView ?? (() => ({ visible: new Set(['blackboard_list', 'blackboard_read', 'blackboard_apply', 'blackboard_write', 'blackboard_delete']) })),
     },
     on: (/** @type {string} */ name, /** @type {Function} */ fn) => { handlers.set(name, fn); return () => handlers.delete(name) },
     reflect: { provide: (/** @type {string} */ name, /** @type {any} */ service) => { provided.set(name, service) } },
     get: (/** @type {string} */ name) => {
+      if (Object.hasOwn(services, name)) return services[name]
       if (name === 'weirSettings') return { get: (/** @type {string} */ section) => settings[section] }
       if (name === 'sessions') return { get: (/** @type {string} */ id) => sessions.get(id) }
       if (name === 'sessionQuery') return readSession ? { readSession } : undefined
@@ -57,6 +63,7 @@ function mountStub({ settings = {}, sessions = new Map(), toolsView, kernel = cr
   const mount = {
     ctx,
     registered,
+    conditions,
     handlers,
     provided,
     emitted,
@@ -77,8 +84,8 @@ const liveMounts = new Set()
 
 // Auto-dispose every stub mount after each case: the bridge feed a mount
 // registers must not outlive the case that mounted it.
-afterEach(() => {
-  for (const mount of [...liveMounts]) mount.dispose()
+afterEach(async () => {
+  for (const mount of [...liveMounts]) await mount.dispose()
 })
 
 const tool = (/** @type {{ registered: any[] }} */ mount, /** @type {string} */ name) => mount.registered.find((/** @type {any} */ definition) => definition.name === name)
@@ -128,6 +135,11 @@ describe('tool surface (S12: object-rooted schemas, closed enum, English discipl
     }
     expect(tool(mount, 'blackboard_write').parameters.required).toEqual(['key', 'entryType', 'summary', 'content'])
     expect(tool(mount, 'blackboard_write').parameters.properties.summary.type).toBe('string')
+    const { type, items } = tool(mount, 'blackboard_write').parameters.properties.supersedes
+    expect({ type, items }).toEqual({ type: 'array', items: { type: 'string' } })
+    for (const definition of mount.registered.filter(tool => tool.name !== 'blackboard_mark_promoted')) {
+      assert.doesNotMatch(JSON.stringify({ description: definition.description, parameters: definition.parameters }), /promot/i)
+    }
   })
 
   it('the markPromoted tool pins the closed destination enum and names the promoted read-only semantics', () => {
@@ -186,7 +198,6 @@ describe('board identity across the delegation tree', () => {
 
 describe('bridge rootOf (the panel resolve face: a bare session id resolves the conversation root)', () => {
   it('walks the live sessions registry to the depth-0 root; a root is its own answer', async () => {
-    const { blackboardRemoteBridge } = await import('../../src/blackboard/remote.js')
     const sessions = new Map([
       ['root', { id: 'root', header: { delegationDepth: 0 } }],
       ['mid', { id: 'mid', header: { delegationDepth: 1, parentSession: 'root' } }],
@@ -200,7 +211,6 @@ describe('bridge rootOf (the panel resolve face: a bare session id resolves the 
   })
 
   it('falls back to the durable header via sessionQuery for a child without a live registry entry', async () => {
-    const { blackboardRemoteBridge } = await import('../../src/blackboard/remote.js')
     const mount = mountStub({
       sessions: new Map([['root', { id: 'root', header: { delegationDepth: 0 } }]]),
       readSession: async (/** @type {string} */ id) => (id === 'cold' ? { session: { id: 'cold', delegationDepth: 1, parentSession: 'root' }, events: [] } : null),
@@ -210,7 +220,6 @@ describe('bridge rootOf (the panel resolve face: a bare session id resolves the 
   })
 
   it('a depth-0 fork carrying a parentSession is its own root (resolveDurableRoot semantics)', async () => {
-    const { blackboardRemoteBridge } = await import('../../src/blackboard/remote.js')
     const mount = mountStub({
       sessions: new Map([['fork', { id: 'fork', header: { delegationDepth: 0, parentSession: 'elsewhere' } }]]),
     })
@@ -219,7 +228,6 @@ describe('bridge rootOf (the panel resolve face: a bare session id resolves the 
   })
 
   it('a broken chain degrades to the deepest known ancestor, never a guessed root', async () => {
-    const { blackboardRemoteBridge } = await import('../../src/blackboard/remote.js')
     const mount = mountStub({
       sessions: new Map([['mid', { id: 'mid', header: { delegationDepth: 1, parentSession: 'ghost' } }]]),
       readSession: async () => null, // 'ghost' has no live entry and no readable durable header
@@ -233,7 +241,6 @@ describe('bridge rootOf (the panel resolve face: a bare session id resolves the 
   })
 
   it('a parent cycle keeps the deepest known ancestor; the MAX_ANCESTORS hop cap stops an endless chain', async () => {
-    const { blackboardRemoteBridge } = await import('../../src/blackboard/remote.js')
     const cyclic = mountStub({
       sessions: new Map([
         ['a', { id: 'a', header: { delegationDepth: 1, parentSession: 'b' } }],
@@ -251,31 +258,94 @@ describe('bridge rootOf (the panel resolve face: a bare session id resolves the 
   })
 })
 
-describe('markPromoted tool execution (slice 3: root-gated, fold the kernel statuses)', () => {
-  it('the root agent marks an entry promoted; the entry then refuses every mutation', async () => {
+const liveRoot = id => ({ agent: { ...rootExec(id).agent, status: 'idle', steer() {}, followup() {} } })
+
+describe('markPromoted tool execution (only armed roots)', () => {
+  it('rejects before arming, arms only the requested root, and clears on root disposal', async () => {
     const mount = mountStub()
-    const service = mount.provided.get('weirBlackboard')
-    service.write(rootExec('root'), { key: 'probe.key', entryType: 'map', summary: 'f', content: 'body' })
+    const root = liveRoot('root')
+    const other = liveRoot('other')
+    const child = childExec('child', 'root')
+    const childWithRootId = childExec('root', 'parent')
+    const byOrigin = { agent: { ...root.agent, session: { header: { origin: 'subagent' } } } }
     const mark = tool(mount, 'blackboard_mark_promoted')
-    const result = await mark.execute({ key: 'probe.key', destination: 'docs/spikes.md' }, rootExec('root'))
+    const when = mount.conditions.get(mark.name)
+    const args = { key: 'probe.key', destination: 'docs/spikes.md' }
+    const service = mount.provided.get('weirBlackboard')
+    service.write(root, { key: args.key, entryType: 'map', summary: 'f', content: 'body' })
+    expect(when(root)).toBe(false)
+    await assert.rejects(mark.execute(args, root), /requires the user/)
+    await assert.rejects(blackboardRemoteBridge().requestPromotion(rootExec('root').agent), /not live/)
+    expect(when(root)).toBe(false)
+
+    expect(await createBlackboardRemoteService().requestPromotion(root.agent, {})).toEqual({ ok: true })
+    expect(when(root)).toBe(true)
+    for (const exec of [child, childWithRootId, byOrigin, { agent: { id: '' } }, {}]) {
+      expect(when(exec)).toBe(false)
+      await assert.rejects(mark.execute(args, exec), /reserved for the conversation main agent/)
+    }
+    expect(when(other)).toBe(false)
+    await assert.rejects(mark.execute(args, other), /requires the user/)
+    const result = await mark.execute(args, root)
     expect(result.status).toBe('promoted')
     expect(result.message).toContain('Marked entry "probe.key" promoted to docs/spikes.md')
     expect(result.message).toContain('read-only')
-    // Marking twice reports the existing marker instead of overwriting it.
-    const again = await mark.execute({ key: 'probe.key', destination: 'runtime-map' }, rootExec('root'))
+    const again = await mark.execute({ ...args, destination: 'runtime-map' }, root)
     expect(again.status).toBe('already-promoted')
     expect(again.destination).toBe('docs/spikes.md')
-    // The kernel refuses mutations with the explicit promoted status.
-    expect(service.apply(rootExec('root'), 'probe.key').status).toBe('promoted')
-    // A delegated child is refused outright — promotion is the user's call.
-    await expect(async () => mark.execute({ key: 'probe.key', destination: 'docs/spikes.md' }, childExec('child', 'root'))).rejects.toThrow(/reserved for the conversation main agent/)
+    expect(service.apply(root, args.key).status).toBe('promoted')
+    mount.handlers.get('agent/disposed')(childWithRootId)
+    expect(when(root)).toBe(true)
+    mount.handlers.get('agent/disposed')(root)
+    expect(when(root)).toBe(false)
+    await assert.rejects(mark.execute(args, root), /requires the user/)
   })
 
-  it('a missing key and a bad destination surface as explicit errors', async () => {
+  it('a missing key and a bad destination surface as explicit errors after arming', async () => {
     const mount = mountStub()
+    const root = liveRoot('root')
+    await blackboardRemoteBridge().requestPromotion(root.agent)
     const mark = tool(mount, 'blackboard_mark_promoted')
-    await expect(async () => mark.execute({ key: 'ghost', destination: 'docs/spikes.md' }, rootExec('root'))).rejects.toThrow(/does not exist/)
-    await expect(async () => mark.execute({ key: 'k', destination: 'banana' }, rootExec('root'))).rejects.toThrow(/destination must be one of/)
+    await assert.rejects(mark.execute({ key: 'ghost', destination: 'docs/spikes.md' }, root), /does not exist/)
+    await assert.rejects(mark.execute({ key: 'k', destination: 'banana' }, root), /destination must be one of/)
+  })
+
+  it('shares arming across two durable mounts and preserves it when the serving sibling closes', async t => {
+    const home = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'weir-bb-arming-')))
+    const root = liveRoot('root')
+    const header = { type: 'session', version: 4, id: 'root', cwd: home, delegationDepth: 0 }
+    Object.assign(root.agent.session.header, header)
+    const dir = join(home, 'sessions', 'workspace', 'root')
+    await fs.mkdir(dir, { recursive: true })
+    await fs.writeFile(join(dir, 'session.v4.jsonl'), JSON.stringify(header) + '\n')
+    const live = new Map([['root', root.agent]])
+    const services = {
+      profileContext: { home }, agents: live,
+      sessions: { flush: async () => true },
+      sessionPersistence: { stat: async () => ({ header }) },
+    }
+    const first = mountStub({ kernel: null, services })
+    const second = mountStub({ kernel: null, services })
+    t.after(async () => {
+      await second.dispose()
+      await first.dispose()
+      assert.equal(await fs.realpath(home), home)
+      await fs.rm(home, { recursive: true, force: true })
+    })
+    const whenFirst = first.conditions.get('blackboard_mark_promoted')
+    const whenSecond = second.conditions.get('blackboard_mark_promoted')
+    expect(whenFirst(root)).toBe(false)
+    expect(whenSecond(root)).toBe(false)
+    expect(await createBlackboardRemoteService().requestPromotion(root.agent, {})).toEqual({ ok: true })
+    expect(whenFirst(root)).toBe(true)
+    expect(whenSecond(root)).toBe(true)
+    await second.dispose()
+    expect(whenFirst(root)).toBe(true)
+    live.delete(root.agent.id)
+    await first.handlers.get('agent/disposed')(root)
+    expect(whenFirst(root)).toBe(false)
+    expect((await createBlackboardRemoteService().requestPromotion(root.agent, {})).ok).toBe(false)
+    expect(whenFirst(root)).toBe(false)
   })
 })
 
@@ -297,11 +367,40 @@ describe('tool execution: the shared-board flow', () => {
   it('list search and exact type filter work through the tool', async () => {
     const mount = mountStub()
     const root = rootExec('root')
+    const list = filters => tool(mount, 'blackboard_list').execute(filters, root)
+    expect((await list({ query: 'missing' })).message).toBe('The board is empty.')
     await tool(mount, 'blackboard_write').execute({ key: 'layout-map', entryType: 'map', summary: 'where packages live', content: 'c1' }, root)
+    expect((await list({ entryType: 'why' })).message).toBe('No blackboard entries matched (entryType="why"); the board has 1 entry. Try a broader query or call blackboard_list without filters.')
     await tool(mount, 'blackboard_write').execute({ key: 'deadend-x', entryType: 'deadend', summary: 'plugin does not work', content: 'c2' }, root)
-    expect((await tool(mount, 'blackboard_list').execute({ query: 'PACKAGES' }, root)).message).toContain('layout-map')
-    expect((await tool(mount, 'blackboard_list').execute({ entryType: 'deadend' }, root)).message).toContain('deadend-x')
-    expect((await tool(mount, 'blackboard_list').execute({ entryType: 'deadend' }, root)).message).not.toContain('layout-map')
+    const partial = await list({ query: '  PACKAGES\tLAYOUT  ', entryType: 'map' })
+    expect(partial.entries.map(row => row.key)).toEqual(['layout-map'])
+    expect(partial.message).toMatch(/\nShowing 1 of 2 entries\.$/)
+    expect((await list({ query: '  absent  ', entryType: 'map' })).message).toBe('No blackboard entries matched (query="absent", entryType="map"); the board has 2 entries. Try a broader query or call blackboard_list without filters.')
+    expect((await list({ query: ' \t ' })).message).not.toContain('Showing')
+  })
+
+  it('renders actual promotion markers and both lineage directions, omitting metadata when absent', async () => {
+    const mount = mountStub()
+    const root = liveRoot('root')
+    const write = tool(mount, 'blackboard_write')
+    const base = { key: 'old-baseline', entryType: 'contract', summary: 'old finding', content: 'old evidence' }
+    await write.execute(base, root)
+    await write.execute({ ...base, key: 'new-result', summary: 'new finding', content: 'new evidence', supersedes: [base.key] }, root)
+    const list = tool(mount, 'blackboard_list')
+    assert.doesNotMatch((await list.execute({}, root)).message, /promot/i)
+    await blackboardRemoteBridge().requestPromotion(root.agent)
+    await tool(mount, 'blackboard_mark_promoted').execute({ key: base.key, destination: 'docs/spikes.md' }, root)
+    const [latest, older] = (await list.execute({}, root)).message.split('\n')
+    expect(latest).toContain('[supersedes: old-baseline]')
+    assert.doesNotMatch(latest, /promot/i)
+    expect(older).toContain('[promoted -> docs/spikes.md] [superseded by: new-result]')
+
+    const read = tool(mount, 'blackboard_read')
+    const detailed = await read.execute({ keys: [base.key, 'new-result'] }, root)
+    const rendered = read.output.render({}, detailed)[0].text
+    expect(rendered).toContain('Promoted: docs/spikes.md\nSummary: old finding\nNote: superseded by new-result.\n\nContent:\nold evidence')
+    assert.doesNotMatch(rendered.split('## new-result')[1], /promot/i)
+    expect(rendered).toContain('Supersedes: old-baseline\n\nContent:\nnew evidence')
   })
 
   it('apply → write → consume → contention → auto-subscribe → terminate release', async () => {
@@ -413,7 +512,6 @@ describe('agent contracts (design D7) and the remote bridge feed', () => {
   })
 
   it('feeds the remote bridge on mount and clears it on dispose', async () => {
-    const { blackboardRemoteBridge } = await import('../../src/blackboard/remote.js')
     const mount = mountStub()
     const faces = blackboardRemoteBridge()
     expect(faces).toBeTruthy()
@@ -427,7 +525,6 @@ describe('agent contracts (design D7) and the remote bridge feed', () => {
   })
 
   it('the bridge requestPromotion face delivers the brief to the root agent, deferred and producer-tagged', async () => {
-    const { blackboardRemoteBridge } = await import('../../src/blackboard/remote.js')
     const mount = mountStub()
     const delivered = []
     const root = { id: 'root', session: { id: 'root', header: { delegationDepth: 0 } }, status: 'idle', steer: (/** @type {any} */ m) => { delivered.push(m) }, followup: (/** @type {any} */ m) => { delivered.push(m) } }

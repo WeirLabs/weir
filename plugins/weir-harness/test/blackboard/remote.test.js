@@ -57,7 +57,7 @@ describe('remote list/read (pinned wire shapes, zero content at the aggregate la
     expect('content' in row).toBe(false)
     const typed = (await service.list(AGENT, { type: 'deadend' }))
     expect(typed.entries.map((entry) => entry.key)).toEqual(['dead.key'])
-    const queried = (await service.list(AGENT, { query: 'the fact' }))
+    const queried = (await service.list(AGENT, { query: 'VERIFY probe' }))
     expect(queried.entries.map((entry) => entry.key)).toEqual(['probe.key'])
   })
 
@@ -138,7 +138,7 @@ describe('remote apply/write/remove (the panel shares the agents\' arbitration k
     expect(blocked.ok).toBe(false)
     ;(await service.apply(AGENT, { key: 'probe.key' }))
     expect((await service.remove(AGENT, { key: 'probe.key' }))).toEqual({ ok: true })
-    expect(bridge.kernel.list('root-session')).toEqual([])
+    expect(bridge.kernel.list('root-session')).toEqual({ entries: [], total: 0 })
   })
 
   it('a bad entryType or summary surfaces as the pinned error shape, never a throw', async () => {
@@ -435,4 +435,24 @@ describe('host-layer apply (inert without typert, bound + registered with it)', 
     remoteApply({ get: () => typert, logger: { warn: (text) => warnings.push(text) }, root: { reflect: { provide() {} } } })
     expect(warnings).toHaveLength(0)
   })
+})
+
+
+it('remote lineage round-trips while filtered wire lists still expose only entries', async () => {
+  const service = serviceOf(makeBridge())
+  expect(await service.write(AGENT, ENTRY)).toEqual({ ok: true, revision: 1 })
+  const newer = { ...ENTRY, key: 'new-result', supersedes: [ENTRY.key] }
+  expect(await service.write(AGENT, newer)).toEqual({ ok: true, revision: 1 })
+  const listing = await service.list(AGENT, { query: 'probe' })
+  expect(Object.keys(listing)).toEqual(['entries'])
+  expect(listing.entries[0].supersededBy).toEqual(['new-result'])
+  expect(Object.hasOwn(listing.entries[0], 'content')).toBe(false)
+  const { entries: [older, latest] } = await service.read(AGENT, { keys: [ENTRY.key, newer.key] })
+  expect(older.supersededBy).toEqual([newer.key])
+  expect(latest.supersedes).toEqual([ENTRY.key])
+  expect(latest.content).toBe(ENTRY.content)
+  await service.apply(AGENT, { key: newer.key })
+  expect(await service.write(AGENT, { ...newer, supersedes: [] })).toEqual({ ok: true, revision: 2 })
+  const { entries } = await service.list(AGENT, {})
+  expect(entries.every(row => !('supersedes' in row) && !('supersededBy' in row))).toBe(true)
 })

@@ -34,7 +34,7 @@ async function forkSession(f, id, parentSession) {
 
 test('empty creation; durable entries, counts, promotion; authority never restored', async t => {
   const f = await fixture(t)
-  assert.deepEqual(await f.board.list(ID), [])
+  assert.deepEqual(await f.board.list(ID), { entries: [], total: 0 })
   assert.deepEqual(JSON.parse(await fs.readFile(f.side, 'utf8')).entries, [])
   await f.board.write(ID, entry)
   await f.board.read(ID, ['knowledge', 'knowledge'])
@@ -213,10 +213,10 @@ test('two processes preserve every successful commit and reject competing author
   const outcomes = await Promise.all(['alpha', 'beta'].map(run))
   const successful = outcomes.flatMap((out, i) => out.ok ? [['alpha', 'beta'][i]] : [])
   assert.ok(successful.length >= 1)
-  const rows = await f.board.list(ID)
+  const { entries: rows } = await f.board.list(ID)
   for (const key of successful) assert.ok(rows.some(row => row.key === key))
   await f.board.write(ID, { ...entry, key: 'successor' })
-  assert.equal((await f.board.list(ID)).length, successful.length + 1)
+  assert.equal((await f.board.list(ID)).total, successful.length + 1)
 })
 
 test('SIGKILLed lock owner is reclaimed; a live paused holder is never stolen', async t => {
@@ -347,9 +347,9 @@ test('depth-zero fork resolves as its own root and starts as a snapshot of the s
   assert.equal(root, id)
   // The first resolution seeded the fork board from the source; from then on
   // the two boards drift independently (a later source write never arrives).
-  assert.deepEqual((await f.board.list(id)).map(row => row.key), [entry.key])
+  assert.deepEqual((await f.board.list(id)).entries.map(row => row.key), [entry.key])
   await f.board.write(ID, { ...entry, key: 'after-fork' })
-  assert.deepEqual((await f.board.list(id)).map(row => row.key), [entry.key])
+  assert.deepEqual((await f.board.list(id)).entries.map(row => row.key), [entry.key])
 })
 
 test('fork seeding failure degrades to an empty board with a warning', async t => {
@@ -363,7 +363,7 @@ test('fork seeding failure degrades to an empty board with a warning', async t =
   assert.equal(root, id)
   assert.equal(warnings.length, 1)
   assert.match(warnings[0], /fork seeding failed/)
-  assert.deepEqual(await f.board.list(id), [])
+  assert.deepEqual(await f.board.list(id), { entries: [], total: 0 })
 })
 
 test('seedFork copies entries, counts and promotion into the fork root board', async t => {
@@ -410,7 +410,7 @@ test('seedFork never overwrites or merges an initialized fork board', async t =>
   f.board.bind('session-fork', f.cwd)
   await f.board.write('session-fork', { ...entry, key: 'fork-own', content: 'fork body' })
   assert.equal(await f.storage.seedFork('session-fork', ID, f.cwd), false)
-  assert.deepEqual((await f.board.list('session-fork')).map(row => row.key), ['fork-own'])
+  assert.deepEqual((await f.board.list('session-fork')).entries.map(row => row.key), ['fork-own'])
 })
 
 test('seedFork from a delegated source ascends to the chain root board', async t => {
@@ -613,4 +613,57 @@ for (const face of ['tool', 'remote']) test(`${face} disposal while apply is in 
   assert.deepEqual(await m.service.tokensOf(ID), [])
   assert.equal((await secondHost(f.home)).ok, true)
   m.runtime.kernel.apply = apply
+})
+
+
+test('schema v1 lineage survives cold recovery and fork; reads never persist derived fields', async t => {
+  const f = await fixture(t)
+  await f.board.write(ID, entry)
+  const legacy = await fs.readFile(f.side, 'utf8')
+  assert.equal(Object.hasOwn(decodeRecord(legacy, ID).entries[0], 'supersedes'), false)
+  const newer = { ...entry, key: 'newer', supersedes: [entry.key] }
+  await f.board.write(ID, newer)
+  const before = await fs.readFile(f.side, 'utf8')
+  const record = JSON.parse(before)
+  assert.equal(record.schemaVersion, 1)
+  assert.deepEqual(record.entries[1].supersedes, [entry.key])
+  assert.equal(Object.hasOwn(record.entries[0], 'supersededBy'), false)
+
+  const cold = createDurableBlackboard({ storage: createBlackboardStorage({ home: f.home }) })
+  const { entries, total } = await cold.list(ID, { query: 'KNOWLEDGE nonempty' })
+  assert.equal(total, 2)
+  assert.deepEqual(entries.map(row => row.supersededBy), [['newer']])
+  assert.deepEqual((await cold.read(ID, ['newer'], { count: false })).found[0].supersedes, [entry.key])
+  assert.equal(await fs.readFile(f.side, 'utf8'), before)
+
+  const forkId = 'session-lineage-fork'
+  const fork = await forkSession(f, forkId, ID)
+  assert.equal(await f.storage.seedFork(forkId, ID, f.cwd), true)
+  assert.deepEqual(decodeRecord(await fs.readFile(fork.side, 'utf8'), forkId).entries[1].supersedes, [entry.key])
+  assert.deepEqual((await cold.read(forkId, [entry.key], { count: false })).found[0].supersededBy, ['newer'])
+
+  await f.board.apply(ID, entry)
+  assert.equal((await f.board.deleteKey(ID, entry)).status, 'deleted')
+  const dangling = await fs.readFile(f.side, 'utf8')
+  assert.deepEqual(decodeRecord(dangling, ID).entries[0].supersedes, [entry.key])
+  assert.equal(Object.hasOwn((await cold.entriesOf(ID))[0], 'supersedes'), false)
+  assert.equal(await fs.readFile(f.side, 'utf8'), dangling)
+  await f.board.apply(ID, newer)
+  await f.board.write(ID, { ...newer, supersedes: undefined })
+  assert.equal(Object.hasOwn(decodeRecord(await fs.readFile(f.side, 'utf8'), ID).entries[0], 'supersedes'), false)
+})
+
+test('schema v1 refuses malformed lineage and never revives derived links', async t => {
+  const f = await fixture(t)
+  await f.board.write(ID, entry)
+  const record = JSON.parse(await fs.readFile(f.side, 'utf8'))
+  for (const supersedes of [null, 'missing', [3], ['bad key'], ['missing', 'missing'], [entry.key]]) {
+    record.entries[0].supersedes = supersedes
+    assert.throws(() => decodeRecord(JSON.stringify(record), ID), /supersedes|key/)
+  }
+  record.entries[0].supersedes = ['missing']
+  record.entries[0].supersededBy = ['not-durable']
+  const [decoded] = decodeRecord(JSON.stringify(record), ID).entries
+  assert.deepEqual(decoded.supersedes, ['missing'])
+  assert.equal(Object.hasOwn(decoded, 'supersededBy'), false)
 })

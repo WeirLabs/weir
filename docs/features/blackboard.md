@@ -6,25 +6,23 @@
 
 子 Agent 不具备全局视野，无法判断一条信息值不值得缓存——缓存判定式（查找成本 × 查询频率 > 维护成本 × 漂移率）的四个变量里它只看得见"查找成本"。此前的出路是子 Agent 把发现写进结算报告的散文里，由父 Agent 读后人工 triage：父 Agent 上下文是全系统最贵的资源，且"查询频率"对谁都不可见。Retro 实证：单个工作会话 87 次工具调用中 48 次在重复勘探同一运行时布局（21 个包被重新发现）。
 
-黑板把这个判断问题改造成基础设施问题：**发现即写**（子 Agent 只观测代价，不做全局判断）、**按需读取**（list 摘要层 + read 正文层，渐进披露物理化）、**仲裁写入**（申请→一次性令牌→TTL→超时释放→通知等待者，与 Edit Lock 同构）、**用量可计量**（read/subscribe 计数让"查询频率"第一次成为经验证据）、**晋升归用户**（Agent 不知道晋升的存在；用户在 UX 一键发起评估并逐项裁决）。
+黑板把这个判断问题改造成基础设施问题：**发现即写**（子 Agent 只观测代价，不做全局判断）、**按需读取**（list 摘要层 + read 正文层）、**仲裁写入**（申请→一次性令牌→TTL→超时释放→通知等待者，与 Edit Lock 同构）、**用量可计量**（read/subscribe 计数提供复用证据）、**晋升归用户**（用户在面板发起评估并逐项裁决）。
 
 黑板按**持久根 Session ID** 独立保存；同一个 Session 重启或重装 Weir 后恢复，不同 Session 不共享。它是两层缓存架构中的 L1（会话内 staging + 横向共享），持久文档（`docs/spikes.md`、runtime map、AGENTS.md 指针）是 L2；L1→L2 的门只有一扇，钥匙只在用户手里。
 
-当前实施进度：**三切片全部落地**——核心存储 + 写入权仲裁 + 模型工具面（六个工具）、Agent 写入契约与检索纪律注入、订阅通知端到端投递、插件自有 typert remote 数据通道、右侧侧边栏黑板面板（类型分组/过滤/搜索、申请→写入/删除全流程、令牌倒计时、竞争订阅、晋升评估按钮与「已晋升」徽标）、`blackboardWriteTokenTtlMinutes` 设置键（配置文件面，不在设置页渲染）、晋升评估全链路（按钮 → 注入 → 计数排序评估 → 逐项裁决 → 落盘 → 只读标记）。OpenSpec 变更 `session-blackboard` 交付完毕。
-
 ## 用户可见行为
 
-- **同一会话可恢复**：重启 DSH 或卸载重装 Weir 后，重新打开同一个持久 Session，正文、摘要、读/订阅计数与晋升只读标记继续存在。新建另一个 Session 不是恢复旧黑板。
+- **同一会话可恢复**：重启 DSH 或卸载重装 Weir 后，重新打开同一个持久 Session，正文、摘要、读/订阅计数、取代关系与晋升只读标记继续存在。新建另一个 Session 不是恢复旧黑板。
 
-- **Fork 会话带上黑板快照**：Fork 一个新会话时，新会话的黑板以源会话持久根黑板的一次性快照开局（条目、read/subscribe 计数与晋升只读标记一并复制；写入权令牌与订阅属易失状态，不随 fork 转移）。快照之后两块板完全独立——源板后续变化不再传播到 fork，fork 上的修改也不回写源板。该快照只对宿主 fork 通道（GUI 的「Fork」/`session/fork`）产生的会话生效：不经该通道创建、或来源已无法捕获的 seeded 会话仍按普通空板开局。
+- **Fork 会话带上黑板快照**：通过 GUI 的「Fork」或 `session/fork` 创建新会话时，黑板以源会话持久根黑板的一次性快照开局，复制条目、`supersedes`、read/subscribe 计数与晋升只读标记，不复制写入权令牌、订阅或晋升工具的武装状态。快照之后两块板独立，互不传播修改。不经宿主 fork 通道创建或无法捕获来源的 seeded 会话按普通空板开局。
 
-- **黑板面板**：右侧侧边栏新增黑板面板，列出本会话全部条目（key + 类型 + 摘要），支持按类型分组/过滤、搜索，点开查看完整信息。面板有两条入口路径：向导页胶囊（带专属黑板图标，不再是占位 cube）与会话头部快捷按钮。
+- **黑板面板**：可从向导页胶囊或会话头部按钮打开右侧黑板面板。列表显示 key、类型和摘要，支持按类型分组/过滤；搜索与 `blackboard_list` 使用相同的多词匹配规则。面板区分「黑板为空」和「没有匹配的条目」。点击条目查看正文与读/订阅计数；被取代的条目在列表中以弱化样式和徽标标出，详情中的关联 key 可点击跳转到新结论或旧基线。新建与编辑时可在 `Supersedes` 字段填写旧条目的 key，用逗号或空白分隔。面板在提交前检查 key 格式和自指；目标是否存在、是否成环由宿主校验。
 - **子 Agent 会话页显示父会话黑板**：在子 Agent（委派会话）的会话页打开黑板面板时，面板先把浏览会话 id 交给 `resolve` 解析出**会话根**，再绑定根会话的黑板——子 Agent 回合间或结束后，网关的 agent lookup 会拒绝 subagent 身份的会话（`owned by subagent routing`，此前面板显示「黑板不可用」），resolve 以裸 JSON 参数绕开该 lookup。绑定根黑板时列表顶部显示一条 muted 提示条「正在显示父会话的黑板。」；resolve 失败（桥缺失、通道不可用等）时回退浏览会话自身，保持原有行为。
 - **会话头部快捷入口**：会话头部工具区（`conversation.session.header.utilities`，order 20，排在 Worktree 胶囊之后）有一个黑板胶囊按钮（描边徽章样式：图标 + 「黑板」文字，与 Worktree 胶囊视觉重量一致），点击直接打开/聚焦右侧栏黑板面板（`sidebarRight.openTab('weir-blackboard')`）；按钮无实时状态、无轮询，tooltip/aria-label 中英双语；shell 无右侧栏包时点击静默不动作。
 - **页签图标**：黑板页签在向导胶囊与标签 chip 两层都显示专属图标（矩形板 + 列表线的 16×16 stroke glyph，`currentColor`），chip 为「图标 + 标题」。
 - **用户操作等价于 Agent**：创建、更新、删除条目都必须先申请该键的写入权，无写入权时操作被拒并给出提示；持有写入权时面板显示剩余有效时间。用户没有绕过仲裁的后门。
 - **占用订阅**：申请一个正被占用的键时自动订阅其状态，解锁或删除时收到状态更新。
-- **晋升评估按钮**：面板上的「Evaluate for promotion」按钮（黑板上有未晋升条目时可用），点击后注入评估上下文推动主 Agent 评估本会话黑板——按 read/subscribe 计数排序、逐项给出建议去向，你逐项裁决后由主 Agent 落盘到持久文档，并把条目**标记为已晋升**（只读、面板显示去向徽标、不可再编辑/删除、计数继续累积）。点击之前，任何 Agent 的上下文里都不存在"晋升"这个概念。
+- **晋升评估按钮**：黑板有未晋升条目时，可点「Evaluate for promotion」向主 Agent 投递评估请求。主 Agent 跳过已晋升的条目，对已被取代的条目默认建议丢弃。用户逐项裁决后，主 Agent 将获准晋升的条目写入目标文档并标记；板上副本保留引用与用量计数，显示晋升徽标及去向，但不可再编辑或删除。
 - **Agent 侧（可观察）**：子 Agent 发现昂贵/意外知识时自动写板；后续 Agent 经 list/search/read 复用已有条目，不再重复勘探。
 
 ## 配置
@@ -52,7 +50,7 @@
 
 ### 条目结构
 
-每个条目四元组：
+每个条目包含以下字段：
 
 - **key**：简短英文 id，纯标识符，不承载分类语义（身份与分类解耦，改类型不改键）。
 - **entryType**：封闭枚举，schema 级强制（object-rooted JSON Schema `enum`，严格供应商校验不合规直接拒绝——约定靠祈祷，枚举靠机制）：
@@ -69,26 +67,36 @@
 - **summary**：自由文本摘要（一到两句话，≤500 字符）。写作指引（工具描述层，非 schema 强制）：说明发现是什么、代价几何、如何复核——没有核验入口的条目是信条不是知识。
 - **content**：完整信息（证据、脚本、输出全文），只在 read 时进场。
 - **计数**：read/subscribe 次数随条目累积，是晋升评估的排序依据。**只有 Agent 工具的读取计数**；用户在面板查看条目属审计行为，不计数。
+- **`supersedes`**（可选）：当前条目取代的已有条目的 key 数组。`supersededBy` 是 list/read 时派生的反向关系，指向所有声明取代当前条目的存活条目，按 key 字典序排列；没有有效关联时省略对应字段。
 
 ### 工具面
 
-模型可见的工具（命名以实施为准；描述模板一律英文，纪律见 AGENTS.md §3.7）：
+模型可见的工具（描述模板一律英文，纪律见 AGENTS.md §3.7）：
 
-- `blackboard_list`：聚合全部条目为 key + entryType + summary 形式，带搜索与按类型精确过滤。先 list 锁定范围，再 read 正文——渐进披露由工具形状强制。
+- `blackboard_list`：按 key + entryType + summary 列出条目，支持精确的 `entryType` 过滤。`query` 忽略首尾及多余空白，按空白拆词；每个词都必须出现在同一条目的 key 或摘要中，不区分大小写，不要求词项相邻或按输入顺序出现。例如 `writer layout` 可匹配 key `writer.key`、摘要含 `runtime layout` 的条目。只有全板没有条目才返回 `The board is empty.`；筛选无命中时报告生效的筛选条件、全板总数，并提示放宽或移除筛选；部分命中时附 `Showing <matched> of <total> entries.`。先 list 缩小范围，再 read 正文。
 - `blackboard_read`：读取指定 key 的完整信息，支持一次传多个 key 批量读取。
 - `blackboard_apply`：申请目标键写入权。写入权一次性、带 TTL（默认 60 分钟，可配）；键被占用时申请失败并**自动订阅**该条目，解锁/删除时收到状态更新。
 - `blackboard_write` / `blackboard_delete`：创建、更新、删除均须持有目标键的有效写入权，否则显式失败。创建即对新键先取得写入权。
+- `blackboard_mark_promoted`：仅向已武装的根会话主 Agent 提供，用于在获准晋升的条目落盘后记录去向。
+
+只有已晋升的条目才在工具文本中显示去向：`blackboard_list` 的条目行附 `[promoted -> <destination>]`，`blackboard_read` 在标题后显示 `Promoted: <destination>`。有效的取代关系也会出现在工具文本中：列表行附 `[supersedes: <keys>]` 或 `[superseded by: <keys>]`；读取时在正文前显示 `Supersedes: <keys>` 或 `Note: superseded by <keys>.`。
 
 ### Agent 契约（注入模板的纪律）
 
 - **写入触发器**（满足其一才写）：代价（发现花了多次调用或一次实验）、意外（与先验/文档相矛盾）、死路（排除了看似合理的方案）、不可逆（丢失后须重做实验而非重跑命令）。豁免：一条便宜命令能重查出来的不写。
 - **search-before-create 硬流程**：写入前必须先 list 搜索近似键；仲裁能串行化写入但不能去重，键名漂移靠流程封堵。
 - **黑板承载知识，不承载指令**：协调信号、进度汇报、任务派发走 steer/followup，黑板不是消息队列。
-- **Agent 不知道晋升**：晋升概念不出现在任何 Agent 的系统提示、工具描述或注入模板里；它只随用户的按钮点击与上下文注入一同到来。
+- **晋升工具按会话武装**：用户点击晋升评估按钮之前，任何 Agent 的系统提示、注入模板和模型工具清单都不暴露晋升；`blackboard_mark_promoted` 不可见、不可执行。点击获受理后，DSH 的动态 `when` 门控仅对当前根会话的主 Agent 开放该工具，执行入口再次检查权限。武装保持到根会话的主 Agent 销毁或宿主进程重启，不随单轮评估结束而清除；其他未武装的根会话与所有委派子 Agent 始终不可见、不可执行。
 
 ### 晋升流程（用户发起）
 
-面板按钮点击 → 向主 Agent 注入评估上下文（黑板访问方式、评估判据、裁决交互方式）→ 主 Agent list 全板、按 read/subscribe 计数排序 → 逐项给出建议（去向：spikes.md / runtime map / AGENTS.md 指针 / 丢弃，附理由）→ 用户逐项裁决 → 主 Agent 执行落盘。与仓库治理纹理一致：OpenSpec 立项人批、worktree land 默认人批（可按会话 opt-in 自动审批）、黑板晋升用户批——机制提议、人类裁决。
+主 Agent 列出全板、跳过已晋升条目，并按 read/subscribe 计数排序给出建议与理由（`docs/spikes.md` / runtime map / AGENTS.md 指针 / `discard`）。若条目带有 `supersededBy`，默认建议 `discard`，优先评估新结论。建议不会修改或删除条目：用户逐项裁决，主 Agent 只将获准晋升的内容落盘，再调用 `blackboard_mark_promoted` 标记去向。
+
+### 保留历史并取代旧结论
+
+当新发现需要取代历史基线或修正已晋升的结论，可写入新条目，例如为 `acceptance-b` 提供 `supersedes: ['baseline-a']`。只需拥有写入条目的权限，不需要申请旧条目的写入权：它即使已晋升只读或正被其他 Agent 锁定，也可以被取代；原条目内容、权限与晋升标记不变。
+
+写入时校验每个目标 key 的格式与存在性，去重并按字典序排序，拒绝自指及环路。更新时显式提供 `supersedes` 会整体替换旧列表，传 `[]` 清空，省略则保留仍存在的目标。取代关系不阻止合法删除：删除旧条目后，list/read 会忽略不存在的目标，无须回写其他条目；原有写入权和晋升只读规则仍适用。
 
 ### 面板数据通道
 
@@ -115,7 +123,7 @@
 
 安全定位扫描已存在目录，拒绝路径穿越、symlink、外来所有权、错根 ID/cwd、歧义目录或相同日志版本的双物理编码。遵循宿主最高规范版本选择；日志从 v4→v5 或压缩名变化时，在同一根目录固定 Weir 锁下迁移已校验快照，先持久发布相同内容，再清除匹配的旧 `_bb`，之后才允许新变更。多个不一致候选、损坏内容和未知黑板 schema 都明确报错、保留原件，不猜赢家。
 
-旁置 schema 独立于 DSH 日志版本，保存根 ID、全局 revision 和完整条目：key/type/summary/content、readCount/subscribeCount、createdAt/updatedAt、entry revision、promoted destination/at。**不保存/恢复**键令牌、timer 或 subscriber 集合。摘要始终是字符串，不转换成字符索引对象。
+旁置 schema 独立于 DSH 日志版本。`schemaVersion: 1` 保存根 ID、全局 revision 和完整条目：key/type/summary/content、readCount/subscribeCount、createdAt/updatedAt、entry revision、晋升去向和时间，以及非空的 `supersedes`。缺少 `supersedes` 的既有版本 1 文件无需迁移即可读取；`supersededBy` 按存活条目实时派生，不写入文件。键令牌、timer、活跃订阅和晋升工具的武装状态均不持久化、不恢复。
 
 ### Fork 播种（fork blackboard seeding）
 
@@ -126,7 +134,7 @@ fork 是自己的板根（不继承源板），但它的板不从空板开局：
 - **源为委派子会话时沿链上行**：被 fork 的源若是 delegated child（`delegationDepth > 0`，自身没有 `_bb`），seedFork 沿磁盘上的 `parentSession` 链上行到 depth-0 根，从根板播种——即源会话实际使用的那块板。环路、非法 depth、超过 64 跳上限分别报 `cyclic Session parent chain` / `invalid Session delegation depth` / `Session ancestry exceeds safety limit`。
 - **双目录定序锁**：源目录与 fork 目录同时持有 `weir-blackboard.lock`，按路径字符串字典序固定加锁顺序；单锁使用者（transact）与定序双锁使用者不会构成死锁。
 - **幂等**：仅当 fork 目录不存在任何 `_bb` 旁置时才播种并返回 true；已有旁置（已初始化）直接返回 false，永不覆盖或合并。每个 runtime 对同一 fork 只尝试一次（`runtime.forkSeeded`），重启后由磁盘上的「无旁置」检查保证跨进程幂等。
-- **快照内容**：`{ schemaVersion: 1, rootSessionId: <fork-id>, revision: 0, entries }`——条目字段（key/entryType/summary/content/readCount/subscribeCount/createdAt/updatedAt/revision/promoted）经 `decodeRecord` 投影校验后逐字复制；令牌/订阅/timer 属易失状态，从不落盘也从不播种。发布走与 transact 相同的私有临时文件（0600）→ 文件 fsync → 原子 rename → 目录 fsync 路径，发布前经 `decodeRecord` 回读校验。
+- **快照内容**：`{ schemaVersion: 1, rootSessionId: <fork-id>, revision: 0, entries }`。条目字段（含 `supersedes`）经 `decodeRecord` 校验后复制，fork 板按自身条目派生 `supersededBy`；令牌、活跃订阅、timer 与晋升工具武装状态不播种。快照按同目录私有临时文件（0600）→ 文件 fsync → 原子 rename → 目录 fsync 的方式发布，发布前经 `decodeRecord` 回读校验。
 - **源侧只读**：播种不修改源旁置字节、`weir-blackboard.writer`、`weir-blackboard.lock` 或 `session.lock`；fork 目录也不会因播种本身留下 writer/lock/临时文件残留。
 - 源根无旁置（从未建板）时不创建任何东西，返回 false——fork 按普通空板开局。
 - **捕获不可用即退化**：headless/SDK 等不含 `sessionController` 的组合、或 `ctx.inject` 的依赖始终缺席时，安装器不注册任何东西（每运行时至多一条告警），fork 仍以空板可用，黑板其它能力不受影响。
@@ -167,9 +175,9 @@ Agent 工具和面板 remote 共用同一可等待事务。Agent 批量 read 的
 
 ## 测试
 
-- 单元测试：`plugins/weir-harness/test/`——KV 存储与计数、仲裁状态机（申请/写入/释放/超时/一次性失效/订阅通知）、entryType 枚举 schema 校验（object-rooted 合规，严格供应商不拒绝）、summary 自由文本校验。
-- 集成测试：`plugins/weir-test-harness`——mock LLM 下「子 Agent 写板 → 父/兄弟 Agent list+read 复用」链路、双 Agent 竞争同键的仲裁与订阅通知、terminate 释放与 TTL 超时、晋升按钮注入 → 评估 → 裁决落盘全链路（随对应切片交付）。
+- 单元测试：[`test/blackboard/`](../../plugins/weir-harness/test/blackboard/) 覆盖检索与工具文本、写入权与订阅、晋升门控、取代校验及持久化。内核与面板检索、编辑校验的一致性见 [client-blackboard-parity.test.js](../../plugins/weir-harness/test/client-blackboard-parity.test.js)。
+- 集成测试：[blackboard](../../plugins/weir-test-harness/src/scenarios/blackboard.js) 覆盖子 Agent 写入、父 Agent 复用、筛选未命中、多词搜索与取代提示；[blackboard-promotion](../../plugins/weir-test-harness/src/scenarios/blackboard-promotion.js) 检查点击前后的实际模型工具清单、用户裁决与落盘，以及后续检索的晋升去向。
 
-持久化回归位于 [persistence.test.js](../../plugins/weir-harness/test/blackboard/persistence.test.js)：真实文件、故障注入、暂停提交/TTL/销毁竞争、跨进程写者与 SIGKILL、迁移/冲突/损坏/身份路径、计数与晋升恢复、孤儿保留。安装版 [blackboard-persistence 场景](../../plugins/weir-test-harness/src/scenarios/blackboard-persistence.js) 验证首次访问前空板、未物化 Session、同 ID 两进程工具/remote 恢复、隔离卸载重装、两层冷 parent 链与 live-orphan 不可判死。
+持久化回归位于 [persistence.test.js](../../plugins/weir-harness/test/blackboard/persistence.test.js)：真实文件、故障注入、暂停提交/TTL/销毁竞争、跨进程写者与 SIGKILL、迁移/冲突/损坏/身份路径、计数、晋升与取代关系恢复、孤儿保留。[blackboard-persistence 场景](../../plugins/weir-test-harness/src/scenarios/blackboard-persistence.js) 验证同一 Session 冷恢复只读条目与取代关系、不恢复晋升工具武装，以及隔离卸载重装、两层冷 parent 链与 live-orphan 保护。
 
-fork 播种的磁盘语义位于 [persistence.test.js](../../plugins/weir-harness/test/blackboard/persistence.test.js)：条目/计数/晋升标记复制与 fork 根身份、源无旁置 no-op、已初始化 fork 不被覆盖合并、委派源沿链上行到根板、冲突/损坏源旁置拒绝、源日志缺失与非法 id 拒绝、源字节与 writer/锁卫生，以及 `resolveDurableRoot` 层的失败告警退化与播种后两板独立。来源捕获由 [fork-provenance.test.js](../../plugins/weir-harness/test/blackboard/fork-provenance.test.js) 覆盖：捕获后播种、并发 fork 来源不串、捕获一次性、旧 `parentSession` 不变、非 seeded 不播种、缺服务只告警一次、dispose 恢复宿主方法。[blackboard-fork 场景](../../plugins/weir-test-harness/src/scenarios/blackboard-fork.js) 走**真实宿主路径**——装置镜像 web-app 的 `session-controller` 组合（`dsh-workspace` + dev-only `fileUploads` 桩 + `dsh-api-session-controller`），探针用 `typertGateway.dispatchRpc('session/fork', …)` 分派——并钉住宿主真实形状（子会话头部无 `parentSession`、`isSeeded` 为真、`agents.create` 的 `meta` 不含来源字段），因此宿主下一次改 fork 形状会响亮失败，而不是像本次一样长期全绿。
+fork 播种的磁盘语义由 [persistence.test.js](../../plugins/weir-harness/test/blackboard/persistence.test.js) 覆盖，包括条目复制、已有旁置不覆盖、委派源沿链上行、源缺失或损坏，以及播种后两板独立。来源捕获由 [fork-provenance.test.js](../../plugins/weir-harness/test/blackboard/fork-provenance.test.js) 覆盖。[blackboard-fork 场景](../../plugins/weir-test-harness/src/scenarios/blackboard-fork.js) 通过真实宿主 `session/fork` 校验快照中的条目、计数、晋升标记和取代关系，并检查宿主 fork 的会话头与 `agents.create` 参数。

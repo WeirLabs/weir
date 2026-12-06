@@ -45,6 +45,8 @@ Exempt: anything one cheap command can re-derive — do not write it.
 
 Search before create: run blackboard_list (with a query) before minting a new key, and reuse or extend a nearby existing key instead of creating a duplicate.
 
+If a new finding replaces a baseline or a read-only entry that should remain available for reference, use supersedes to name the old keys without modifying those entries.
+
 In your final report, reference the entry keys you wrote or read (for example "see blackboard key dsh-runtime-map") instead of inlining the discoveries.`
 
 export const BLACKBOARD_RETRIEVAL_SECTION = `# Session blackboard
@@ -70,6 +72,7 @@ Run blackboard_list with no filter to get every entry and its read/subscribe cou
 
 2. Rank and judge.
 Rank the non-promoted entries by readCount, then subscribeCount — usage is the empirical evidence a finding keeps getting reused. Then reverse-check the four write triggers (cost, surprise, dead end, irreversible): an entry that satisfies none of them, or that one cheap command can re-derive, is noise. Finally judge durable value: would a FUTURE session in this repository still need this finding, and is it stable enough to live in a persistent document? The board is session-scoped and disappears when the conversation ends — promotion is the only way a finding survives.
+Default to recommending discard for entries with supersededBy (shown as superseded by in the tool results); consider the newer findings instead.
 
 3. Present candidates and adjudicate with the user.
 Present each candidate as one short block: key, one-line summary, read/subscribe counts, your recommended destination, and a one-line reason. Then call ask_user_question once per candidate (stable id blackboard-promotion) with these four options, your recommendation FIRST and marked "(Recommended)":

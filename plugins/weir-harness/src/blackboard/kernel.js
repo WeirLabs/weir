@@ -21,8 +21,9 @@
  * @typedef {{ boardId: string, key: string, holder: string, reason: 'write' | 'delete' | 'expire' | 'terminate', subscriberIds: string[], at: number }} ReleaseEvent
  * A release listener; onRelease returns the matching unregister.
  * @typedef {(event: ReleaseEvent) => void} ReleaseListener
+ * @typedef {{ key: string, entryType: string, summary: string, content: string, readCount: number, subscribeCount: number, revision: number, createdAt: number, updatedAt: number, promoted?: { destination: string, at: number }, supersedes?: string[] }} Entry
  * One board's volatile state: durable entries plus the arbitration maps.
- * @typedef {{ entries: Map<string, object>, tokens: Map<string, Token>, subscribers: Map<string, Set<string>> }} BoardState
+ * @typedef {{ entries: Map<string, Entry>, tokens: Map<string, Token>, subscribers: Map<string, Set<string>> }} BoardState
  * The runtime snapshot `restore` rebuilds a board's volatile state from.
  * @typedef {{ tokens: Token[], subscriptions: Subscription[] }} RuntimeState
  */
@@ -98,6 +99,49 @@ export function validateKey(key) {
     throw new Error(`blackboard: key must be a short ASCII identifier starting with a letter or digit (allowed: letters, digits, . _ - /), got ${JSON.stringify(key)}`)
   }
   return key
+}
+
+/** @param {Map<string, Entry>} entries @param {string} key @param {unknown} supersedes */
+function validateSupersedes(entries, key, supersedes) {
+  if (!Array.isArray(supersedes)) throw new Error('blackboard: supersedes must be an array of key strings')
+  const targets = [...new Set(Array.from(supersedes, validateKey))].sort()
+  for (const target of targets) {
+    if (target === key) throw new Error('blackboard: supersedes cannot reference its own key')
+    if (!entries.has(target)) throw new Error(`blackboard: supersedes target "${target}" does not exist`)
+  }
+  const pending = [...targets]
+  const visited = new Set()
+  while (pending.length) {
+    const target = pending.pop()
+    if (target === undefined) break
+    if (target === key) throw new Error('blackboard: supersedes cycle detected')
+    if (visited.has(target)) continue
+    visited.add(target)
+    for (const next of entries.get(target)?.supersedes ?? []) pending.push(next)
+  }
+  return targets
+}
+
+/** Build the reverse index once per view, including superseders outside any list filter. @param {Map<string, Entry>} entries */
+function lineageOf(entries) {
+  /** @type {Map<string, string[]>} */
+  const reverse = new Map()
+  for (const entry of entries.values()) {
+    for (const target of entry.supersedes ?? []) {
+      if (!entries.has(target)) continue
+      const sources = reverse.get(target) ?? []
+      sources.push(entry.key)
+      reverse.set(target, sources)
+    }
+  }
+  return (/** @type {string} */ key, /** @type {string[] | undefined} */ targets) => {
+    const supersedes = targets?.filter(target => entries.has(target))
+    const supersededBy = reverse.get(key)
+    return {
+      ...(supersedes?.length ? { supersedes } : {}),
+      ...(supersededBy?.length ? { supersededBy: [...supersededBy].sort() } : {}),
+    }
+  }
 }
 
 /**
@@ -244,24 +288,24 @@ export function createBlackboardKernel({ now = Date.now, setTimer, clearTimer } 
      */
     list(boardId, filter = {}) {
       const state = board(boardId)
-      const query = typeof filter.query === 'string' && filter.query.trim().length > 0 ? filter.query.trim().toLowerCase() : null
+      const tokens = typeof filter.query === 'string' ? filter.query.trim().toLowerCase().split(/\s+/).filter(Boolean) : []
       const entryType = filter.entryType === undefined ? null : validateEntryType(filter.entryType)
+      const lineage = lineageOf(state.entries)
       const rows = []
       for (const entry of state.entries.values()) {
         if (entryType !== null && entry.entryType !== entryType) continue
-        if (query !== null) {
-          const haystack = `${entry.key} ${entry.summary}`.toLowerCase()
-          if (!haystack.includes(query)) continue
-        }
+        const haystack = `${entry.key} ${entry.summary}`.toLowerCase()
+        if (!tokens.every(token => haystack.includes(token))) continue
         rows.push({
           key: entry.key, entryType: entry.entryType, summary: entry.summary,
           readCount: entry.readCount, subscribeCount: entry.subscribeCount,
           createdAt: entry.createdAt, updatedAt: entry.updatedAt,
           ...(entry.promoted ? { promoted: { destination: entry.promoted.destination, at: entry.promoted.at } } : {}),
+          ...lineage(entry.key, entry.supersedes),
         })
       }
       rows.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
-      return rows
+      return { entries: rows, total: state.entries.size }
     },
 
     /**
@@ -274,6 +318,7 @@ export function createBlackboardKernel({ now = Date.now, setTimer, clearTimer } 
     read(boardId, keys, { count = true } = {}) {
       if (!Array.isArray(keys) || keys.length === 0) throw new Error('blackboard: keys must be a non-empty array of key strings')
       const state = board(boardId)
+      const lineage = lineageOf(state.entries)
       const found = []
       const missing = []
       for (const raw of keys) {
@@ -286,6 +331,7 @@ export function createBlackboardKernel({ now = Date.now, setTimer, clearTimer } 
           readCount: entry.readCount, subscribeCount: entry.subscribeCount,
           createdAt: entry.createdAt, updatedAt: entry.updatedAt,
           ...(entry.promoted ? { promoted: { destination: entry.promoted.destination, at: entry.promoted.at } } : {}),
+          ...lineage(entry.key, entry.supersedes),
         })
       }
       return { found, missing }
@@ -327,9 +373,9 @@ export function createBlackboardKernel({ now = Date.now, setTimer, clearTimer } 
      * create acquires the token for the new key inside the same call (设计:
      * 创建即对新键先取得写入权). The mutation consumes the token (one-shot).
      * @param {string} boardId
-     * @param {{ holderId: string, key: string, entryType: string, summary: string, content: string, ttlMs: number }} request
+     * @param {{ holderId: string, key: string, entryType: string, summary: string, content: string, ttlMs: number, supersedes?: string[] }} request
      */
-    write(boardId, { holderId, key, entryType, summary, content, ttlMs }, at = now()) {
+    write(boardId, { holderId, key, entryType, summary, content, ttlMs, supersedes }, at = now()) {
       if (typeof holderId !== 'string' || holderId.length === 0) throw new Error('blackboard: session identity unavailable')
       key = validateKey(key)
       validateEntryType(entryType)
@@ -339,34 +385,33 @@ export function createBlackboardKernel({ now = Date.now, setTimer, clearTimer } 
       const state = board(boardId)
       settle(boardId, key, at)
       const existing = state.entries.get(key)
-      if (existing) {
-        const promoted = promotedRefusal(state, key)
-        if (promoted) return promoted
-      }
-      if (!existing) {
-        const token = state.tokens.get(key)
-        if (token && token.holder !== holderId) {
-          const subscribers = state.subscribers.get(key) ?? new Set()
-          subscribers.add(holderId)
-          state.subscribers.set(key, subscribers)
-          return { status: 'contended', key, holder: token.holder, expiresAt: token.expiresAt, subscribed: true }
-        }
-        grant(state, boardId, key, holderId, ttlMs, at)
-        state.entries.set(key, { key, entryType, summary: normalized, content, readCount: 0, subscribeCount: 0, revision: 1, createdAt: at, updatedAt: at })
-        const revision = 1
-        consume(state, boardId, key, 'write', at)
-        return { status: 'created', key, entryType, revision }
-      }
+      const promoted = promotedRefusal(state, key)
+      if (promoted) return promoted
       const token = state.tokens.get(key)
-      if (!token || token.holder !== holderId) {
+      if (existing && (!token || token.holder !== holderId)) {
         return { status: 'no-authority', key, holder: token?.holder ?? null, expiresAt: token?.expiresAt ?? null }
       }
-      // Usage counts are entry-lifetime evidence (D5): an update replaces the
-      // payload but preserves the counters and the creation instant.
-       const revision = (existing.revision ?? 1) + 1
-       state.entries.set(key, { ...existing, entryType, summary: normalized, content, revision, updatedAt: at })
+      if (!existing && token && token.holder !== holderId) {
+        const subscribers = state.subscribers.get(key) ?? new Set()
+        subscribers.add(holderId)
+        state.subscribers.set(key, subscribers)
+        return { status: 'contended', key, holder: token.holder, expiresAt: token.expiresAt, subscribed: true }
+      }
+      const targets = supersedes === undefined
+        ? existing?.supersedes?.filter(target => state.entries.has(target)) ?? []
+        : validateSupersedes(state.entries, key, supersedes)
+      if (!existing) grant(state, boardId, key, holderId, ttlMs, at)
+      // Preserve usage counts and the creation instant on updates.
+      const revision = existing ? (existing.revision ?? 1) + 1 : 1
+      const next = {
+        key, entryType, summary: normalized, content, revision,
+        readCount: existing?.readCount ?? 0, subscribeCount: existing?.subscribeCount ?? 0,
+        createdAt: existing?.createdAt ?? at, updatedAt: at,
+        ...(targets.length ? { supersedes: targets } : {}),
+      }
+      state.entries.set(key, next)
       consume(state, boardId, key, 'write', at)
-       return { status: 'updated', key, entryType, revision }
+      return { status: existing ? 'updated' : 'created', key, entryType, revision }
     },
 
     /**
@@ -467,6 +512,14 @@ export function createBlackboardKernel({ now = Date.now, setTimer, clearTimer } 
     },
     /** Full entries incl. content and counts (panel/promotion views, slice 2/3). @param {string} boardId */
     entriesOf(boardId) {
+      const state = boards.get(boardId)
+      if (!state) return []
+      const lineage = lineageOf(state.entries)
+      return [...state.entries.values()].map(({ supersedes, ...entry }) => ({ ...structuredClone(entry), ...lineage(entry.key, supersedes) }))
+    },
+
+    // Storage needs the unprojected entries, not derived or filtered lineage.
+    snapshotEntries(boardId) {
       const state = boards.get(boardId)
       return state ? [...state.entries.values()].map(entry => structuredClone(entry)) : []
     },

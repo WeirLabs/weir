@@ -24,14 +24,14 @@
 //   The eighth method, resolve, is the deliberate exception named below.
 //
 //   - list({ type?, query? }) → { entries: [{ key, entryType, summary,
-//     readCount, subscribeCount, updatedAt, promoted? }] }
+//     readCount, subscribeCount, updatedAt, promoted?, supersedes?, supersededBy? }] }
 //   - read({ keys: [...] })  → { entries: [{ key, entryType, summary,
-//     content, readCount, subscribeCount, updatedAt, promoted? }] } (unknown
-//     keys are values: only found entries come back)
+//     content, readCount, subscribeCount, updatedAt, promoted?, supersedes?,
+//     supersededBy? }] } (unknown keys are values: only found entries come back)
 //   - apply({ key })          → { acquired: true, token, expiresAt }
 //                             | { acquired: false, holder, subscribed: true }
 //                             | { acquired: false, promoted: true, destination }
-//   - write({ key, entryType, summary, content }) → { ok: true, revision }
+//   - write({ key, entryType, summary, content, supersedes? }) → { ok: true, revision }
 //                             | { ok: false, error }
 //   - remove({ key })         → { ok: true } | { ok: false, error }
 //   - requestPromotion({})    → { ok: true } | { ok: false, error } — injects
@@ -150,6 +150,8 @@ function wireEntry(entry, { content = false } = {}) {
     updatedAt: entry.updatedAt,
   }
   if (entry.promoted) row.promoted = { destination: entry.promoted.destination, at: entry.promoted.at }
+  if (entry.supersedes?.length) row.supersedes = entry.supersedes
+  if (entry.supersededBy?.length) row.supersededBy = entry.supersededBy
   if (content) row.content = entry.content
   return row
 }
@@ -218,8 +220,8 @@ export function createBlackboardRemoteService(dependencies = {}) {
     async list(agent, args) {
       return payloadWrap('list', async () => {
         const { boardId, faces } = await resolveActing(agent)
-        const rows = await faces.kernel.list(boardId, { entryType: args?.type, query: args?.query })
-        return { entries: rows.map((/** @type {any} */ entry) => wireEntry(entry)) }
+        const { entries } = await faces.kernel.list(boardId, { entryType: args?.type, query: args?.query })
+        return { entries: entries.map((/** @type {any} */ entry) => wireEntry(entry)) }
       })
     },
 
@@ -255,6 +257,7 @@ export function createBlackboardRemoteService(dependencies = {}) {
           entryType: args?.entryType,
           summary: args?.summary,
           content: args?.content,
+          supersedes: args?.supersedes,
           ttlMs: faces.ttlMs(),
         })
         if (result.status === 'contended') {
