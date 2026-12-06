@@ -98,7 +98,7 @@ describe('robash-guard: denied corpus', () => {
     ['git checkout .', /git subcommand 'checkout'/],
     ['git -c alias.log=!rm log', /git config key 'alias.log'/],
     ['git -c=alias.st=!x st', /git config key 'alias.st'/],
-    ['git -p -c core.pager=cat log', /git config key 'core.pager'/],
+    ['git -p -c core.pager=cat log', /git flag '-p'/],
     ['git -c core.Pager=cat log', /git config key 'core.Pager'/],
     ['git -c pager.log=cat log', /git config key 'pager.log'/],
     ['git -c core.pager log', /git config key 'core.pager'/],
