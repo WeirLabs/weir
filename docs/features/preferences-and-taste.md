@@ -34,10 +34,10 @@
   - 全局设置「偏好与品味」页提供两个相互独立、默认均开启的开关：`tasteLearningEnabled`（偏好学习、注入与召回）与 `tasteAutoAnswerDefault`（新根会话默认开启自动代答）。
   - 输入框下方（`conversation.composer.dock`）提供会话级开关 `weir-taste-auto-answer`，可随时为当前根会话单独开启或关闭自动代答，不影响其他会话或全局默认值。
 - **「偏好与品味」管理页（左侧栏 + 主视图）**：
-  - 提供 4 个视图：**生效中**（`active`/`trial`）、**待确认**（`candidate`、锁定条目的待审建议 `pending_suggestions`、文档晋升建议 `taste_doc_suggestions`）、**已停用与抑制**（`disabled` 与 `taste_suppressions` 抑制指纹）、**代答记录**（`auto_answer_cases` 历史与反馈）。
-  - 支持完整 CRUD、手工编辑自动加锁（`user_locked`）、修订历史查看与一键回滚（`taste_revisions`）、来源摘录查看（`taste_evidence`）、文档晋升片段复制、静默衰减提示（`computeDecayHints`）。
-  - **一次性只读迁移**：内置旧版 `decision.db` 探测与导入器（`src/taste/migration/legacy-decision.js`），只读扫描既有 Decision Agent 数据库，导入为品味条目而不修改旧库。
-  - **数据与同步**：支持导出可读 Markdown、版本化 JSON 完整备份（`weir-taste-backup`，含 canonical JSON SHA-256 校验和），以及追加式 JSONL 同步操作日志（`weir-taste-op` v1）的导出与导入。
+  - **生效中**：顶部把试运行条目集中到独立提醒条，可直接保留转正、编辑或经确认撤回并抑制。作用域、搜索、领域与层级可组合筛选；无匹配时可一键清空，不与空库混为一谈。
+  - **详情**：对照呈现「偏好做法」与合理替代方案，独立展示情境、理由、例外与使用次数。三态分段按钮一步切换置顶、自动或按需；若条目移出当前筛选，页面播报并把焦点还给搜索框。来源摘录默认可读；修订历史、回滚和文档建议通过内联抽屉访问。手工编辑自动加锁，永久删除需确认。
+  - **待确认、已停用与抑制、代答记录**：候选与已锁定建议附原话摘录；停用项可恢复或删除，抑制可解除。代答记录区分已应用与拟定答案，单题题干只呈现一次，保留跳转偏好、认可与纠正。
+  - **数据与同步**：页头打开原生对话框，导出 Markdown、JSON 完整备份（`weir-taste-backup`，含 canonical JSON SHA-256）或 JSONL 同步包（`weir-taste-op` v1），可预览、复制或显式确认导入 JSONL。检测到旧版 `decision.db` 时也可从顶部提示进入该对话框；迁移只读原库、重复导入不创建重复条目。
 
 ## 配置
 
@@ -66,6 +66,7 @@
 - **反事实四元组与 Prompt Cache 稳定**：
   - 每条偏好包含 `when` / `prefer` / `over` / `because`、`exceptions`、`categories`、`scope`（`global` / `workspace`）、`tier`（`hot` / `auto` / `warm`）、`status`（`candidate` / `trial` / `active` / `disabled` / `rejected`）与 `user_locked`。
   - `renderTasteCard`（`src/taste/injection/prompt.js`）按 `storeVersion` 缓存渲染文本，未发生写入时逐字节不变，保护宿主 Prompt Cache；文本中对 `<`、`>`、`{{` 做转义以防模板/标签注入。
+  - `overview().hotCard` 复用 Tier 1 的同一套选择和截断，返回实际装载条数、其中手动置顶数、条目上限与估算 token 占用。无工作区时列表仍可看各仓库条目，但核心卡只装载全局条目；关闭学习后装载为零。没有有效预算快照时不渲染容量条，客户端不代填默认值。
   - 子代理切片由 `renderChildTasteSlice`（`src/taste/injection/slice.js`）按目标类别/代理过滤并写入 `child_taste_slices`，审计事件 `weir/delegate/spawn` 仅记录不透明的 `tasteSliceId`，冷恢复时按 ID 回填，绝不将偏好正文写入 `.weir/audit.jsonl`。
 - **捕捉流水线与反噪音防线**（`src/taste/capture/`）：
   - `triggers.js` 仅扫描 `delegationDepth < 1` 且 `seq > last_seq` 的根会话事件，剥离代码块并过滤寒暄/程序性短语；`capture_cursors` 持久化水位线，配合空闲防抖避免高频触发。
@@ -98,4 +99,4 @@
   - 自动代答与宽限卡：`auto-answer-safety.test.js`（安全基线命中与非误拦矩阵）、`auto-answer-evaluator.test.js`（FTS 召回、严格答案校验）、`auto-answer-grace.test.js`（动态时长、立即应用/held/到期/取消/事后纠正）。
   - Broker 与客户端：`broker-remote.test.js`、`client-taste-model.test.js`、`client-taste-page.test.js`、`client-taste-card.test.js`、`client-taste-toggle.test.js`。
 - **Headless 集成测试**（`plugins/weir-test-harness/`）：`taste-injection`、`taste-capture`、`taste-auto-answer` 三个端到端场景。
-- **隔离 Desktop GUI 验收**：`spikes/taste/phase1-gui.mjs`、`spikes/taste/phase2-gui.mjs`、`spikes/taste/phase3-gui.mjs` 覆盖真实桌面宿主下的管理页、宽限卡、会话开关与设置页验收。
+- **隔离 Desktop GUI 验收**（`plugins/weir-test-harness/spikes/taste/`）：`phase1-gui.mjs` 至 `phase3-gui.mjs` 分别运行设置与偏好生命周期、试运行与待确认、真实会话宽限卡与代答历史。`uiux-visual.mjs` 在中英、明暗、360／768／1440 CSS px、100%／200% 的组合下验证生效列表和同步对话框，用真实 SQLite 预置溢出列表，不使用模拟 DOM。视觉测试在车道 `.weir/taste-panel-uiux-desktop/desktop-*/` 保留 `checks.json`、带绝对路径的 `screenshots.json`、运行时错误与进程清理记录；三期流程则分别写到 `.weir/taste-phase{1,2,3}-desktop/desktop-*/`。窄屏验证收起宿主侧栏后的面板；200% 由 Chromium 视觉视口缩放测试，不等同于 OS 辅助功能缩放。

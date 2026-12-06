@@ -27,8 +27,9 @@ const home = join(root, 'home')
 const profile = join(home, 'profiles', 'desktop')
 const workspace = join(root, 'workspace')
 const workspaceStore = join(home, 'storages/workspace.json')
-// Unix-domain socket names must fit macOS sun_path, even from a long lane path.
-const leaseSocket = `/tmp/weir-taste-${randomUUID()}.sock`
+// Isolate the lease socket and stay under the macOS sun_path limit.
+const leaseSocket = join(lane, '.weir', `taste-${randomUUID().slice(0, 8)}.sock`)
+assert(Buffer.byteLength(leaseSocket) < 104 && !existsSync(leaseSocket), 'Invalid or occupied isolated lease socket')
 const userData = join(root, 'electron-data')
 const legacyPath = join(home, 'weir/profiles/desktop/decisions/decision.db')
 const logPath = join(root, 'desktop.log')
@@ -102,7 +103,10 @@ function trackOwned() {
   // detached spawn creates a new session/process group. Also follow owned parents
   // in case a subprocess chooses a different group. Never search by process name.
   const group = rows.filter(row => row.alive && row.pgid === app.pid)
-  for (const row of group) owned.set(row.pid, row)
+  if (group.some(row => row.pid === app.pid && row.command.includes(`--user-data-dir=${userData}`)) ||
+      group.some(row => owned.get(row.pid)?.started === row.started)) {
+    for (const row of group) if (!owned.has(row.pid)) owned.set(row.pid, row)
+  }
   let count
   do {
     count = owned.size
@@ -145,7 +149,7 @@ async function stop() {
   const main = initial.find(row => row.pid === app.pid)
   if (main) signal(main, 'SIGTERM')
   // Let Electron stop its Host and renderers first; then signal only survivors.
-  for (const [timeout, fallback] of [[6000, 'SIGTERM'], [6000, 'SIGKILL'], [3000, null]]) {
+  for (const [timeout, fallback] of [[6000, 'SIGTERM'], [6000, null]]) {
     const until = Date.now() + timeout
     while (trackOwned().length && Date.now() < until) await delay(100)
     if (fallback) for (const row of trackOwned()) signal(row, fallback)
@@ -251,7 +255,7 @@ async function settings() {
 const pageButtons = `${management} button`
 const detail = `${management} .weir-ui-record-detail-pane article`
 const detailButtons = `${detail} button`
-const recordRows = `${management} button.weir-ui-record-row`
+const recordRows = `${management} button.weir-taste-row`
 const dialog = `${management} dialog[open]`
 
 async function ordinaryLanguage() {
@@ -265,12 +269,16 @@ async function manage(legacyDigest) {
   await until('taste management page', () => visible(management))
   await until('legacy banner', () => hasText(management, '从旧决策助手导入'))
   check('management has one h1, ordinary copy, and a legacy import banner', await ordinaryLanguage())
-  await click(pageButtons, '从旧决策助手导入')
+  await click(pageButtons, '查看导入选项')
+  await until('native sync modal', () => visible(`${dialog}.weir-taste-sync-dialog`))
+  await click(`${dialog}.weir-taste-sync-dialog button`, '从旧决策助手导入')
   await until('native import confirmation', () => visible(dialog))
   assert.equal(digest(legacyPath), legacyDigest)
   await click(`${dialog} button`, '开始导入')
   await until('both imported entries in the active list', async () => await hasText(recordRows, description) && await hasText(recordRows, principle))
   check('native dialog imports both legacy entries without changing the original DB SHA-256', digest(legacyPath) === legacyDigest && await ordinaryLanguage(), { sha256: legacyDigest })
+  await cdp.key('Escape')
+  await until('sync modal closed', async () => !(await visible(dialog)))
   await click(pageButtons, '+ 新建偏好')
   for (const [key, value] of Object.entries(tuple)) await fill(`${form} textarea[id$="-${key}"]`, value)
   await click(`${form} button[type="submit"]`, '保存')
@@ -282,17 +290,12 @@ async function manage(legacyDigest) {
   await click(`${form} button[type="submit"]`, '保存')
   await until('edited preference in active list', () => hasText(recordRows, edited))
   check('editing replaces the visible preference', !(await hasText(recordRows, tuple.prefer)))
-  // Select the native option by value: Chromium's popup is OS-owned on macOS,
-  // not a renderer DOM target. Dispatch the same change event as a user selection.
-  assert(await cdp.evaluate(`(() => {
-    const select = document.querySelector(${JSON.stringify(`${detail} select`)});
-    if (!select || select.disabled || select.value !== 'auto' || ![...select.options].some(option => option.value === 'hot')) return false;
-    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, 'hot');
-    select.dispatchEvent(new Event('change', { bubbles: true }));
-    return true;
-  })()`), 'native tier select offers the hot option')
-  await until('pinned Tier 1 badge', () => hasText(`${detail} .weir-taste-badges`, '置顶到核心品味卡'))
-  check('Tier 1 pin is reflected in the detail', await cdp.evaluate(`document.querySelector(${JSON.stringify(`${detail} select`)})?.value === 'hot'`))
+  const tier = `${detail} [role="radiogroup"][aria-label="调度层级"]`
+  await until('automatic tier selected', () => visible(`${tier} [data-value="auto"][aria-checked="true"]`))
+  await click(`${tier} [role="radio"][data-value="hot"]`)
+  await until('pinned Tier 1 radio', () => visible(`${tier} [data-value="hot"][aria-checked="true"]`))
+  check('Tier 1 pin is reflected in the detail and live capacity', await visible(`${recordRows}[data-tier="hot"][aria-pressed="true"]`) &&
+    await cdp.evaluate(`document.querySelector(${JSON.stringify(`${management} [role="meter"]`)})?.getAttribute('aria-valuetext').includes('手动置顶 1 条')`))
   await click(detailButtons, '停用')
   await until('disabled preference leaves active list', async () => !(await hasText(recordRows, edited)))
   await click(`${management} nav button`, '已停用与抑制', { prefix: true })
@@ -302,7 +305,7 @@ async function manage(legacyDigest) {
   await click(`${management} nav button`, '生效中', { prefix: true })
   await click(recordRows, edited, { prefix: true })
   check('disable and re-enable move the same preference between views', await hasText(detail, edited))
-  await click(detailButtons, '修订历史')
+  await click(detailButtons, '修订历史 (v', { prefix: true })
   await until('revision history includes the original tuple', () => hasText(`${detail} ol`, tuple.prefer))
   check('revision history shows the original and later versions', await hasText(`${detail} ol`, '第 1 版') && await hasText(`${detail} ol`, '第 2 版'))
   await cdp.screenshot(join(root, 'management.png'))

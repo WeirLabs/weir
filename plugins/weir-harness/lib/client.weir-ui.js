@@ -364,7 +364,7 @@ window.__ModuleLoader__.load({
 .weir-taste-history-question { flex: 1 0 100%; }
 .weir-taste-history-answer-label { display: inline-flex; align-items: center; gap: 5px; font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); font-weight: 600; color: var(--dsw-alias-label-secondary); }
 .weir-taste-history-answer[data-applied="true"] .weir-taste-history-question { flex: 1 0 100%; }
-.weir-taste-history-answer-label { color: var(--dsw-alias-state-success-primary); }
+.weir-taste-history-answer[data-applied="true"] .weir-taste-history-answer-label { color: var(--dsw-alias-state-success-primary); }
 .weir-taste-history-answer-value { font-weight: 600; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
 .weir-taste-empty-box { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 16px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-card-fill); color: var(--dsw-alias-label-secondary); }
 .weir-taste-full-width { width: 100%; }
@@ -393,7 +393,8 @@ window.__ModuleLoader__.load({
   .weir-taste-canvas[data-detail-open="true"] > .weir-taste-toolbar { display: none; }
   .weir-taste-search-wrap { flex-basis: 100%; }
 }
-@media (max-width: 400px) { .weir-taste-page .weir-ui-page-inner { padding-top: 52px; } }
+/* The collapsed Desktop shell leaves window controls over the top-left page area. */
+.weir-taste-page .weir-ui-page-inner { padding-top: 52px; }
 .weir-taste-page[data-visual-viewport="compact"] { overflow-y: auto; }
 .weir-taste-page[data-visual-viewport="compact"] .weir-ui-page-inner { height: auto; min-height: 100%; overflow: visible; padding: 10px; gap: 10px; }
 .weir-taste-page[data-visual-viewport="compact"] :is(.weir-taste-canvas, .weir-taste-attention, .weir-taste-view-scroll, .weir-taste-layout, .weir-ui-record-list, .weir-ui-record-detail-pane, .weir-taste-notice-list) { flex: 0 0 auto; overflow: visible; max-height: none; }
@@ -865,8 +866,12 @@ window.__ModuleLoader__.load({
       };
       viewport.addEventListener?.("resize", contain);
       viewport.addEventListener?.("scroll", contain);
+      // The dialog can grow without a viewport event (e.g. import or preview).
+      const observer = typeof view.ResizeObserver === "function" ? new view.ResizeObserver(contain) : null;
+      observer?.observe(dialog);
       contain();
       return () => {
+        observer?.disconnect();
         viewport.removeEventListener?.("resize", contain);
         viewport.removeEventListener?.("scroll", contain);
         restore();
