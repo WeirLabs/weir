@@ -5,17 +5,17 @@
     {
       "id": "lane-resumable-001",
       "title": "Lane resumable",
-      "path": "/Users/young/Documents/Orrery/.weir/worktrees/multi-agent-collaboration-harden-422/.weir/verify-lane-resumable/ws/.weir/worktrees/lane-resumable-001",
+      "path": "/Users/young/Documents/Orrery/.weir/worktrees/multi-agent-collaboration-harden-422/plugins/weir-test-harness/test/.weir/release-review/it-lane-resumable/ws/.weir/worktrees/lane-resumable-001",
       "branch": "weir/lane-resumable-001",
       "base": {
         "branch": "main",
-        "commit": "ab249cd0461102dbf978359733757613e6b3e618"
+        "commit": "5d42c9a92caeca84f9432823e045be823ea967db"
       },
       "scope": [
         "note.txt"
       ],
       "state": "landable",
-      "ownerSession": "session-7faae87c-c834-428b-b388-782cb35b332c",
+      "ownerSession": "session-aac1cb73-3901-4b64-beb6-196e4d8721d3",
       "boundChild": null,
       "baseMoved": false,
       "landableTree": "62cb84c644b76466f0b909c6ade1ce3859eb6d62",
@@ -29,28 +29,28 @@
       "land": null,
       "cleanup": null,
       "reason": null,
-      "createdAt": 1796590099641,
-      "updatedAt": 1796590104778,
+      "createdAt": 1796591794565,
+      "updatedAt": 1796591800969,
       "history": [
         {
           "from": "preparing",
           "to": "ready",
           "event": "setup-ok",
-          "at": 1796590099683,
+          "at": 1796591794716,
           "by": "host"
         },
         {
           "from": "ready",
           "to": "working",
           "event": "bind",
-          "at": 1796590099707,
+          "at": 1796591794768,
           "by": "host"
         },
         {
           "from": "working",
           "to": "landable",
           "event": "checked",
-          "at": 1796590104778,
+          "at": 1796591800969,
           "by": "host"
         }
       ]

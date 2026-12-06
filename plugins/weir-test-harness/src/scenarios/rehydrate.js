@@ -3,6 +3,7 @@
 // SAME session in a fresh process (empty coordinator registry) and resumes on
 // the rebuilt state. Migrated from mock-llm.js decideRehydrate / run.mjs
 // assertRehydrate + runRehydrateScenario (D1/D2; the run override is D5).
+import { appendFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { shellCall, textChunks, toolCallChunks, transcript, waitForMarker } from '../mock-kit.js'
 import { parseJsonlLines, readJsonl } from '../jsonl.js'
@@ -120,18 +121,17 @@ async function run(ctx) {
   if (!sessionId) {
     return { scenario: id, trace: trace1, trace2, sessionId: null, code: p1.code, stdout: p1.stdout, stderr: p1.stderr, phase1: p1, phase2: null }
   }
+  const phase1 = supervisionRecords(join(ctx.IT_ROOT, 'ws'), sessionId)
   const p2 = await ctx.spawnHeadless(['weir-it', '--session-id', sessionId, 'rehydrate-resume-probe'], ctx.scenarioEnv(id, trace2))
+  appendFileSync(trace1, JSON.stringify({ kind: 'rehydrate-audit-cut', records: phase1 }) + '\n')
   return { scenario: id, trace: trace1, trace2, sessionId, code: p2.code, stdout: p2.stdout, stderr: p2.stderr, phase1: p1, phase2: p2 }
 }
 
-/** Supervision facts recorded on the durable audit channel for one session. */
-function auditFactsSeen(ws, sessionId) {
-  if (!sessionId) return false
-  const records = readJsonl(join(ws, '.weir', 'audit.jsonl')).filter(
-    (record) => record?.session === sessionId && typeof record?.type === 'string' && record.type.startsWith('weir/supervision/'),
-  )
-  const kinds = records.map((record) => record.data?.kind)
-  return kinds.includes('spawn') && kinds.includes('seal') && kinds.includes('settle') && kinds.includes('resume') && kinds.includes('group-settled')
+/** Read the durable channel, not the tap's live audit events. */
+function supervisionRecords(ws, sessionId) {
+  if (!sessionId) return []
+  return readJsonl(join(ws, '.weir', 'audit.jsonl')).filter(
+    row => row.session === sessionId && row.type?.startsWith('weir/supervision/'))
 }
 
 function assert(run) {
@@ -142,7 +142,11 @@ function assert(run) {
   run.check('parent delegated a supervised group in phase 1', requests1.some((r) => r.emitted.includes('tool-call') && r.sawRehydrateProbe), JSON.stringify(requests1.map((r) => [r.sawRehydrateProbe, r.emitted])))
   run.check('built-in settlement notice carried the blocked report in phase 1', requests1.some((r) => r.settlementBlockedSeen), JSON.stringify(requests1.map((r) => r.settlementBlockedSeen)))
   run.check('supervised members exclude send_message, the parent keeps it', requests1.some((r) => r.rehydrateChildASeen && r.tools.length > 0 && r.tools.includes(READONLY_SHELL) && !r.tools.includes('send_message')) && requests1.some((r) => r.sawRehydrateProbe && r.tools.includes('send_message')), JSON.stringify(requests1.map((r) => [r.rehydrateChildASeen, r.tools.length, r.tools.includes('send_message')])))
-  run.check('audit JSONL recorded supervision facts in phase 1', auditFactsSeen(run.ws, run.sessionId), '')
+  const before = run.records.find(row => row.kind === 'rehydrate-audit-cut')?.records ?? []
+  const after = supervisionRecords(run.ws, run.sessionId)
+  const kinds = new Set(before.map(row => row.data?.kind))
+  run.check('audit JSONL recorded phase 1 spawn, seal, settle and group settlement before resume',
+    ['spawn', 'seal', 'settle', 'group-settled'].every(kind => kinds.has(kind)) && !kinds.has('resume') && after.some(row => row.data?.kind === 'resume'))
   run.check('parent resumed the blocked child on the rebuilt registry', requests2.some((r) => r.emitted.includes('tool-call') && r.rehydrateResumeCallSeen), JSON.stringify(requests2.map((r) => [r.rehydrateResumeCallSeen, r.emitted])))
   run.check('resume context reached the child after the restart', requests2.some((r) => r.rehydrateResumeContextSeen), JSON.stringify(requests2.map((r) => r.rehydrateResumeContextSeen)))
   run.check('resumed child reported completion', requests2.some((r) => r.rehydrateResumedReportSeen), JSON.stringify(requests2.map((r) => r.rehydrateResumedReportSeen)))
@@ -150,9 +154,15 @@ function assert(run) {
   run.check('real catalog reports the stock child as untracked', requests1.some(r => r.catalogOrphanSeen))
   run.check('blocked group is visibly awaiting adjudication', requests1.some(r => r.adjudicationSeen))
   run.check('cold read-only shell allowed a read and denied a disposable mutation', requests2.some(r => r.rehydrateReadGuardSeen))
-  const priorFacts = readJsonl(join(run.ws, '.weir', 'audit.jsonl')).filter(r => r.session === run.sessionId && r.type === 'weir/supervision/group-settled' && r.data?.group === settled)
-  const priorNotices = run.records2.filter(r => r.kind === 'inbox-inserted' && r.text?.includes(signal(settled)))
-  run.check('phase 2 did not emit the historical group signal or settlement fact again', priorFacts.length === 1 && priorNotices.length === 0 && !run.records2.some(r => r.type === 'weir/supervision/settle' && r.data?.recovered))
+  const groupFacts = rows => rows.filter(row => row.type === 'weir/supervision/group-settled' && row.data?.group === settled)
+  const historicalIds = new Set(before.filter(row => row.type === 'weir/supervision/spawn' && row.data?.group === settled).map(row => row.data.childId))
+  const historicalSettles = rows => rows.filter(row => row.type === 'weir/supervision/settle' && historicalIds.has(row.data?.childId))
+  const priorNotices = run.records2.filter(row => row.kind === 'inbox-inserted' && row.text?.includes(signal(settled)))
+  run.check('phase 2 neither redelivered the historical signal nor rewrote its persisted audit facts',
+    groupFacts(before).length === 1 && groupFacts(after).length === 1 && priorNotices.length === 0 &&
+    historicalIds.size > 0 && historicalSettles(before).length === historicalIds.size &&
+    JSON.stringify(historicalSettles(before)) === JSON.stringify(historicalSettles(after)) &&
+    !after.some(row => row.type === 'weir/supervision/settle' && row.data?.recovered))
   run.check('phase 2 exited cleanly', run.code === 0 || run.code === null, `code=${run.code} stderr=${run.stderr.slice(-400)}`)
 }
 
