@@ -160,6 +160,15 @@ function apply(ctx, config = {}) {
     disposers.push(ctx.systemPrompt.variable(LANES_VARIABLE_NAME, (/** @type {any} */ context) => (isDelegatedChild(context) ? '' : LANES_SECTION_TEXT)))
     if (ctx.systemPrompt.context) {
       disposers.push(ctx.systemPrompt.context({ name: LANES_CONTEXT_NAME, order: LANES_CONTEXT_ORDER, text: (/** @type {any} */ context) => (isDelegatedChild(context) ? '' : service.board(context?.agent?.session)) }))
+      // DSH awaits agent/created before releasing queued input, including on
+      // resume. Warm only the repository identity (no refresh/reconciliation):
+      // the synchronous context callback must see the ledger on its first read.
+      // Worktree mode is a write guard, not whether an existing lane is visible.
+      disposers.push(ctx.on?.('agent/created', async (/** @type {any} */ context) => {
+        if (isDelegatedChild(context)) return
+        const cwd = context.agent?.session?.header?.cwd
+        if (cwd) await service.repoFor(cwd).catch(() => {}) // non-repo sessions still start normally
+      }))
     }
     const commands = ctx.get?.('commands')
     if (commands?.register) {

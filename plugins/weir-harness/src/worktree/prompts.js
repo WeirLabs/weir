@@ -38,6 +38,7 @@ Lanes are isolated git worktrees the host owns (state, checks, merge).
 export function renderNext(next) {
   if (!next) return 'none'
   if ('waitFor' in next && next.waitFor) return `wait for ${next.waitFor}${next.hint ? ` (${next.hint})` : ''}`
+  if (!next.tool) return next.hint ?? 'none'
   return `${next.tool}(${JSON.stringify(next.args ?? {})})${next.hint ? ` — ${next.hint}` : ''}`
 }
 

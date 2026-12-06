@@ -193,11 +193,16 @@ function normalizeGlob(glob) {
 
 /** Validate and deduplicate the scope declared at either mutation entry. @param {any} input @param {'worktree_open' | 'worktree_scope'} tool */
 export function normalizeScope(input, tool) {
-  const message = `${tool}: ${tool === 'worktree_scope' ? 'add must be a non-empty' : 'scope must be an'} array of non-empty repository-relative path globs (no parent traversal)`
-  if (!Array.isArray(input) || (tool === 'worktree_scope' && input.length === 0)) throw new Error(message)
+  const expanding = tool === 'worktree_scope'
+  const parameter = expanding ? 'add' : 'scope'
+  const invalid = () => new WorktreeError(WORKTREE_CODES.INVALID_SCOPE,
+    `${tool}: ${parameter} must be ${expanding ? 'a non-empty' : 'an'} array of non-empty repository-relative path globs`, {
+      next: { hint: `Correct ${parameter}: supply repository-relative globs such as src/** or test/snapshot.test.js, without absolute paths or '..' segments${expanding ? '' : '; omit scope only if unrestricted writes are intended'}.` },
+    })
+  if (!Array.isArray(input) || (expanding && input.length === 0)) throw invalid()
   return [...new Set(Array.from(input, (glob) => {
     const normalized = typeof glob === 'string' ? normalizeGlob(glob) : null
-    if (!normalized) throw new Error(message)
+    if (!normalized) throw invalid()
     return normalized
   }))]
 }

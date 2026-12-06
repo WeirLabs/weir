@@ -12,7 +12,8 @@ export function createWorktreeTools(service) {
   /** Map a lane error to a model-facing error that names the next step. @param {unknown} error */
   const rethrow = (error) => {
     if (error instanceof WorktreeError) {
-      throw new Error(`${error.message}${error.next ? `\nnext: ${renderNext(error.next)}` : ''}${error.data ? `\n${JSON.stringify(error.data)}` : ''}`)
+      if (error.next) error.message += `\nnext: ${renderNext(error.next)}`
+      if (error.data) error.message += `\n${JSON.stringify(error.data)}`
     }
     throw error
   }
@@ -140,7 +141,7 @@ export function createWorktreeTools(service) {
       description: 'Append missing paths to a lane you own. The lane must be idle and dispatchable, not awaiting approval. Changes apply to future bindings only and cannot overlap another active reservation.',
       parameters: {
         type: 'object',
-        properties: { ...laneParam, add: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 }, description: 'Additional repository-relative path globs. * and ? match within a segment; a whole ** segment matches any depth.' } },
+        properties: { ...laneParam, add: { type: 'array', items: { type: 'string' }, description: 'One or more non-empty repository-relative path globs. * and ? match within a segment; a whole ** segment matches any depth.' } },
         required: ['lane', 'add'],
       },
       output: { schema: { type: 'object' }, render, presentationMeta: meta('worktree_scope') },

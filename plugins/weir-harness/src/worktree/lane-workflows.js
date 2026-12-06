@@ -52,7 +52,7 @@ export function createLaneWorkflows(core) {
   async function open(session, args) {
     const settingsNow = config()
     if (typeof args?.title !== 'string' || args.title.trim().length === 0) throw new Error('worktree_open: title must be a non-empty string')
-    const scope = normalizeScope(args.scope ?? [], 'worktree_open')
+    const scope = normalizeScope(args.scope === undefined ? [] : args.scope, 'worktree_open')
     const repo = await repoFor(cwdOf(session))
     const base = await git.currentBranch(repo.mainRoot)
     if (!base) throw new WorktreeError(WORKTREE_CODES.DETACHED_HEAD, 'the main worktree is on a detached HEAD; check out a branch first', { next: { waitFor: 'user', hint: 'the user checks out a base branch' } })

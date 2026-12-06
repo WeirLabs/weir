@@ -8,6 +8,8 @@ import { createLaneService } from '../src/worktree/lanes.js'
 import { makeRepo, nodeGitRun, sh } from './helpers/worktree-fixtures.js'
 import { decideLaneCall } from '../src/worktree/guard.js'
 import { createWorktreeTools } from '../src/worktree/tools.js'
+import { apply } from '../src/worktree/index.js'
+import { LANES_CONTEXT_NAME, LANES_VARIABLE_NAME } from '../src/worktree/prompts.js'
 import { resolveDerivedSetup } from '../src/worktree/pkgmgr.js'
 
 /** Shell runner over child_process with the host runner's result shape. */
@@ -105,6 +107,113 @@ async function workedLane(h, title = 'Add feature', file = 'feature.txt', conten
 
 const writer = { readOnly: false }
 
+it('refuses invalid scope arguments through the model tools without ledger, audit, or Git changes', async () => {
+  const h = harness()
+  try {
+    const tools = createWorktreeTools(h.service)
+    const open = tools.find(({ name }) => name === 'worktree_open')
+    const expand = tools.find(({ name }) => name === 'worktree_scope')
+    const exec = { agent: h.agent }
+    const { lane } = await open.execute({ title: 'Scope fixture', scope: ['src/**'] }, exec)
+    const ledgerFile = join(h.repo, '.weir/worktrees/lanes.json')
+    const snapshot = () => ({
+      ledger: readFileSync(ledgerFile, 'utf8'),
+      worktrees: sh(h.repo, 'worktree', 'list', '--porcelain'),
+      refs: sh(h.repo, 'show-ref'),
+      audits: structuredClone(h.audits),
+    })
+    const before = snapshot()
+    const cases = [
+      [expand, { lane, add: ['test/valid.js', '../outside'] }, 'add'],
+      [expand, { lane, add: [] }, 'add'],
+      [expand, { lane, add: ['  '] }, 'add'],
+      [open, { title: 'Invalid scope', scope: ['../outside'] }, 'scope'],
+      [open, { title: 'Invalid scope', scope: null }, 'scope'],
+    ]
+    for (const [tool, args, parameter] of cases) {
+      await assert.rejects(tool.execute(args, exec), (error) => {
+        assert.equal(error.code, 'INVALID_SCOPE')
+        assert.match(error.message, /^INVALID_SCOPE:/)
+        assert.match(error.message, new RegExp(`\\nnext:.*${parameter}.*repository-relative`))
+        assert.doesNotMatch(error.message, /\nnext: worktree_(scope|open)\(/)
+        return true
+      })
+    }
+    assert.deepEqual(snapshot(), before)
+  } finally { h.cleanup() }
+})
+describe('first worktree board assembly after resume (real git)', () => {
+  it('shows the checked lane and effective approval while mode is off', async () => {
+    const h = harness()
+    const idle = makeRepo()
+    try {
+      const id = await workedLane(h)
+      const checked = await laneOf(h, id)
+      const ledgerFile = join(h.repo, '.weir/worktrees/lanes.json')
+      const before = readFileSync(ledgerFile, 'utf8')
+      const nested = join(checked.path, 'nested')
+      mkdirSync(nested)
+      assert.equal(checked.state, 'landable')
+      assert.ok(checked.landableTree)
+
+      // Each case gets a new plugin/service instance. Only the installed
+      // agent/created serial boundary runs before the first context callback.
+      async function firstAssembly(cwd, { approve = null, delegationDepth = 0 } = {}) {
+        const created = []
+        const contexts = new Map()
+        const variables = new Map()
+        const gitCalls = []
+        const session = { id: h.session.id, header: { cwd, delegationDepth }, projection: { mode: false, approve } }
+        const agent = { session }
+        const ctx = {
+          on: (event, listener) => { if (event === 'agent/created') created.push(listener); return () => {} },
+          get: (key) => key === 'sessionProjections' ? { register: () => () => {}, stateOf: (session) => session.projection } : undefined,
+          tools: { register: () => () => {} },
+          systemPrompt: {
+            section: () => () => {},
+            variable: (name, reader) => { variables.set(name, reader); return () => {} },
+            context: ({ name, text }) => { contexts.set(name, text); return () => {} },
+          },
+          subprocess: {
+            resolveExecutable: async () => 'git',
+            spawn: ({ argv, cwd }) => {
+              gitCalls.push(argv.slice(3))
+              const result = nodeGitRun(argv, { cwd })
+              return {
+                stdout: { on: (_, listener) => result.then((value) => listener(value.stdout)) },
+                stderr: { on: (_, listener) => result.then((value) => listener(value.stderr)) },
+                done: result.then((value) => ({ exitCode: value.code })),
+              }
+            },
+          },
+        }
+        const dispose = await apply(ctx, {})
+        try {
+          for (const listener of created) await listener({ agent, source: 'resume' })
+          const context = { agent, scope: agent }
+          const board = contexts.get(LANES_CONTEXT_NAME)
+          const beforeAssembly = gitCalls.length
+          const text = board(context)
+          assert.equal(typeof text, 'string')
+          assert.equal(board(context), text)
+          assert.equal(gitCalls.length, beforeAssembly, 'assembly must not start Git')
+          return { text, section: variables.get(LANES_VARIABLE_NAME)(context), gitCalls }
+        } finally { await dispose() }
+      }
+
+      const auto = await firstAssembly(h.repo)
+      assert.match(auto.text, /approve: auto-clean.*skip approval cards.*remove the worktree and branch/)
+      assert.ok(auto.text.includes(`${id} · landable · next: worktree_land`))
+      assert.doesNotMatch(auto.text, /Worktree mode ON/)
+      const manual = await firstAssembly(nested, { approve: 'manual' })
+      assert.match(manual.text, /approve: manual.*ask the user.*the user chooses cleanup/)
+      assert.ok(manual.text.includes(`${id} · landable · next: worktree_land`))
+      assert.equal((await firstAssembly(idle.repo)).text, '')
+      assert.deepEqual(await firstAssembly(nested, { delegationDepth: 1 }), { text: '', section: '', gitCalls: [] })
+      assert.equal(readFileSync(ledgerFile, 'utf8'), before)
+    } finally { idle.cleanup(); h.cleanup() }
+  })
+})
 describe('worktree review and revision (real git)', () => {
   it('rebinds a checked lane directly, rolls failed spawn back, and checks the revised tree before approval', async () => {
     const h = harness({ ask: ([card]) => ({ answers: [{ id: card.id, selected: [card.options[0].label] }] }) })
