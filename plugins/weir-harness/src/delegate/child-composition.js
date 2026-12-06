@@ -84,7 +84,7 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
  * @param {(fact: { session?: object | null, childId: string, lane?: string }) => void} [deps.onSpawn] - live spawn-fact sink (supervision catalog cross-check)
  * @param {(childId: string) => string | undefined} [deps.readTasteSlice] - device-local cold replay reader
  * @param {ReturnType<typeof import('./settings-overlay.js').createSettingsOverlay>['robashNow']} [deps.robash]
- * @param {() => Pick<ReturnType<typeof import('../worktree/lanes.js').createLaneService>, 'guardSpecOf' | 'claimChildBinding'> | undefined} [deps.lanes]
+ * @param {() => Pick<ReturnType<typeof import('../worktree/lanes.js').createLaneService>, 'guardSpecOf' | 'claimChildBinding' | 'writerBindingOf'> | undefined} [deps.lanes]
  * @param {ReturnType<typeof import('./child-replay-store.js').createChildReplayStore>} [deps.replayStore]
  * @param {(agent: any) => string | undefined} [deps.presetOf] - host-recorded composition when the header is untagged
  * @param {Record<string, any>} [deps.agents] - configured agent registry
@@ -235,7 +235,17 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       if (receipt.tasteSliceId === agent.id) {
         try { slice = readTasteSlice?.(agent.id) } catch { /* The base composition still replays. */ }
       }
-      apply(agent, { toolFilter, persona: withTasteSlice(receipt.persona, slice) })
+      const restoreComposition = () => apply(agent, { toolFilter, persona: withTasteSlice(receipt.persona, slice) })
+      if (!receipt.worktree && !receipt.readOnly) {
+        // The receipt is not evidence of absence. In particular, supervised
+        // children can be either lane-bound or ordinary writers.
+        return Promise.resolve(lanes?.()?.writerBindingOf?.(agent.session, agent.id)).then((binding) => {
+          if (binding === 'bound') throw new Error('no-lane receipt conflicts with an authoritative lane binding')
+          if (binding !== 'unbound') throw new Error('could not verify the absence of an authoritative lane binding')
+          restoreComposition()
+        }).catch((error) => { throw refused(agent.id, header.parentSession, error) })
+      }
+      restoreComposition()
       if (receipt.worktree) {
         const { laneId, lanePath, readOnly, scope } = receipt.worktree
         const service = lanes?.()

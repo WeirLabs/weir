@@ -21,7 +21,7 @@ const LANE = 'lane-resumable-001' // worktree_open({ title: 'Lane resumable', sc
 const resumePrompt = `${prompt}-resume`
 const refusalPrompt = `${resumePrompt}-without-authority`
 const refusalReport = 'parent observed the cold resume refusal and the worker is still blocked'
-const REFUSAL_CASES = ['missing', 'legacy', 'malformed', 'aged-out', 'contradictory']
+const REFUSAL_CASES = ['missing', 'legacy', 'malformed', 'aged-out', 'contradictory', 'no-lane-contradiction']
 const REFUSAL_EVIDENCE = 'lane-resume-refusals'
 const LANE_PATH = join(WS, '.weir', 'worktrees', LANE)
 const BLOCKED_MARKER = 'lane worker needs the go-ahead'
@@ -184,6 +184,7 @@ async function exerciseRefusals(ctx, sessionId, seedTrace, boot) {
       else if (kind === 'contradictory') writeFileSync(permissions, JSON.stringify({
         ...receipt, readOnly: true, toolFilter: { allow: ['read'] }, worktree: { ...receipt.worktree, readOnly: true },
       }))
+      else if (kind === 'no-lane-contradiction') writeFileSync(permissions, JSON.stringify({ ...receipt, worktree: null }))
       else rmSync(permissions)
       const audit = kind === 'aged-out'
         ? `${JSON.stringify(spawn)}\n${JSON.stringify({ padding: 'x'.repeat(256 * 1024) })}\n${remaining}\n`
@@ -218,7 +219,7 @@ async function exerciseRefusals(ctx, sessionId, seedTrace, boot) {
 }
 async function exerciseControls(ctx, seedTrace, boot, setPatch) {
   const rows = []
-  for (const control of ['shell-disabled', 'foreign']) {
+  for (const control of ['shell-disabled', 'foreign', 'non-lane-writer']) {
     const opts = { WEIR_IT_COLD_RESUME_CONTROL: control, ...(control === 'foreign' ? { WEIR_IT_COLD_RESUME_PRESET: 'it-foreign' } : {}) }
     const startTrace = join(ctx.IT_ROOT, `trace-${id}-${control}-start.jsonl`)
     const resumeTrace = join(ctx.IT_ROOT, `trace-${id}-${control}-resume.jsonl`)
@@ -226,7 +227,7 @@ async function exerciseControls(ctx, seedTrace, boot, setPatch) {
     const session = parseJsonlLines(start.stdout).find(row => row.type === 'session')?.sessionId
     if (start.code !== 0 || !session) { rows.push({ control, code: start.code }); continue }
     if (control === 'shell-disabled') setPatch([{ id: 'weir-it-settings', config: { robashEnabled: false } }])
-    else {
+    else if (control === 'foreign') {
       const record = readJsonl(join(WS, '.weir', 'audit.jsonl')).find(r => r.type === 'weir/delegate/spawn' && r.session === session)
       const receipt = join(ctx.IT_ROOT, 'home', 'weir', 'profiles', 'weir-it', 'delegate-children', `${record?.data?.childId}.json`)
       if (!existsSync(receipt) || JSON.parse(readFileSync(receipt, 'utf8')).parentId !== session) throw new Error('unexpected foreign receipt target')
@@ -278,10 +279,10 @@ function assert(view) {
       row?.refused && row.noChildWork && row.historyPreserved && row.lanePreserved && row.noHostCheck && row.blockedFactPreserved, JSON.stringify(row))
   }
   const controls = view.records.find(record => record.kind === CONTROL_EVIDENCE)?.rows ?? []
-  for (const control of ['shell-disabled', 'foreign']) {
+  for (const control of ['shell-disabled', 'foreign', 'non-lane-writer']) {
     const row = controls.find(entry => entry.control === control)
     view.check(`${control} control: resumed read; shell stays absent only when disabled for the Weir specialist`,
-      row?.resumed && row.resumedRead && row.initialShell && row.resumedShell === (control === 'foreign'), JSON.stringify(row))
+      row?.resumed && row.resumedRead && row.initialShell && row.resumedShell === (control !== 'shell-disabled'), JSON.stringify(row))
   }
   // Key the worker by unique report text, never by shared audit record order.
   const audit = readJsonl(join(view.ws, '.weir', 'audit.jsonl'))

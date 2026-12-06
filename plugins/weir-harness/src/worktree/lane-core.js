@@ -8,11 +8,11 @@
 // ctx-free by construction: git, shell, questions, notifications, audit and
 // the session-mode reader are injected (src/worktree/index.js wires them).
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
-import { dirname, join, sep } from 'node:path'
+import { dirname, isAbsolute, join, sep } from 'node:path'
 import { WORKTREE_CODES, WorktreeError } from './errors.js'
 import { CHECKABLE, LANDABLE_FROM, nextFor, transition } from './state.js'
 import { collectWatchHits, pruneExpiredWatches, removeWatchForExpiry } from './watches.js'
-import { normalizeRoot, parseRepoConfig } from './rules.js'
+import { DEFAULT_ROOT, normalizeRoot, parseRepoConfig } from './rules.js'
 import { reconcile } from './reconcile.js'
 import { createLedger } from './ledger.js'
 import { isTerminalStatus } from '../shared/terminal-evidence.js'
@@ -543,6 +543,36 @@ export function createLaneCore(deps) {
     return { ...checked, notice: renderNotice(checked, checked.reason ?? undefined) }
   }
 
+  /** Independently verify a no-lane writer against the repository's binding ledger.
+   * @param {any} session @param {string} childId
+   * @returns {Promise<'bound' | 'unbound' | 'unknown'>}
+   */
+  async function writerBindingOf(session, childId) {
+    const cwd = cwdOf(session)
+    if (!isAbsolute(cwd) || !childId) return 'unknown'
+    const info = await git.repoOf(cwd, { strict: true })
+    if (!info) return 'unbound'
+    const main = realpathSync.native(info.mainRoot)
+    const roots = new Set([join(main, normalizeRoot(settings().root)), join(main, DEFAULT_ROOT)])
+    // The configured root can change across boots. Registered Weir worktrees
+    // still identify previous ledger locations; don't treat a missing ledger
+    // alongside a registered Weir worktree as evidence of absence.
+    const registered = info.worktrees.filter(row => row.branch?.startsWith('weir/'))
+    for (const row of registered) {
+      if (!isAbsolute(row.path)) return 'unknown'
+      roots.add(dirname(row.path))
+    }
+    const recordedPaths = new Set()
+    for (const root of roots) {
+      const ledger = createLedger(root).read({ verify: true })
+      for (const lane of ledger.lanes) {
+        if (lane.boundChild === childId) return 'bound'
+        if (lane.boundChild != null && typeof lane.boundChild !== 'string') return 'unknown'
+        recordedPaths.add(pathKey(lane.path))
+      }
+    }
+    return registered.every(row => recordedPaths.has(pathKey(row.path))) ? 'unbound' : 'unknown'
+  }
   /** @param {any} lane @param {any} guard @param {string} childId @param {string} ownerId */
   function matchesWriter(lane, guard, childId, ownerId) {
     return guard?.readOnly === false && ownerId && lane.id === guard.laneId && lane.ownerSession === ownerId &&
@@ -716,6 +746,6 @@ export function createLaneCore(deps) {
     cwdOf, config, repoFor, repoCached,
     armWatch, disarmWatch,
     laneOf, apply, patchLane, commitBinding, transferBinding, notifyOwner, result, readConfig, logFile,
-    refresh, reconcileNote, reconcileBinding, childSettled, claimChildBinding, recoverChildBinding, check,
+    refresh, reconcileNote, reconcileBinding, childSettled, writerBindingOf, claimChildBinding, recoverChildBinding, check,
   }
 }

@@ -286,7 +286,27 @@ describe('child-composition cold resume', () => {
     assert.deepEqual(applied, { sections: [], restrictions: [], guards: [] })
   })
 
-  it('replays a valid receipt with no audit tail and re-applies the orchestrator-tool deny list', (t) => {
+  it('admits a no-lane writer only after independent confirmation of no binding', async (t) => {
+    const f = fixture(t)
+    f.spawn({}) // supervised writer without a lane is valid
+    for (const verdict of ['unbound', 'bound', undefined]) {
+      const { agent, applied } = f.fresh()
+      const boot = f.boot({ lanes: () => ({ writerBindingOf: async (session, id) => {
+        assert.equal(session, agent.session)
+        assert.equal(id, agent.id)
+        return verdict
+      } }) })
+      if (verdict === 'unbound') {
+        await resume(boot, agent)
+        assert.equal(applied.restrictions.length, 1)
+      } else {
+        await assert.rejects(async () => resume(boot, agent), /lane binding.*Re-delegate/)
+        assert.deepEqual(applied, { sections: [], restrictions: [], guards: [] })
+      }
+    }
+  })
+
+  it('replays a valid receipt with no audit tail and re-applies the orchestrator-tool deny list', async (t) => {
     const f = fixture(t)
     const emitted = []
     f.spawn({}, { audit: createAudit({ emit: (type) => emitted.push(type) }) })
@@ -296,7 +316,7 @@ describe('child-composition cold resume', () => {
     assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).type, SPAWN_FACT_RECORD_TYPE)
     writeFileSync(f.file, '')
     const { agent, applied } = f.fresh()
-    resume(f.boot(), agent)
+    await resume(f.boot({ lanes: () => ({ writerBindingOf: async () => 'unbound' }) }), agent)
     assert.deepEqual(applied.restrictions[0].deny, CHILD_DENY_TOOLS.filter(name => KNOWN.has(name)))
   })
 })

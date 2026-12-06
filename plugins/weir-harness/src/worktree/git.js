@@ -36,15 +36,21 @@ export function createGit(run) {
     },
     /** @param {number[] | null} version */
     supported: (version) => gitAtLeast(version),
-    /** Main worktree root + common dir, or null outside a repository. @param {string} cwd */
-    async repoOf(cwd) {
+    /** Main worktree root + common dir, or null outside a repository.
+     * @param {string} cwd @param {{ strict?: boolean }} [options]
+     */
+    async repoOf(cwd, { strict = false } = {}) {
       const top = await run(['git', 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], { cwd })
-      if (top.code !== 0) return null
+      if (top.code !== 0) {
+        if (!strict || (top.code === 128 && /^fatal: not a git repository\b/i.test(top.stderr))) return null
+        throw new WorktreeError(WORKTREE_CODES.GIT_FAILED, 'could not verify the repository for lane bindings')
+      }
       const [toplevel, commonDir] = top.stdout.trim().split(/\r?\n/)
-      // The main worktree is the one owning the common dir (first list entry).
       const list = await run(['git', 'worktree', 'list', '--porcelain'], { cwd })
-      const main = list.code === 0 ? parseWorktreeList(list.stdout)[0]?.path : undefined
-      return { toplevel, commonDir, mainRoot: main ?? toplevel }
+      const worktrees = list.code === 0 ? parseWorktreeList(list.stdout) : []
+      const main = worktrees[0]?.path
+      if (strict && (!toplevel || !commonDir || !main)) throw new WorktreeError(WORKTREE_CODES.GIT_FAILED, 'could not verify the repository worktree list')
+      return { toplevel, commonDir, mainRoot: main ?? toplevel, worktrees }
     },
     /** @param {string} cwd @returns {Promise<string | null>} null when detached */
     async currentBranch(cwd) {

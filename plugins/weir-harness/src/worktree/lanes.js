@@ -16,7 +16,7 @@ export { CONFIG_FILE, pathKey } from './lane-core.js'
 /** @param {import('./lane-core.js').LaneServiceDeps} deps */
 export function createLaneService(deps) {
   const core = createLaneCore(deps)
-  const { repoFor, refresh, childSettled, claimChildBinding, recoverChildBinding, check } = core
+  const { repoFor, refresh, childSettled, writerBindingOf, claimChildBinding, recoverChildBinding, check } = core
   const {
     open, expandScope, setup, prepareBind, guardSpecOf, land, askCleanup, cleanup, abandon, watch,
     initSuggestions, writeConfig, reconcile: reconcileCommand, resolveArgPath,
@@ -24,7 +24,7 @@ export function createLaneService(deps) {
   } = createLaneWorkflows(core)
   const { view, diffOf, board, summaryOf, actionsFor } = createLaneViews(core)
   return {
-    repoFor, refresh, open, expandScope, setup, prepareBind, guardSpecOf, childSettled, claimChildBinding, recoverChildBinding, check, land, askCleanup, cleanup, abandon, watch,
+    repoFor, refresh, open, expandScope, setup, prepareBind, guardSpecOf, childSettled, writerBindingOf, claimChildBinding, recoverChildBinding, check, land, askCleanup, cleanup, abandon, watch,
     view, diffOf, board, summaryOf, initSuggestions, writeConfig, reconcile: reconcileCommand, resolveArgPath, actionsFor,
     approveGlobal: approveGlobalSafe,
   }

@@ -126,6 +126,7 @@ function apply(ctx, config = {}) {
     approveModeSourceOf: (/** @type {any} */ session) => (APPROVE_MODES.includes(sessionApproveOf(session)) ? 'session' : 'global'),
     prepareBind: service.prepareBind,
     guardSpecOf: service.guardSpecOf,
+    writerBindingOf: service.writerBindingOf,
     childSettled: service.childSettled,
     claimChildBinding: service.claimChildBinding,
     recoverChildBinding: service.recoverChildBinding,
