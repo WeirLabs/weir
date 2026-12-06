@@ -24,12 +24,17 @@ export function installBlackboardColdProbe(ctx, tap) {
   ctx.tools.register({
     name: 'blackboard_persistence_check',
     description: 'Isolated blackboard persistence acceptance probe.',
-    parameters: { type: 'object', properties: {}, required: [] },
-    output: { schema: { type: 'object' }, render: (_args, value) => [{ type: 'text', text: `BLACKBOARD_COLD_CHECK ${JSON.stringify(value)}` }] },
-    async execute(_args, { agent }) {
+    parameters: { type: 'object', properties: { markKnowledge: { type: 'boolean' } }, required: [] },
+    output: { schema: { type: 'object' }, render: (args, value) => [{ type: 'text', text: `${args.markKnowledge ? 'BLACKBOARD_SEED_MARKED' : 'BLACKBOARD_COLD_CHECK'} ${JSON.stringify(value)}` }] },
+    async execute({ markKnowledge }, { agent }) {
       const runtime = runtimeBlackboard(ctx)
       const id = await resolveDurableRoot(ctx, agent, runtime)
       const remote = createBlackboardRemoteService()
+      if (phase === 'seed' && markKnowledge) {
+        const promoted = await remote.markPromoted(agent, { key: 'knowledge', destination: 'runtime-map' })
+        if (!promoted.ok) throw new Error(promoted.error)
+        return promoted
+      }
       const result = { phase }
       const persistence = ctx.get('sessionPersistence')
       // A real host pending Session has no directory or sidecar until flush.
@@ -45,6 +50,10 @@ export function installBlackboardColdProbe(ctx, tap) {
         await runtime.kernel.apply(id, { holderId: id, key: 'editable', ttlMs: 60000 })
         await runtime.kernel.apply(id, { holderId: 'probe-subscriber', key: 'editable', ttlMs: 60000 })
         result.seed = await remote.read(agent, { keys: ['knowledge', 'editable'] })
+        // Arm the root in the seed process so the cold tool-catalog check
+        // proves an actual loss of authority, not just an unarmed root twice.
+        const requested = await remote.requestPromotion(agent, {})
+        if (!requested.ok) throw new Error(requested.error)
       } else {
         result.tokensEmpty = (await runtime.kernel.tokensOf(id)).length === 0
         result.subscriptionsEmpty = (await runtime.kernel.subscriptionsOf(id)).length === 0

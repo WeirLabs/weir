@@ -27,9 +27,9 @@ export function installBlackboardForkProbe(ctx, tap) {
       const cwd = agent.session.header.cwd
       // Seed two entries through the durable kernel (the product path): a
       // contract entry with a read count and the promotion marker, and a map
-      // entry with a subscription count.
+      // entry that supersedes it and carries a subscription count.
       await runtime.kernel.write(id, { holderId: id, key: 'knowledge', entryType: 'contract', summary: 'fork probe contract entry', content: 'durable body', ttlMs: 60000 })
-      await runtime.kernel.write(id, { holderId: id, key: 'editable', entryType: 'map', summary: 'fork probe map entry', content: 'editable body', ttlMs: 60000 })
+      await runtime.kernel.write(id, { holderId: id, key: 'editable', entryType: 'map', summary: 'fork probe map entry', content: 'editable body', supersedes: ['knowledge'], ttlMs: 60000 })
       await runtime.kernel.read(id, ['knowledge'])
       await runtime.kernel.apply(id, { holderId: id, key: 'editable', ttlMs: 60000 })
       await runtime.kernel.apply(id, { holderId: 'probe-subscriber', key: 'editable', ttlMs: 60000 })
@@ -84,11 +84,12 @@ export function installBlackboardForkProbe(ctx, tap) {
           rootSessionId: record.rootSessionId,
           revision: record.revision,
           knowledge: knowledge ? { content: knowledge.content, readCount: knowledge.readCount, promoted: knowledge.promoted ?? null } : null,
-          editable: editable ? { content: editable.content, subscribeCount: editable.subscribeCount } : null,
+          editable: editable ? { content: editable.content, subscribeCount: editable.subscribeCount, supersedes: editable.supersedes ?? null } : null,
           forkTokensEmpty: (await runtime.kernel.tokensOf(forkId)).length === 0,
           forkSubscriptionsEmpty: (await runtime.kernel.subscriptionsOf(forkId)).length === 0,
           sourceKeys,
           forkReadContent: forkRead.found[0]?.content ?? null,
+          forkSupersededBy: forkRead.found[0]?.supersededBy ?? null,
           // The host shape this probe exists to pin.
           childHeader: childHeader ? { parentSession: childHeader.parentSession ?? null, isSeeded: childHeader.isSeeded ?? null } : null,
           forkMeta: creates.find(row => row.sessionId === forkId) ?? null,

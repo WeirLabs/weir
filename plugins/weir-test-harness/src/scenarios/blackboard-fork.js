@@ -3,9 +3,9 @@
 // both carrying usage counts), forks the session through the real host path
 // (`session/fork` dispatched by the gateway into the Session Controller), and
 // asserts the fork's board opened as a one-time snapshot of the source root
-// board: entries, counts and the promotion marker cross; volatile tokens and
-// subscriptions never do; the source board keeps exactly its own entries and
-// the seeded fork board serves product reads.
+// board: entries, counts, supersession and the promotion marker cross;
+// volatile tokens and subscriptions never do. The source board keeps exactly
+// its own entries, and the seeded fork board serves product reads.
 //
 // It also pins the host's actual fork shape, so a host change that drops
 // provenance again fails loudly here instead of silently emptying fork boards:
@@ -25,11 +25,12 @@ function decide(_options, obs) {
 
 function assert(run) {
   const row = run.records.find(record => record.kind === 'blackboard-fork-check')
-  run.check('headless run exited cleanly', run.code === 0 || run.code === null, `code=${run.code} stderr=${run.stderr.slice(-400)}`)
+  run.check('headless run exited cleanly', run.code === 0, `code=${run.code} stderr=${run.stderr.slice(-400)}`)
   run.check('the flow completed', run.stdout.includes('blackboard fork seeding verified'), run.stdout.slice(-400))
   run.check('the fork probe tapped its report', Boolean(row), JSON.stringify(run.records.slice(-5)))
   run.check('the fork board is rooted at the fork itself at revision 0', Boolean(row) && row.rootSessionId === row.forkId && row.revision === 0, JSON.stringify(row))
   run.check('seeded entries carry bodies, counts and the promotion marker', row?.knowledge?.content === 'durable body' && row?.knowledge?.readCount === 1 && row?.knowledge?.promoted?.destination === 'runtime-map' && row?.editable?.content === 'editable body' && row?.editable?.subscribeCount === 1, JSON.stringify(row))
+  run.check('fork copies supersedes and derives supersededBy from the snapshot', row?.editable?.supersedes?.length === 1 && row.editable.supersedes[0] === 'knowledge' && row?.forkSupersededBy?.length === 1 && row.forkSupersededBy[0] === 'editable', JSON.stringify(row))
   run.check('no volatile authority or subscriptions cross the fork', row?.forkTokensEmpty === true && row?.forkSubscriptionsEmpty === true, JSON.stringify(row))
   run.check('the source board keeps exactly its own entries', JSON.stringify(row?.sourceKeys) === JSON.stringify(['editable', 'knowledge']), JSON.stringify(row))
   run.check('the seeded board serves product reads', row?.forkReadContent === 'durable body', JSON.stringify(row))

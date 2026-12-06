@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, writeFileSync, appendFileSync, lstatSync, readlinkSync, unlinkSync, symlinkSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { textChunks, toolCallChunks, lastOfRole } from '../mock-kit.js'
+import { textChunks, toolCallChunks, lastOfRole, waitForMarker } from '../mock-kit.js'
+import { PROMOTION_NOTICE_PREFIX } from '../../../weir-harness/src/blackboard/promote.js'
 import { parseJsonlLines, readJsonl } from '../jsonl.js'
 const id = 'blackboard-persistence'
 const prompt = 'blackboard-persistence-probe'
@@ -61,6 +62,10 @@ function assert(run) {
   run.check('product creates empty board before first tool access', run.records.some(row => row.kind === 'blackboard-before-access' && row.entries?.length === 0), '')
   run.check('unmaterialized host Sessions have no sidecar', seed?.unmaterializedNoSidecar === true && cold?.unmaterializedNoSidecar === true, JSON.stringify({ seed, cold }))
   run.check('cold tool and remote recover body, counts and promotion', knowledge?.content === 'durable body' && knowledge?.readCount === 2 && knowledge?.promoted?.destination === 'runtime-map' && editable?.subscribeCount === 1 && cold?.oldTokenRefused === true && cold?.promotedRefused === true, JSON.stringify(cold))
+  run.check('cold recovery preserves both directions of supersession', editable?.supersedes?.length === 1 && editable.supersedes[0] === 'knowledge' && knowledge?.supersededBy?.length === 1 && knowledge.supersededBy[0] === 'editable', JSON.stringify(cold?.restored))
+  const promotionTool = 'blackboard_mark_promoted'
+  run.check('the seed root received the promotion tool after arming', run.requests.some(r => r.lastUser.includes(PROMOTION_NOTICE_PREFIX) && r.tools.includes(promotionTool)))
+  run.check('no cold request received the promotion tool after restart', run.requests2.length > 0 && run.requests2.every(r => !r.tools.includes(promotionTool)), JSON.stringify(run.requests2.filter(r => r.tools.includes(promotionTool)).map(r => r.seq)))
   run.check('archive and unarchive preserve durable bytes', cold?.archivePreserved === true, JSON.stringify(cold))
   run.check('cold authority and subscriptions are empty', cold?.tokensEmpty === true && cold?.subscriptionsEmpty === true, JSON.stringify(cold))
   run.check('cold panel audit reads and remove retain protocol', cold?.auditDoesNotCount === true && cold?.panelRemove === true, JSON.stringify(cold))
@@ -87,11 +92,15 @@ function decide(_options, obs) {
     if (tail.includes('Content:\ndurable body')) return toolCallChunks('blackboard_persistence_check', {})
     return toolCallChunks('blackboard_read', { keys: ['knowledge'] })
   }
-  if (history.includes('BLACKBOARD_COLD_CHECK')) return textChunks('blackboard seed persisted')
-  if (history.includes('Marked entry "knowledge"')) return toolCallChunks('blackboard_persistence_check', {})
-  if (history.includes('Content:\ndurable body')) return toolCallChunks('blackboard_mark_promoted', { key: 'knowledge', destination: 'runtime-map' })
+  if (history.includes('BLACKBOARD_COLD_CHECK')) {
+    const verdict = waitForMarker(history, PROMOTION_NOTICE_PREFIX)
+    if (verdict.state === 'wait') return verdict.chunks
+    return textChunks('blackboard seed persisted')
+  }
+  if (history.includes('Content:\ndurable body')) return toolCallChunks('blackboard_persistence_check', {})
   if (history.includes('Created entry "editable"')) return toolCallChunks('blackboard_read', { keys: ['knowledge', 'editable'] })
-  const key = history.includes('Created entry "knowledge"') ? 'editable' : 'knowledge'
-  return toolCallChunks('blackboard_write', { key, entryType: 'map', summary: 'round-trip summary', content: 'durable body' })
+  if (history.includes('BLACKBOARD_SEED_MARKED')) return toolCallChunks('blackboard_write', { key: 'editable', entryType: 'map', summary: 'round-trip summary', content: 'editable body', supersedes: ['knowledge'] })
+  if (history.includes('Created entry "knowledge"')) return toolCallChunks('blackboard_persistence_check', { markKnowledge: true })
+  return toolCallChunks('blackboard_write', { key: 'knowledge', entryType: 'map', summary: 'round-trip summary', content: 'durable body' })
 }
 export default { id, prompt, observe: obs => ({ probeOk: obs.transcript.includes(prompt) }), decide, run, assert }

@@ -20,9 +20,12 @@ const CONTENT = 'BB_CONTENT_PAYLOAD'
 const CONTEND_CONTENT = 'BB_CONTEND_CONTENT'
 const CONTINUABLE_RESULT_MARKER = 'continuable child(ren); each result arrives in a built-in settlement notice'
 const RETRIEVAL_MARKER = 'Before delegating: run blackboard_list'
+const NO_HIT = { query: 'layout nonexistent', entryType: 'map' }
+const AND_QUERY = { query: '  WRITER\tLayoUt  ' }
 
-const WRITER_SUMMARY = 'the session runtime layout lives here (one probe; re-verify: blackboard_list writer.key)'
-const HOLDER_SUMMARY = 'the contended layout entry (one probe; re-verify: blackboard_list contend.key)'
+// Both entries fit within the mock trace's 300-character tool result preview.
+const WRITER_SUMMARY = 'the session runtime layout (check: inspect the runtime)'
+const HOLDER_SUMMARY = 'the updated contended layout (check: inspect the runtime)'
 
 function decide(options, obs) {
   const history = obs?.transcript ?? transcript(options)
@@ -54,9 +57,19 @@ function decide(options, obs) {
 
   // Parent brain.
   if (history.includes('BB_PARENT_DONE')) return textChunks('blackboard scenario finished')
-  // Phase 5: the contender re-acquired the key — drive the remote probe, then finish.
+  // Phase 5: verify search and lineage, then drive the remote probe.
   if (history.includes('BB_GOT_KEY')) {
     if (history.includes('done BB_PROBE')) return textChunks('BB_PARENT_DONE: blackboard scenario finished')
+    const calls = (options.messages ?? []).flatMap((m) => m.content ?? []).filter((b) => b.type === 'tool-call')
+    const verify = [
+      ['blackboard_list', NO_HIT],
+      ['blackboard_list', AND_QUERY],
+      ['blackboard_list', {}],
+      ['blackboard_read', { keys: ['writer.key', 'contend.key'] }],
+    ]
+    for (const [name, args] of verify) {
+      if (!calls.some((call) => call.name === name && call.arguments === JSON.stringify(args))) return toolCallChunks(name, args)
+    }
     return toolCallChunks('blackboard_remote_probe', { op: 'remote', _marker: 'BB_PROBE' })
   }
   // Phase 4: the contender was subscribed — write the entry (this consumes the
@@ -70,7 +83,7 @@ function decide(options, obs) {
       if (verdict.state === 'wait') return verdict.chunks
       return textChunks('waiting for the contender to re-apply')
     }
-    return toolCallChunks('blackboard_write', { key: 'contend.key', entryType: 'map', summary: HOLDER_SUMMARY, content: CONTEND_CONTENT })
+    return toolCallChunks('blackboard_write', { key: 'contend.key', entryType: 'map', summary: HOLDER_SUMMARY, content: CONTEND_CONTENT, supersedes: ['writer.key'] })
   }
   // Phase 3: the parent holds the token — delegate the contender (continuable).
   if (lastTool.includes('Write authority granted for "contend.key"') && !history.includes(CONTINUABLE_RESULT_MARKER)) {
@@ -98,7 +111,7 @@ function decide(options, obs) {
   // Phase 1: delegate the writer child (one-shot).
   return toolCallChunks('delegate', {
     category: 'quick',
-    prompt: `BB_WRITER\nTASK: create the blackboard entry writer.key with blackboard_write (entryType map, summary "the session runtime layout lives here (one probe; re-verify: blackboard_list writer.key)", content "${CONTENT}"), then reply with the exact marker text BB_WROTE\nDELIVERABLE: the marker line\nSCOPE: nothing else\nVERIFY: the reply contains the marker\nSTOP WHEN: the marker is sent`,
+    prompt: `BB_WRITER\nTASK: create the blackboard entry writer.key with blackboard_write (entryType map, summary "${WRITER_SUMMARY}", content "${CONTENT}"), then reply with the exact marker text BB_WROTE\nDELIVERABLE: the marker line\nSCOPE: nothing else\nVERIFY: the reply contains the marker\nSTOP WHEN: the marker is sent`,
     task_summary: 'blackboard writer child',
   })
 }
@@ -139,7 +152,7 @@ function assert(run) {
   const requests = run.requests
   const created = run.created
   const events = run.events
-  run.check('headless run exited cleanly', run.code === 0 || run.code === null, `code=${run.code} stderr=${run.stderr.slice(-400)}`)
+  run.check('headless run exited cleanly', run.code === 0, `code=${run.code} stderr=${run.stderr.slice(-400)}`)
   run.check('the flow completed', run.stdout.includes('BB_PARENT_DONE'), run.stdout.slice(-400))
 
   run.check('writer and contender children created as subagents at depth 1', created.filter((r) => r.origin === 'subagent' && r.depth === 1).length >= 2, JSON.stringify(created))
@@ -148,6 +161,13 @@ function assert(run) {
   // Reuse chain: the parent listed and read the child's entry by key.
   run.check('the parent listed the writer entry (child writes → parent list reuse)', requests.some((r) => r.parentReusedList), '')
   run.check('the parent read the writer entry content (child writes → parent read reuse)', requests.some((r) => r.parentReusedRead), '')
+
+  const outputs = requests.map((r) => r.lastTool)
+  run.check('a filtered miss reports both filters and the full board size, not an empty board', outputs.some((text) => text.startsWith('No blackboard entries matched (query="layout nonexistent", entryType="map"); the board has 2 entries.') && text.includes('Try a broader query or call blackboard_list without filters.') && !text.includes('The board is empty.')))
+  run.check('multi-word AND search matches across key and summary and reports the partial count', outputs.some((text) => text.startsWith('- writer.key (map)') && !text.includes('- contend.key (map)') && text.includes('Showing 1 of 2 entries.')))
+  run.check('list shows both forward and reverse supersession on the correct rows', outputs.some((text) => /^- writer\.key \(map\).*\[superseded by: contend\.key\]/m.test(text) && /^- contend\.key \(map\).*\[supersedes: writer\.key\]/m.test(text)))
+  const lineageReads = outputs.filter((text) => text.startsWith('## writer.key [map]'))
+  run.check('read shows both supersession directions before the corresponding bodies', lineageReads.some((text) => text.includes(`Note: superseded by contend.key.\n\nContent:\n${CONTENT}`) && text.includes(`Supersedes: writer.key\n\nContent:\n${CONTEND_CONTENT}`)), JSON.stringify(lineageReads))
 
   // Contention + subscription + release notification delivery.
   run.check('the parent held the write token before delegating the contender', requests.some((r) => r.parentHeldToken), '')
@@ -170,6 +190,16 @@ function assert(run) {
   run.check('the parent system prompt carries no write contract', Boolean(parent) && !parent.sawWriteContract)
   run.check('the category children carry the write contract section', requests.some((r) => r.writerChild && r.sawWriteContract) && requests.some((r) => r.holderChild && r.sawWriteContract), '')
   run.check('the children carry no retrieval discipline', requests.some((r) => r.writerChild && !r.sawRetrieval) && requests.some((r) => r.holderChild && !r.sawRetrieval), '')
+
+  const promotionTool = 'blackboard_mark_promoted'
+  for (const [label, audience] of [
+    ['main agent before any promotion request', requests.filter((r) => !r.writerChild && !r.holderChild)],
+    ['writer child', requests.filter((r) => r.writerChild)],
+    ['contender child', requests.filter((r) => r.holderChild)],
+  ]) {
+    const leaked = audience.filter((r) => r.tools.includes(promotionTool))
+    run.check(`the ${label} never received the promotion tool`, audience.length > 0 && leaked.length === 0, JSON.stringify(leaked.map((r) => r.seq)))
+  }
 }
 
 export default { id, prompt, decide, observe, assert, env: { WEIR_IT_BLACKBOARD: '1' } }
