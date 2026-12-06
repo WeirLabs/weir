@@ -17,6 +17,7 @@
 - **Fork 会话带上黑板快照**：通过 GUI 的「Fork」或 `session/fork` 创建新会话时，黑板以源会话持久根黑板的一次性快照开局，复制条目、`supersedes`、read/subscribe 计数与晋升只读标记，不复制写入权令牌、订阅或晋升工具的武装状态。快照之后两块板独立，互不传播修改。不经宿主 fork 通道创建或无法捕获来源的 seeded 会话按普通空板开局。
 
 - **黑板面板**：可从向导页胶囊或会话头部按钮打开右侧黑板面板。列表显示 key、类型和摘要，支持按类型分组/过滤；搜索与 `blackboard_list` 使用相同的多词匹配规则。面板区分「黑板为空」和「没有匹配的条目」。点击条目查看正文与读/订阅计数；被取代的条目在列表中以弱化样式和徽标标出，详情中的关联 key 可点击跳转到新结论或旧基线。新建与编辑时可在 `Supersedes` 字段填写旧条目的 key，用逗号或空白分隔。面板在提交前检查 key 格式和自指；目标是否存在、是否成环由宿主校验。
+- **精选只读子代理**（`finder`、`scholar`、`advisor`）可以对同一根会话的黑板调用 `blackboard_list` 和 `blackboard_read`。它们不获得申请写入权、写入、删除或晋升工具；需要写入的发现放在交付报告中，由有权限的会话处理。读取保留既有计量语义。
 - **子 Agent 会话页显示父会话黑板**：在子 Agent（委派会话）的会话页打开黑板面板时，面板先把浏览会话 id 交给 `resolve` 解析出**会话根**，再绑定根会话的黑板——子 Agent 回合间或结束后，网关的 agent lookup 会拒绝 subagent 身份的会话（`owned by subagent routing`，此前面板显示「黑板不可用」），resolve 以裸 JSON 参数绕开该 lookup。绑定根黑板时列表顶部显示一条 muted 提示条「正在显示父会话的黑板。」；resolve 失败（桥缺失、通道不可用等）时回退浏览会话自身，保持原有行为。
 - **会话头部快捷入口**：会话头部工具区（`conversation.session.header.utilities`，order 20，排在 Worktree 胶囊之后）有一个黑板胶囊按钮（描边徽章样式：图标 + 「黑板」文字，与 Worktree 胶囊视觉重量一致），点击直接打开/聚焦右侧栏黑板面板（`sidebarRight.openTab('weir-blackboard')`）；按钮无实时状态、无轮询，tooltip/aria-label 中英双语；shell 无右侧栏包时点击静默不动作。
 - **页签图标**：黑板页签在向导胶囊与标签 chip 两层都显示专属图标（矩形板 + 列表线的 16×16 stroke glyph，`currentColor`），chip 为「图标 + 标题」。
