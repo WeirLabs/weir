@@ -11,7 +11,7 @@ import { createGit } from '../src/worktree/git.js'
 import { createLaneService } from '../src/worktree/lanes.js'
 import { makeRepo, nodeGitRun, sh } from './helpers/worktree-fixtures.js'
 
-function harness({ settings = {} } = {}) {
+function harness({ settings = {}, ...deps } = {}) {
   const fixture = makeRepo()
   const notices = []
   const audits = []
@@ -23,6 +23,7 @@ function harness({ settings = {} } = {}) {
     notify: (sessionId, text) => notices.push({ sessionId, text }),
     audit: (type, data, root) => audits.push({ type, data, root }),
     modeOf: () => false,
+    ...deps,
   })
   const session = { id: 'main-1', header: { cwd: fixture.repo } }
   return { ...fixture, service, session, notices, audits }
@@ -77,6 +78,36 @@ describe('lane binding commit authority', () => {
     } finally {
       h.cleanup()
     }
+  })
+
+  it('reconciles only an exact cold binding with independent quiescence and terminal evidence', async () => {
+    const h = harness({ pid: 123, bindingHostStopped: (pid) => pid === 456 })
+    try {
+      const { lane } = await h.service.open(h.session, { title: 'cold writer', scope: ['src/**'] })
+      const binding = await h.service.prepareBind(h.session, lane, { readOnly: false })
+      await binding.commit('writer')
+      const repo = await h.service.repoFor(h.repo)
+      const seed = (pid) => repo.ledger.update(ledger => {
+        ledger.lanes.find(row => row.id === lane).boundHostPid = pid
+        return { ledger }
+      })
+      const stillCold = () => true
+      const recover = (guard = binding.spec, absent = stillCold, status = 'completed') =>
+        h.service.recoverChildBinding('writer', h.session, guard, status, absent)
+      for (const pid of [123, undefined, 789]) {
+        await seed(pid)
+        assert.equal(await recover(), null)
+        assert.equal((await laneOf(h, lane)).boundChild, 'writer')
+      }
+      await seed(456)
+      assert.equal(await recover({ ...binding.spec, scope: null }), null)
+      assert.equal(await recover(binding.spec, () => false), null)
+      assert.equal(await recover(binding.spec, stillCold, 'blocked'), null)
+      assert.equal((await laneOf(h, lane)).boundChild, 'writer')
+      assert.equal((await recover()).state, 'no-commits')
+      assert.equal(await recover(), null)
+      assert.equal(h.audits.filter(row => row.type === 'checked').length, 1)
+    } finally { h.cleanup() }
   })
 
   it('reads current guard specs without altering lane records', async () => {

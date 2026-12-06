@@ -5,68 +5,69 @@
     {
       "id": "zombie-evidence-001",
       "title": "Zombie evidence",
-      "path": "/Users/young/Documents/Orrery/.weir/it-root/ws/.weir/worktrees/zombie-evidence-001",
+      "path": "/Users/young/Documents/Orrery/.weir/worktrees/multi-agent-collaboration-harden-422/plugins/weir-test-harness/test/.weir/release-review/it-zombie-qa/ws/.weir/worktrees/zombie-evidence-001",
       "branch": "weir/zombie-evidence-001",
       "base": {
         "branch": "main",
-        "commit": "e46ad6ee50ce433f6f4b44ae306d01b2ce112da0"
+        "commit": "e82520776bc09454e593ed8c3be3005f554f83b3"
       },
       "scope": [],
       "state": "abandoned",
-      "ownerSession": "session-86eab32e-78ef-499b-880e-c2f421846222",
+      "ownerSession": "session-6f08e671-07a1-4cd4-9339-a41df97be20c",
       "boundChild": null,
       "baseMoved": false,
       "landableTree": null,
       "setup": {
         "status": "none"
       },
-      "check": null,
+      "check": {
+        "enabled": false,
+        "tree": "f36dce7c964f2422bcae515c696fa24495dd8e38"
+      },
       "land": null,
       "cleanup": {
         "mode": "all",
-        "at": 1791971724713,
+        "at": 1796591758119,
         "by": "host",
-        "scratch": "/Users/young/Documents/Orrery/.weir/it-root/ws/.weir/lanes/zombie-evidence-001"
+        "scratch": null
       },
       "reason": "abandoned automatically (auto-clean mode)",
-      "createdAt": 1791971719675,
-      "updatedAt": 1791971724824,
+      "createdAt": 1796591753097,
+      "updatedAt": 1796591758175,
       "history": [
         {
           "from": "preparing",
           "to": "ready",
           "event": "setup-ok",
-          "at": 1791971719786,
+          "at": 1796591753143,
           "by": "host"
         },
         {
           "from": "ready",
           "to": "working",
           "event": "bind",
-          "at": 1791971719824,
+          "at": 1796591753166,
           "by": "host"
         },
         {
           "from": "working",
-          "to": "no-commits",
+          "to": "landable",
           "event": "checked",
-          "at": 1791971719988,
-          "by": "host",
-          "reason": "no commits ahead of main"
+          "at": 1796591755747,
+          "by": "host"
         },
         {
           "from": "working",
-          "to": "no-commits",
+          "to": "landable",
           "event": "checked",
-          "at": 1791971724673,
-          "by": "host",
-          "reason": "no commits ahead of main"
+          "at": 1796591758095,
+          "by": "host"
         },
         {
-          "from": "no-commits",
+          "from": "landable",
           "to": "abandoned",
           "event": "abandon",
-          "at": 1791971724714,
+          "at": 1796591758119,
           "by": "host",
           "reason": "abandoned automatically (auto-clean mode)"
         }
@@ -76,13 +77,13 @@
       "id": "zombie-rehydrate-002",
       "title": "zombie-rehydrate-002",
       "state": "abandoned",
-      "path": "/Users/young/Documents/Orrery/.weir/it-root/ws/.weir/worktrees/zombie-rehydrate-002",
+      "path": "/Users/young/Documents/Orrery/.weir/worktrees/multi-agent-collaboration-harden-422/plugins/weir-test-harness/test/.weir/release-review/it-zombie-qa/ws/.weir/worktrees/zombie-rehydrate-002",
       "branch": "weir/zombie-rehydrate-002",
       "base": {
         "branch": "main",
-        "commit": "e46ad6ee50ce433f6f4b44ae306d01b2ce112da0"
+        "commit": "e82520776bc09454e593ed8c3be3005f554f83b3"
       },
-      "ownerSession": "session-86eab32e-78ef-499b-880e-c2f421846222",
+      "ownerSession": "session-6f08e671-07a1-4cd4-9339-a41df97be20c",
       "boundChild": null,
       "scope": [],
       "setup": {
@@ -90,21 +91,21 @@
       },
       "landableTree": null,
       "reason": "abandoned automatically (auto-clean mode)",
-      "createdAt": 1791885320997,
-      "updatedAt": 1791971723310,
+      "createdAt": 1796505355845,
+      "updatedAt": 1796591757302,
       "history": [
         {
           "from": "ready",
           "to": "working",
           "event": "bind",
-          "at": 1791885320997,
+          "at": 1796505355845,
           "by": "host"
         },
         {
           "from": "working",
           "to": "no-commits",
           "event": "checked",
-          "at": 1791971723177,
+          "at": 1796591757223,
           "by": "host",
           "reason": "no commits ahead of main"
         },
@@ -112,27 +113,27 @@
           "from": "no-commits",
           "to": "abandoned",
           "event": "abandon",
-          "at": 1791971723212,
+          "at": 1796591757248,
           "by": "host",
           "reason": "abandoned automatically (auto-clean mode)"
         }
       ],
       "cleanup": {
         "mode": "all",
-        "at": 1791971723212,
+        "at": 1796591757247,
         "by": "host",
-        "scratch": "/Users/young/Documents/Orrery/.weir/it-root/ws/.weir/lanes/zombie-rehydrate-002"
+        "scratch": null
       }
     },
     {
       "id": "zombie-forced-003",
       "title": "zombie-forced-003",
       "state": "abandoned",
-      "path": "/Users/young/Documents/Orrery/.weir/it-root/ws/.weir/worktrees/zombie-forced-003",
+      "path": "/Users/young/Documents/Orrery/.weir/worktrees/multi-agent-collaboration-harden-422/plugins/weir-test-harness/test/.weir/release-review/it-zombie-qa/ws/.weir/worktrees/zombie-forced-003",
       "branch": "weir/zombie-forced-003",
       "base": {
         "branch": "main",
-        "commit": "e46ad6ee50ce433f6f4b44ae306d01b2ce112da0"
+        "commit": "e82520776bc09454e593ed8c3be3005f554f83b3"
       },
       "ownerSession": "session-eeeeeeee-dead-dead-dead-eeeeeeeeeeee",
       "boundChild": null,
@@ -142,21 +143,21 @@
       },
       "landableTree": null,
       "reason": "abandoned by the user",
-      "createdAt": 1791885323408,
-      "updatedAt": 1791971725050,
+      "createdAt": 1796505357373,
+      "updatedAt": 1796591758274,
       "history": [
         {
           "from": "ready",
           "to": "working",
           "event": "bind",
-          "at": 1791885323408,
+          "at": 1796505357373,
           "by": "host"
         },
         {
           "from": "working",
           "to": "no-commits",
           "event": "checked",
-          "at": 1791971725022,
+          "at": 1796591758260,
           "by": "host",
           "reason": "no commits ahead of main"
         },
@@ -164,14 +165,14 @@
           "from": "no-commits",
           "to": "abandoned",
           "event": "abandon",
-          "at": 1791971725050,
+          "at": 1796591758274,
           "by": "user",
           "reason": "abandoned by the user"
         }
       ],
       "cleanup": {
         "mode": "keep",
-        "at": 1791971725050,
+        "at": 1796591758274,
         "by": "user"
       }
     }

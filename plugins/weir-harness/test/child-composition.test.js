@@ -213,7 +213,7 @@ describe('child-composition cold resume', () => {
     const spec = { ...worktree, resolve: path => path }
     let finish
     const lookup = new Promise(resolve => { finish = resolve })
-    const live = f.boot({ lanes: () => ({ guardSpecOf(session, laneId, options) {
+    const live = f.boot({ lanes: () => ({ claimChildBinding: async () => true, guardSpecOf(session, laneId, options) {
       assert.equal(session, agent.session)
       assert.equal(laneId, 'a-001')
       assert.deepEqual(options, { cwd: f.cwd, childId: agent.id, readOnly: false })

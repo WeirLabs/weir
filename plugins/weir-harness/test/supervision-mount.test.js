@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from './helpers.js'
@@ -10,7 +10,7 @@ const flush = async () => { for (let i = 0; i < 8; i += 1) await Promise.resolve
 
 // Duck ctx: only the four faces the mount consumes (on / subagents / get /
 // logger), plus the audit sink as a plain recorder.
-function makeMount({ settings, supervisionNow, subagents = {}, onChildSettled, live = [] } = {}) {
+function makeMount({ settings, supervisionNow, subagents = {}, onChildSettled, onColdTerminal, sessionQuery, live = [] } = {}) {
   const handlers = new Map()
   const warnings = []
   const audits = []
@@ -28,11 +28,11 @@ function makeMount({ settings, supervisionNow, subagents = {}, onChildSettled, l
       listDescendants: async () => [],
       ...subagents,
     },
-    get: (name) => name === 'agents' ? { list: () => live } : undefined,
+    get: (name) => name === 'agents' ? { list: () => live, get: id => live.find(agent => agent.id === id) } : name === 'sessionQuery' ? sessionQuery : undefined,
     logger: { warn: (message) => warnings.push(message) },
   }
   const audit = (session, type, payload) => audits.push({ session, type, payload })
-  const mount = mountSupervision({ ctx, audit, settings, supervisionNow: supervisionNow ?? (() => ({})), onChildSettled })
+  const mount = mountSupervision({ ctx, audit, settings, supervisionNow: supervisionNow ?? (() => ({})), onChildSettled, onColdTerminal })
   const feed = (session, event) => handlers.get('session/event')(session, event)
   return { mount, handlers, warnings, audits, sent, interrupts, feed }
 }
@@ -134,6 +134,35 @@ describe('mountSupervision eager lifecycle', () => {
     writeFileSync(join(cwd, '.weir', 'audit.jsonl'), facts.map((data) => JSON.stringify({ session: parent.id, type: `weir/supervision/${data.kind}`, data })).join('\n'))
     return parent
   }
+
+  it('only reconciles committed cold terminal members, even when audit already has their settle', async (t) => {
+    for (const test of ['committed', 'report-only', 'running', 'unavailable', 'blocked', 'disputed']) {
+      const parent = durableParent(t)
+      const report = 'finished fixture'
+      const status = test === 'blocked' ? 'blocked' : 'completed'
+      const data = { kind: 'settle', childId: 'c1', status, report }
+      appendFileSync(join(parent.session.header.cwd, '.weir', 'audit.jsonl'), '\n' + JSON.stringify({ session: parent.id, type: 'weir/supervision/settle', data }) + '\n')
+      const entry = { kind: 'child', id: 'c1', parentId: parent.id, mode: 'continuable', activity: test === 'running' ? 'running' : 'inactive' }
+      const received = []
+      const { mount, audits } = makeMount({
+        live: [parent],
+        subagents: { listDescendants: async () => test === 'disputed' ? [entry, { kind: 'diagnostic', id: 'c1' }] : [entry] },
+        sessionQuery: { readSession: async () => {
+          if (test === 'unavailable') throw new Error('fixture unavailable')
+          return { session: { id: 'c1', parentSession: parent.id, origin: 'subagent' }, inheritedEventCount: 0, events: [
+            { type: 'turn/start', data: { turn: 1 } },
+            { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: `STATUS: ${status}\nREPORT: ${report}` }] } } },
+            ...(test === 'report-only' ? [] : [{ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }]),
+          ] }
+        } },
+        onColdTerminal: (child, _parent, stillCold) => received.push([child.id, stillCold()]),
+      })
+      await mount.coordinatorFor(parent)
+      assert.deepEqual(received, test === 'committed' ? [['c1', true]] : [], test)
+      assert.equal(audits.filter(row => row.type === 'supervision/settle').length, 0, test)
+      mount.dispose()
+    }
+  })
 
   it('uses just the direct child catalog rows, excluding diagnostics', async () => {
     const rows = await listDirectChildren({ listDescendants: async (parentId) => [

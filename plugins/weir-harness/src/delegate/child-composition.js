@@ -84,7 +84,7 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
  * @param {(fact: { session?: object | null, childId: string, lane?: string }) => void} [deps.onSpawn] - live spawn-fact sink (supervision catalog cross-check)
  * @param {(childId: string) => string | undefined} [deps.readTasteSlice] - device-local cold replay reader
  * @param {ReturnType<typeof import('./settings-overlay.js').createSettingsOverlay>['robashNow']} [deps.robash]
- * @param {() => Pick<ReturnType<typeof import('../worktree/lanes.js').createLaneService>, 'guardSpecOf'> | undefined} [deps.lanes]
+ * @param {() => Pick<ReturnType<typeof import('../worktree/lanes.js').createLaneService>, 'guardSpecOf' | 'claimChildBinding'> | undefined} [deps.lanes]
  * @param {ReturnType<typeof import('./child-replay-store.js').createChildReplayStore>} [deps.replayStore]
  * @param {(agent: any) => string | undefined} [deps.presetOf] - host-recorded composition when the header is untagged
  * @param {Record<string, any>} [deps.agents] - configured agent registry
@@ -238,13 +238,17 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       apply(agent, { toolFilter, persona: withTasteSlice(receipt.persona, slice) })
       if (receipt.worktree) {
         const { laneId, lanePath, readOnly, scope } = receipt.worktree
-        return Promise.resolve(lanes?.()?.guardSpecOf(agent.session, laneId, {
+        const service = lanes?.()
+        return Promise.resolve(service?.guardSpecOf(agent.session, laneId, {
           readOnly, childId: agent.id, cwd: header.cwd,
-        })).then((spec) => {
+        })).then(async (spec) => {
           if (!spec || spec.lanePath !== lanePath || spec.readOnly !== readOnly || JSON.stringify(spec.scope) !== JSON.stringify(scope)) {
             throw new Error(`lane ${laneId}: no matching live guard spec for this child`)
           }
           attachLaneGuard(agent, spec)
+          if (!readOnly && !await service.claimChildBinding(agent.session, spec, agent.id, header.parentSession)) {
+            throw new Error(`lane ${laneId}: the writer binding could not be claimed by this host`)
+          }
         }).catch((error) => { throw refused(agent.id, header.parentSession, error) })
       }
     } catch (error) {
@@ -299,7 +303,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
   }
 }
 
-function validReceipt(receipt, childId, parentId, { agents, categories, shellName }) {
+export function validReceipt(receipt, childId, parentId, { agents, categories, shellName }) {
   if (receipt?.version !== 1 || receipt.childId !== childId || !parentId || receipt.parentId !== parentId ||
       typeof receipt.readOnly !== 'boolean' || typeof receipt.persona !== 'string' ||
       !['one-shot', 'continuable', 'supervised'].includes(receipt.lane)) return false

@@ -19,7 +19,7 @@ import { createDelegateTool } from './tool.js'
 import { attachWorktreeModeGuard } from './worktree-mode.js'
 import { DOCTRINE_SECTION_ORDER } from '../core/doctrine.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
-import { createChildComposition } from './child-composition.js'
+import { createChildComposition, validReceipt } from './child-composition.js'
 import { createChildReplayStore } from './child-replay-store.js'
 import { userTextMessage } from '../shared/user-message.js'
 import {
@@ -56,18 +56,23 @@ function apply(ctx, config = {}) {
   // gate flip or a late mount is seen by the next delegation.
   const lanes = () => ctx.get?.('weirWorktreeLanes')
   const tasteBroker = () => ctx.get?.('weirTasteBroker')
+  const agents = { ...CURATED_AGENTS, ...(config.agents ?? {}) }
+  const receiptPolicy = { agents, categories: { ...DEFAULT_CATEGORIES, ...(config.categories ?? {}) }, shellName: overlay.shellName }
+  const replayStore = createChildReplayStore(ctx.get?.('profileContext'))
   const mount = mountSupervision({
     ctx,
     audit,
     settings,
     supervisionNow: overlay.supervisionNow,
-    onChildSettled: (childId, parent) => {
-      void lanes()?.childSettled(childId, parent?.session)?.catch?.((error) => ctx.logger?.warn?.(`weir-delegate: lane settlement failed: ${error?.message ?? error}`))
+    onChildSettled: (childId, parent) => lanes()?.childSettled(childId, parent?.session),
+    onColdTerminal: (child, parent, stillCold) => {
+      const receipt = replayStore.read(child.id, parent.session.header?.cwd)
+      if (validReceipt(receipt, child.id, parent.id, receiptPolicy) && receipt.lane === 'supervised' && receipt.worktree && !receipt.readOnly) {
+        return lanes()?.recoverChildBinding(child.id, parent.session, receipt.worktree, child.status, stillCold)
+      }
     },
   })
   const { coordinatorFor } = mount
-
-  const agents = { ...CURATED_AGENTS, ...(config.agents ?? {}) }
 
   // Standing delegation-target guidance: the tool's usage contract plus the
   // live list of ENABLED targets, so the model knows how to call `delegate`
@@ -109,10 +114,8 @@ function apply(ctx, config = {}) {
     audit,
     robash: overlay.robashNow,
     lanes,
-    agents,
-    categories: { ...DEFAULT_CATEGORIES, ...(config.categories ?? {}) },
-    shellName: overlay.shellName,
-    replayStore: createChildReplayStore(ctx.get?.('profileContext')),
+    ...receiptPolicy,
+    replayStore,
     presetOf: (agent) => ctx.get?.('agentPresets')?.presetForSession?.(agent.session) ?? undefined,
     notifyRefusal: (parentId, message) => {
       const parent = ctx.get?.('agents')?.get?.(parentId)

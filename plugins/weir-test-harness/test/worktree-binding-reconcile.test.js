@@ -67,6 +67,11 @@ async function boundLane(h, childId = 'child-1', title = 'Zombie work') {
   const opened = await h.service.open(h.session, { title })
   const bound = await h.service.prepareBind(h.session, opened.lane, { readOnly: false })
   await bound.commit(childId)
+  const repo = await h.service.repoFor(h.repo)
+  await repo.ledger.update(ledger => {
+    delete ledger.lanes.find(lane => lane.id === opened.lane).boundHostPid
+    return { ledger }
+  })
   return opened.lane
 }
 

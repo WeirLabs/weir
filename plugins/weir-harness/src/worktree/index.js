@@ -127,6 +127,8 @@ function apply(ctx, config = {}) {
     prepareBind: service.prepareBind,
     guardSpecOf: service.guardSpecOf,
     childSettled: service.childSettled,
+    claimChildBinding: service.claimChildBinding,
+    recoverChildBinding: service.recoverChildBinding,
     resolveArgPath: service.resolveArgPath,
   })
 

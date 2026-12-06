@@ -15,6 +15,7 @@ import { collectWatchHits, pruneExpiredWatches, removeWatchForExpiry } from './w
 import { normalizeRoot, parseRepoConfig } from './rules.js'
 import { reconcile } from './reconcile.js'
 import { createLedger } from './ledger.js'
+import { isTerminalStatus } from '../shared/terminal-evidence.js'
 import { renderNotice, renderWatchExpired, renderWatchHit } from './prompts.js'
 
 export const CONFIG_FILE = '.config.json'
@@ -77,6 +78,7 @@ export function pathKey(path, platform = process.platform) {
  * @property {() => number} [now]
  * @property {(handler: () => void, delayMs: number) => any} [setTimer] - watch-expiry scheduler (tests); defaults to an unref'd setTimeout
  * @property {(handle: any) => void} [clearTimer]
+ * @property {(pid: number) => boolean} [bindingHostStopped] - independent host liveness, true only on confirmed exit
  * @property {number} [pid] - this process id (tests)
  * @property {{ warn?: (message: string) => void }} [logger]
  * @property {(boundChild: string, ownerSession: string | null, context: { root: string }) => Promise<{ childAlive: boolean, ownerAlive: boolean, terminalEvidence: { source: string, detail: string } | null }>} [bindingLiveness] - read-only zombie-binding probe (design D2); absent = LANE_BUSY refusals stand unreconciled
@@ -109,6 +111,12 @@ export function createLaneCore(deps) {
   /** @type {Promise<number[] | null> | null} */
   let versionProbe = null
   const pid = deps.pid ?? process.pid
+  const hostStopped = deps.bindingHostStopped ?? ((/** @type {number} */ otherPid) => {
+    try { process.kill(otherPid, 0); return false } catch (error) {
+      return /** @type {any} */ (error)?.code === 'ESRCH'
+    }
+  })
+  const coldHostStopped = (/** @type {any} */ lane) => Number.isSafeInteger(lane.boundHostPid) && lane.boundHostPid > 0 && lane.boundHostPid !== pid && hostStopped(lane.boundHostPid)
   /** Whether an approval card recorded in the ledger is still open somewhere. @param {any} repo @param {any} lane */
   const askAlive = (repo, lane) => {
     const owner = lane.asking?.pid
@@ -352,7 +360,7 @@ export function createLaneCore(deps) {
           data: { state: current.state, reservationHeld: current.boundChild === expectedChild },
         })
       }
-      ledger.lanes[index] = { ...current, boundChild: childId, updatedAt: now() }
+      ledger.lanes[index] = { ...current, boundChild: childId, boundHostPid: pid, updatedAt: now() }
       return { ledger, result: ledger.lanes[index] }
     })
   }
@@ -488,7 +496,11 @@ export function createLaneCore(deps) {
         return { settled: false, lane, verdict, childId, forced }
       }
     }
-    const cleared = await childSettled(childId, session)
+    const cleared = await childSettled(childId, session, {
+      // A new host may have claimed this binding during the asynchronous probe.
+      canRelease: current => current.id === lane.id && current.ownerSession === lane.ownerSession &&
+        (forced || (current.boundHostPid === lane.boundHostPid && (current.boundHostPid == null || coldHostStopped(current)))),
+    })
     const after = laneOf(repo, lane.id)
     if (cleared != null) {
       deps.audit('reconcile-binding', {
@@ -509,7 +521,7 @@ export function createLaneCore(deps) {
    * suppresses the immediate notice when the caller reports the outcome
    * itself (foreground result / job result); background verification still
    * notifies when it finishes.
-   * @param {string} childId @param {any} parentSession @param {{ silent?: boolean }} [options]
+   * @param {string} childId @param {any} parentSession @param {{ silent?: boolean, canRelease?: (current: any) => boolean }} [options]
    */
   async function childSettled(childId, parentSession, options = {}) {
     let repo
@@ -520,14 +532,60 @@ export function createLaneCore(deps) {
     }
     const lane = await repo.ledger.update((/** @type {any} */ ledger) => {
       const bound = ledger.lanes.find((/** @type {any} */ entry) => entry.boundChild === childId && entry.state === 'working')
-      if (!bound) return {}
+      if (!bound || (options.canRelease && !options.canRelease(bound))) return {}
       bound.boundChild = null
+      delete bound.boundHostPid
       bound.updatedAt = now()
       return { ledger, result: bound }
     })
     if (!lane) return null
     const checked = await runChecks(repo, lane.id, parentSession, { trigger: 'settle', silent: options.silent })
     return { ...checked, notice: renderNotice(checked, checked.reason ?? undefined) }
+  }
+
+  /** @param {any} lane @param {any} guard @param {string} childId @param {string} ownerId */
+  function matchesWriter(lane, guard, childId, ownerId) {
+    return guard?.readOnly === false && ownerId && lane.id === guard.laneId && lane.ownerSession === ownerId &&
+      lane.state === 'working' && lane.boundChild === childId && pathKey(lane.path) === guard.lanePath &&
+      JSON.stringify(lane.scope?.length ? lane.scope : null) === JSON.stringify(guard.scope)
+  }
+
+  // Resume and cold recovery compete at this same ledger lock. Claim before
+  // the creation hook admits input, so a different live host can never reclaim
+  // this writer based on the old process's exit.
+  /** @param {any} session @param {any} guard @param {string} childId @param {string} ownerId */
+  async function claimChildBinding(session, guard, childId, ownerId) {
+    const repo = await repoFor(cwdOf(session))
+    return repo.ledger.update((/** @type {any} */ ledger) => {
+      const lane = ledger.lanes.find((/** @type {any} */ row) => row.id === guard?.laneId)
+      if (!lane || !matchesWriter(lane, guard, childId, ownerId)) return {}
+      // A legacy unowned binding is not a death proof. It can be inspected, but
+      // cannot be automatically claimed or released across hosts.
+      if (lane.boundHostPid !== pid && !coldHostStopped(lane)) return {}
+      if (lane.boundHostPid === pid) return { result: true }
+      lane.boundHostPid = pid
+      return { ledger, result: true }
+    })
+  }
+
+  /** @param {string} childId @param {any} session @param {any} guard @param {string} status @param {() => boolean} stillCold */
+  async function recoverChildBinding(childId, session, guard, status, stillCold) {
+    if (!isTerminalStatus(status) || !deps.settings().enabled) return null
+    const repo = await repoFor(cwdOf(session))
+    const lane = await repo.ledger.update((/** @type {any} */ ledger) => {
+      const matches = ledger.lanes.filter((/** @type {any} */ row) => row.state === 'working' && row.boundChild === childId)
+      const [bound] = matches
+      if (matches.length !== 1 || !matchesWriter(bound, guard, childId, session?.id) ||
+          !existsSync(bound.path) || !coldHostStopped(bound) || stillCold() !== true) return {}
+      bound.boundChild = null
+      delete bound.boundHostPid
+      bound.updatedAt = now()
+      return { ledger, result: bound }
+    })
+    if (!lane) return null
+    deps.audit('reconcile-binding', { lane: lane.id, child: childId, ownerSession: session.id,
+      forced: false, trigger: 'cold-recovery', evidence: { source: 'committed-turn', status }, quiescence: 'binding-host-exited' }, repo.mainRoot, session.id)
+    return runChecks(repo, lane.id, session, { trigger: 'settle' })
   }
 
   // ─── checks ───────────────────────────────────────────────────────────
@@ -658,6 +716,6 @@ export function createLaneCore(deps) {
     cwdOf, config, repoFor, repoCached,
     armWatch, disarmWatch,
     laneOf, apply, patchLane, commitBinding, transferBinding, notifyOwner, result, readConfig, logFile,
-    refresh, reconcileNote, reconcileBinding, childSettled, check,
+    refresh, reconcileNote, reconcileBinding, childSettled, claimChildBinding, recoverChildBinding, check,
   }
 }
