@@ -74,6 +74,39 @@ describe('group coordinator', () => {
     coordinator.assertGroupAvailable('scan') // settled group name is reusable
   })
 
+  it('starts a second incarnation without letting the first fallback signal it', async () => {
+    const deps = fakeDeps()
+    const coordinator = groupOfTwo(deps)
+    for (const id of ['c1', 'c2']) {
+      coordinator.noteAssistantText(id, 'STATUS: completed')
+      await coordinator.onTurnEnd(id, { kind: 'completed' })
+      coordinator.noteSettlementNotice(id)
+    }
+    expect(deps.notifications).toHaveLength(1)
+    coordinator.registerMember({ id: 'c3', name: 'new', group: 'scan' })
+    expect(coordinator.snapshot().groups).toEqual([{ name: 'scan', memberIds: ['c3'], sealed: false, settled: false }])
+    expect(() => coordinator.assertGroupAvailable('scan')).toThrow(/already live/)
+    coordinator.sealGroup('scan')
+    coordinator.noteAssistantText('c3', 'STATUS: completed')
+    await coordinator.onTurnEnd('c3', { kind: 'completed' })
+    deps.scheduled[0].fn()
+    expect(deps.notifications).toHaveLength(1)
+    coordinator.noteSettlementNotice('c3')
+    expect(deps.notifications).toHaveLength(2)
+    expect(deps.notifications[1]).toContain('members="1"')
+  })
+
+  it('settles bare escalation as blocked with no nudges', async () => {
+    const deps = fakeDeps()
+    const coordinator = groupOfTwo(deps)
+    coordinator.noteAssistantText('c1', 'ESCALATE: deep-plus\nCross-module invariants need review')
+    expect(await coordinator.onTurnEnd('c1', { kind: 'completed' })).toBe('settled')
+    expect(coordinator.memberOf('c1')).toMatchObject({ status: 'blocked', retries: 0, report: 'Escalation requested (deep-plus): Cross-module invariants need review' })
+    expect(deps.sent).toHaveLength(0)
+    expect(deps.scheduled).toHaveLength(0)
+    expect(SUPERVISION_CONTRACT).toContain('Do not return a bare ESCALATE:')
+  })
+
   it('settles members and emits one group-settled signal once every terminal notice is observed', async () => {
     const deps = fakeDeps()
     const coordinator = groupOfTwo(deps)

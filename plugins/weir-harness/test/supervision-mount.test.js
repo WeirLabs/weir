@@ -1,12 +1,16 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from './helpers.js'
-import { mountSupervision } from '../src/delegate/supervision-mount.js'
+import { listDirectChildren, mountSupervision } from '../src/delegate/supervision-mount.js'
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const flush = async () => { for (let i = 0; i < 8; i += 1) await Promise.resolve() }
 
 // Duck ctx: only the four faces the mount consumes (on / subagents / get /
 // logger), plus the audit sink as a plain recorder.
-function makeMount({ settings, supervisionNow, subagents = {}, onChildSettled } = {}) {
+function makeMount({ settings, supervisionNow, subagents = {}, onChildSettled, live = [] } = {}) {
   const handlers = new Map()
   const warnings = []
   const audits = []
@@ -21,10 +25,10 @@ function makeMount({ settings, supervisionNow, subagents = {}, onChildSettled } 
       interrupt: (childId, opts) => {
         interrupts.push({ childId, opts })
       },
-      listChildren: async () => [],
+      listDescendants: async () => [],
       ...subagents,
     },
-    get: () => undefined,
+    get: (name) => name === 'agents' ? { list: () => live } : undefined,
     logger: { warn: (message) => warnings.push(message) },
   }
   const audit = (session, type, payload) => audits.push({ session, type, payload })
@@ -116,6 +120,77 @@ describe('mountSupervision coordinator registry', () => {
     await expect(async () => coordinator.resume('c1', 'go')).rejects.toThrow(/could not deliver resume context/)
     const note = audits.find((a) => a.type === 'supervision' && a.session === parent.session)
     expect(note.payload.note).toContain('resume delivery failed')
+  })
+})
+
+describe('mountSupervision eager lifecycle', () => {
+  function durableParent(test) {
+    const parent = fakeParent()
+    const cwd = mkdtempSync(join(tmpdir(), 'weir-supervision-'))
+    test.after(() => rmSync(cwd, { recursive: true, force: true }))
+    parent.session.header.cwd = cwd
+    mkdirSync(join(cwd, '.weir'))
+    const facts = [{ kind: 'spawn', childId: 'c1', group: 'g' }, { kind: 'seal', group: 'g', memberIds: ['c1'] }]
+    writeFileSync(join(cwd, '.weir', 'audit.jsonl'), facts.map((data) => JSON.stringify({ session: parent.id, type: `weir/supervision/${data.kind}`, data })).join('\n'))
+    return parent
+  }
+
+  it('uses just the direct child catalog rows, excluding diagnostics', async () => {
+    const rows = await listDirectChildren({ listDescendants: async (parentId) => [
+      { kind: 'child', id: 'c1', parentId, mode: 'continuable', name: 'worker' },
+      { kind: 'child', id: 'grandchild', parentId: 'c1' },
+      { kind: 'diagnostic', id: 'broken', parentId },
+    ] }, 'p1')
+    assert.deepEqual(rows, [{ id: 'c1', label: '', mode: 'continuable', name: 'worker' }])
+  })
+
+  for (const atMount of [false, true]) {
+    it(`drives child events during eager root recovery ${atMount ? 'at mount' : 'at creation'}`, async (test) => {
+      const parent = durableParent(test)
+      const catalog = Promise.withResolvers()
+      let reads = 0
+      const { mount, audits, feed, handlers } = makeMount({ live: atMount ? [parent] : [], subagents: {
+        listDescendants: () => { reads++; return catalog.promise },
+      } })
+      // A created event may overlap the mount-time scan; both use one rebuild.
+      const created = handlers.get('agent/created')({ agent: parent })
+      await flush()
+      assert.equal(reads, 1)
+      const session = { id: 'c1', header: { parentSession: parent.id, delegationDepth: 1 } }
+      feed(session, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'STATUS: completed\nREPORT: shipped' }] } } })
+      feed(session, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+      // A plain continuable also finished during the rebuild. Discard its
+      // event on drain rather than adding it back to the queue.
+      feed({ ...session, id: 'untracked' }, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+      catalog.resolve([])
+      await created
+      assert.ok(audits.some(({ type, payload }) => type === 'supervision/settle' && payload.status === 'completed' && !payload.recovered))
+      const coordinator = await mount.coordinatorFor(parent)
+      assert.equal(coordinator.memberOf('c1').status, 'completed')
+      handlers.get('agent/disposed')({ agent: parent })
+      const replacement = fakeParent()
+      assert.notEqual(await mount.coordinatorFor(replacement), coordinator)
+      assert.equal(reads, 2)
+    })
+  }
+
+  it('does not install an in-flight coordinator after its root is disposed', async (test) => {
+    const parent = durableParent(test)
+    const catalog = Promise.withResolvers()
+    let reads = 0
+    const { mount, handlers } = makeMount({ subagents: { listDescendants: () => ++reads === 1 ? catalog.promise : [] } })
+    const created = handlers.get('agent/created')({ agent: parent })
+    const pending = mount.coordinatorFor(parent)
+    const rejected = assert.rejects(pending, /disposed during recovery/)
+    await flush()
+    handlers.get('agent/disposed')({ agent: parent })
+    const successor = fakeParent()
+    const active = await mount.coordinatorFor(successor)
+    catalog.resolve([])
+    await created
+    await rejected
+    assert.equal(await mount.coordinatorFor(successor), active)
+    assert.equal(reads, 2)
   })
 })
 

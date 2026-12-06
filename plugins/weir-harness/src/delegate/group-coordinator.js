@@ -2,6 +2,7 @@
 // Pure logic (no DSH imports) — the mount layer (index.js/tool.js) feeds it
 // session events and injects the effectors (sendMessage/interrupt/timers).
 import { isTerminalStatus, parseTerminalStatus } from '../shared/terminal-evidence.js'
+import { parseEscalation } from './escalate.js'
 
 export const SUPERVISION_CONTRACT = `
 
@@ -20,6 +21,7 @@ REPORT: <what blocks you, what you tried, what you need>
 Rules:
 - These are your ONLY verdicts. You may NOT declare the task unnecessary or abandon it — that judgment belongs to your parent.
 - Use blocked only for genuine blockers you cannot clear yourself (missing access, failing provider, ambiguous requirements). Your parent can resume you with context, redirect the task with a fresh child, or terminate it.
+- If you need escalation to another category (such as deep-plus), use STATUS: blocked with the recommended target and findings in REPORT:. Do not return a bare ESCALATE: line.
 - Put STATUS on its own line, REPORT: on the next line. Nothing after the report matters.`
 
 export const DEFAULT_SUPERVISION = {
@@ -119,7 +121,8 @@ export function createGroupCoordinator(deps, config = {}) {
   function registerMember({ id, name, group }) {
     children.set(id, createMemberRecord({ id, name, group }))
     let entry = groups.get(group)
-    if (!entry) {
+    if (!entry || entry.settled) {
+      if (entry) for (const id of entry.memberIds) noticesSeen.delete(id)
       entry = createGroupRecord(group)
       groups.set(group, entry)
     }
@@ -139,10 +142,11 @@ export function createGroupCoordinator(deps, config = {}) {
 
   function memberByRef(ref) {
     if (children.has(ref)) return children.get(ref)
-    for (const child of children.values()) {
-      if (child.name === ref) return child
+    const matches = [...children.values()].filter((child) => child.name === ref)
+    if (matches.length > 1) {
+      throw new Error(`ambiguous supervised child name "${ref}" matches ${matches.length} children (${matches.map((child) => child.id).join(', ')}) — address the child by its id`)
     }
-    return undefined
+    return matches[0]
   }
 
   /** Ownership query: is this child session supervised by this coordinator? */
@@ -233,7 +237,7 @@ export function createGroupCoordinator(deps, config = {}) {
     entry.signalPending = true
     deps.schedule(SIGNAL_FALLBACK_MS, () => {
       const current = groups.get(groupName)
-      if (current && current.signalPending) {
+      if (current === entry && current.signalPending) {
         current.signalPending = false
         deps.notifyParent?.(renderGroupSettled(groupName, current.memberIds.length))
       }
@@ -251,7 +255,7 @@ export function createGroupCoordinator(deps, config = {}) {
     if (!isTerminalStatus(child.status)) return
     noticesSeen.add(childId)
     const entry = groups.get(child.group)
-    if (!entry || !entry.settled || !entry.signalPending) return
+    if (!entry || !entry.settled || !entry.signalPending || !entry.memberIds.includes(childId)) return
     if (!entry.memberIds.every((id) => noticesSeen.has(id))) return
     entry.signalPending = false
     deps.notifyParent?.(renderGroupSettled(entry.name, entry.memberIds.length))
@@ -270,6 +274,11 @@ export function createGroupCoordinator(deps, config = {}) {
       const terminal = parseTerminalStatus(child.lastText)
       if (terminal) {
         settle(child, terminal.status, terminal.report)
+        return 'settled'
+      }
+      const escalation = parseEscalation(child.lastText)
+      if (escalation) {
+        settle(child, 'blocked', `Escalation requested (${escalation.target}): ${escalation.findings}`.trimEnd())
         return 'settled'
       }
       if (child.retries >= cfg.maxRetries) {
@@ -350,6 +359,7 @@ export function createGroupCoordinator(deps, config = {}) {
       throw new Error(`resume_agent: child "${child.name}" is ${child.status}, not blocked`)
     }
     child.retries = 0
+    child.lastText = ''
     child.status = 'running'
     deps.onFact?.({ kind: 'resume', childId: child.id })
     try {
@@ -407,9 +417,8 @@ export function createGroupCoordinator(deps, config = {}) {
 
   /**
    * Load a rehydrated state snapshot (restart rebuild). Fills the registry,
-   * records rehydration meta for the visibility tool, and re-emits one
-   * group-settled signal per fully-settled group.
-   * @param {{ children: object[], groups: object[], untracked: object[], confidence: string, recovered?: Array<{ childId: string, status: string, report: string }> }} state
+   * records rehydration meta and emits only missing settlements/signals.
+   * @param {{ children: object[], groups: object[], untracked: object[], confidence: string, recovered?: Array<{ childId: string, status: string, report: string }>, persistedTerminalChildren?: Set<string>, persistedGroupSettled?: Set<string>, recoveredGroup?: { name: string, memberIds: string[] } }} state
    */
   function hydrate(state) {
     for (const child of state.children ?? []) {
@@ -431,20 +440,21 @@ export function createGroupCoordinator(deps, config = {}) {
       }))
     }
     meta = { confidence: state.confidence ?? 'partial', untracked: state.untracked ?? [], hydrated: true }
-    // Re-emit every TERMINAL member settlement (worktree-zombie-lane-reclamation
-    // D3, narrowed by resumable-lane-workers D6): the live settle/terminate fact
-    // is the ONLY signal that frees a lane binding, and a member that settled
-    // while no live listener existed never had its fact delivered. The
-    // re-emission rides the audit channel again (recovered: true — recovery
-    // promotions used to leave zero trace) and lanes.childSettled is idempotent
-    // on unbound lanes, so redelivery deduplicates naturally. A blocked member
-    // is deliberately SKIPPED: blocked is not terminal, the rebuilt member
-    // stays resumable, and a restart must not manufacture fresh settle evidence
-    // that zombie-binding reconciliation would read as terminal. `evidence`
-    // names how the terminal state is known: replayed facts, or the child-log
-    // recovery list rehydrate.js produced (state.recovered).
-    const logRecovered = new Set((state.recovered ?? []).map((/** @type {any} */ entry) => entry?.childId))
+    // A catalog orphan has no durable membership yet. Record the synthetic
+    // group before its settle facts so a later replay can attach those facts.
+    if (state.recoveredGroup) {
+      const { name, memberIds } = state.recoveredGroup
+      for (const id of memberIds) {
+        const child = children.get(id)
+        deps.onFact?.({ kind: 'spawn', childId: id, name: child.name, group: name })
+      }
+      deps.onFact?.({ kind: 'seal', group: name, memberIds })
+    }
+    // A durable terminal fact needs no replay. Newly recovered terminal
+    // members still reach the lane handoff gate, which requires quiescence.
+    const logRecovered = new Set((state.recovered ?? []).map((entry) => entry.childId))
     for (const child of children.values()) {
+      if (!logRecovered.has(child.id) && state.persistedTerminalChildren?.has(child.id)) continue
       const evidence = logRecovered.has(child.id) ? 'session-log' : 'audit-replay'
       if (child.status === 'completed') {
         deps.onFact?.({ kind: 'settle', childId: child.id, status: child.status, report: child.report ?? '', recovered: true, evidence })
@@ -453,7 +463,8 @@ export function createGroupCoordinator(deps, config = {}) {
       }
     }
     for (const group of groups.values()) {
-      if (group.sealed && group.settled && group.memberIds.length > 0) {
+      if (group.sealed && group.settled && group.memberIds.length > 0 && !state.persistedGroupSettled?.has(group.name)) {
+        deps.onFact?.({ kind: 'group-settled', group: group.name })
         deps.notifyParent?.(renderGroupSettled(group.name, group.memberIds.length))
       }
     }

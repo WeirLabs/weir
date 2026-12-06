@@ -11,7 +11,7 @@ import { createStatusTool } from './status-tool.js'
 import { createSkillConsumerView } from '../capabilities/consumer-view.js'
 import { skillSelectionFor } from '../capabilities/skill-selection-plugin.js'
 import { createResumeTool, createTerminateTool } from './supervision-tools.js'
-import { mountSupervision } from './supervision-mount.js'
+import { listDirectChildren, mountSupervision } from './supervision-mount.js'
 import { createAudit } from '../shared/audit.js'
 import { FALLBACK_TABLES } from './whitelist-defaults.js'
 import { createDelegateTool } from './tool.js'
@@ -150,13 +150,7 @@ function apply(ctx, config = {}) {
   ctx.tools.register(
     createStatusTool({
       coordinatorFor,
-      listChildren: async (parentId) => {
-        try {
-          return await ctx.subagents.listChildren(parentId)
-        } catch {
-          return null
-        }
-      },
+      listDirectChildren: (parentId) => listDirectChildren(ctx.subagents, parentId),
     }),
   )
 

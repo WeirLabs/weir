@@ -481,7 +481,7 @@ describe('restart rebuild (D3): cold terminal facts do not prove runtime quiesce
         subagents: {
           sendMessage: async () => {},
           interrupt: () => {},
-          listChildren: async () => [{ id: 'c1', label: 'zombie', mode: 'continuable' }],
+          listDescendants: async (parentId) => [{ kind: 'child', parentId, id: 'c1', label: 'zombie', mode: 'continuable' }],
         },
         get: (name) => ({
           sessionQuery: {
@@ -526,7 +526,7 @@ describe('resumable lane workers (resumable-lane-workers D1/D2): terminal-only l
     const handlers = new Map()
     const ctx = {
       on: (event, fn) => handlers.set(event, fn),
-      subagents: { sendMessage: async () => {}, interrupt: () => {}, listChildren: async () => [] },
+      subagents: { sendMessage: async () => {}, interrupt: () => {}, listDescendants: async () => [] },
       get: () => undefined,
       logger: { warn: () => {} },
     }

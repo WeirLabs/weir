@@ -20,7 +20,7 @@ import { parseTerminalStatus, isTerminalStatus } from '../shared/terminal-eviden
  * @param {string} input.parentId - the parent session id (record filter key)
  * @param {object[]} input.records - parsed audit JSONL records (already tail-read; may contain other sessions/types)
  * @param {object[]} input.catalogChildren - DSH catalog entries ({ id, label?, mode? }); best-effort
- * @returns {{ children: object[], groups: object[], untracked: object[], spawnFacts: object[], confidence: 'full'|'partial', factsSeen: number }}
+ * @returns {{ children: object[], groups: object[], untracked: object[], spawnFacts: object[], confidence: 'full'|'partial', factsSeen: number, persistedGroupSettled: Set<string>, persistedTerminalChildren: Set<string> }}
  */
 export function rehydrateSupervision({ parentId, records, catalogChildren }) {
   const children = new Map()
@@ -28,6 +28,8 @@ export function rehydrateSupervision({ parentId, records, catalogChildren }) {
   /** @type {Map<string, { childId: string, lane?: string }>} */
   const spawnFacts = new Map()
   let factsSeen = 0
+  const persistedGroupSettled = new Set()
+  const persistedTerminalChildren = new Set()
 
   for (const record of records ?? []) {
     if (!record || typeof record !== 'object') continue
@@ -44,7 +46,7 @@ export function rehydrateSupervision({ parentId, records, catalogChildren }) {
     const fact = record.data
     if (!fact || typeof fact !== 'object' || typeof fact.kind !== 'string') continue
     factsSeen += 1
-    applyFact(fact, children, groups)
+    applyFact(fact, children, groups, persistedGroupSettled, persistedTerminalChildren)
   }
 
   // Recompute group settle state from member statuses (authoritative).
@@ -65,22 +67,26 @@ export function rehydrateSupervision({ parentId, records, catalogChildren }) {
     spawnFacts: [...spawnFacts.values()],
     confidence: factsSeen > 0 ? 'full' : 'partial',
     factsSeen,
+    persistedGroupSettled,
+    persistedTerminalChildren,
   }
 }
 
 /** Apply one structured supervision fact to the in-build registry. */
-function applyFact(fact, children, groups) {
+function applyFact(fact, children, groups, persistedGroupSettled, persistedTerminalChildren) {
   switch (fact.kind) {
     case 'spawn': {
       if (typeof fact.childId !== 'string' || fact.childId.length === 0) return
-      if (!children.has(fact.childId)) {
-        children.set(fact.childId, createMemberRecord({
-          id: fact.childId,
-          name: typeof fact.name === 'string' && fact.name.length > 0 ? fact.name : fact.childId,
-          group: typeof fact.group === 'string' && fact.group.length > 0 ? fact.group : 'unknown',
-        }))
+      if (children.has(fact.childId)) return
+      const name = typeof fact.group === 'string' && fact.group.length > 0 ? fact.group : 'unknown'
+      children.set(fact.childId, createMemberRecord({ id: fact.childId, name: typeof fact.name === 'string' && fact.name.length > 0 ? fact.name : fact.childId, group: name }))
+      let entry = groups.get(name)
+      if (!entry || entry.settled || (entry.sealed && entry.memberIds.length > 0 && entry.memberIds.every((id) => isTerminalStatus(children.get(id)?.status)))) {
+        entry = createGroupRecord(name)
+        groups.set(name, entry)
+        persistedGroupSettled.delete(name)
       }
-      ensureGroup(groups, fact.group, fact.childId)
+      entry.memberIds.push(fact.childId)
       return
     }
     case 'seal': {
@@ -93,7 +99,8 @@ function applyFact(fact, children, groups) {
     case 'settle': {
       const child = children.get(fact.childId)
       if (!child) return
-      if (fact.status === 'completed' || fact.status === 'blocked') {
+      if (isTerminalStatus(fact.status) || fact.status === 'blocked') {
+        if (isTerminalStatus(fact.status)) persistedTerminalChildren.add(fact.childId)
         child.status = fact.status
         child.report = typeof fact.report === 'string' ? fact.report : ''
       }
@@ -103,12 +110,14 @@ function applyFact(fact, children, groups) {
       const child = children.get(fact.childId)
       if (!child) return
       child.status = 'running'
+      persistedTerminalChildren.delete(fact.childId)
       return
     }
     case 'terminate': {
       const child = children.get(fact.childId)
       if (!child) return
       child.status = 'terminated'
+      persistedTerminalChildren.add(fact.childId)
       child.report = typeof fact.reason === 'string' ? fact.reason : ''
       return
     }
@@ -116,25 +125,17 @@ function applyFact(fact, children, groups) {
       const entry = groups.get(fact.group)
       if (!entry) return
       entry.settled = true
+      persistedGroupSettled.add(fact.group)
       return
     }
     case 'group-released': {
       groups.delete(fact.group)
+      persistedGroupSettled.delete(fact.group)
       return
     }
     default:
       return
   }
-}
-
-function ensureGroup(groups, name, childId) {
-  if (typeof name !== 'string' || name.length === 0) return
-  let entry = groups.get(name)
-  if (!entry) {
-    entry = createGroupRecord(name)
-    groups.set(name, entry)
-  }
-  if (!entry.memberIds.includes(childId)) entry.memberIds.push(childId)
 }
 
 const RECOVERED_GROUP = 'recovered'
@@ -177,7 +178,12 @@ export async function applyChildLogRecovery(state, readChildFinalText) {
   }
   state.untracked = remainingUntracked
   if (recoveredIds.length > 0) {
-    state.groups.push(createGroupRecord(RECOVERED_GROUP, { memberIds: recoveredIds, sealed: true, settled: true }))
+    // Avoid colliding with a real group or a prior synthetic recovery.
+    let group = RECOVERED_GROUP
+    for (let i = 2; state.groups.some((entry) => entry.name === group); i++) group = `${RECOVERED_GROUP}:${i}`
+    for (const child of state.children) if (recoveredIds.includes(child.id)) child.group = group
+    state.recoveredGroup = { name: group, memberIds: recoveredIds }
+    state.groups.push(createGroupRecord(group, { memberIds: recoveredIds, sealed: true }))
   }
 
   for (const child of state.children) {

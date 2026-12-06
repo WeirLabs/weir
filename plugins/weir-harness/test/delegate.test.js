@@ -1288,7 +1288,7 @@ describe('supervised groups (mount layer)', () => {
         interrupt(targetId, authority) {
           interruptedCalls.push({ targetId, authority })
         },
-        listChildren: async () => catalogEntries,
+        listDescendants: async (parentId) => catalogEntries.map((entry) => ({ kind: 'child', parentId, ...entry })),
       },
       llm: { listProviders: () => [], listModels: async () => [] },
       skills: {},
