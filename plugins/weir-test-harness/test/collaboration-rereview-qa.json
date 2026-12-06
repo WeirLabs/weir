@@ -1,0 +1,278 @@
+{
+  "verifiedRevision": "e41a0aaad442e5b6497988f137a03041df1d5644",
+  "baselineRevision": "e748a114c9cdb44e96006d3fef259ebc16eb851f",
+  "priorMatrix": "plugins/weir-test-harness/test/.weir/release-review/qa-matrix.json",
+  "installedCli": {
+    "version": "0.2.2-rc.5",
+    "executable": "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
+  },
+  "runRoot": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa",
+  "invocations": {
+    "setup": "BIN=\"$HOME/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies\"; export PATH=\"$BIN/node/bin:$PATH\"",
+    "build": "node \"$BIN/pnpm/bin/pnpm.mjs\" --filter weir-harness run build",
+    "check": "node \"$BIN/pnpm/bin/pnpm.mjs\" --filter weir-harness run check",
+    "product-test": "node \"$BIN/pnpm/bin/pnpm.mjs\" --filter weir-harness run test",
+    "harness-test": "node \"$BIN/pnpm/bin/pnpm.mjs\" --filter weir-test-harness run test",
+    "focused-test": "node --test plugins/weir-harness/test/{child-composition,child-scope,robash-guard,robash-guard-pwsh,worktree-core,worktree-commit,worktree-surfaces,group-coordinator,rehydrate,supervision-mount}.test.js plugins/weir-test-harness/test/{zombie-lane,worktree-binding-reconcile}.test.js",
+    "installed": "WEIR_IT_DSH_EXEC=\"$CLI\" WEIR_IT_ROOT=\"$ROOT/it-$id\" node plugins/weir-test-harness/run.mjs \"$id\" (one independent isolated profile root per scenario)",
+    "recording": "WEIR_IT_DSH_EXEC=\"$CLI\" WEIR_IT_ROOT=\"$PROFILE_ROOT\" WEIR_IT_RECORD=\"$RECORD_ROOT\" node plugins/weir-test-harness/run.mjs \"$id\" (lane-resumable, zombie-lane and robash only; existing CRLF seed bytes not replaced)",
+    "git-gates": "git -c core.whitespace=cr-at-eol diff --check e748a114..HEAD && git diff --exit-code e748a114..HEAD -- '*probe-other.ts'"
+  },
+  "acceptance": {
+    "no-lane-receipt": {
+      "status": "PASS",
+      "observable": "Same supervised writer and valid role/filter, only no-lane declaration changed: denied before child executes; history, ledger, draft HEAD and blocked fact preserved. Genuine non-lane writer and unrelated preset resume.",
+      "gates": [
+        "focused-test",
+        "lane-resumable"
+      ]
+    },
+    "bash-literal-words": {
+      "status": "PASS",
+      "observable": "Quoted punctuation and pathspec remain argv words; ambiguous expansion not policy input. Benign installed Git listing returns the isolated tracked fixture.",
+      "gates": [
+        "focused-test",
+        "robash",
+        "worktree"
+      ]
+    },
+    "cold-parent-abort": {
+      "status": "PASS",
+      "observable": "Installed ancestor interrupt produced a real committed parent-aborted turn without STATUS. Seed exited 76 after flushing, before terminal fact or check; first and repeated product boots observe one terminal fact and check total, no new child event, and unchanged draft HEAD.",
+      "gates": [
+        "focused-test",
+        "zombie-lane",
+        "terminate",
+        "rehydrate"
+      ]
+    },
+    "ordered-delivery": {
+      "status": "PASS",
+      "observable": "New ready incarnation waits for older async failure/retry; other group delivers independently, terminal failure audited once after three attempts, no stale retry on disposal. Installed normal settlement and replay remain green.",
+      "gates": [
+        "focused-test",
+        "grouped",
+        "rehydrate"
+      ]
+    }
+  },
+  "installedTotal": 192,
+  "suites": {
+    "build": {
+      "exit": 0,
+      "log": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/build.log",
+      "sha256": "3acc260269e8fe0e1388c7edc24b038668a53d9b6e9cdbc682e6109e234dcee2"
+    },
+    "check": {
+      "exit": 0,
+      "log": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/check.log",
+      "sha256": "e5e07799c510f2dd0bd0594ce4dd315b149f8b6f6e4ca90e0b7c54ec72dc629a"
+    },
+    "focused-test": {
+      "exit": 0,
+      "log": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/focused-test.log",
+      "sha256": "94896c3caa9f505be59fce7eda6b0624f3df4ad7fb5abef0f0d58fc47a4ad8c5",
+      "tests": 528,
+      "pass": 528,
+      "fail": 0,
+      "skipped": 0
+    },
+    "git-gates": {
+      "exit": 0,
+      "log": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/git-gates.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "harness-test": {
+      "exit": 0,
+      "log": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/harness-test.log",
+      "sha256": "3f2464c3a2dac5eaf9beea1bc543286df4de9b1fb43809157da0ee0a97fc0375",
+      "tests": 388,
+      "pass": 388,
+      "fail": 0,
+      "skipped": 0
+    },
+    "product-test": {
+      "exit": 0,
+      "log": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/product-test.log",
+      "sha256": "2a7210f6b0ad5e988e2d29e9e99361e7221ce75426c75af277a1c16d3713e93b",
+      "tests": 3454,
+      "pass": 3452,
+      "fail": 0,
+      "skipped": 2
+    }
+  },
+  "installed": {
+    "background": {
+      "exit": 0,
+      "log": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-background.log",
+      "sha256": "754fbb34795a8f8cb2433bf9539a7c71beb07e4373cad7fd96f593ca4070310d",
+      "passed": 7,
+      "total": 7,
+      "profileRoot": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-background",
+      "traces": [
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-background/trace-background.jsonl"
+      ]
+    },
+    "blackboard": {
+      "exit": 0,
+      "log": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-blackboard.log",
+      "sha256": "dbf2f45cfda9caf92b27947d5bb6b14e0b458e01cc219e3bf68aaa8ba6a7ffda",
+      "passed": 27,
+      "total": 27,
+      "profileRoot": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-blackboard",
+      "traces": [
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-blackboard/trace-blackboard.jsonl"
+      ]
+    },
+    "child-prompt": {
+      "exit": 0,
+      "log": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-child-prompt.log",
+      "sha256": "a0d08781f45ddce17567c467b172c03cd50af54595a74d895ab26ad8655af4f6",
+      "passed": 14,
+      "total": 14,
+      "profileRoot": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-child-prompt",
+      "traces": [
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-child-prompt/trace-child-prompt.jsonl"
+      ]
+    },
+    "continuable": {
+      "exit": 0,
+      "log": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-continuable.log",
+      "sha256": "b3f221a6c24ad4bfe250b74161a2045f36c407b563745c3acc50425a90bde6ca",
+      "passed": 12,
+      "total": 12,
+      "profileRoot": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-continuable",
+      "traces": [
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-continuable/trace-continuable.jsonl"
+      ]
+    },
+    "escalate": {
+      "exit": 0,
+      "log": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-escalate.log",
+      "sha256": "62ae67c1470bdd65bce8ac691315eae4390988dca91857d5ad169c2751b5e22e",
+      "passed": 6,
+      "total": 6,
+      "profileRoot": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-escalate",
+      "traces": [
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-escalate/trace-escalate.jsonl"
+      ]
+    },
+    "grouped": {
+      "exit": 0,
+      "log": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-grouped.log",
+      "sha256": "2e78de5c1251ec3c7016d3241157acf31ee9c7fb6e5b0f6d3824419564f717f5",
+      "passed": 9,
+      "total": 9,
+      "profileRoot": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-grouped",
+      "traces": [
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-grouped/trace-grouped.jsonl"
+      ]
+    },
+    "lane-resumable": {
+      "exit": 0,
+      "log": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-lane-resumable.log",
+      "sha256": "5dec783d913a07a09d0285ba54c909ba0fe018bd42009272adb91c271098bb04",
+      "passed": 20,
+      "total": 20,
+      "profileRoot": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-lane-resumable",
+      "traces": [
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-lane-resumable/trace-lane-resumable-aged-out.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-lane-resumable/trace-lane-resumable-contradictory.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-lane-resumable/trace-lane-resumable-foreign-resume.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-lane-resumable/trace-lane-resumable-foreign-start.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-lane-resumable/trace-lane-resumable-legacy.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-lane-resumable/trace-lane-resumable-malformed.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-lane-resumable/trace-lane-resumable-missing.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-lane-resumable/trace-lane-resumable-no-lane-contradiction.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-lane-resumable/trace-lane-resumable-non-lane-writer-resume.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-lane-resumable/trace-lane-resumable-non-lane-writer-start.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-lane-resumable/trace-lane-resumable-phase2.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-lane-resumable/trace-lane-resumable-shell-disabled-resume.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-lane-resumable/trace-lane-resumable-shell-disabled-start.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-lane-resumable/trace-lane-resumable.jsonl"
+      ]
+    },
+    "preset-delegation-surface": {
+      "exit": 0,
+      "log": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-preset-delegation-surface.log",
+      "sha256": "c6e0d4f4ec2a71f2c0c8ead7447823affb560ae06f939c24fa999228d3679a61",
+      "passed": 49,
+      "total": 49,
+      "profileRoot": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-preset-delegation-surface",
+      "traces": [
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-preset-delegation-surface/trace-preset-delegation-surface-weir-creative.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-preset-delegation-surface/trace-preset-delegation-surface-weir.jsonl"
+      ]
+    },
+    "rehydrate": {
+      "exit": 0,
+      "log": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-rehydrate.log",
+      "sha256": "ccecfb0b4120ae66b4b659f8184471a509ebbf4b552e3dc2b2a76ce0f73e8562",
+      "passed": 14,
+      "total": 14,
+      "profileRoot": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-rehydrate",
+      "traces": [
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-rehydrate/trace-rehydrate-phase2.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-rehydrate/trace-rehydrate.jsonl"
+      ]
+    },
+    "robash": {
+      "exit": 0,
+      "log": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-robash.log",
+      "sha256": "043921c361293fd1c596c75df4a8f0a34c6451cad8dbf601cdf58fc73553a452",
+      "passed": 6,
+      "total": 6,
+      "profileRoot": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-robash",
+      "traces": [
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-robash/trace-robash.jsonl"
+      ]
+    },
+    "terminate": {
+      "exit": 0,
+      "log": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-terminate.log",
+      "sha256": "b4a95bdb8ccd7409d02bf63d733f48441e6a1e4572b52022369d575efa5fcaa4",
+      "passed": 5,
+      "total": 5,
+      "profileRoot": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-terminate",
+      "traces": [
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-terminate/trace-terminate.jsonl"
+      ]
+    },
+    "worktree": {
+      "exit": 0,
+      "log": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-worktree.log",
+      "sha256": "4476d98871303c6b86594c0d28bc5d90c0d33e5f53d060a77670418e16d7da68",
+      "passed": 8,
+      "total": 8,
+      "profileRoot": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-worktree",
+      "traces": [
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-worktree/trace-worktree.jsonl"
+      ]
+    },
+    "zombie-lane": {
+      "exit": 0,
+      "log": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-zombie-lane.log",
+      "sha256": "1021e7c35231b7e0aeebfe5184deb20d449dfaf7534c8b81a28095cc663b40a9",
+      "passed": 15,
+      "total": 15,
+      "profileRoot": "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-zombie-lane",
+      "traces": [
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-zombie-lane/trace-zombie-lane-after-audit.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-zombie-lane/trace-zombie-lane-before-audit.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-zombie-lane/trace-zombie-lane-cold-abandon.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-zombie-lane/trace-zombie-lane-legacy.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-zombie-lane/trace-zombie-lane-parent-abort-recover.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-zombie-lane/trace-zombie-lane-parent-abort-repeat.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-zombie-lane/trace-zombie-lane-parent-abort-seed.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-zombie-lane/trace-zombie-lane-phase2.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-zombie-lane/trace-zombie-lane-phase3.jsonl",
+        "plugins/weir-test-harness/test/.weir/rereview-e41a0aaa/it-zombie-lane/trace-zombie-lane.jsonl"
+      ]
+    }
+  },
+  "evidenceNotes": [
+    "All eleven prior installed scenario gates were rerun; preset-delegation-surface and terminate were added to the matrix.",
+    "Scenario fixtures are tracked under plugins/weir-test-harness/test/fixtures/traces/{lane-resumable,robash,zombie-lane}. Raw run logs and isolated profiles are local to the lane and not committed.",
+    "Evidence commit changes no product or test logic after the verified revision. No active profile or OpenSpec mutation."
+  ]
+}
