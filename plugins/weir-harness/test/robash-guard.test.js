@@ -76,6 +76,27 @@ describe('robash-guard: allowed corpus', () => {
   }
 })
 
+describe('Bash literal words and control syntax', () => {
+  it('keeps quoted Git pathspecs and punctuation as literal argument words', () => {
+    for (const word of ["'*.txt'", "'file[1]?.txt'", "'>'", "'<'", "'&&'", "';'", "''", String.raw`\*\.txt`]) {
+      expect(denyReason(`git ls-files -- ${word}`)).toBe(undefined)
+    }
+    expect(denyReason(`git ls-files -- '>' 'notes.txt'`)).toBe(undefined)
+    expect(denyReason(`git ls-files -- > notes.txt`)).toMatch(/write redirection/)
+  })
+
+  it('distinguishes an I/O number from a quoted numeric argument', () => {
+    expect(denyReason(`uniq '2'>/dev/null notes.txt`)).toMatch(/more than one file/)
+    expect(denyReason(`uniq 2>/dev/null notes.txt`)).toBe(undefined)
+  })
+
+  it('does not decide Git options from arguments subject to expansion', () => {
+    for (const word of ['*.txt', 'notes?.txt', '"$sample"', '$(echo notes.txt)']) {
+      expect(denyReason(`git ls-files -- ${word}`)).toMatch(/literal argument words/)
+    }
+  })
+})
+
 describe('robash-guard: denied corpus', () => {
   const corpus = [
     ['rm -rf build/', /'rm' is explicitly denied/],
@@ -127,7 +148,7 @@ describe('robash-guard: denied corpus', () => {
     ['echo "unclosed', /unbalanced quotes/],
     ['if ls; then echo x; fi', /'if' is not on the read-only allow list/],
     ['unknowncmd --help', /'unknowncmd' is not on the read-only allow list/],
-    ['echo $(( a[$(rm x)] ))', /'rm' is explicitly denied/],
+    ['echo $(( a[$(rm x)] ))', /nonliteral arithmetic expression/],
     // dangerous per-command ARGUMENTS (the class this table closes): a flag
     // that executes a command or writes a file turns an allow-listed binary
     // into an escape. --pre is an arbitrary-command primitive.

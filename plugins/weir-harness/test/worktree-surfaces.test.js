@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 // projection, the tool and command adapters, the spawn-adapter lane guard,
 // the delegate binding, and the Worktree mode guard.
 import { describe, expect, it } from './helpers.js'
-import { decideLaneCall, decideModeCall, isLaneQuery, laneGitViolation, maskLaneQueries, tokenize } from '../src/worktree/guard.js'
+import { decideLaneCall, decideModeCall, isLaneQuery, laneGitViolation, tokenize } from '../src/worktree/guard.js'
 import { APPROVE_MODES, foldWorktreeState, initialWorktreeState, worktreeStateSchema, worktreeView } from '../src/worktree/projection.js'
 import { createWorktreeTools, renderResult } from '../src/worktree/tools.js'
 import { COMMAND_USAGE, createWorktreeCommand } from '../src/worktree/command.js'
@@ -69,15 +69,14 @@ describe('lane guard decisions', () => {
     for (const command of ['git branch new', 'git branch -D x', 'git branch -m a b', 'git branch -f x', 'git worktree add y', 'git worktree remove y', 'git -C /x branch', 'git status']) {
       expect(isLaneQuery(tokenize(command)), command).toBe(false)
     }
-    expect(maskLaneQueries('git branch && git worktree list; ls -la')).toBe('true && true ; ls -la')
-    expect(maskLaneQueries('git branch -D x && ls')).toBe('git branch -D x && ls')
-    expect(maskLaneQueries('echo $(git branch)')).toBe('echo $(git branch)')
-    const real = (command) => checkBashCommand(command, DEFAULT_ROBASH)
+    const real = (command, _shell, allowLiteralCommand) => checkBashCommand(command, DEFAULT_ROBASH, { allowLiteralCommand })
     const call = (command) => decideModeCall({ name: 'bash', arguments: { command } }, real)
     expect(call('git branch && git worktree list && git log --oneline -3')).toBeUndefined()
     expect(call('git branch -D weir/x')).toContain('read-only')
     expect(call('git worktree add z && git branch')).toContain('read-only')
     expect(call("git branch --list 'weir/*'")).toBeUndefined()
+    expect(call("git branch --list weir/*")).toContain('literal argument words')
+    expect(call("git ls-files -- '|' '*.txt'")).toBeUndefined()
   })
 
   it('Worktree mode refuses main-agent writes and mutating shell commands', () => {
