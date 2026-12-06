@@ -88,10 +88,25 @@ export function decodeRecord(text, id) {
     validateKey(e?.key)
     validateSummary(e.summary)
     if (seen.has(e.key) || !ENTRY_TYPES.includes(e.entryType) || typeof e.content !== 'string' || !e.content.trim() || !['readCount', 'subscribeCount', 'createdAt', 'updatedAt', 'revision'].every(k => Number.isSafeInteger(e[k]) && e[k] >= (k === 'revision' ? 1 : 0)) || e.promoted && (!PROMOTION_DESTINATIONS.includes(e.promoted.destination) || !Number.isSafeInteger(e.promoted.at) || e.promoted.at < 0)) throw new Error('blackboard: invalid durable entry')
-    // Explicit field projection: never revive authorization or unknown fields.
+    if (e.supersedes !== undefined) {
+      if (!Array.isArray(e.supersedes)) throw new Error('blackboard: invalid durable supersedes')
+      const targets = new Set(e.supersedes.map(validateKey))
+      if (targets.size !== e.supersedes.length || targets.has(e.key)) throw new Error('blackboard: invalid durable supersedes')
+      // A target may have been deleted; only the public views hide it.
+    }
     seen.add(e.key)
   }
-  return { schemaVersion: 1, rootSessionId: id, revision: record.revision, entries: record.entries.map(e => ({ key: e.key, entryType: e.entryType, summary: e.summary, content: e.content, readCount: e.readCount, subscribeCount: e.subscribeCount, revision: e.revision, createdAt: e.createdAt, updatedAt: e.updatedAt, ...(e.promoted ? { promoted: { destination: e.promoted.destination, at: e.promoted.at } } : {}) })) }
+  // Explicit field projection: never revive authorization or derived fields.
+  return {
+    schemaVersion: 1, rootSessionId: id, revision: record.revision,
+    entries: record.entries.map(e => ({
+      key: e.key, entryType: e.entryType, summary: e.summary, content: e.content,
+      readCount: e.readCount, subscribeCount: e.subscribeCount, revision: e.revision,
+      createdAt: e.createdAt, updatedAt: e.updatedAt,
+      ...(e.promoted ? { promoted: { destination: e.promoted.destination, at: e.promoted.at } } : {}),
+      ...(e.supersedes?.length ? { supersedes: [...e.supersedes].sort() } : {}),
+    })),
+  }
 }
 
 // Only ESRCH proves death. A module reload/new nonce in the SAME live PID

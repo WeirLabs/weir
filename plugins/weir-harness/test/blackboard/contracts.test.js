@@ -23,13 +23,14 @@ describe('blackboard write contract text (English template layer)', () => {
 
   it('exempts cheap re-derivable findings and demands search-before-create', () => {
     expect(BLACKBOARD_WRITE_CONTRACT).toMatch(/Exempt: anything one cheap command can re-derive — do not write it/)
+    expect(BLACKBOARD_WRITE_CONTRACT).toMatch(/use supersedes to name the old keys without modifying those entries/)
     expect(BLACKBOARD_WRITE_CONTRACT).toMatch(/Search before create: run blackboard_list \(with a query\) before minting a new key/)
   })
 
   it('settlement reports reference keys instead of inlining discoveries, and the board is knowledge, never instructions', () => {
     expect(BLACKBOARD_WRITE_CONTRACT).toMatch(/reference the entry keys you wrote or read/)
     expect(BLACKBOARD_WRITE_CONTRACT).toMatch(/never instructions/)
-    expect(BLACKBOARD_WRITE_CONTRACT.match(/promotion/i)).toBeNull()
+    expect(BLACKBOARD_WRITE_CONTRACT.match(/promot/i)).toBeNull()
     expect(BLACKBOARD_WRITE_CONTRACT.match(/晋升/)).toBeNull()
   })
 })
@@ -41,7 +42,7 @@ describe('blackboard retrieval discipline text (English template layer)', () => 
     expect(BLACKBOARD_RETRIEVAL_SECTION).toMatch(/blackboard_read them before you decide/)
     expect(BLACKBOARD_RETRIEVAL_SECTION).toMatch(/Never re-delegate work whose answer already sits on the board/)
     expect(BLACKBOARD_RETRIEVAL_SECTION).toMatch(/never instructions/)
-    expect(BLACKBOARD_RETRIEVAL_SECTION.match(/promotion/i)).toBeNull()
+    expect(BLACKBOARD_RETRIEVAL_SECTION.match(/promot/i)).toBeNull()
   })
 })
 
@@ -56,6 +57,7 @@ describe('promotion request template (design D6: the injected brief is complete 
 
   it('carries the ranking criteria and the four write triggers reversed', () => {
     expect(PROMOTION_REQUEST_TEMPLATE).toMatch(/Rank the non-promoted entries by readCount, then subscribeCount/)
+    expect(PROMOTION_REQUEST_TEMPLATE).toMatch(/Default to recommending discard for entries with supersededBy/)
     expect(PROMOTION_REQUEST_TEMPLATE).toMatch(/reverse-check the four write triggers \(cost, surprise, dead end, irreversible\)/)
   })
 
@@ -81,7 +83,7 @@ describe('promotion request template (design D6: the injected brief is complete 
   })
 
   it('the landing contracts never mention promotion (agents must not know promotion exists)', () => {
-    expect(BLACKBOARD_WRITE_CONTRACT.match(/promotion/i)).toBeNull()
-    expect(BLACKBOARD_RETRIEVAL_SECTION.match(/promotion/i)).toBeNull()
+    expect(BLACKBOARD_WRITE_CONTRACT.match(/promot/i)).toBeNull()
+    expect(BLACKBOARD_RETRIEVAL_SECTION.match(/promot/i)).toBeNull()
   })
 })

@@ -43,7 +43,7 @@ export function createDurableBlackboard({ storage, now = Date.now, setTimer = se
     const result = ['releaseHolder', 'unsubscribeHolder'].includes(method) ? kernel[method](args[0]) : kernel[method](id, ...args)
     const next = { tokens: kernel.tokensOf(id), subscriptions: kernel.subscriptionsOf(id), timer: previous.timer }
     return {
-      entries: kernel.entriesOf(id),
+      entries: kernel.snapshotEntries(id),
       publish() {
         states.set(id, next)
         schedule(id, next)
@@ -97,9 +97,11 @@ export function runtimeBlackboard(ctx) {
   let runtime = runtimes.get(home)
   if (!runtime) {
     const storage = createBlackboardStorage({ home })
-    runtime = { storage, kernel: createDurableBlackboard({ storage, warn: error => ctx.logger?.warn?.(String(error)) }), flushed: new WeakSet(), members: new Map(), forkSources: new Map(), forkProvenance: { holders: 0, release: undefined, warned: false } }
+    runtime = { storage, kernel: createDurableBlackboard({ storage, warn: error => ctx.logger?.warn?.(String(error)) }), flushed: new WeakSet(), members: new Map(), promotionArmed: new Set(), forkSources: new Map(), forkProvenance: { holders: 0, release: undefined, warned: false } }
     runtimes.set(home, runtime)
   }
+  // The profile runtime may predate this field after a module reload.
+  runtime.promotionArmed ??= new Set()
   return runtime
 }
 

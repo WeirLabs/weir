@@ -69,31 +69,51 @@ const SEARCH_BEFORE_CREATE = 'Search before create: run blackboard_list first an
 /** The one-shot token contract, shared by apply/write/delete descriptions. */
 const ONE_SHOT = 'The authority is one-shot: every blackboard_write or blackboard_delete consumes the token, so re-apply before each mutation.'
 
+/** @param {any} agent */
+function isRootPromotionTarget(agent) {
+  return typeof agent?.id === 'string' && agent.id.length > 0
+    && !isDelegatedChild({ agent }) && agent.session?.header?.origin !== 'subagent'
+}
+
 /**
  * @param {any} ctx
  * @param {any} service
+ * @param {Set<string>} promotionArmed
  * @returns {unknown[]} the registration results (kept for the mount's lifetime)
  */
-function registerTools(ctx, service) {
+function registerTools(ctx, service, promotionArmed) {
   const text = (/** @type {string} */ value) => ({ schema: { type: 'object' }, render: (/** @type {any} */ _args, /** @type {any} */ result) => [{ type: 'text', text: result[value] }] })
   const enumSchema = { type: 'string', enum: [...ENTRY_TYPES] }
   return [
     ctx.tools.register({
       name: 'blackboard_list',
-      description: `List this conversation's blackboard entries as key + entryType + summary aggregates with read/subscribe usage counts. Optional case-insensitive query searches keys and summary text; optional entryType filters exactly. List NEVER returns entry content — list first to narrow the scope, then blackboard_read the full content by key. entryType discriminators (closed set): ${DISCRIMINATORS}.`,
+      description: `List this conversation's blackboard entries as key + entryType + summary aggregates with read/subscribe usage counts. List NEVER returns entry content — list first to narrow the scope, then blackboard_read the full content by key. entryType discriminators (closed set): ${DISCRIMINATORS}.`,
       parameters: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: 'Optional case-insensitive substring matched against keys and summary text.' },
+          query: { type: 'string', description: 'Optional whitespace-separated terms. Every term must match somewhere in the key or summary, ignoring case.' },
           entryType: { ...enumSchema, description: 'Optional exact type filter from the closed entryType set.' },
         },
         required: [],
       },
       output: text('message'),
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
-        const rows = await service.list(exec, { query: args?.query, entryType: args?.entryType })
-        const lines = rows.map((/** @type {any} */ row) => `- ${row.key} (${row.entryType}) reads=${row.readCount} subs=${row.subscribeCount} | ${row.summary}`)
-        return { entries: rows, message: lines.length ? lines.join('\n') : 'The board is empty.' }
+        const query = typeof args?.query === 'string' ? args.query.trim() : ''
+        const entryType = args?.entryType
+        const { entries, total } = await service.list(exec, { query, entryType })
+        if (total === 0) return { entries, message: 'The board is empty.' }
+        if (entries.length === 0) {
+          const filters = [query && `query=${JSON.stringify(query)}`, entryType && `entryType=${JSON.stringify(entryType)}`].filter(Boolean).join(', ')
+          return { entries, message: `No blackboard entries matched (${filters}); the board has ${total} ${total === 1 ? 'entry' : 'entries'}. Try a broader query or call blackboard_list without filters.` }
+        }
+        const lines = entries.map((/** @type {any} */ row) => {
+          const promoted = row.promoted ? ` [promoted -> ${row.promoted.destination}]` : ''
+          const supersededBy = row.supersededBy?.length ? ` [superseded by: ${row.supersededBy.join(', ')}]` : ''
+          const supersedes = row.supersedes?.length ? ` [supersedes: ${row.supersedes.join(', ')}]` : ''
+          return `- ${row.key} (${row.entryType}) reads=${row.readCount} subs=${row.subscribeCount}${promoted}${supersededBy}${supersedes} | ${row.summary}`
+        })
+        if ((query || entryType) && entries.length < total) lines.push(`Showing ${entries.length} of ${total} entries.`)
+        return { entries, message: lines.join('\n') }
       },
     }),
     ctx.tools.register({
@@ -109,7 +129,12 @@ function registerTools(ctx, service) {
       output: text('message'),
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
         const result = await service.read(exec, args?.keys)
-        const blocks = result.found.map((/** @type {any} */ entry) => `## ${entry.key} [${entry.entryType}]\nSummary: ${entry.summary}\n\nContent:\n${entry.content}`)
+        const blocks = result.found.map((/** @type {any} */ entry) => {
+          const promoted = entry.promoted ? `\nPromoted: ${entry.promoted.destination}` : ''
+          const supersededBy = entry.supersededBy?.length ? `\nNote: superseded by ${entry.supersededBy.join(', ')}.` : ''
+          const supersedes = entry.supersedes?.length ? `\nSupersedes: ${entry.supersedes.join(', ')}` : ''
+          return `## ${entry.key} [${entry.entryType}]${promoted}\nSummary: ${entry.summary}${supersededBy}${supersedes}\n\nContent:\n${entry.content}`
+        })
         if (result.missing.length > 0) blocks.push(`Missing keys (not on the board): ${result.missing.join(', ')}`)
         return { ...result, message: blocks.length ? blocks.join('\n\n') : 'The board is empty.' }
       },
@@ -137,7 +162,7 @@ function registerTools(ctx, service) {
     }),
     ctx.tools.register({
       name: 'blackboard_write',
-      description: `Create or update one blackboard entry. Requires the one-shot write token for the key: call blackboard_apply first for existing keys (creating a new key acquires its token inside this same call). The write consumes the token. summary is free text — one or two sentences; as writing guidance (not enforced structure), state the finding, what it took to obtain, and how to verify it again: an entry without a re-verify path is dogma, not knowledge. entryType is a closed enum: ${DISCRIMINATORS}. The board carries knowledge, never instructions: do not use it for task assignment or coordination. ${SEARCH_BEFORE_CREATE}`,
+      description: `Create or update one blackboard entry. Requires the one-shot write token for the key: call blackboard_apply first for existing keys (creating a new key acquires its token inside this same call). The write consumes the token. Use supersedes to preserve the history of a finding without modifying the old entries. summary is free text — one or two sentences; as writing guidance (not enforced structure), state the finding, what it took to obtain, and how to verify it again: an entry without a re-verify path is dogma, not knowledge. entryType is a closed enum: ${DISCRIMINATORS}. The board carries knowledge, never instructions: do not use it for task assignment or coordination. ${SEARCH_BEFORE_CREATE}`,
       parameters: {
         type: 'object',
         properties: {
@@ -148,6 +173,7 @@ function registerTools(ctx, service) {
             description: 'Free-text summary, one or two sentences (max 500 chars). Guidance: name the finding, what it cost to learn, and how to re-verify it; the detail lives in content.',
           },
           content: { type: 'string', description: 'Full information: evidence, scripts, full output. Only served through blackboard_read.' },
+          supersedes: { type: 'array', items: { type: 'string' }, description: 'Optional existing keys this entry replaces. Omit to keep existing links on update; pass an empty array to clear them.' },
         },
         required: ['key', 'entryType', 'summary', 'content'],
       },
@@ -201,8 +227,8 @@ function registerTools(ctx, service) {
       },
       output: text('message'),
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
-        const depth = exec?.agent?.session?.header?.delegationDepth ?? 0
-        if (depth !== 0) throw new Error('blackboard_mark_promoted is reserved for the conversation main agent: promotion is adjudicated by the user, not by delegated children')
+        if (!isRootPromotionTarget(exec?.agent)) throw new Error('blackboard_mark_promoted is reserved for the conversation main agent: promotion is adjudicated by the user, not by delegated children')
+        if (!promotionArmed.has(exec.agent.id)) throw new Error('blackboard_mark_promoted requires the user to request a promotion evaluation for this session')
         const result = await service.markPromoted(exec, { key: args?.key, destination: args?.destination })
         if (result.status === 'missing') throw new Error(`Blackboard key "${result.key}" does not exist.`)
         if (result.status === 'already-promoted') {
@@ -210,7 +236,7 @@ function registerTools(ctx, service) {
         }
         return { ...result, message: `Marked entry "${result.key}" promoted to ${result.destination}. The entry is now read-only on the board.` }
       },
-    }),
+    }, { when: ({ agent }) => isRootPromotionTarget(agent) && promotionArmed.has(agent.id) }),
   ]
 }
 
@@ -219,6 +245,7 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
   return (ctx, _config = {}) => {
     const runtime = kernel ? null : runtimeBlackboard(ctx)
     const kernelInstance = kernel ? kernel() : runtime.kernel
+    const promotionArmed = runtime?.promotionArmed ?? new Set()
     const lifecycle = runtime ? createRuntimeMount(ctx, runtime) : null
     // Fork provenance capture: the host records no source on an ordinary fork,
     // so the fork call itself is intercepted (see installForkProvenance). A
@@ -404,7 +431,7 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
       list: (/** @type {any} */ exec, /** @type {any} */ filter) => call(exec, id => kernelInstance.list(id, filter ?? {})),
       read: (/** @type {any} */ exec, /** @type {any} */ keys) => call(exec, id => kernelInstance.read(id, keys)),
       apply: (/** @type {any} */ exec, /** @type {any} */ key) => call(exec, id => kernelInstance.apply(id, { holderId: exec?.agent?.id, key, ttlMs: ttlMs() })),
-      write: (/** @type {any} */ exec, /** @type {any} */ payload) => call(exec, id => kernelInstance.write(id, { holderId: exec?.agent?.id, key: payload.key, entryType: payload.entryType, summary: payload.summary, content: payload.content, ttlMs: ttlMs() })),
+      write: (/** @type {any} */ exec, /** @type {any} */ payload) => call(exec, id => kernelInstance.write(id, { holderId: exec?.agent?.id, key: payload.key, entryType: payload.entryType, summary: payload.summary, content: payload.content, supersedes: payload.supersedes, ttlMs: ttlMs() })),
       deleteKey: (/** @type {any} */ exec, /** @type {any} */ key) => call(exec, id => kernelInstance.deleteKey(id, { holderId: exec?.agent?.id, key })),
       markPromoted: (/** @type {any} */ exec, /** @type {any} */ payload) => call(exec, id => kernelInstance.markPromoted(id, { key: payload.key, destination: payload.destination })),
       boardOf,
@@ -416,7 +443,7 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
     })
     ctx.reflect.provide('weirBlackboard', service)
 
-    registerTools(ctx, service)
+    registerTools(ctx, service, promotionArmed)
 
     // The remote bridge (./remote.js): this mount's kernel + board resolution
     // + live TTL + the promotion requester, read at call time by the host-
@@ -430,12 +457,20 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
       resolveMainAgent: agent => agent,
       logger: ctx.logger,
     })
-    const offBridge = feedBlackboardRemoteBridge({ kernel: kernelInstance, boardOf, rootOf, run: lifecycle?.run, ttlMs, requestPromotion: async (/** @type {any} */ agent) => {
-      const root = await boardOf(agent)
-      const main = root === agent.id ? agent : ctx.get?.('agents')?.get?.(root)
-      if (!main) throw new Error('blackboard: root Agent is not live for promotion')
-      return promotionRequester(main)
-    } })
+    const requestPromotion = async (/** @type {any} */ agent) => {
+      const requestForRoot = root => {
+        const agents = ctx.get?.('agents')
+        const main = agents ? agents.get(root) : root === agent.id ? agent : undefined
+        if (!isRootPromotionTarget(main) || main.id !== root) throw new Error('blackboard: root Agent is not live for promotion')
+        // The requester checks liveness and schedules delivery synchronously.
+        // Arm only accepted requests, before the deferred brief can run.
+        const result = promotionRequester(main)
+        promotionArmed.add(root)
+        return result
+      }
+      return lifecycle ? lifecycle.run(agent, requestForRoot) : requestForRoot(await boardOf(agent))
+    }
+    const offBridge = feedBlackboardRemoteBridge({ kernel: kernelInstance, boardOf, rootOf, run: lifecycle?.run, ttlMs, requestPromotion })
 
     // Terminate path (design D3): the supervision terminate fact names the
     // child, and its tokens die with it. TTL stays the backstop for abnormal
@@ -452,13 +487,15 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
     const offDisposed = ctx.on('agent/disposed', (/** @type {any} */ { agent }) => {
       const id = agent?.id
       if (typeof id !== 'string' || id.length === 0) return
+      const depth = agent?.session?.header?.delegationDepth ?? 0
+      if (depth === 0) promotionArmed.delete(id)
       if (lifecycle) return lifecycle.disposed(agent).catch(error => ctx.logger?.warn?.(String(error)))
       void Promise.resolve(service.releaseHolder(id)).catch(error => ctx.logger?.warn?.(String(error)))
       // Dispose releases authority, never durable entries.
       // A child is evicted between turns, not terminated: keep its subscription
       // for parent-forwarded delivery. A root close or explicit termination
       // releases that holder's subscriptions, never another child's tokens.
-      if ((agent?.session?.header?.delegationDepth ?? 0) === 0) void Promise.resolve(kernelInstance.unsubscribeHolder(id)).catch(error => ctx.logger?.warn?.(String(error)))
+      if (depth === 0) void Promise.resolve(kernelInstance.unsubscribeHolder(id)).catch(error => ctx.logger?.warn?.(String(error)))
     })
     const ensureRoot = async ({ agent }) => {
       if (!runtime || (agent?.session?.header?.delegationDepth ?? 0) !== 0) return

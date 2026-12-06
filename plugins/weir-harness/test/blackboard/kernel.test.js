@@ -103,7 +103,7 @@ describe('key validation', () => {
 describe('storage and usage counts', () => {
   it('an empty board lists nothing and read misses do not throw', () => {
     const { kernel } = makeKernel()
-    expect(kernel.list(BOARD)).toEqual([])
+    expect(kernel.list(BOARD)).toEqual({ entries: [], total: 0 })
     expect(kernel.read(BOARD, ['nope'])).toEqual({ found: [], missing: ['nope'] })
   })
 
@@ -111,7 +111,8 @@ describe('storage and usage counts', () => {
     const { kernel } = makeKernel()
     const result = kernel.write(BOARD, { holderId: A, ...entry(), ttlMs: TTL })
     expect(result.status).toBe('created')
-    const rows = kernel.list(BOARD)
+    const { entries: rows, total } = kernel.list(BOARD)
+    expect(total).toBe(1)
     expect(rows).toHaveLength(1)
     const row = rows[0]
     expect(row.key).toBe('dsh-runtime-map')
@@ -132,20 +133,20 @@ describe('storage and usage counts', () => {
     expect(first.missing).toEqual(['absent'])
     expect(first.found[0].content).toBe('full layout notes')
     kernel.read(BOARD, ['dsh-runtime-map'])
-    expect(kernel.list(BOARD).find((/** @type {any} */ row) => row.key === 'dsh-runtime-map').readCount).toBe(2)
-    expect(kernel.list(BOARD).find((/** @type {any} */ row) => row.key === 'second-key').readCount).toBe(1)
+    expect(kernel.list(BOARD).entries.find((/** @type {any} */ row) => row.key === 'dsh-runtime-map').readCount).toBe(2)
+    expect(kernel.list(BOARD).entries.find((/** @type {any} */ row) => row.key === 'second-key').readCount).toBe(1)
   })
 
-  it('list filters by exact entryType and by case-insensitive query over key and summary', () => {
+  it('list filters by exact entryType and by case-insensitive AND query over key and summary', () => {
     const { kernel } = makeKernel()
     kernel.write(BOARD, { holderId: A, ...entry({ key: 'layout-map' }), ttlMs: TTL })
     kernel.write(BOARD, { holderId: A, ...entry({ key: 'deadend-one', entryType: 'deadend', summary: 'Vite plugin X does not hot-reload' }), ttlMs: TTL })
-    expect(kernel.list(BOARD, { entryType: 'deadend' }).map((/** @type {any} */ row) => row.key)).toEqual(['deadend-one'])
-    expect(kernel.list(BOARD, { entryType: 'map' })).toHaveLength(1)
-    expect(kernel.list(BOARD, { query: 'VITE' }).map((/** @type {any} */ row) => row.key)).toEqual(['deadend-one'])
-    expect(kernel.list(BOARD, { query: 'layout' }).map((/** @type {any} */ row) => row.key)).toEqual(['layout-map'])
-    expect(kernel.list(BOARD, { query: 'unheard-of' })).toEqual([])
-    expect(kernel.list(BOARD, { query: 'hot-reload', entryType: 'map' })).toEqual([])
+    expect(kernel.list(BOARD, { entryType: 'deadend' }).entries.map((/** @type {any} */ row) => row.key)).toEqual(['deadend-one'])
+    expect(kernel.list(BOARD, { entryType: 'map' }).entries).toHaveLength(1)
+    expect(kernel.list(BOARD, { query: '  HOT-RELOAD\tDEADEND\nViTe  ' }).entries.map((/** @type {any} */ row) => row.key)).toEqual(['deadend-one'])
+    expect(kernel.list(BOARD, { query: 'layout' }).entries.map((/** @type {any} */ row) => row.key)).toEqual(['layout-map'])
+    expect(kernel.list(BOARD, { query: 'vite unheard-of' })).toEqual({ entries: [], total: 2 })
+    expect(kernel.list(BOARD, { query: 'hot-reload', entryType: 'map' })).toEqual({ entries: [], total: 2 })
   })
 
   it('an update preserves the entry-lifetime usage counts', () => {
@@ -157,7 +158,7 @@ describe('storage and usage counts', () => {
     expect(blocker.status).toBe('contended')
     const updated = kernel.write(BOARD, { holderId: A, ...entry({ summary: 'updated fact' }), ttlMs: TTL })
     expect(updated.status).toBe('updated')
-    const row = kernel.list(BOARD)[0]
+    const row = kernel.list(BOARD).entries[0]
     expect(row.summary).toBe('updated fact')
     expect(row.readCount).toBe(1)
     expect(row.subscribeCount).toBe(1)
@@ -182,7 +183,7 @@ describe('storage and usage counts', () => {
   it('boards are isolated per root session', () => {
     const { kernel } = makeKernel()
     kernel.write(BOARD, { holderId: A, ...entry(), ttlMs: TTL })
-    expect(kernel.list('other-session')).toEqual([])
+    expect(kernel.list('other-session')).toEqual({ entries: [], total: 0 })
     expect(kernel.entriesOf(BOARD)).toHaveLength(1)
   })
 })
@@ -263,7 +264,7 @@ describe('arbitration: contention and auto-subscription', () => {
     expect(blocked.status).toBe('contended')
     expect(blocked.holder).toBe(A)
     expect(blocked.subscribed).toBe(true)
-    expect(kernel.list(BOARD)[0].subscribeCount).toBe(1)
+    expect(kernel.list(BOARD).entries[0].subscribeCount).toBe(1)
     expect(kernel.subscriptionsOf(BOARD)).toEqual([{ key: 'dsh-runtime-map', subscriberIds: [B] }])
   })
 
@@ -288,7 +289,7 @@ describe('arbitration: contention and auto-subscription', () => {
     expect(blocked.status).toBe('contended')
     expect(blocked.holder).toBe(A)
     // No entry yet → no subscribeCount, but the subscriber waits for the release.
-    expect(kernel.list(BOARD)).toEqual([])
+    expect(kernel.list(BOARD)).toEqual({ entries: [], total: 0 })
     expect(kernel.subscriptionsOf(BOARD)).toEqual([{ key: 'unborn', subscriberIds: [B] }])
   })
 
@@ -419,7 +420,7 @@ describe('promotion marking (slice 3: promoted entries are read-only, counters k
     kernel.write(BOARD, { holderId: A, ...entry(), ttlMs: TTL }, 1_000_000)
     kernel.read(BOARD, ['dsh-runtime-map'])
     kernel.markPromoted(BOARD, { key: 'dsh-runtime-map', destination: 'runtime-map' }, 1_010_000)
-    const row = kernel.list(BOARD)[0]
+    const row = kernel.list(BOARD).entries[0]
     expect(row.promoted).toEqual({ destination: 'runtime-map', at: 1_010_000 })
     expect(row.readCount).toBe(1)
     const read = kernel.read(BOARD, ['dsh-runtime-map'])
@@ -427,5 +428,82 @@ describe('promotion marking (slice 3: promoted entries are read-only, counters k
     expect(read.found[0].readCount).toBe(2)
     expect(read.found[0].content).toBe('full layout notes')
     expect(kernel.entriesOf(BOARD)[0].promoted.destination).toBe('runtime-map')
+  })
+})
+
+
+describe('entry lineage', () => {
+  const write = (kernel, key, supersedes) => kernel.write(BOARD, { holderId: A, ...entry({ key }), supersedes, ttlMs: TTL })
+  const apply = (kernel, key, holderId = A) => kernel.apply(BOARD, { holderId, key, ttlMs: TTL })
+
+  it('projects sorted links in all views without mutating promoted or locked targets', () => {
+    const { kernel } = makeKernel()
+    write(kernel, 'baseline-z')
+    write(kernel, 'baseline-a')
+    kernel.markPromoted(BOARD, { key: 'baseline-z', destination: 'runtime-map' })
+    apply(kernel, 'baseline-a', B)
+    const originals = kernel.snapshotEntries(BOARD)
+    const tokens = kernel.tokensOf(BOARD)
+    write(kernel, 'result-z', ['baseline-z', 'baseline-a', 'baseline-z'])
+    write(kernel, 'result-a', ['baseline-a'])
+    expect(kernel.snapshotEntries(BOARD).slice(0, 2)).toEqual(originals)
+    expect(kernel.tokensOf(BOARD)).toEqual(tokens)
+    const { entries, total } = kernel.list(BOARD, { query: 'baseline-a' })
+    expect(total).toBe(4)
+    expect(entries.map(row => row.supersededBy)).toEqual([['result-a', 'result-z']])
+    for (const rows of [kernel.list(BOARD).entries, kernel.read(BOARD, ['baseline-a', 'result-z'], { count: false }).found, kernel.entriesOf(BOARD)]) {
+      expect(rows.find(row => row.key === 'result-z').supersedes).toEqual(['baseline-a', 'baseline-z'])
+      expect(rows.find(row => row.key === 'baseline-a').supersededBy).toEqual(['result-a', 'result-z'])
+    }
+  })
+
+  it('rejects invalid, cross-board, self and cyclic links without spending the token', () => {
+    const { kernel } = makeKernel()
+    kernel.write('other', { holderId: A, ...entry({ key: 'elsewhere' }), ttlMs: TTL })
+    for (const [supersedes, error] of [
+      ['baseline', /array/], [[5], /key/], [['bad key'], /ASCII identifier/],
+      [['elsewhere'], /supersedes target.*does not exist/], [['baseline'], /own key/],
+    ]) expect(() => write(kernel, 'baseline', supersedes)).toThrow(error)
+    expect(kernel.list(BOARD)).toEqual({ entries: [], total: 0 })
+    write(kernel, 'baseline')
+    write(kernel, 'middle', ['baseline'])
+    write(kernel, 'latest', ['middle'])
+    apply(kernel, 'baseline')
+    const before = kernel.snapshotEntries(BOARD)
+    expect(() => write(kernel, 'baseline', ['latest'])).toThrow(/supersedes cycle detected/)
+    expect(kernel.snapshotEntries(BOARD)).toEqual(before)
+    expect(write(kernel, 'baseline', []).status).toBe('updated')
+    apply(kernel, 'baseline')
+    kernel.deleteKey(BOARD, { holderId: A, key: 'baseline' })
+    expect(() => write(kernel, 'baseline', ['latest'])).toThrow(/supersedes cycle detected/)
+  })
+
+  it('filters deleted links, preserves live links on omission, and replaces or clears explicitly', () => {
+    const { kernel } = makeKernel()
+    write(kernel, 'a')
+    write(kernel, 'b')
+    write(kernel, 'c', ['a', 'b'])
+    apply(kernel, 'a')
+    kernel.deleteKey(BOARD, { holderId: A, key: 'a' })
+    expect(kernel.list(BOARD, { query: 'c' }).entries.find(row => row.key === 'c').supersedes).toEqual(['b'])
+    expect(kernel.read(BOARD, ['c']).found[0].supersedes).toEqual(['b'])
+    expect(kernel.entriesOf(BOARD).find(row => row.key === 'c').supersedes).toEqual(['b'])
+    apply(kernel, 'c')
+    write(kernel, 'c')
+    expect(kernel.snapshotEntries(BOARD).find(row => row.key === 'c').supersedes).toEqual(['b'])
+    write(kernel, 'a')
+    apply(kernel, 'c')
+    write(kernel, 'c', ['a'])
+    expect(Object.hasOwn(kernel.read(BOARD, ['b']).found[0], 'supersededBy')).toBe(false)
+    expect(kernel.read(BOARD, ['a']).found[0].supersededBy).toEqual(['c'])
+    apply(kernel, 'c')
+    write(kernel, 'c', [])
+    expect(Object.hasOwn(kernel.snapshotEntries(BOARD).find(row => row.key === 'c'), 'supersedes')).toBe(false)
+    expect(Object.hasOwn(kernel.read(BOARD, ['a']).found[0], 'supersededBy')).toBe(false)
+    apply(kernel, 'c')
+    write(kernel, 'c', ['a'])
+    apply(kernel, 'c')
+    kernel.deleteKey(BOARD, { holderId: A, key: 'c' })
+    expect(Object.hasOwn(kernel.read(BOARD, ['a']).found[0], 'supersededBy')).toBe(false)
   })
 })
