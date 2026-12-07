@@ -709,7 +709,7 @@ window.__ModuleLoader__.load({
 			const manageModes = () => {
 				// DSH's settings shell shares this already-created root store across
 				// launchers. Do not replace settings.launcher (the Account menu).
-				const shell = ctx.slots.entriesOfSlot("sidebar.settings")[0]?.options.store;
+				const shell = ctx.slots.entriesOfSlot("sidebar.settings")[0]?.store;
 				const actions = shell?.create()?.actions;
 				if (!actions?.openSection) throw new Error("Settings section navigation unavailable.");
 				actions.openSection(MODES_SECTION_ID);

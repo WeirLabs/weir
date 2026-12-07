@@ -506,7 +506,7 @@ describe('weir settings client half', () => {
     const openedSections = []
     ctx.slots.entriesOfSlot = name => {
       expect(name).toBe('sidebar.settings')
-      return [{ options: { store: { create: () => ({ actions: { openSection: id => openedSections.push(id) } }) } } }]
+      return [{ options: {}, store: { create: () => ({ actions: { openSection: id => openedSections.push(id) } }) } }]
     }
     reactStub.begin()
     modeSwitcher.component({ sessionId: 's1' })
