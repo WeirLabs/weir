@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- [自定义模式](docs/features/custom-modes.md)：可在输入框切换问答、审查、架构或调试，也可保存个人或项目模式。在 `/` 菜单高亮已启用的 Skill 时，按 `Option+Enter`（macOS）或 `Alt+Enter`（Windows/Linux）即可固定到当前会话；普通 `Enter` 仍只选用一次。技能徽标支持顶层 `icon`、`color` 及原有 `metadata` 写法。
+
 ## [2.7.1] - 2026-12-07
 
 ### Changed
