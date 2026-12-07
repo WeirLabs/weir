@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-12-07
+
 ### Added
 
 - **黑板检索与取代关系**：面板和 `blackboard_list` 支持多词检索；可用 `supersedes` 关联旧结论而不改写历史，面板可双向跳转。精选只读子代理可检索并阅读本会话黑板，无写入权限。详见 [会话黑板](docs/features/blackboard.md)。
