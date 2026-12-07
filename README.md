@@ -1,7 +1,7 @@
 ![Weir — Orchestrator preset for DeepSeek Harness](docs/assets/readme-hero.svg)
 
 <p>
-  <img src="https://img.shields.io/badge/版本-2.6.0-0a0a0b?labelColor=1c1d20&color=ccff00" alt="版本">
+  <img src="https://img.shields.io/badge/版本-2.7.0-0a0a0b?labelColor=1c1d20&color=ccff00" alt="版本">
   <img src="https://img.shields.io/badge/许可-MIT-0a0a0b?labelColor=1c1d20&color=ccff00" alt="许可 MIT">
   <img src="https://img.shields.io/badge/宿主-DeepSeek%20Harness-0a0a0b?labelColor=1c1d20&color=ecece6" alt="宿主">
 </p>
@@ -42,8 +42,8 @@ flowchart LR
 - **总指挥统筹**：共享判断与上下文的紧耦合工作留在主循环；只有并行、上下文/权限隔离或独立验证有实际收益时才委派，每个子任务都有交付标准和验收。
 - **真正的批量并行**：独立子任务并发执行，结果仍按提交顺序逐项返回；单项失败不会抹掉其他任务的结果。→ [分类委派](docs/features/category-delegation.md)
 - **模型各司其职**：九种任务类别加三个只读研究代理，各自绑定模型链，「Weir 模型路由」设置页可视化配置、可单独停用。
-- **后台委派**：耗时任务后台运行，完成只推一条简短通知；支持任务分组、续聊式子任务，重启不丢。
-- **会话黑板**：子代理的发现写入共享黑板，同一会话重启或重装后仍保留，经你裁决后可晋升为跨会话文档。→ [会话黑板](docs/features/blackboard.md)
+- **后台委派**：耗时任务后台运行，完成后发简短通知；分组任务可分派到不同车道，重启后只有能确认原权限的子任务才可续聊。
+- **会话黑板**：子代理共享已验证的发现；可用多个关键词查找，沿取代关系查看最新结论，再由你决定哪些条目写入跨会话文档。→ [会话黑板](docs/features/blackboard.md)
 
 **兼容性变更**：Weir 与创造模式统一用 `delegate` 派任务，不再提供 `subagent`、`subagent_fork`、`list_subagent_models`、`workflow`。批量/分组委派不是 JavaScript workflow 脚本编排的等价替代；续聊追问和子代理控制仍保留。→ [分类委派](docs/features/category-delegation.md)
 
@@ -96,9 +96,9 @@ Weir 会话只显示**已启用**的技能与 MCP server，由右侧栏 **Capabi
 打开 DeepSeek Harness 桌面应用，进入**插件管理面板**：
 
 1. 点击**添加插件**按钮；
-2. 输入包名 `weir-harness@2.6.0`，点击**安装**。
+2. 输入包名 `weir-harness@2.7.0`，点击**安装**。
 
-安装器会从 npm registry 拉取，无需克隆仓库。习惯终端的话也可以直接执行 `dsh plugin --profile <profile> add weir-harness@2.6.0`；升级时安装 `weir-harness@latest`，profile 只会保留一个已安装版本。
+安装器会从 npm registry 拉取，无需克隆仓库。习惯终端的话也可以直接执行 `dsh plugin --profile <profile> add weir-harness@2.7.0`；升级时安装 `weir-harness@latest`，profile 只会保留一个已安装版本。
 
 安装成功后：
 
