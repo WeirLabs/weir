@@ -88,7 +88,7 @@ test('apply performs a legal transition under the ledger lock and audits it', as
   const { deps, calls } = makeDeps()
   const { repo, cleanup } = makeRepoFixture(deps.now)
   try {
-    await repo.ledger.replace({ schemaVersion: 1, seq: 0, lanes: [laneRecord('l1', 'ready')], watches: [] })
+    await repo.ledger.replace(() => ({ schemaVersion: 1, seq: 0, lanes: [laneRecord('l1', 'ready')], watches: [] }))
     const core = createLaneCore(deps)
     const lane = await core.apply(repo, 'l1', { type: 'bind' })
     assert.equal(lane.state, 'working')
@@ -105,7 +105,7 @@ test('apply refuses an illegal transition and leaves the ledger byte-identical',
   const { deps, calls } = makeDeps()
   const { dir, repo, cleanup } = makeRepoFixture(deps.now)
   try {
-    await repo.ledger.replace({ schemaVersion: 1, seq: 0, lanes: [laneRecord('l1', 'ready')], watches: [] })
+    await repo.ledger.replace(() => ({ schemaVersion: 1, seq: 0, lanes: [laneRecord('l1', 'ready')], watches: [] }))
     const before = readFileSync(join(dir, LEDGER_FILE), 'utf8')
     const core = createLaneCore(deps)
     await assert.rejects(() => core.apply(repo, 'l1', { type: 'land' }), (/** @type {any} */ error) => {
@@ -125,7 +125,7 @@ test('apply refuses an unknown event and an out-of-targets checked outcome', asy
   const { deps } = makeDeps()
   const { repo, cleanup } = makeRepoFixture(deps.now)
   try {
-    await repo.ledger.replace({ schemaVersion: 1, seq: 0, lanes: [laneRecord('l1', 'working')], watches: [] })
+    await repo.ledger.replace(() => ({ schemaVersion: 1, seq: 0, lanes: [laneRecord('l1', 'working')], watches: [] }))
     const core = createLaneCore(deps)
     await assert.rejects(() => core.apply(repo, 'l1', { type: 'explode' }), /unknown lane event "explode"/)
     await assert.rejects(() => core.apply(repo, 'l1', { type: 'checked', to: 'landed' }), /"checked" needs a target among dirty, no-commits, branch-moved, landable, checking/)
@@ -142,7 +142,7 @@ test('apply runs the caller check inside the lock against the pre-transition rec
   const { deps, calls } = makeDeps()
   const { repo, cleanup } = makeRepoFixture(deps.now)
   try {
-    await repo.ledger.replace({ schemaVersion: 1, seq: 0, lanes: [laneRecord('l1', 'ready')], watches: [] })
+    await repo.ledger.replace(() => ({ schemaVersion: 1, seq: 0, lanes: [laneRecord('l1', 'ready')], watches: [] }))
     const core = createLaneCore(deps)
     /** @type {string[]} */
     const seen = []
@@ -165,7 +165,7 @@ test('laneOf refuses an unknown lane id with UNKNOWN_LANE', async () => {
   const { deps } = makeDeps()
   const { repo, cleanup } = makeRepoFixture(deps.now)
   try {
-    await repo.ledger.replace({ schemaVersion: 1, seq: 0, lanes: [laneRecord('l1', 'ready')], watches: [] })
+    await repo.ledger.replace(() => ({ schemaVersion: 1, seq: 0, lanes: [laneRecord('l1', 'ready')], watches: [] }))
     const core = createLaneCore(deps)
     assert.throws(() => core.laneOf(repo, 'nope'), (/** @type {any} */ error) => {
       assert.equal(error.code, WORKTREE_CODES.UNKNOWN_LANE)
@@ -182,7 +182,7 @@ test('a one-shot watch hit is consumed in the same atomic write as the transitio
   const { repo, cleanup } = makeRepoFixture(deps.now)
   try {
     const watch = watchRecord('w1', 'l1', clock.t + 60_000)
-    await repo.ledger.replace({ schemaVersion: 1, seq: 0, lanes: [laneRecord('l1', 'checking')], watches: [watch] })
+    await repo.ledger.replace(() => ({ schemaVersion: 1, seq: 0, lanes: [laneRecord('l1', 'checking')], watches: [watch] }))
     const core = createLaneCore(deps)
     core.armWatch(repo, watch)
     assert.equal(calls.timers.size, 1)
@@ -216,7 +216,7 @@ test('a watch on other states survives an unrelated transition', async () => {
   const { repo, cleanup } = makeRepoFixture(deps.now)
   try {
     const watch = watchRecord('w1', 'l1', clock.t + 60_000, ['abandoned'])
-    await repo.ledger.replace({ schemaVersion: 1, seq: 0, lanes: [laneRecord('l1', 'checking')], watches: [watch] })
+    await repo.ledger.replace(() => ({ schemaVersion: 1, seq: 0, lanes: [laneRecord('l1', 'checking')], watches: [watch] }))
     const core = createLaneCore(deps)
     await core.apply(repo, 'l1', { type: 'check-pass' })
     assert.deepEqual(repo.ledger.read().watches, [watch])
@@ -233,7 +233,7 @@ test('watch expiry delivers exactly once across service instances (ledger-lock a
   const { repo, cleanup } = makeRepoFixture(() => clock.t)
   try {
     const watch = watchRecord('w1', 'l1', clock.t + 60_000)
-    await repo.ledger.replace({ schemaVersion: 1, seq: 0, lanes: [laneRecord('l1', 'checking')], watches: [watch] })
+    await repo.ledger.replace(() => ({ schemaVersion: 1, seq: 0, lanes: [laneRecord('l1', 'checking')], watches: [watch] }))
     const coreA = createLaneCore(shared.deps)
     const coreB = createLaneCore(second.deps)
     coreA.armWatch(repo, watch)
@@ -265,7 +265,7 @@ test('the expiry re-check inside the lock ignores a timer that fired before the 
   const { repo, cleanup } = makeRepoFixture(deps.now)
   try {
     const watch = watchRecord('w1', 'l1', clock.t + 60_000)
-    await repo.ledger.replace({ schemaVersion: 1, seq: 0, lanes: [laneRecord('l1', 'checking')], watches: [watch] })
+    await repo.ledger.replace(() => ({ schemaVersion: 1, seq: 0, lanes: [laneRecord('l1', 'checking')], watches: [watch] }))
     const core = createLaneCore(deps)
     core.armWatch(repo, watch)
     const [handle] = [...calls.timers.keys()]
@@ -301,7 +301,7 @@ test('refresh prunes host-down expired watches silently and arms live ones', asy
   try {
     const expired = watchRecord('w-old', 'l1', clock.t - 1_000)
     const live = watchRecord('w-live', 'l1', clock.t + 60_000)
-    await repo.ledger.replace({ schemaVersion: 1, seq: 0, lanes: [], watches: [expired, live] })
+    await repo.ledger.replace(() => ({ schemaVersion: 1, seq: 0, lanes: [], watches: [expired, live] }))
     const core = createLaneCore(deps)
     const outcome = await core.refresh(repo)
     assert.equal(outcome.mainBranch, 'main')

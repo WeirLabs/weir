@@ -175,16 +175,16 @@ export function createLedger(directory, options = {}) {
     },
     /**
      * Replace the ledger wholesale without reading the old (possibly corrupt)
-     * file. A producer runs under the lock so rebuild snapshots cannot age
+     * file. The producer runs under the lock so rebuild snapshots cannot age
      * while waiting for a worktree publisher. It must not call the ledger.
      * @template {{ schemaVersion: number, seq: number, lanes: any[], watches?: any[] }} T
-     * @param {T | (() => T | Promise<T>)} replacement
+     * @param {() => T | Promise<T>} produce
      * @returns {Promise<T>}
      */
-    async replace(replacement) {
+    async replace(produce) {
       await acquire()
       try {
-        const value = typeof replacement === 'function' ? await replacement() : replacement
+        const value = await produce()
         write(value)
         return value
       } finally {

@@ -99,7 +99,7 @@ async function seedLane(/** @type {any} */ world, /** @type {string} */ id, /** 
     reason: null, createdAt: BASE_TIME, updatedAt: BASE_TIME, history: [], ...extra,
   }
   const ledger = repo.ledger.read()
-  await repo.ledger.replace({ ...ledger, lanes: [...ledger.lanes, lane] })
+  await repo.ledger.replace(() => ({ ...ledger, lanes: [...ledger.lanes, lane] }))
   world.git._worktrees.push({ path: lanePath, branch: lane.branch })
   world.git._branches[lanePath] = lane.branch
   world.git._trees[lanePath] = lane.landableTree ?? 'tree-1'
