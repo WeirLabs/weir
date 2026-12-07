@@ -43,6 +43,7 @@ export async function apply(ctx, { presetId = 'weir' } = {}) {
   const runtime = createModeRuntime({ ctx, projection, storeFor, skills })
   const coordinate = createModeCoordinator({ llm: ctx.llm, capabilities, permissions: () => ctx.get('permissionPresets') })
   const service = {
+    toolAllowedFor: runtime.toolAllowedFor,
     delegationCeilingFor: runtime.delegationCeilingFor,
     todoDriverEnabledFor: runtime.todoDriverEnabledFor,
     worktreeEnabledFor: agent => runtime.policyFor(agent)?.orchestration.worktree !== 'deny',

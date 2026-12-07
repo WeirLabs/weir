@@ -104,7 +104,12 @@ function apply(ctx, config = {}) {
       manager,
       ctx,
       agent,
-    }).map((definition) => agent.ctx.tools.register(definition))
+    }).map((definition) => agent.ctx.tools.register(definition, {
+      when: ({ agent: stepAgent }) => {
+        const modes = ctx.get?.('weirModes')
+        return typeof modes?.toolAllowedFor === 'function' ? modes.toolAllowedFor(stepAgent ?? agent, definition.name) !== false : true
+      },
+    }))
     enabled.set(agent.id, { disposers })
   }
 

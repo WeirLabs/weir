@@ -1,7 +1,7 @@
 import { AUDIT_TYPES, createAudit } from '../shared/audit.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
 import { userTextMessage } from '../shared/user-message.js'
-import { createModeToolGate } from './tool-gate.js'
+import { createModeToolGate, deniesTool } from './tool-gate.js'
 import { initialModeState, modeKey, modeView, MODE_PROJECTION_KEY } from './projection.js'
 import { resolveModePolicy } from './schema.js'
 
@@ -84,6 +84,7 @@ export function createModeRuntime({ ctx, projection, storeFor, skills, toolGate 
   return {
     state, policyFor, setDrift, skillWarning, statusFor,
     status: agent => statusFor(agent.session, modeView(state(agent)), agent),
+    toolAllowedFor: (agent, toolName) => !deniesTool(policyFor(agent), toolName),
     delegationCeilingFor: agent => policyFor(agent)?.orchestration.delegation ?? 'allow',
     todoDriverEnabledFor: agent => policyFor(agent)?.orchestration.todoDriver ?? true,
     openTurn: agent => ctx.agents.turnBoundaryOf(agent.session).openTurnStartSeq !== null,
