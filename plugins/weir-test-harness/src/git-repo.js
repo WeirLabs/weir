@@ -7,8 +7,8 @@
 // ensureWorkspaceRepo and re-assert containment before mutations.
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, realpathSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync } from 'node:fs'
+import { dirname, isAbsolute, join, normalize, sep } from 'node:path'
 
 const gitIn = (dir, args) =>
   execFileSync('git', args, { cwd: dir, stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' })
@@ -52,4 +52,80 @@ export function ensureWorkspaceRepo(dir) {
   gitIn(dir, ['config', 'user.name', 'IT'])
   assertContained(dir)
   return { initialized: true }
+}
+
+/** Open only the standalone repository owned by a disposable harness workspace. */
+function fixtureRepo(dir) {
+  if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error(`not a standalone fixture repository: ${dir}`)
+  }
+  ensureWorkspaceRepo(dir)
+  const ws = realpathSync(dir)
+  const gitDir = join(ws, '.git')
+  if (!lstatSync(gitDir).isDirectory() ||
+      realpathSync(gitIn(ws, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trim()) !== gitDir ||
+      realpathSync(gitIn(ws, ['rev-parse', '--absolute-git-dir']).trim()) !== gitDir) {
+    throw new Error(`not a standalone fixture repository: ${ws}`)
+  }
+  return ws
+}
+
+/** A repo may already be initialized and staged, yet have no commit to branch from. */
+export function ensureWorkspaceHead(dir) {
+  const ws = fixtureRepo(dir)
+  try {
+    gitIn(ws, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])
+  } catch (error) {
+    if (error.status !== 1) throw error
+    gitIn(ws, ['commit', '-qm', 'fixture', '--allow-empty'])
+  }
+}
+
+function verifyFixtureDirectory(path) {
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  if (stat && (!stat.isDirectory() || realpathSync(path) !== path)) {
+    throw new Error(`not a fixture directory: ${path}`)
+  }
+}
+
+/** Reset the shared harness lane namespace and commit the next fixture baseline. */
+export function resetWorkspaceRepo(dir) {
+  const ws = fixtureRepo(dir)
+  const weir = join(ws, '.weir')
+  const lanes = join(weir, 'worktrees')
+  verifyFixtureDirectory(weir)
+  verifyFixtureDirectory(lanes)
+
+  const removals = []
+  const retainedBranches = new Set()
+  const listing = gitIn(ws, ['worktree', 'list', '--porcelain', '-z']).split('\0\0').filter(Boolean)
+  for (const entry of listing) {
+    const [location, ...fields] = entry.split('\0')
+    const registered = location.slice('worktree '.length)
+    if (!location.startsWith('worktree ') || !isAbsolute(registered)) {
+      throw new Error(`unexpected Git worktree location: ${location}`)
+    }
+    const path = normalize(registered)
+    if (path === lanes) throw new Error(`fixture lane root is itself a worktree: ${path}`)
+    if (!path.startsWith(lanes + sep)) {
+      const branch = fields.find(field => field.startsWith('branch '))
+      if (branch) retainedBranches.add(branch.slice('branch '.length))
+      continue
+    }
+    if (dirname(path) !== lanes) throw new Error(`not a direct fixture lane: ${path}`)
+    verifyFixtureDirectory(path)
+    removals.push(path)
+  }
+
+  // Remove each verified registration directly, including missing worktrees.
+  // A global prune could also drop stale registrations outside the lane root.
+  for (const path of removals) gitIn(ws, ['worktree', 'remove', '--force', path])
+  rmSync(lanes, { recursive: true, force: true })
+  const branches = gitIn(ws, ['for-each-ref', '--format=%(refname)', 'refs/heads/weir/*']).split('\n').filter(Boolean)
+  for (const ref of branches) {
+    if (!retainedBranches.has(ref)) gitIn(ws, ['branch', '-D', '--', ref.slice('refs/heads/'.length)])
+  }
+
+  gitIn(ws, ['add', '-A'])
+  gitIn(ws, ['commit', '-qm', 'fixture', '--allow-empty'])
 }

@@ -4,11 +4,10 @@
 // the host check moves the lane to no-commits and the watch fires exactly one
 // notification to the SUBSCRIBER; a manual re-check into the same target state
 // fires nothing more (one-shot), and the ledger holds no watches afterwards.
-import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { IT_ROOT, lastOfRole, textChunks, toolCallChunks, transcript } from '../mock-kit.js'
-import { assertContained, ensureWorkspaceRepo } from '../git-repo.js'
+import { resetWorkspaceRepo } from '../git-repo.js'
 
 const id = 'worktree-watch'
 const prompt = 'worktree-watch-probe'
@@ -52,23 +51,8 @@ function observe(obs) {
   }
 }
 
-/** Same workspace ritual as the worktree scenario (shared WS, own lane ids). */
 async function run(ctx) {
-  const git = (...args) => execFileSync('git', args, { cwd: WS, stdio: 'ignore' })
-  ensureWorkspaceRepo(WS)
-  try {
-    execFileSync('git', ['worktree', 'prune'], { cwd: WS, stdio: 'ignore' })
-    for (const entry of execFileSync('git', ['branch', '--list', 'weir/*', '--format=%(refname:short)'], { cwd: WS, encoding: 'utf8' }).split('\n').filter(Boolean)) {
-      execFileSync('git', ['branch', '-D', entry], { cwd: WS, stdio: 'ignore' })
-    }
-  } catch {
-    // no lanes yet
-  }
-  rmSync(join(WS, '.weir', 'worktrees'), { recursive: true, force: true })
-  // Belt and braces: never stage/commit anywhere but the WS repo itself.
-  assertContained(WS)
-  git('add', '-A')
-  git('commit', '-qm', 'fixture', '--allow-empty')
+  resetWorkspaceRepo(WS)
   const trace = join(ctx.IT_ROOT, `trace-${id}.jsonl`)
   const outcome = await ctx.spawnHeadless(['weir-it', prompt], ctx.scenarioEnv(id, trace))
   return { scenario: id, trace, ...outcome }

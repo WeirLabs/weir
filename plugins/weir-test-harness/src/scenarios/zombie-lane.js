@@ -12,12 +12,12 @@
 // test — settle facts, re-emission, reconciliation, cards, audits — is the
 // real product path.
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { IT_ROOT, lastOfRole, shellCall, textChunks, toolCallChunks, transcript, waitForMarker } from '../mock-kit.js'
 import { parseJsonlLines, readJsonl } from '../jsonl.js'
-import { assertContained, ensureWorkspaceRepo } from '../git-repo.js'
+import { resetWorkspaceRepo } from '../git-repo.js'
 
 const id = 'zombie-lane'
 const prompt = 'zombie-lane-probe'
@@ -117,24 +117,6 @@ function observe(obs) {
   }
 }
 
-/** Same workspace ritual as the worktree scenario (shared WS, own lane ids). */
-function resetWorkspace() {
-  const git = (...args) => execFileSync('git', args, { cwd: WS, stdio: 'ignore' })
-  ensureWorkspaceRepo(WS)
-  try {
-    execFileSync('git', ['worktree', 'prune'], { cwd: WS, stdio: 'ignore' })
-    for (const entry of execFileSync('git', ['branch', '--list', 'weir/*', '--format=%(refname:short)'], { cwd: WS, encoding: 'utf8' }).split('\n').filter(Boolean)) {
-      execFileSync('git', ['branch', '-D', entry], { cwd: WS, stdio: 'ignore' })
-    }
-  } catch {
-    // no lanes yet
-  }
-  rmSync(LANE_ROOT, { recursive: true, force: true })
-  assertContained(WS)
-  git('add', '-A')
-  git('commit', '-qm', 'fixture', '--allow-empty')
-}
-
 /** Real worktree + branch for a hand-crafted zombie lane (runChecks needs both). */
 function makeLaneWorktree(laneId) {
   const path = join(LANE_ROOT, laneId)
@@ -215,7 +197,7 @@ async function exerciseParentAbort(ctx, trace2) {
  *   - ctx.scenarioEnv(scenarioId, trace, extra?) → the WEIR_IT_* env for one boot
  */
 async function run(ctx) {
-  resetWorkspace()
+  resetWorkspaceRepo(WS)
   const trace1 = join(ctx.IT_ROOT, 'trace-zombie-lane.jsonl')
   const p1 = await ctx.spawnHeadless(['weir-it', '--json', prompt], ctx.scenarioEnv(id, trace1, { WEIR_IT_CAPTURE_ZOMBIE_BINDING: '1' }))
   const sessionA = parseJsonlLines(p1.stdout).find((entry) => entry?.type === 'session')?.sessionId ?? null

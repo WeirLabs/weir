@@ -3,11 +3,10 @@
 // binds a writer with worktree=<lane>, the lane guard refuses a shell call
 // without the lane workdir, and when the writer settles without committing
 // the host check reports `no-commits` with the next step in the result.
-import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { IT_ROOT, lastOfRole, textChunks, toolCallChunks, transcript } from '../mock-kit.js'
-import { assertContained, ensureWorkspaceRepo } from '../git-repo.js'
+import { resetWorkspaceRepo } from '../git-repo.js'
 
 const id = 'worktree'
 const prompt = 'worktree-probe'
@@ -49,32 +48,8 @@ function observe(obs) {
   }
 }
 
-/**
- * The workspace must be a git repository for this scenario. `setup()` recreates
- * the workspace for the whole run, so a repository from an earlier run may
- * still exist: only a missing one is initialized (its content is committed).
- */
 async function run(ctx) {
-  const git = (...args) => execFileSync('git', args, { cwd: WS, stdio: 'ignore' })
-  // WS must be its own repository root: the default IT root lives inside the
-  // session repository, and a plain rev-parse probe resolves the ENCLOSING repo
-  // through parent-directory traversal (2026-10-05 "fixture" pollution).
-  ensureWorkspaceRepo(WS)
-  // A workspace reused from an earlier run keeps that run's lanes: prune the
-  // worktrees and start from an empty ledger so the lane ids are deterministic.
-  try {
-    execFileSync('git', ['worktree', 'prune'], { cwd: WS, stdio: 'ignore' })
-    for (const entry of execFileSync('git', ['branch', '--list', 'weir/*', '--format=%(refname:short)'], { cwd: WS, encoding: 'utf8' }).split('\n').filter(Boolean)) {
-      execFileSync('git', ['branch', '-D', entry], { cwd: WS, stdio: 'ignore' })
-    }
-  } catch {
-    // no lanes yet
-  }
-  rmSync(join(WS, '.weir', 'worktrees'), { recursive: true, force: true })
-  // Belt and braces: never stage/commit anywhere but the WS repo itself.
-  assertContained(WS)
-  git('add', '-A')
-  git('commit', '-qm', 'fixture', '--allow-empty')
+  resetWorkspaceRepo(WS)
   const trace = join(ctx.IT_ROOT, `trace-${id}.jsonl`)
   const outcome = await ctx.spawnHeadless(['weir-it', prompt], ctx.scenarioEnv(id, trace))
   return { scenario: id, trace, ...outcome }
