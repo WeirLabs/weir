@@ -25,8 +25,8 @@ function decide(options, obs) {
     }
     if (process.platform !== 'win32' && history.includes('ROBASH_WAIT_RAN') && !history.includes('ROBASH_LITERAL_READ')) {
       return toolCallChunks('bash', {
-        command: "git ls-files -- '*.txt' '>' && echo ROBASH_LITERAL_READ",
-        description: 'Read tracked text filenames with quoted patterns and punctuation',
+        command: "[ -f fixture.txt ] && git ls-files -- '*.txt' '>' && echo ROBASH_LITERAL_READ",
+        description: 'Check the fixture with the Bash test builtin and read quoted Git pathspecs',
       })
     }
     if (history.includes('ROBASH_WAIT_RAN')) {

@@ -181,7 +181,11 @@ function analyze(text, sets, depth, start = 0, substitution = false) {
     }
     if (ch === '$' && next === '{') return { error: unproven('parameter expression') }
     const current = touch()
-    if (ch === '$' || (!quote && ('*?[]{}'.includes(ch) || (ch === '~' && (!current.value || /[=:]$/.test(current.value)))))) current.literal = false
+    // A bare '[' starting and ending a word cannot open a glob pattern.
+    const bareBracket = ch === '[' && !current.value && current.plain
+      && (next === undefined || ' \t\n;|&<>'.includes(next) || (substitution && next === ')'))
+    const globOrBrace = '*?[]{}'.includes(ch) && !bareBracket
+    if (ch === '$' || (!quote && (globOrBrace || (ch === '~' && (!current.value || /[=:]$/.test(current.value)))))) current.literal = false
     current.value += ch
   }
   if (quote) return { error: unproven('unbalanced quotes') }
@@ -190,7 +194,8 @@ function analyze(text, sets, depth, start = 0, substitution = false) {
   return { error: segment() }
 }
 
-function checkSegment(tokens, sets) {
+/** Decide one segment from lexer tokens without executing anything. */
+export function checkSegment(tokens, sets) {
   const words = []
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]
@@ -211,8 +216,7 @@ function checkSegment(tokens, sets) {
   }
   const executable = words[first]
   if (!executable) return undefined
-  // A standalone '[' is the conventional test executable.
-  if (!executable.literal && executable.value !== '[') return unproven('nonliteral executable')
+  if (executable.literal !== true) return unproven('nonliteral executable')
   const name = executable.value.split('/').at(-1)
   const argv = words.slice(first + 1)
   if (argv.some(arg => !arg.literal)) {

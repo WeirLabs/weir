@@ -1,5 +1,5 @@
 import { describe, expect, it } from './helpers.js'
-import { attachReadOnlyBashGuard, checkBashCommand, DEFAULT_ROBASH } from '../src/delegate/robash-guard.js'
+import { attachReadOnlyBashGuard, checkBashCommand, checkSegment, DEFAULT_ROBASH } from '../src/delegate/robash-guard.js'
 import { DEFAULT_ROBASH_PWSH } from '../src/delegate/robash-guard-pwsh.js'
 
 const LISTS = DEFAULT_ROBASH
@@ -77,6 +77,28 @@ describe('robash-guard: allowed corpus', () => {
 })
 
 describe('Bash literal words and control syntax', () => {
+  it('allows the literal Bash [ builtin with ordinary quoting and word boundaries', () => {
+    for (const command of ['[ -n ready ]', "'[' -n ready ]", String.raw`\[ -n ready ]`, 'echo $([ -n ready ])', '[ -n ready ] >/dev/null']) {
+      expect(denyReason(command), command).toBe(undefined)
+    }
+    expect(checkBashCommand('[ -n ready ]', { ...LISTS, deny: ['['] })).toMatch(/explicitly denied/)
+  })
+
+  it('requires positive lexical proof regardless of the executable token value', () => {
+    const sets = {
+      allow: new Set(['[', 'echo']),
+      deny: new Set(),
+      gitAllow: new Set(),
+      allowLiteralCommand: () => { throw new Error('Unproven executable reached the literal policy') },
+    }
+    for (const value of ['[', 'echo']) {
+      for (const provenance of [{ literal: false }, {}, { literal: 'unknown' }]) {
+        const token = { kind: 'word', value, ...provenance }
+        expect(checkSegment([token], sets), JSON.stringify(token)).toBe('read-only agent: command could not be proven read-only (nonliteral executable)')
+      }
+    }
+  })
+
   it('keeps quoted Git pathspecs and punctuation as literal argument words', () => {
     for (const word of ["'*.txt'", "'file[1]?.txt'", "'>'", "'<'", "'&&'", "';'", "''", String.raw`\*\.txt`]) {
       expect(denyReason(`git ls-files -- ${word}`)).toBe(undefined)
