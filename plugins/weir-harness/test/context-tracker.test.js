@@ -1,0 +1,227 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { contextTrackerProjection } from '../src/context-guard/tracker.js'
+
+const { init, apply, stateSchema } = contextTrackerProjection
+const header = { id: 'session-tracker', version: 4, createdAt: 0, isSeeded: false, cwd: '/repo' }
+const text = text => ({ type: 'text', text })
+
+// The tool pipeline appends the raw argument string on call and cites the
+// call seq on result; the result's identity lives on its nested message.
+function log() {
+  const events = []
+  function add(type, data, surface) {
+    const event = { type, seq: events.length, time: events.length, data, ...surface }
+    events.push(event)
+    return event
+  }
+  function call(name, args, { turn = 1, step = 1, callId = `call-${events.length}` } = {}) {
+    return add('tool/call', { callId, name, turn, step, arguments: JSON.stringify(args) })
+  }
+  function settle(callEvent, { content = [text('result')], meta, error, isError } = {}) {
+    const { callId, turn, step } = callEvent.data
+    const message = { id: `result-${events.length}`, role: 'tool', source: { kind: 'tool', callId }, toolCallId: callId, content }
+    if (isError) message.isError = true
+    return add('tool/result', { turn, step, message, ...(meta && { meta }), ...(error && { error }) }, {
+      surfaceOp: 'append', sourceEventSeqs: [callEvent.seq],
+    })
+  }
+  return { add, call, settle, events }
+}
+
+function fold(events, state = init(header, 0)) {
+  for (const event of events) state = apply(state, event)
+  return state
+}
+
+test('host-only fold correlates committed calls and results without caching content or arguments', () => {
+  const { add, call, settle, events } = log()
+  const user = add('user/message', { id: 'user-0', role: 'user', source: { kind: 'user' }, content: [text('secret-user')] }, { surfaceOp: 'append' })
+  const read = call('read', { file_path: 'old-name.js', offset: 3 }, { callId: '__proto__' })
+  const shell = call('bash', { command: 'secret-command', description: 'secret-description', workdir: '/repo' })
+  const shellResult = settle(shell, { content: [text('secret-stdout\n[exit code: 2]')], meta: { cwd: '/repo' } })
+  const result = settle(read, { content: [text('🪐ok'), text('!')], meta: { path: '/repo/actual.js', offset: 3, lines: [{ number: 3, text: 'secret-file' }], totalLines: 3 } })
+
+  assert.equal(contextTrackerProjection.key, 'weirContextTracker')
+  assert.equal(contextTrackerProjection.stateVersion, 1)
+  assert.equal(Object.hasOwn(contextTrackerProjection, 'wire'), false)
+  const empty = init(header, 0)
+  assert.strictEqual(apply(empty, user), empty)
+  const pending = fold(events.slice(0, 3))
+  assert.deepEqual(pending.readPaths, [])
+  assert.doesNotMatch(JSON.stringify(pending), /secret-/)
+  const finished = fold(events.slice(3), pending)
+  assert.deepEqual(finished.readPaths, ['/repo/actual.js'])
+  assert.deepEqual(finished.modifiedPaths, [])
+  assert.deepEqual(finished.surfaceResults[result.seq], {
+    seq: result.seq, originalSeq: result.seq, callId: '__proto__', toolName: 'read',
+    targetPath: '/repo/actual.js', argsPreview: null, anchorPaths: ['/repo/actual.js'], anchorPathsComplete: true,
+    turn: 1, step: 1, isError: false, charCount: 4, supersededByEdit: false, masked: false,
+  })
+  assert.equal(finished.surfaceResults[shellResult.seq].toolName, 'bash')
+  assert.equal(finished.surfaceResults[shellResult.seq].isError, true)
+  assert.equal(finished.surfaceResults[shellResult.seq].argsPreview, null)
+  assert.doesNotMatch(JSON.stringify(finished), /secret-|🪐ok/)
+  assert.deepEqual(pending.surfaceResults, {})
+  assert.deepEqual(stateSchema.parse(JSON.parse(JSON.stringify(finished))), finished)
+})
+
+test('successful edits supersede older anchors per path, without disarming other grep matches or later reads', () => {
+  const { add, call, settle, events } = log()
+  const a = settle(call('read', { file_path: 'a.js' }), { meta: { path: '/repo/a.js' } })
+  add('working-directory/change', { cwd: '/repo/sub' })
+  const grep = settle(call('grep', { pattern: 'secret-pattern', path: '..' }), {
+    meta: { shape: 'matches', total: 2, truncated: false, files: [
+      { path: '../a.js', matches: [{ lineNumber: 1, line: 'secret-grep-a' }] },
+      { path: './b.js', matches: [{ lineNumber: 1, line: 'secret-grep-b' }] },
+    ] },
+  })
+  settle(call('hash_edit', { file_path: 'a.js', edits: [{ text: 'secret-edit' }] }), { meta: { diffs: [] } })
+  settle(call('hash_edit', { file_path: 'a.js', edits: [{ text: 'secret-edit' }] }), { isError: true })
+  const before = fold(events)
+  assert.deepEqual(before.modifiedPaths, [])
+  assert.deepEqual(before.surfaceResults[grep.seq].anchorPaths, ['/repo/a.js', '/repo/sub/b.js'])
+  assert.equal(before.surfaceResults[grep.seq].targetPath, '/repo')
+
+  settle(call('hash_edit', { file_path: 'a.js', edits: [{ text: 'secret-edit' }] }), {
+    meta: { diffs: [{ path: '/repo/a.js', oldText: 'secret-old', newText: 'secret-new' }] },
+  })
+  const afterFirstEdit = fold(events)
+  assert.deepEqual(afterFirstEdit.modifiedPaths, ['/repo/a.js'])
+  assert.equal(afterFirstEdit.surfaceResults[a.seq].supersededByEdit, true)
+  assert.deepEqual(afterFirstEdit.surfaceResults[grep.seq].anchorPaths, ['/repo/sub/b.js'])
+  assert.equal(afterFirstEdit.surfaceResults[grep.seq].supersededByEdit, false)
+
+  settle(call('write', { file_path: 'b.js', content: 'secret-body' }), { meta: { operation: 'update', path: '/repo/sub/b.js', diffs: [] } })
+  const fresh = settle(call('read', { file_path: './b.js' }))
+  const last = fold(events)
+  assert.deepEqual(last.modifiedPaths, ['/repo/sub/b.js', '/repo/a.js'])
+  assert.deepEqual(last.readPaths, ['/repo/sub/b.js', '/repo/a.js'])
+  assert.equal(last.surfaceResults[grep.seq].supersededByEdit, true)
+  assert.deepEqual(last.surfaceResults[fresh.seq].anchorPaths, ['/repo/sub/b.js'])
+  assert.equal(last.surfaceResults[fresh.seq].supersededByEdit, false)
+  assert.doesNotMatch(JSON.stringify(last), /secret-/)
+})
+
+function user(add, content, source = { kind: 'user' }, surface = { surfaceOp: 'append' }) {
+  return add('user/message', { id: `user-${content}`, role: 'user', source, content: [text(content)] }, surface)
+}
+
+function prune(add, result, replacement) {
+  const { seq } = result
+  add('compaction/prune', { shadowedRange: { start: seq, end: seq }, shadowedSeqs: [seq], shadowedTokenCount: 20 })
+  return add('tool/result', { ...result.data, message: { ...result.data.message, content: [text(replacement)] } }, {
+    surfaceOp: { op: 'replace', startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq],
+  })
+}
+
+function compactLog(add, { id, turn = null, startSeq, endSeq, shadowedSeqs }) {
+  const lifecycle = { compactionId: id, turn }
+  const start = add('compaction/start', lifecycle)
+  const summary = add('compaction/summary', {
+    compactionId: id, summary: [text('secret-summary')], shadowedRange: { start: startSeq, end: endSeq },
+    shadowedSeqs, shadowedTokenCount: 20, provider: 'test', model: 'model',
+  })
+  const checkpoint = (checkpointId = id, sources = [start.seq, summary.seq, ...shadowedSeqs]) =>
+    user(add, 'secret-checkpoint', { kind: 'compact-checkpoint', compactionId: checkpointId }, {
+      surfaceOp: { op: 'replace', startSeq, endSeq }, sourceEventSeqs: sources,
+    })
+  const end = error => add('compaction/end', { ...lifecycle, ...(error && { error }) })
+  return { start, summary, checkpoint, end }
+}
+
+test('pruned results retain their observation age and replacement targets follow surface order', () => {
+  const { add, call, settle, events } = log()
+  const first = settle(call('read', { file_path: 'a.js' }), { content: [text('original body')] })
+  const second = settle(call('read', { file_path: 'b.js' }))
+  const tail = settle(call('read', { file_path: 'c.js' }))
+  const rewritten = prune(add, first, 'short')
+  const before = fold(events.slice(0, rewritten.seq - 1))
+  assert.strictEqual(apply(before, events[rewritten.seq - 1]), before, 'prune price alone does not edit the surface')
+  const after = fold(events.slice(rewritten.seq - 1), before)
+  assert.equal(after.surfaceResults[first.seq], undefined)
+  assert.deepEqual(after.surfaceResults[rewritten.seq], {
+    ...before.surfaceResults[first.seq], seq: rewritten.seq, charCount: 5, masked: true,
+  })
+  assert.strictEqual(after.readPaths, before.readPaths)
+
+  // Replacements take the old position. Include an extra citation to c.js;
+  // native replay allows provenance outside the actual shadowed span.
+  const replace = user(add, 'secret-replacement', undefined, {
+    surfaceOp: { op: 'replace', startSeq: rewritten.seq, endSeq: second.seq },
+    sourceEventSeqs: [rewritten.seq, second.seq, tail.seq],
+  })
+  const replaced = apply(after, replace)
+  assert.deepEqual(Object.keys(replaced.surfaceResults), [String(tail.seq)])
+  assert.deepEqual(replaced.readPaths, ['/repo/c.js', '/repo/b.js', '/repo/a.js'])
+})
+
+test('native completion requires a matching summary and installed checkpoint, including on cold replay', () => {
+  for (const failure of ['end-only', 'summary-only', 'wrong-id', 'uncited-summary', 'checkpoint-replaced', 'error', null]) {
+    const { add, call, settle, events } = log()
+    const first = user(add, 'secret-old-user')
+    const read = settle(call('read', { file_path: 'a.js' }))
+    const tx = compactLog(add, { id: 'native-1', startSeq: first.seq, endSeq: read.seq, shadowedSeqs: [first.seq, read.seq] })
+    if (failure === 'end-only') events.length = tx.start.seq + 1
+    if (!['end-only', 'summary-only'].includes(failure)) {
+      const checkpoint = tx.checkpoint(failure === 'wrong-id' ? 'other-native-id' : undefined,
+        failure === 'uncited-summary' ? [tx.start.seq, first.seq, read.seq] : undefined)
+      if (failure === 'checkpoint-replaced') user(add, 'secret-other-replacement', undefined, {
+        surfaceOp: { op: 'replace', startSeq: checkpoint.seq, endSeq: checkpoint.seq }, sourceEventSeqs: [checkpoint.seq],
+      })
+    }
+    const end = tx.end(failure === 'error' ? ['secret-commit-failure'] : undefined)
+    const live = fold(events)
+    assert.equal(live.lastNativeCompactionEndSeq, failure === null ? end.seq : -1, failure ?? 'confirmed')
+    assert.equal(fold(events.slice(0, -1)).lastNativeCompactionEndSeq, -1, 'no watermark before end')
+    assert.doesNotMatch(JSON.stringify(live), /secret-/)
+    for (let cut = 0; cut < events.length; cut++) {
+      const checkpoint = stateSchema.parse(JSON.parse(JSON.stringify(fold(events.slice(0, cut)))))
+      assert.deepEqual(fold(JSON.parse(JSON.stringify(events.slice(cut))), checkpoint), live)
+    }
+  }
+})
+
+test('path histories evict least-recent entries without expiring active anchors', () => {
+  const { call, settle, events } = log()
+  const a = settle(call('read', { file_path: 'a.js' }))
+  settle(call('write', { file_path: 'touched.js', content: 'new' }))
+  for (let i = 0; i < 31; i++) {
+    settle(call('read', { file_path: `read-${i}.js` }))
+    settle(call('write', { file_path: `write-${i}.js`, content: 'new' }))
+  }
+  settle(call('read', { file_path: './read-0.js' }))
+  settle(call('write', { file_path: './write-0.js', content: 'new' }))
+  settle(call('read', { file_path: 'read-31.js' }))
+  settle(call('write', { file_path: 'write-31.js', content: 'new' }))
+  const state = fold(events)
+  assert.equal(state.readPaths.length, 32)
+  assert.equal(state.modifiedPaths.length, 32)
+  assert.deepEqual(state.readPaths.slice(0, 3), ['/repo/read-31.js', '/repo/read-0.js', '/repo/read-30.js'])
+  assert.deepEqual(state.modifiedPaths.slice(0, 3), ['/repo/write-31.js', '/repo/write-0.js', '/repo/write-30.js'])
+  assert.ok(!state.readPaths.includes('/repo/a.js'))
+  assert.ok(!state.modifiedPaths.includes('/repo/touched.js'))
+  assert.deepEqual(state.surfaceResults[a.seq].anchorPaths, ['/repo/a.js'])
+})
+
+test('truncated grep metadata does not prove that all of its file anchors were superseded', () => {
+  const { call, settle, events } = log()
+  const grep = settle(call('grep', { pattern: 'needle', path: 'src' }), {
+    meta: { shape: 'matches', files: [{ path: 'src/a.js', matches: [{ lineNumber: 1, line: 'a' }] }], total: 30, truncated: true },
+  })
+  settle(call('write', { file_path: 'src/a.js', content: 'changed' }))
+  const result = fold(events).surfaceResults[grep.seq]
+  assert.deepEqual(result.anchorPaths, [])
+  assert.equal(result.anchorPathsComplete, false)
+  assert.equal(result.supersededByEdit, false)
+})
+
+test('checkpoint schema rejects malformed state rather than feeding it to the reducer', () => {
+  const initial = init(header, 0)
+  const { call, settle, events } = log()
+  const result = settle(call('read', { file_path: 'a.js' }))
+  const completed = fold(events)
+  assert.throws(() => stateSchema.parse({ ...initial, replacementPositions: [] }), /Invalid context tracker checkpoint/)
+  assert.throws(() => stateSchema.parse({ ...initial, lastNativeCompactionEndSeq: '2' }), /Invalid context tracker checkpoint/)
+  assert.throws(() => stateSchema.parse({ ...completed, surfaceResults: { [result.seq]: { ...completed.surfaceResults[result.seq], charCount: -1 } } }), /Invalid context tracker checkpoint/)
+})
