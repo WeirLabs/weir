@@ -6,11 +6,14 @@ import { modeBadge } from './schema.js'
 const VARIABLE = 'weir_active_mode'
 export const MODE_SECTION = 'weir:custom-mode'
 
+const nonEmpty = value => typeof value === 'string' ? value.trim() || undefined : undefined
+function displayFields(row) {
+  const icon = nonEmpty(row.icon) ?? nonEmpty(row.metadata?.icon)
+  const color = nonEmpty(row.color) ?? nonEmpty(row.metadata?.color)
+  return { ...(icon && { icon }), ...(color && { color }) }
+}
+
 export function createModeSkills({ providerFor }) {
-  const metadata = row => ({
-    ...(typeof row.metadata?.icon === 'string' && { icon: row.metadata.icon }),
-    ...(typeof row.metadata?.color === 'string' && { color: row.metadata.color }),
-  })
   async function eligible(agent, id, signal) {
     const provider = providerFor(agent)
     if (!provider) return []
@@ -25,7 +28,7 @@ export function createModeSkills({ providerFor }) {
   }
   return {
     async list(agent) {
-      try { return (await eligible(agent)).map(row => modeBadge({ kind: 'skill', id: row.name, name: row.name, description: row.description, scope: undefined, ...metadata(row) })) }
+      try { return (await eligible(agent)).map(row => modeBadge({ kind: 'skill', id: row.name, name: row.name, description: row.description, scope: undefined, ...displayFields(row) })) }
       catch { return [] }
     },
     async load(agent, id, signal) {
@@ -35,7 +38,7 @@ export function createModeSkills({ providerFor }) {
         const skill = await providerFor(agent)?.get(row, { ...skillOptions(agent), signal })
         signal?.throwIfAborted()
         if (skill?.name !== id || typeof skill.content !== 'string' || skill.invocation?.userInvocable !== true) return null
-        return { id, name: id, description: skill.description, instructions: skill.content, ...metadata(skill) }
+        return { id, name: id, description: skill.description, instructions: skill.content, ...displayFields(skill) }
       } catch (cause) {
         signal?.throwIfAborted()
         return null

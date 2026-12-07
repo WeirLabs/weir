@@ -33,6 +33,14 @@ test('strict YAML rejects unsupported syntax instead of interpreting it as a str
   expect(parseFrontmatter('---\nname: sample\ndescription: text\n---\n  body  ').body).toBe('body')
 })
 
+test('optional Skill display strings are trimmed; blank and non-string scalars are omitted', () => {
+  const parse = fields => parseSkillText(`---\nname: sample\ndescription: text\n${fields}\n---\nBody`)
+  const original = parse('')
+  expect(parse('icon: "  shield "\ncolor: " purple  "')).toEqual({ ...original, icon: 'shield', color: 'purple' })
+  expect(parse('icon: "  "\ncolor: true')).toEqual(original)
+  expect(parse('icon: 42\ncolor: null')).toEqual(original)
+})
+
 async function sandbox(t) {
   const base = await fs.realpath(tmpdir())
   const path = await fs.mkdtemp(join(base, 'weir-skill-inventory-'))

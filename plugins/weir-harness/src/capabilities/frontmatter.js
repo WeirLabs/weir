@@ -99,9 +99,13 @@ export function parseSkillText(raw) {
     if (Object.hasOwn(data, key)) throw new FrontmatterError(`Unsupported legacy field: ${key}`)
   }
   if (Object.hasOwn(data, 'metadata') && (data.metadata === null || typeof data.metadata !== 'object' || Array.isArray(data.metadata))) throw new FrontmatterError('metadata must be a map')
+  const icon = typeof data.icon === 'string' && data.icon.trim()
+  const color = typeof data.color === 'string' && data.color.trim()
   return {
     name: data.name, description: data.description,
     ...(typeof data.whenToUse === 'string' && data.whenToUse.length ? { whenToUse: data.whenToUse } : {}),
+    ...(icon ? { icon } : {}),
+    ...(color ? { color } : {}),
     invocation: { modelInvocable: frontmatterBoolean(data, 'disable-model-invocation') !== true, userInvocable: frontmatterBoolean(data, 'user-invocable') !== false },
     ...(data.metadata ? { metadata: { ...data.metadata } } : {}),
     content: body,

@@ -10,6 +10,7 @@ Weir 有两种自定义模式。**文件模式**可把 Markdown 指令、访问�
 
 - **快速切换**：点输入框左侧「模式」／`Mode`，选择内置、个人或项目模式；也可在会话中按 `Cmd+.` 或 `Ctrl+.`，用方向键定位、`Enter` 选择、`Esc` 关闭。切换后胶囊只显示图标、名称和退出按钮 `×`；点 `×` 即退出。警告只在胶囊上亮一个点，原因放在菜单的一处提示里。
 - **固定 Skill**：在 **Capabilities → Skills** 启用 Skill 并点击 **Apply**，然后点该行的「固定为模式」图标，或从模式菜单的「固定已启用的技能」选择它。再点同一行的取消固定图标、用胶囊 `×` 或 `/mode off` 都可退出；不是一次性的 `/skill` 附加。取消勾选但未 Apply 不算解除已接受的选择。
+- **从 `/` 候选直接固定**：在输入框输入 `/` 和 Skill 名开头（例如 `/td`），用方向键高亮 `tdd` 后，按 `Option+Enter`（macOS）或 `Alt+Enter`（Windows/Linux）。只移除草稿里的 `/td`，保留其他内容，焦点仍在输入框，不发送消息。普通 `Enter` 照常插入一次性 Skill 引用；高亮命令、没有打开候选菜单或宿主不支持快捷键时，不会固定。
 - **建模式**：打开 **设置 → 自定义模式**（`Settings → Weir Modes`），或点会话菜单的「管理模式…」。从「新建模式」填名称和 Markdown 指令、选访问级别和存储范围；也可在内置模式详情点 `Duplicate to Profile`，从副本开始改。保存仅写模式文件，列表与下次打开的模式菜单即时刷新，不需重启。删除已保存模式须确认。
 - **编辑逐层展开**：页面从标题、按范围分组的列表进入编辑区；每个可编辑表单只有一个主要 **Save**。初始只见名称、图标和颜色、指令、`Full | Read-only | Custom`、模型及 Capability Preset；`Custom` 展开细分控制，`Advanced` 默认折叠，收纳 ID、路径、权限预设、退出恢复选项及诊断。
 
@@ -28,8 +29,9 @@ Weir 有两种自定义模式。**文件模式**可把 Markdown 指令、访问�
 | `ask` | 问答与调查，不修改工作区 |
 | `review` | 发现可修复的问题，按严重性报告并附位置，不编辑文件 |
 | `architect` | 评估设计与取舍，不实施变更 |
+| `debug` | 先复现，再验证假设和根因；修复后跑回归，清理临时诊断 |
 
-三者均采用只读工具策略、只读 shell 和只读委派，关闭 Worktree 变更与 todo 自动续推；仍可用 `todo_write` 记计划。
+前 3 个模式采用只读工具策略、只读 shell 和只读委派，关闭 Worktree 变更与 todo 自动续推；仍可用 `todo_write` 记计划。`debug` 保留完整工作区工具、shell、委派、Worktree 和 todo 自动续推，不会放宽现有宿主权限。内置定义不能直接编辑，可复制到个人后修改，也可用项目或个人的同名定义覆盖。
 
 ## 配置
 
@@ -59,13 +61,26 @@ Do not modify files. Note what could not be verified.
 | 字段 | 值与含义 |
 |---|---|
 | `id`, `name` | 必填；`id` 匹配文件名（不含 `.md`），仅接受 `[a-z0-9-]+`；`default`、`off`、`list`、`status`、`pin` 是保留命令词 |
-| `description`, `icon`, `color` | 可选展示字段；配色可选 `blue`、`green`、`amber`、`red`，图标可从编辑器选择 |
+| `description`, `icon`, `color` | 可选展示字段；图标和配色可从编辑器选择，配色名见下表 |
 | `skills` | 可选字符串列表；不是启用 Skill 的授权入口。改变会话实际选择用 Capability Preset 或 Capabilities → Apply |
 | `tools` | `preset: all \| readonly \| edit-only \| custom`；`bash: all \| readonly \| deny`；`allow` 和 `deny` 接受工具名列表。显式允许不绕过只读、委派或权限边界 |
 | `orchestration` | `delegation: allow \| readonly-only \| deny`、`todoDriver: true \| false`、`worktree: allow \| deny`。`readonly` 默认只读委派、停止自动续推并禁用 Worktree 变更 |
 | `model` | 单条 `{ provider, model, reasoningEffort? }` 或 `chain` 列表，按序取首条可用路由；`restoreOnExit` 默认 `true` |
 | `capabilityPreset`, `restoreCapabilitiesOnExit` | 按名称应用已有 Capability Preset；同名时优先工作区版本。退出恢复默认开启 |
 | `permissionPreset` | DSH 权限预设名称；Project 模式只能维持或收紧会话当前权限，不能放宽 |
+
+文件模式和 Sticky Skill 共用以下配色。设置中可选「自动」及五种标准色；打开并保存已有模式时，会保留原来的 `color` 值（如 `cyan`），不会自动改写成 `blue`。
+
+| `color` 值 | 显示效果 |
+|---|---|
+| `blue`、`cyan`、`brand` | 蓝色 |
+| `green` | 绿色 |
+| `amber`、`orange`、`yellow` | 琥珀色 |
+| `red` | 红色 |
+| `purple`、`magenta` | 紫色 |
+| `default`、未填写或未识别的名称 | 自动 |
+
+Sticky Skill 的图标与配色可写在 `SKILL.md` 的 YAML frontmatter 顶层，例如 `icon: shield` 和 `color: purple`。两个字段分别判断：有效的顶层字符串优先，否则尝试 `metadata.icon` 或 `metadata.color`；空白和非字符串值不设置对应样式，不影响 Skill 的使用。
 
 ## 设计细节
 
@@ -77,13 +92,13 @@ Do not modify files. Note what could not be verified.
 ## 边界与失败语义
 
 - Sticky Skill 未应用、不可用或不接受用户调用时拒绝固定；已固定后被取消选择或不可用，下一个模型步骤停止注入正文，并显示警告。可以重新启用 Skill 或退出模式。
+- 快捷键按下时若草稿已变，宿主拒绝移除旧的 `/…` 片段，也不会固定 Skill 或发送消息。若片段已移除但固定失败（例如 Skill 刚被停用），活动模式不变，模式菜单中会显示一条本地化提示。
 - 无法解析模型路由、找不到 Capability Preset 或拒绝 Project 权限放宽时，不伪装成功：保持原值、说明原因，模式其余策略仍可生效。`Full` 只表示此模式不额外限制工具，不会解除沙箱、审批、编辑锁或其它守卫。
 - 不合法或越界的文件不加载；一份坏定义不阻断其它模式。活动模式使用已加载的策略，编辑同一文件后可退出再重选；冷恢复找不到活动定义时走保守策略并提示 `/mode off`。
 - 只读通过模型工具目录遮蔽和独立执行守卫实施，shell 命令走 [只读白名单](category-delegation.md)，可写委派目标在派发前被拒绝；不应把模式当作宿主沙箱的替代。
-- 在 DSH `0.2.2-rc.5` 的生产 Weir 预设中，Review 仍可能向模型列出同会话注册的托管 `write`；执行层拒绝该调用。实际工具目录不能用作权限是否生效的唯一判断。
+- 从 DSH `0.2.2-rc.5` 的实际模型请求验证：进入 `review` 后，下一步的工具目录会排除受管 `write` 和模式禁止的 LSP 写入工具。会话内注册的工具由同一模式策略在每步准入时筛选；独立执行守卫仍会拒绝不符合当前策略的调用。
 
 ## 测试
 
-- 单测见 `plugins/weir-harness/test/modes/` 与 `test/client-mode-{switcher,pin,studio}.test.js`，覆盖解析、作用域、投影、协调、RPC 与界面状态。
-- 使用安装版 DSH CLI 运行 `pnpm --filter weir-test-harness run test:integration custom-modes`（用 [`WEIR_IT_DSH_EXEC`](../contributing/testing.md#3-命令速查) 指向待验运行时）。场景使用生产 Weir 预设和脚本化模型，两次独立进程分别落地与冷恢复；在实际请求、工具派发和 Typert 网关验证结果，而非只检查运行时内部状态。
-- DSH `0.2.2-rc.5` / Chrome `158` 的隔离 Web profile 实测：中文、英文 × 浅色、深色 × `360/768/1440` CSS px × `100%/200%`（CDP 页面缩放），覆盖模式胶囊、键盘、Skill 固定和编辑器。另验内置复制、保存／删除后的实时目录刷新，以及 Skill 被停用时的一处警告。Headless 场景在上述运行时仍报告托管 `write` 的目录差异；不把执行阻断误记为目录遮蔽通过。
+- 单测见 `plugins/weir-harness/test/modes/` 与 `plugins/weir-harness/test/client-mode-{switcher,pin,studio}.test.js`，覆盖解析、作用域、投影、协调、RPC 与界面状态。
+- 使用安装版 DSH CLI 运行 `pnpm --filter weir-test-harness run test:integration custom-modes`（用 [`WEIR_IT_DSH_EXEC`](../contributing/testing.md#4-集成装置要点) 指向待验运行时）。场景使用生产 Weir 预设和脚本化模型，在实际请求、工具派发和 Typert 网关验证只读工具目录、冷恢复和 fork 回放。

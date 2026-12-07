@@ -469,6 +469,7 @@ window.__ModuleLoader__.load({
 .weir-mode-icon[data-accent="green"] { color: var(--dsw-alias-state-success-primary); }
 .weir-mode-icon[data-accent="amber"] { color: var(--dsw-alias-state-warn-label); }
 .weir-mode-icon[data-accent="red"] { color: var(--dsw-alias-state-error-primary); }
+.weir-mode-icon[data-accent="purple"] { color: var(--dsw-alias-state-done-primary); }
 .weir-ui-menu.weir-mode-menu { width: 300px; }
 .weir-mode-menu .weir-ui-notice { margin: 4px; padding: 8px; }
 .weir-mode-menu .weir-ui-menu-item { width: 100%; padding-block: 4px; }

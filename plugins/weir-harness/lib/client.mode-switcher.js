@@ -6,25 +6,48 @@ window.__ModuleLoader__.load({
     const { jsx, jsxs } = require("react/jsx-runtime");
     const absentProjection = () => undefined;
 
-    function installShortcut(trigger, toggle, isOpen) {
+    const excludedTarget = "[data-shortcut-modal], [data-approval-key], iframe, .xterm, [inert]";
+
+    function installShortcut(trigger, toggle, isOpen, pinSlashSkill) {
       const doc = trigger.ownerDocument;
       const occurrence = trigger.closest("[data-conversation-session]");
+      const card = trigger.closest("[data-composer-card]");
+      const composerEditor = target => {
+        const editor = target?.closest?.('[data-composer-input][contenteditable="true"]');
+        return editor && card && occurrence && editor.closest("[data-composer-card]") === card &&
+          editor.closest("[data-conversation-session]") === occurrence && !target.closest(excludedTarget) ? editor : null;
+      };
+      let composingUntil = 0;
+      const compositionEnd = event => {
+        // Match DSH's short post-composition guard for engines that report
+        // neither isComposing nor keyCode 229 on the trailing Enter.
+        if (composerEditor(event.target)) composingUntil = Date.now() + 10;
+      };
       const keydown = event => {
-        if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey || event.shiftKey ||
-          event.metaKey === event.ctrlKey || event.key !== ".") return;
+        if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 || event.shiftKey) return;
         const target = event.target;
+        if (event.key === "Enter" && event.altKey && !event.metaKey && !event.ctrlKey && !event.getModifierState?.("AltGraph")) {
+          const editor = composerEditor(target);
+          if (!editor || doc.activeElement !== editor || editor.hasAttribute("data-composer-composing") || Date.now() < composingUntil) return;
+          pinSlashSkill?.(event);
+          return;
+        }
+        if (event.altKey || event.metaKey === event.ctrlKey || event.key !== ".") return;
         const inMenu = isOpen() && target?.closest?.(".weir-mode-menu");
-        if (!inMenu && (!occurrence || target?.closest?.("[data-conversation-session]") !== occurrence ||
-          target.closest("[data-shortcut-modal], [data-approval-key], iframe, .xterm, [inert]"))) return;
+        if (!inMenu && (!occurrence || target?.closest?.("[data-conversation-session]") !== occurrence || target.closest(excludedTarget))) return;
         event.preventDefault();
         event.stopPropagation();
         toggle();
       };
       doc.addEventListener("keydown", keydown, true);
-      return () => doc.removeEventListener("keydown", keydown, true);
+      if (pinSlashSkill) doc.addEventListener("compositionend", compositionEnd, true);
+      return () => {
+        doc.removeEventListener("keydown", keydown, true);
+        if (pinSlashSkill) doc.removeEventListener("compositionend", compositionEnd, true);
+      };
     }
 
-    function ModeSwitcher({ model, ui, t, channel, sessionId, useProjection = absentProjection, execute, manage, revisions }) {
+    function ModeSwitcher({ model, ui, t, channel, sessionId, useProjection = absentProjection, execute, manage, revisions, slashSkillPin }) {
       const wire = useProjection(model.PROJECTION);
       const revision = react.useSyncExternalStore(revisions.subscribe, revisions.getSnapshot);
       const projected = react.useMemo(() => model.stateOf(wire), [wire]);
@@ -48,7 +71,6 @@ window.__ModuleLoader__.load({
         openRef.current = true;
         setOpen(true);
       }, [close]);
-      react.useEffect(() => trigger.current ? installShortcut(trigger.current, toggle, () => openRef.current) : undefined, [toggle]);
       // Projection pushes own active/pending. Status is a bounded read on entry,
       // opening, or an observed change, and adds any external drift warning.
       react.useEffect(() => {
@@ -66,16 +88,27 @@ window.__ModuleLoader__.load({
       const { active, pending } = wire === undefined ? fresh ?? projected : projected;
       const warnings = wire === undefined ? fresh?.warnings ?? [] : model.statusWarnings(projected, fresh);
       const notice = failure ?? model.warningOf(warnings, t) ?? (catalog?.failed ? t("loadFailed") : null);
-      async function choose(target) {
+      const choose = react.useCallback(async (target, keepEditorFocus = false) => {
         if (running.current) return;
-        close();
+        if (keepEditorFocus) {
+          openRef.current = false;
+          setOpen(false);
+        } else close();
         running.current = true;
         setBusy(true);
         setFailure(null);
         try { await execute(sessionId, target); }
         catch { setFailure(t("switchFailed")); }
         finally { running.current = false; setBusy(false); }
-      }
+      }, [close, execute, sessionId, t]);
+      react.useEffect(() => trigger.current ? installShortcut(trigger.current, toggle, () => openRef.current, slashSkillPin && (event => {
+        const pick = slashSkillPin(sessionId);
+        if (!model.validSkill(pick?.name)) return;
+        // Once recognized, do not let a failed/stale guard fall through to native Enter handling.
+        event.preventDefault();
+        event.stopPropagation();
+        if (!running.current && pick.consume() === true) void choose({ kind: "skill", id: pick.name }, true);
+      })) : undefined, [choose, model, sessionId, slashSkillPin, toggle]);
       function openStudio() {
         close();
         try { manage(); } catch { setFailure(t("manageFailed")); }

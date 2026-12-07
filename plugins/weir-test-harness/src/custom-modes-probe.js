@@ -93,7 +93,7 @@ export function apply(ctx) {
     const agent = target = await fresh()
     const before = agent.session.seq
     const catalog = await mode('catalog', agent.id)
-    assert.deepEqual(catalog.modes.map(row => row.id).sort(), ['architect', 'ask', 'review'])
+    assert.deepEqual(catalog.modes.map(row => row.id).sort(), ['architect', 'ask', 'debug', 'review'])
     assert.equal((await status(agent)).active, null)
     const duplicate = await mode('duplicate', agent.id, { scope: 'profile', sourceScope: 'builtin', id: 'review' })
     assert.equal(duplicate.ok, true, duplicate.error)
