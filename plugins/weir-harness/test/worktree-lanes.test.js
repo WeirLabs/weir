@@ -307,15 +307,251 @@ describe('worktree review and revision (real git)', () => {
       const landing = h.service.land(h.agent, id)
       await Promise.race([precheck.promise, landing])
       try {
-        const revision = await h.service.prepareBind(h.session, id, writer)
+        const revision = await secondInstance(h).service.prepareBind({ ...h.session, id: 'rival-session' }, id, writer)
         await revision.commit('racing-revision')
       } finally { proceed.resolve() }
-      await assert.rejects(landing, { code: 'STALE_LANDABLE' })
+      await assert.rejects(landing, (error) => {
+        assert.equal(error.code, 'STALE_LANDABLE')
+        assert.equal(error.next?.waitFor, 'child-settle')
+        assert.match(error.next.hint, /racing-revision/)
+        return true
+      })
       assert.equal(sh(h.repo, 'rev-parse', 'HEAD'), before)
       assert.equal((await laneOf(h, id)).boundChild, 'racing-revision')
       assert.equal(h.asked.length, 0)
     } finally { h.cleanup() }
   })
+})
+
+describe('worktree observed decisions (real git)', () => {
+  it('does not invalidate a newer checked conclusion with the same history length', async () => {
+    const entered = Promise.withResolvers()
+    const proceed = Promise.withResolvers()
+    let delayTree = false
+    const h = harness({ gitRun: async (argv, options) => {
+      const output = await nodeGitRun(argv, options)
+      if (delayTree && argv.at(-1) === 'HEAD^{tree}') {
+        delayTree = false
+        entered.resolve()
+        await proceed.promise
+      }
+      return output
+    } })
+    try {
+      const id = await workedLane(h)
+      const before = await laneOf(h, id)
+      const rival = secondInstance(h).service
+      writeFileSync(join(before.path, 'feature.txt'), 'revision\n')
+      sh(before.path, 'commit', '-qam', 'revise the checked tree')
+      delayTree = true
+      const reconciliation = h.service.reconcile(h.session)
+      let newer
+      try {
+        await Promise.race([entered.promise, reconciliation])
+        await rival.reconcile(h.session, { rebuild: true })
+        // Rebuild resets history. Recheck the revised tree until the history
+        // count matches the original, without restoring the old conclusion.
+        for (const _ of before.history) assert.equal((await rival.check(h.session, id)).state, 'landable')
+        newer = await laneOf(h, id)
+        assert.notEqual(newer.landableTree, before.landableTree)
+        assert.equal(newer.history.length, before.history.length)
+      } finally {
+        proceed.resolve()
+        await reconciliation
+      }
+      assert.deepEqual(await laneOf(h, id), newer)
+      assert.equal(h.audits.some(({ type }) => type === 'invalidate'), false)
+    } finally { h.cleanup() }
+  })
+
+  it('reports LANE_BUSY and the current worker when a mandatory check arrives late', async () => {
+    const entered = Promise.withResolvers()
+    const proceed = Promise.withResolvers()
+    const h = harness({ gitRun: async (argv, options) => {
+      const output = await nodeGitRun(argv, options)
+      if (argv[1] === 'status') {
+        entered.resolve()
+        await proceed.promise
+      }
+      return output
+    } })
+    try {
+      const opened = await h.service.open(h.session, { title: 'Late check' })
+      writeFileSync(join(opened.path, 'untracked.txt'), 'observed dirt\n')
+      const watching = { ...h.session, id: 'check-watcher' }
+      await h.service.watch(watching, { lane: opened.lane, states: ['dirty'] })
+      const check = h.service.check(h.session, opened.lane)
+      const rival = secondInstance(h)
+      let bound
+      try {
+        await Promise.race([entered.promise, check])
+        const binding = await rival.service.prepareBind({ ...h.session, id: 'rival-session' }, opened.lane, writer)
+        bound = await binding.commit('check-rival')
+      } finally {
+        proceed.resolve()
+        await assert.rejects(check, (error) => {
+          assert.equal(error.code, 'LANE_BUSY')
+          assert.equal(error.next?.waitFor, 'child-settle')
+          assert.match(error.next.hint, /check-rival/)
+          return true
+        })
+      }
+      assert.deepEqual(await laneOf(h, opened.lane), bound)
+      assert.equal(h.notices.length, 0)
+      assert.equal(h.audits.some(({ type }) => type === 'checked'), false)
+      await rival.service.childSettled('check-rival', h.session)
+      assert.equal((await laneOf(h, opened.lane)).state, 'dirty')
+      await h.service.check(h.session, opened.lane)
+      const deliveries = [...h.notices, ...rival.notices].filter(({ sessionId }) => sessionId === watching.id)
+      assert.equal(deliveries.length, 1)
+      assert.match(deliveries[0].text, /reached dirty/)
+    } finally { h.cleanup() }
+  })
+
+  it('does not publish awaited verification after a rebuild admits a writer', async () => {
+    const entered = Promise.withResolvers()
+    const proceed = Promise.withResolvers()
+    let statuses = 0
+    const h = harness({ gitRun: async (argv, options) => {
+      const output = await nodeGitRun(argv, options)
+      // The second status is the post-verification Git probe.
+      if (argv[1] === 'status' && ++statuses === 2) {
+        entered.resolve()
+        await proceed.promise
+      }
+      return output
+    } })
+    try {
+      const opened = await h.service.open(h.session, { title: 'Late verification' })
+      writeFileSync(join(opened.path, 'feature.txt'), 'new feature\n')
+      sh(opened.path, 'add', 'feature.txt')
+      sh(opened.path, 'commit', '-qm', 'feature')
+      await h.service.writeConfig(h.session, { check: [{ name: 'verify', run: 'git diff --quiet' }] })
+      const check = h.service.check(h.session, opened.lane, { awaitVerification: true })
+      let bound
+      try {
+        await Promise.race([entered.promise, check])
+        const rival = secondInstance(h).service
+        await rival.reconcile(h.session, { rebuild: true })
+        // Rebuilt lanes start in unbound working; pass the mandatory check
+        // before admitting a writer again.
+        await rival.writeConfig(h.session, { check: [] })
+        assert.equal((await rival.check(h.session, opened.lane)).state, 'landable')
+        bound = await (await rival.prepareBind(h.session, opened.lane, writer)).commit('verification-rival')
+      } finally {
+        proceed.resolve()
+        await assert.rejects(check, { code: 'LANE_BUSY' })
+      }
+      assert.deepEqual(await laneOf(h, opened.lane), bound)
+      assert.equal(h.notices.length, 0)
+      assert.equal(h.audits.some(({ type }) => type === 'check'), false)
+    } finally { h.cleanup() }
+  })
+
+  it('skips a delayed reconciliation invalidation when another host binds a revision', async () => {
+    const entered = Promise.withResolvers()
+    const proceed = Promise.withResolvers()
+    let delayTree = false
+    const h = harness({ gitRun: async (argv, options) => {
+      const output = await nodeGitRun(argv, options)
+      if (delayTree && argv.at(-1) === 'HEAD^{tree}') {
+        entered.resolve()
+        await proceed.promise
+      }
+      return output
+    } })
+    try {
+      const id = await workedLane(h)
+      const before = await laneOf(h, id)
+      writeFileSync(join(before.path, 'feature.txt'), 'outside revision\n')
+      sh(before.path, 'commit', '-qam', 'change the checked tree')
+      delayTree = true
+      const reconciliation = h.service.reconcile(h.session)
+      let bound
+      try {
+        await Promise.race([entered.promise, reconciliation])
+        const binding = await secondInstance(h).service.prepareBind({ ...h.session, id: 'rival-session' }, id, writer)
+        bound = await binding.commit('reconcile-rival')
+      } finally {
+        proceed.resolve()
+        await reconciliation
+      }
+      assert.deepEqual(await laneOf(h, id), bound)
+      assert.equal(h.audits.some(({ type }) => type === 'invalidate'), false)
+    } finally { h.cleanup() }
+  })
+
+  it('refuses an ordinary abandon answer after a rival binds, preserving its worktree and branch', async () => {
+    let h
+    let bound
+    let revisionHead
+    h = harness({ ask: async ([card]) => {
+      assert.equal(card.id, 'abandon')
+      assert.equal(card.options.length, 4, 'an ordinary confirmation, not the force-reclaim card')
+      const binding = await secondInstance(h).service.prepareBind({ ...h.session, id: 'rival-session' }, lane, writer)
+      bound = await binding.commit('abandon-rival')
+      writeFileSync(join(bound.path, 'feature.txt'), 'new writer\n')
+      sh(bound.path, 'commit', '-qam', 'new writer work')
+      revisionHead = sh(bound.path, 'rev-parse', 'HEAD')
+      return { answers: [{ id: card.id, selected: [card.options[2].label] }] }
+    } })
+    let lane
+    try {
+      lane = await workedLane(h)
+      await assert.rejects(h.service.abandon(h.agent, lane), (error) => {
+        assert.equal(error.code, 'LANE_BUSY')
+        assert.equal(error.next?.waitFor, 'child-settle')
+        assert.match(error.next.hint, /abandon-rival/)
+        return true
+      })
+      assert.deepEqual(await laneOf(h, lane), bound)
+      assert.equal(sh(bound.path, 'rev-parse', 'HEAD'), revisionHead)
+      assert.equal(sh(h.repo, 'rev-parse', bound.branch), revisionHead)
+      assert.equal(h.asked.length, 1)
+      assert.equal(h.audits.some(({ type }) => type === 'abandon' || type === 'reconcile-binding'), false)
+    } finally { h.cleanup() }
+  })
+
+  for (const change of ['another lane binds', 'this lane expands its scope']) {
+    it(`lands the checked tree even if ${change} during precheck`, async () => {
+      const entered = Promise.withResolvers()
+      const proceed = Promise.withResolvers()
+      const clock = fakeClock()
+      const h = harness({ clock, approveMode: 'auto-keep', gitRun: async (argv, options) => {
+        if (argv[1] === 'merge-tree') { entered.resolve(); await proceed.promise }
+        return nodeGitRun(argv, options)
+      } })
+      try {
+        const opened = await h.service.open(h.session, { title: 'Land feature', scope: ['feature.txt'] })
+        const other = await h.service.open(h.session, { title: 'Other lane', scope: ['other.txt'] })
+        writeFileSync(join(opened.path, 'feature.txt'), 'approved feature\n')
+        sh(opened.path, 'add', 'feature.txt')
+        sh(opened.path, 'commit', '-qm', 'feature')
+        assert.equal((await h.service.check(h.session, opened.lane)).state, 'landable')
+        const checkedTip = sh(opened.path, 'rev-parse', 'HEAD')
+        const mainTip = sh(h.repo, 'rev-parse', 'HEAD')
+        const rival = secondInstance(h, { clock }).service
+        const landing = h.service.land(h.agent, opened.lane)
+        try {
+          await Promise.race([entered.promise, landing])
+          clock.value += 1000
+          if (change === 'another lane binds') {
+            const binding = await rival.prepareBind({ ...h.session, id: 'rival-session' }, other.lane, writer)
+            await binding.commit('other-worker')
+          } else {
+            const expanded = await rival.expandScope(h.session, opened.lane, ['future.txt'])
+            assert.deepEqual(expanded.added, ['future.txt'])
+          }
+        } finally { proceed.resolve() }
+        assert.equal((await landing).state, 'landed')
+        assert.equal(sh(h.repo, 'rev-parse', 'HEAD^1'), mainTip)
+        assert.equal(sh(h.repo, 'rev-parse', 'HEAD^2'), checkedTip)
+        assert.equal(sh(h.repo, 'show', 'HEAD:feature.txt'), 'approved feature')
+        if (change === 'another lane binds') assert.equal((await laneOf(h, other.lane)).boundChild, 'other-worker')
+        else assert.deepEqual((await laneOf(h, opened.lane)).scope, ['feature.txt', 'future.txt'])
+      } finally { h.cleanup() }
+    })
+  }
 })
 
 describe('worktree scope expansion (real git)', () => {
@@ -919,19 +1155,26 @@ describe('worktree lane service: landing', () => {
 
   it('does not act on an approval when main moved while the card was open', async () => {
     let h
+    let lateHead
     h = harness({
       ask: (questions) => {
         writeFileSync(join(h.repo, 'late.txt'), 'late\n')
         sh(h.repo, 'add', '.')
         sh(h.repo, 'commit', '-qm', 'late')
+        lateHead = sh(h.repo, 'rev-parse', 'HEAD')
         return approve(questions)
       },
     })
     try {
       const lane = await workedLane(h)
-      await h.service.land(h.agent, lane).then(() => expect(1).toBe(0), (error) => expect(error.code).toBe('STALE_LANDABLE'))
-      expect(sh(h.repo, 'log', '-1', '--format=%s')).toBe('late')
-      expect((await laneOf(h, lane)).state).toBe('declined')
+      await assert.rejects(h.service.land(h.agent, lane), (error) => {
+        assert.equal(error.code, 'STALE_LANDABLE')
+        assert.deepEqual(error.next, { tool: 'worktree_check', args: { lane } })
+        return true
+      })
+      assert.equal(sh(h.repo, 'rev-parse', 'HEAD'), lateHead)
+      assert.equal(existsSync(join(h.repo, 'feature.txt')), false)
+      assert.equal((await laneOf(h, lane)).state, 'declined')
     } finally {
       h.cleanup()
     }
