@@ -6,7 +6,8 @@
 
 | Weir 版本 | 支持的 DSH 版本 | 状态 | 备注 |
 |---|---|---|---|
-| **2.7.0** | `0.2.2-rc.5`（`>=0.2.2-rc.1 <0.3.0`，`engines.dsh` + `peerDependencies` 双声明） | **当前版本** | 黑板支持多词检索和取代关系；委派支持多车道批量派发，并加固重启后的权限恢复与车道交接。DSH 支持边界不变。 |
+| **2.7.1** | `0.2.2-rc.5`（`>=0.2.2-rc.1 <0.3.0`，`engines.dsh` + `peerDependencies` 双声明） | **当前版本** | 修复车道放弃与重建的竞争、偏好提炼和子代理切片的工作区归属问题；监督组按本批结算事实去重。DSH 支持边界不变。 |
+| **2.7.0** | `0.2.2-rc.5`（`>=0.2.2-rc.1 <0.3.0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 黑板支持多词检索和取代关系；委派支持多车道批量派发，并加固重启后的权限恢复与车道交接。DSH 支持边界不变。 |
 | **2.6.0** | `0.2.2-rc.5`（`>=0.2.2-rc.1 <0.3.0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 「偏好与品味」取代 Decision Agent，支持工作区偏好跨设备迁移；Worktree 车道支持直接返工和追加写入范围。DSH 支持边界不变。 |
 | **2.5.0** | `0.2.2-rc.5`（`>=0.2.2-rc.1 <0.3.0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 加固锚点编辑：支持从搜索结果直接编辑、编辑后返回新锚点、严格拒绝冲突操作、默认保护生成文件，并修复 CRLF 锚点与换行保留。DSH 支持边界不变。 |
 | **2.4.2** | `0.2.2-rc.1`（`>=0.2.2-rc.1 <0.3.0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 修复会话黑板 fork 溯源补丁在宿主服务代理下自递归导致的进程级故障（自 2.2.0 起）：cordis 把服务方法暴露为每次读取都新建的 traceable 代理，旧实现用 `agents.create === createCapturing` / `controller.fork === forkCapturing` 守卫还原，身份比较恒假 → 补丁第一次 fork 后永久驻留 → 第二次 fork 捕获自身代理并同步自递归（`RangeError: Maximum call stack size exceeded`），被宿主包成 `gateway/internal: failed to create session`，此后进程内所有新建会话与委派失败、只能重启。现改为窗口内只捕获/还原一次的 `installed` 标记，还原按安装前自有属性分支（原型方法用 `delete` 回原型解析、不逐次叠加代理层；已有第三方包装则写回），`sessionController.fork` 按 `ownFork` 还原，dispose 真正摘除两个补丁。补代理/Service 形态 + 连续 fork + 层数恒定 + dispose 还原回归用例。DSH 支持边界不变；三道门禁对 0.2.2-rc.1 全绿（check / 单测 3851 通过 + 1 平台跳过 / 集成 958） |
