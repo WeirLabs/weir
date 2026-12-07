@@ -419,11 +419,14 @@ export function createLaneWorkflows(core) {
     const stale = (/** @type {string} */ message, /** @type {any} */ current = lane) => new WorktreeError(WORKTREE_CODES.STALE_LANDABLE, message, {
       lane: laneId, next: current === lane ? { tool: 'worktree_check', args: { lane: laneId } } : current.boundChild || !LANDABLE_FROM.includes(current.state) ? nextFor(current) : { tool: 'worktree_check', args: { lane: laneId } },
     })
-    const stillAt = (/** @type {any} */ expected) => (/** @type {any} */ current) => {
-      if (current.boundChild || current.state !== expected.state || current.landableTree !== expected.landableTree || current.history?.length !== expected.history?.length) {
-        throw stale(`lane ${laneId} changed during landing; nothing was merged`, current)
-      }
+    const changedDuringLand = (/** @type {any} */ current) => stale(`lane ${laneId} changed during landing; nothing was merged`, current)
+    const requireUnbound = (/** @type {any} */ current) => {
+      if (current.boundChild) throw changedDuringLand(current)
     }
+    const observedLand = (/** @type {any} */ expected) => ({
+      lane: expected,
+      stale: changedDuringLand,
+    })
     const heads = { main: await git.revParse(repo.mainRoot, 'HEAD'), lane: await git.revParse(lane.path, 'HEAD') }
     if (await git.tree(lane.path) !== lane.landableTree) throw stale(`lane ${laneId} changed after it was checked`)
     if (mainBranch !== lane.base.branch) {
@@ -431,7 +434,7 @@ export function createLaneWorkflows(core) {
     }
     const precheck = await git.mergeTreeCheck(repo.mainRoot, heads.main, heads.lane)
     if (!precheck.clean) {
-      const conflicted = await apply(repo, laneId, { type: 'conflict', reason: `conflicts with ${lane.base.branch}: ${precheck.conflicts.join(', ')}`, patch: { conflicts: precheck.conflicts } }, stillAt(lane))
+      const conflicted = await apply(repo, laneId, { type: 'conflict', reason: `conflicts with ${lane.base.branch}: ${precheck.conflicts.join(', ')}`, patch: { conflicts: precheck.conflicts } }, requireUnbound, observedLand(lane))
       return result(conflicted, `not merged: ${precheck.conflicts.length} conflicting path(s)`, { conflicts: precheck.conflicts })
     }
     const changed = await git.changedFiles(repo.mainRoot, heads.main, heads.lane)
@@ -466,19 +469,21 @@ export function createLaneWorkflows(core) {
       const merged = await git.mergeNoFf(repo.mainRoot, heads.lane, `merge(lane): ${lane.title} (${lane.id})`)
       if (!merged.ok) return { type: 'conflict', reason: `merge failed and was aborted: ${merged.detail}` }
       return { type: 'land', by, audit: auto ? { auto: true, approveMode } : undefined, patch: { land: { commit: merged.commit, at: now(), by, stat } } }
-    }, stillAt(expected))
+    }, requireUnbound, observedLand(expected))
     let landed
     if (!options.userApproved && !auto) {
       const key = approvalKey(repo, laneId)
       let ownsAsk = false
       try {
-        const waiting = await apply(repo, laneId, { type: 'ask', patch: { asking: { pid, at: now() } } }, (current) => {
-          options.signal?.throwIfAborted()
-          stillAt(lane)(current)
+        const waiting = await apply(repo, laneId, () => {
           asking.add(key)
           ownsAsk = true
-        })
-        const declined = (/** @type {string} */ reason, /** @type {string} */ feedback = '') => apply(repo, laneId, { type: 'decline', reason, patch: { decline: { reason, feedback: feedback || null, at: now() } } }, stillAt(waiting))
+          return { type: 'ask', patch: { asking: { pid, at: now() } } }
+        }, (current) => {
+          options.signal?.throwIfAborted()
+          requireUnbound(current)
+        }, observedLand(lane))
+        const declined = (/** @type {string} */ reason, /** @type {string} */ feedback = '') => apply(repo, laneId, { type: 'decline', reason, patch: { decline: { reason, feedback: feedback || null, at: now() } } }, requireUnbound, observedLand(waiting))
         if (!deps.ask) return result(await declined('no user-question answerer is available'), 'not merged: nobody could be asked for approval')
         const copy = cardCopy(cardLocale(deps.localeOf?.(session?.id)))
         const mergeLabel = copy.mergeOption(lane.base.branch)
@@ -742,37 +747,51 @@ export function createLaneWorkflows(core) {
       const detail = reconciliation?.verdict ? ` (binding reconciliation: ${reconcileNote(reconciliation.verdict)}; call worktree_abandon without a mode and use the card's force-reclaim)` : ''
       throw new WorktreeError(WORKTREE_CODES.LANE_BUSY, `lane ${laneId} has a running worker; stop it first${detail}`, { lane: laneId })
     }
-    // Removal is forced ONLY behind the user's informed explicit choice: a
-    // destructive choice on the dirty-disclosing card, or the typed `--force`.
-    // Typed-mode and auto paths (auto never reaches the card) never force.
+    // Force reaches Git only on an informed destructive card choice or a
+    // typed override. Auto paths never force worktree removal.
     const force = (options.force === true && !auto) || (cardChoice && dirtyCard)
-    const auditExtra = { ...(auto ? { auto: true, approveMode } : {}), ...(force ? { forced: true } : {}) }
-    const abandoned = await apply(repo, laneId, { type: 'abandon', by: auto ? 'host' : 'user', reason: auto ? `abandoned automatically (${approveMode} mode)` : 'abandoned by the user', audit: Object.keys(auditExtra).length > 0 ? auditExtra : undefined, patch: { cleanup: { mode, at: now(), by: auto ? 'host' : 'user' } } }, (current) => {
+    const by = auto ? 'host' : 'user'
+    const reason = auto ? `abandoned automatically (${approveMode} mode)` : 'abandoned by the user'
+    const audit = { ...(auto ? { auto: true, approveMode } : {}), ...(force ? { forced: true } : {}) }
+    let branchNote = ''
+    /** @type {{ error: unknown } | undefined} */
+    let failure
+    const abandoned = await apply(repo, laneId, async (current) => {
+      // The observation and binding checks have passed inside the ledger lock.
+      // Keep it through Git effects AND bookkeeping: a rebuild must not
+      // discover this worktree and admit a writer partway through deletion.
+      /** @type {{ mode: 'keep' | 'worktree' | 'all', at: number, by: string, scratch?: string | null, blocked?: string }} */
+      const cleanup = { mode: 'keep', at: now(), by }
+      if (mode !== 'keep') {
+        try {
+          cleanup.scratch = existsSync(current.path) ? syncScratch(repo, current) : null
+          if (existsSync(current.path)) await git.worktreeRemove(repo.mainRoot, current.path, { force })
+          cleanup.mode = 'worktree'
+          if (mode === 'all' && (await git.branchExists(repo.mainRoot, current.branch))) {
+            await git.branchDelete(repo.mainRoot, current.branch, { force: unmerged > 0 })
+            branchNote = `; deleted ${current.branch}${unmerged > 0 ? ` (${unmerged} unmerged commit(s) discarded)` : ''}`
+          }
+          cleanup.mode = mode
+        } catch (error) {
+          // Preserve the original refusal and only record the effects that
+          // completed. A blocked worktree is kept; a failed branch delete
+          // after successful removal is not a blocked worktree.
+          if (cleanup.mode === 'keep' && error instanceof WorktreeError && error.code === WORKTREE_CODES.REMOVE_BLOCKED) {
+            const blocked = await blockedRemovalError(current, mode)
+            cleanup.blocked = blocked.reason
+            failure = { error: blocked }
+          } else failure = { error }
+        }
+      }
+      return { type: 'abandon', by, reason, audit, patch: { cleanup } }
+    }, (current) => {
       assertNoApproval(current)
       if (current.boundChild) throw new WorktreeError(WORKTREE_CODES.LANE_BUSY, `lane ${laneId} now has a bound worker (${current.boundChild})`, { lane: laneId, next: nextFor(current) })
-      if (current.history?.length !== lane.history?.length) throw new WorktreeError(WORKTREE_CODES.ILLEGAL_TRANSITION, `lane ${laneId} changed while deciding to abandon it; nothing was removed`, { lane: laneId, next: nextFor(current) })
-    })
+    }, { lane, stale: (current) => new WorktreeError(WORKTREE_CODES.ILLEGAL_TRANSITION,
+      `lane ${laneId} changed while deciding to abandon it; nothing was removed`, { lane: laneId, next: nextFor(current) }) })
+    if (failure) throw failure.error
     if (mode === 'keep') return result(abandoned, `abandoned; ${abandoned.path} and ${abandoned.branch} are kept`)
-    const scratch = existsSync(lane.path) ? syncScratch(repo, lane) : null
-    if (existsSync(lane.path)) {
-      try {
-        await git.worktreeRemove(repo.mainRoot, lane.path, { force })
-      } catch (error) {
-        if (!(error instanceof WorktreeError) || error.code !== WORKTREE_CODES.REMOVE_BLOCKED) throw error
-        // Abandoned, but the worktree stays: recorded as kept+blocked so a
-        // later cleanup retries once the user types the explicit override.
-        const blocked = await blockedRemovalError(lane, mode)
-        await patchLane(repo, laneId, (current) => ({ cleanup: { ...current.cleanup, mode: 'keep', blocked: blocked.reason } }))
-        throw blocked
-      }
-    }
-    let branchNote = ''
-    if (mode === 'all' && (await git.branchExists(repo.mainRoot, lane.branch))) {
-      await git.branchDelete(repo.mainRoot, lane.branch, { force: unmerged > 0 })
-      branchNote = `; deleted ${lane.branch}${unmerged > 0 ? ` (${unmerged} unmerged commit(s) discarded)` : ''}`
-    }
-    const final = await patchLane(repo, laneId, (current) => ({ cleanup: { ...current.cleanup, scratch } }))
-    return result(final, `abandoned; removed ${lane.path}${branchNote}`)
+    return result(abandoned, `abandoned; removed ${abandoned.path}${branchNote}`)
   }
 
   // ─── watches (lane state subscriptions) ────────────────────────────────
@@ -878,25 +897,29 @@ export function createLaneWorkflows(core) {
   async function reconcileCommand(session, options = {}) {
     const repo = await repoFor(cwdOf(session))
     if (options.rebuild) {
-      const worktrees = await git.worktreeList(repo.mainRoot)
-      const prefix = `${pathKey(repo.rootPath)}/`
-      const at = now()
-      const lanes = worktrees
-        .filter((entry) => pathKey(entry.path).startsWith(prefix) && entry.branch?.startsWith('weir/'))
-        .map((entry) => {
-          const id = /** @type {string} */ (entry.branch).slice('weir/'.length)
-          return {
-            id, title: id, path: entry.path, branch: /** @type {string} */ (entry.branch), base: { branch: 'main', commit: null }, scope: [], state: 'working',
-            ownerSession: session?.id ?? null, boundChild: null, baseMoved: false, landableTree: null, setup: { status: 'unknown' }, check: null, land: null,
-            cleanup: null, reason: 'rebuilt from git; base assumed from the main worktree branch', createdAt: at, updatedAt: at, history: [],
-          }
-        })
-      const mainBranch = await git.currentBranch(repo.mainRoot)
-      for (const lane of lanes) lane.base.branch = mainBranch ?? 'main'
-      const seq = lanes.reduce((max, lane) => Math.max(max, Number(/-(\d+)$/.exec(lane.id)?.[1] ?? 0)), 0)
-      await repo.ledger.replace({ schemaVersion: 1, seq, lanes })
-      deps.audit('reconcile', { rebuilt: lanes.map((lane) => lane.id) }, repo.mainRoot, session?.id ?? null)
-      return { rebuilt: lanes.map((lane) => lane.id), unmanaged: [] }
+      const { lanes } = await repo.ledger.replace(async () => {
+        // Capture topology after acquiring the lock, not while waiting for a
+        // publisher that may still be adding or removing these worktrees.
+        const worktrees = await git.worktreeList(repo.mainRoot)
+        const mainBranch = await git.currentBranch(repo.mainRoot)
+        const prefix = `${pathKey(repo.rootPath)}/`
+        const at = now()
+        const lanes = worktrees
+          .filter((entry) => pathKey(entry.path).startsWith(prefix) && entry.branch?.startsWith('weir/'))
+          .map((entry) => {
+            const id = /** @type {string} */ (entry.branch).slice('weir/'.length)
+            return {
+              id, title: id, path: entry.path, branch: /** @type {string} */ (entry.branch), base: { branch: mainBranch ?? 'main', commit: null }, scope: [], state: 'working',
+              ownerSession: session?.id ?? null, boundChild: null, baseMoved: false, landableTree: null, setup: { status: 'unknown' }, check: null, land: null,
+              cleanup: null, reason: 'rebuilt from git; base assumed from the main worktree branch', createdAt: at, updatedAt: at, history: [],
+            }
+          })
+        const seq = lanes.reduce((max, lane) => Math.max(max, Number(/-(\d+)$/.exec(lane.id)?.[1] ?? 0)), 0)
+        return { schemaVersion: 1, seq, lanes }
+      })
+      const rebuilt = lanes.map((/** @type {{ id: string }} */ lane) => lane.id)
+      deps.audit('reconcile', { rebuilt }, repo.mainRoot, session?.id ?? null)
+      return { rebuilt, unmanaged: [] }
     }
     const outcome = await refresh(repo)
     return { rebuilt: null, unmanaged: outcome.unmanaged }

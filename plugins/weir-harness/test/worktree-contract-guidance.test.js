@@ -29,7 +29,7 @@ async function fixture(t, states, maxActive = 4) {
     shellRun: null, ask: null, notify() {}, audit() {}, modeOf: () => false,
   })
   const repo = await service.repoFor(root)
-  await repo.ledger.replace({ schemaVersion: 1, seq: lanes.length, lanes })
+  await repo.ledger.replace(() => ({ schemaVersion: 1, seq: lanes.length, lanes }))
   return { service, repo, lanes, session: { id: 'owner', header: { cwd: root } }, adds: () => adds }
 }
 

@@ -9,6 +9,7 @@
 // the session-mode reader are injected (src/worktree/index.js wires them).
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, sep } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { WORKTREE_CODES, WorktreeError } from './errors.js'
 import { CHECKABLE, LANDABLE_FROM, nextFor, transition } from './state.js'
 import { collectWatchHits, pruneExpiredWatches, removeWatchForExpiry } from './watches.js'
@@ -34,6 +35,22 @@ const AUDIT_KIND = Object.freeze({
   conflict: 'conflict', land: 'land', keep: 'cleanup', clean: 'cleanup', abandon: 'abandon', missing: 'abandon',
 })
 
+// Compare the same lane's conclusion, not the whole ledger or record. A
+// failed bind restores these facts; scope, clocks for metadata, and watch
+// updates do not replace them. A rebuild can produce equal history lengths.
+/** @param {any} current @param {any} observed */
+function sameLaneConclusion(current, observed) {
+  return current.id === observed.id && current.createdAt === observed.createdAt &&
+    current.path === observed.path && current.branch === observed.branch &&
+    current.base?.branch === observed.base?.branch && current.base?.commit === observed.base?.commit &&
+    current.ownerSession === observed.ownerSession && current.state === observed.state &&
+    current.boundChild === observed.boundChild && current.boundHostPid === observed.boundHostPid &&
+    current.landableTree === observed.landableTree && current.check?.tree === observed.check?.tree &&
+    isDeepStrictEqual(current.asking, observed.asking) &&
+    isDeepStrictEqual(current.history ?? [], observed.history ?? [])
+}
+
+/** @typedef {{ lane: any, stale?: (current: any) => WorktreeError }} LaneObservation */
 /**
  * Comparable form of a path: realpath when it exists, '/'-separated, and
  * case-folded on win32.
@@ -269,28 +286,39 @@ export function createLaneCore(deps) {
   }
 
   /**
-   * Transition one lane under the ledger lock; `check` runs inside the lock
-   * against the current record (throw to refuse).
-   * An event factory may perform publication under that same lock before
-   * returning its outcome. No nested ledger calls or user waits there.
+   * Transition one lane under the ledger lock. Operation-specific checks
+   * retain priority; a stale observation is refused (or skipped if silent)
+   * before an event factory can run. The lock covers the factory's Git effects
+   * and the resulting atomic write; audit and delivery run after release. No
+   * nested ledger calls or user waits in the factory.
    * @param {any} repo @param {string} laneId @param {any} decision @param {(lane: any, ledger: any) => void} [check]
+   * @param {LaneObservation} [observation]
    */
-  async function apply(repo, laneId, decision, check) {
+  async function apply(repo, laneId, decision, check, observation) {
     /** Watches this transition consumed (removed in the same atomic write). @type {any[]} */
     let hits = []
     let event
     const lane = await repo.ledger.update(async (/** @type {any} */ ledger) => {
       const index = ledger.lanes.findIndex((/** @type {any} */ entry) => entry.id === laneId)
-      if (index === -1) throw new WorktreeError(WORKTREE_CODES.UNKNOWN_LANE, `no lane "${laneId}"`)
-      check?.(ledger.lanes[index], ledger)
-      event = typeof decision === 'function' ? await decision(ledger.lanes[index]) : decision
-      const next = transition(ledger.lanes[index], { at: now(), ...event })
+      if (index === -1) {
+        if (observation && !observation.stale) return {}
+        throw new WorktreeError(WORKTREE_CODES.UNKNOWN_LANE, `no lane "${laneId}"`)
+      }
+      const current = ledger.lanes[index]
+      check?.(current, ledger)
+      if (observation && !sameLaneConclusion(current, observation.lane)) {
+        if (!observation.stale) return {}
+        throw observation.stale(current)
+      }
+      event = typeof decision === 'function' ? await decision(current) : decision
+      const next = transition(current, { at: now(), ...event })
       ledger.lanes[index] = next
       // One-shot watches: a hit is removed in the SAME atomic write as the
       // state transition, so it can never be collected twice (design D3).
       hits = collectWatchHits(ledger, next)
       return { ledger, result: next }
     })
+    if (!lane) return null
     const kind = AUDIT_KIND[/** @type {keyof typeof AUDIT_KIND} */ (event.type)]
     // `event.audit` carries extra payload for the SAME kind (the auto-approve
     // marker on land/abandon) without a new audit type; transition() ignores
@@ -427,19 +455,15 @@ export function createLaneCore(deps) {
     const outcome = reconcile({ lanes: ledger.lanes, worktrees, rootPath: repo.rootPath, mainBranch, trees, normalize: (path) => pathKey(path) })
     for (const event of outcome.events) {
       const observed = ledger.lanes.find((/** @type {any} */ lane) => lane.id === event.id)
-      await apply(repo, event.id, { type: event.type, reason: event.reason }, (current) => {
-        if (current.state !== observed.state || current.history?.length !== observed.history?.length || current.boundChild !== observed.boundChild) {
-          throw new Error('the lane changed during reconciliation')
-        }
-      }).catch(() => {})
+      await apply(repo, event.id, { type: event.type, reason: event.reason }, undefined, { lane: observed }).catch(() => {})
     }
     // An approval card dies with the tool call that raised it (restart,
     // crash): such a lane is declined, never left waiting forever.
     for (const lane of ledger.lanes) {
       if (lane.state === 'awaiting-approval' && !askAlive(repo, lane)) {
         await apply(repo, lane.id, { type: 'decline', reason: 'the approval card was closed before an answer (the tool call ended)' }, (current) => {
-          if (current.history?.length !== lane.history?.length || askAlive(repo, current)) throw new Error('the approval changed during reconciliation')
-        }).catch(() => {})
+          if (askAlive(repo, current)) throw new Error('the approval changed during reconciliation')
+        }, { lane }).catch(() => {})
       }
     }
     const flagsChanged = ledger.lanes.some((/** @type {any} */ lane) => outcome.baseMoved.has(lane.id) && Boolean(lane.baseMoved) !== outcome.baseMoved.get(lane.id))
@@ -621,6 +645,11 @@ export function createLaneCore(deps) {
 
   // ─── checks ───────────────────────────────────────────────────────────
 
+  /** @param {any} current */
+  function checkChanged(current) {
+    return new WorktreeError(current.boundChild ? WORKTREE_CODES.LANE_BUSY : WORKTREE_CODES.ILLEGAL_TRANSITION,
+      `lane ${current.id} changed while being checked`, { lane: current.id, next: nextFor(current) })
+  }
   /**
    * Mandatory preconditions, then (when configured) verification in the
    * background. Returns the lane as of the precondition outcome.
@@ -642,11 +671,7 @@ export function createLaneCore(deps) {
       throw new WorktreeError(WORKTREE_CODES.LANE_BUSY, `lane ${laneId} has a running worker; the host checks it when the worker settles${detail}`, { lane: laneId, next: nextFor(lane) })
     }
     // Git probes run outside the lock; a newer binding or decision wins.
-    const checkedFrom = (/** @type {any} */ current) => {
-      if (current.boundChild || current.state !== lane.state || current.history?.length !== lane.history?.length) {
-        throw new WorktreeError(current.boundChild ? WORKTREE_CODES.LANE_BUSY : WORKTREE_CODES.ILLEGAL_TRANSITION, `lane ${laneId} changed while being checked`, { lane: laneId, next: nextFor(current) })
-      }
-    }
+    const observation = { lane, stale: checkChanged }
     const changes = await git.status(lane.path)
     /** @type {{ to: string, reason: string } | null} */
     let failed = null
@@ -654,7 +679,7 @@ export function createLaneCore(deps) {
     else if ((await git.currentBranch(lane.path)) !== lane.branch) failed = { to: 'branch-moved', reason: `HEAD is not on ${lane.branch}` }
     else if ((await git.aheadBehind(repo.mainRoot, lane.base.branch, lane.branch)).ahead === 0) failed = { to: 'no-commits', reason: `no commits ahead of ${lane.base.branch}` }
     if (failed) {
-      const next = await apply(repo, laneId, { type: 'checked', to: failed.to, reason: failed.reason }, checkedFrom)
+      const next = await apply(repo, laneId, { type: 'checked', to: failed.to, reason: failed.reason }, undefined, observation)
       tell(next, failed.reason)
       return next
     }
@@ -664,26 +689,26 @@ export function createLaneCore(deps) {
     try {
       repoConfig = readConfig(repo)
     } catch (error) {
-      const checking = await apply(repo, laneId, { type: 'checked', to: 'checking', patch: { check: { enabled: true, tree, results: [] } } }, checkedFrom)
-      const failedLane = await apply(repo, checking.id, { type: 'check-fail', reason: /** @type {any} */ (error)?.message ?? String(error) })
+      const checking = await apply(repo, laneId, { type: 'checked', to: 'checking', patch: { check: { enabled: true, tree, results: [] } } }, undefined, observation)
+      const failedLane = await apply(repo, checking.id, { type: 'check-fail', reason: /** @type {any} */ (error)?.message ?? String(error) }, undefined, { lane: checking, stale: checkChanged })
       tell(failedLane, failedLane.reason)
       return failedLane
     }
     if (repoConfig.check.length === 0) {
-      const landable = await apply(repo, laneId, { type: 'checked', to: 'landable', patch: { landableTree: tree, check: { enabled: false, tree } } }, checkedFrom)
+      const landable = await apply(repo, laneId, { type: 'checked', to: 'landable', patch: { landableTree: tree, check: { enabled: false, tree } } }, undefined, observation)
       tell(landable, 'mandatory checks passed; verification is not enabled for this repository')
       return landable
     }
-    const checking = await apply(repo, laneId, { type: 'checked', to: 'checking', patch: { check: { enabled: true, tree, results: [], startedAt: now() } } }, checkedFrom)
-    const run = runVerification(repo, laneId, repoConfig.check, session, tree)
+    const checking = await apply(repo, laneId, { type: 'checked', to: 'checking', patch: { check: { enabled: true, tree, results: [], startedAt: now() } } }, undefined, observation)
+    const run = runVerification(repo, checking, repoConfig.check, session, options.awaitVerification ? checkChanged : undefined)
     if (options.awaitVerification) return run
     void run
     return checking
   }
 
-  /** @param {any} repo @param {string} laneId @param {Array<{ name: string, run: string, timeoutSec: number }>} commands @param {any} session @param {string | null} tree */
-  async function runVerification(repo, laneId, commands, session, tree) {
-    const lanePath = laneOf(repo, laneId).path
+  /** @param {any} repo @param {any} checking @param {Array<{ name: string, run: string, timeoutSec: number }>} commands @param {any} session @param {LaneObservation['stale']} [stale] */
+  async function runVerification(repo, checking, commands, session, stale) {
+    const { id: laneId, path: lanePath, check: { tree } } = checking
     /** @type {any[]} */
     const results = []
     /** @type {string | null} */
@@ -712,13 +737,16 @@ export function createLaneCore(deps) {
       if (after.length > 0 || (await git.tree(lanePath)) !== tree) failure = 'verification modified lane content'
     }
     try {
-      const lane = failure
-        ? await apply(repo, laneId, { type: 'check-fail', reason: failure, patch: { check: { enabled: true, tree, results, finishedAt: now() } } })
-        : await apply(repo, laneId, { type: 'check-pass', patch: { landableTree: tree, check: { enabled: true, tree, results, finishedAt: now() } } })
+      const decision = failure
+        ? { type: 'check-fail', reason: failure, patch: { check: { enabled: true, tree, results, finishedAt: now() } } }
+        : { type: 'check-pass', patch: { landableTree: tree, check: { enabled: true, tree, results, finishedAt: now() } } }
+      const lane = await apply(repo, laneId, decision, undefined, { lane: checking, stale })
+      if (!lane) return null
       const last = results.at(-1)
       notifyOwner(lane, failure ? `${failure}; log ${last?.log ?? 'n/a'}${tail ? `\n${tail}` : ''}` : `verification passed: ${results.map((entry) => entry.name).join(', ')}`)
       return lane
-    } catch {
+    } catch (error) {
+      if (stale) throw error
       return null
     }
   }
