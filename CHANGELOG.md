@@ -7,6 +7,15 @@
 
 ## [Unreleased]
 
+### Changed
+
+- [监督组通知](docs/features/category-delegation.md)明确重启去重语义：恢复时若已有本批结算记录，不再补发组通知，即使重启发生在记录与发送之间；结算状态仍可查询。
+
+### Fixed
+
+- [Worktree 车道](docs/features/git-worktree.md)修复两处竞争：迟到的对账不再清除重建后的新结论；放弃车道期间并发重建，也不会让新工人绑定到即将删除的工作树。
+- [偏好与品味](docs/features/preferences-and-taste.md)修复 headless 会话在提炼期间切换目录仍可能写入原工作区的问题。新子代理按父会话的实际工作区归属选取偏好，避免工作目录别名改变后读到另一工作区的条目。
+
 ## [2.7.0] - 2026-12-07
 
 ### Added
