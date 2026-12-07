@@ -58,11 +58,10 @@ function questionKeywords(questions) {
   return [...terms].join(' ')
 }
 
-export function retrieveRelevantTaste(entriesStore, { ownerId, questions, hotMaxEntries = DEFAULT_HOT_MAX_ENTRIES, hotMaxTokens = DEFAULT_HOT_MAX_TOKENS }) {
-  const filters = { ownerId: ownerId ?? null, includeGlobal: true, statuses: LIVE_STATUSES }
+export function retrieveRelevantTaste(view, { questions, hotMaxEntries = DEFAULT_HOT_MAX_ENTRIES, hotMaxTokens = DEFAULT_HOT_MAX_TOKENS }) {
   const pack = new Map()
   let used = 0
-  for (const entry of hotTasteEntries(entriesStore.list({ ...filters, tier: ['hot', 'auto'] }))) {
+  for (const entry of hotTasteEntries(view.list({ statuses: LIVE_STATUSES, tier: ['hot', 'auto'] }))) {
     if (pack.size >= hotMaxEntries) break
     const size = JSON.stringify(projectEntry(entry)).length + 1
     if (used + size > hotMaxTokens * 4) continue
@@ -71,7 +70,7 @@ export function retrieveRelevantTaste(entriesStore, { ownerId, questions, hotMax
   }
   const query = questionKeywords(questions)
   if (query) {
-    for (const entry of entriesStore.list({ ...filters, query, matchAny: true, limit: 12 })) {
+    for (const entry of view.list({ statuses: LIVE_STATUSES, query, matchAny: true, limit: 12 })) {
       if (!pack.has(entry.entryId)) pack.set(entry.entryId, entry)
     }
   }

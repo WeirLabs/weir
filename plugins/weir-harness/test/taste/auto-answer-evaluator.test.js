@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createRuntimeTasteView } from '../../src/taste/runtime-visibility.js'
 import { openTasteDatabase } from '../../src/taste/store/db.js'
 import { TasteEntriesStore } from '../../src/taste/store/entries.js'
 import { putOwner } from '../../src/taste/store/owners.js'
@@ -54,14 +55,15 @@ test('combines budgeted hot and Top-12 FTS matches, includes trials and isolates
   const trial = await store.create({ ...base, when: 'Adapter choice', scope: 'workspace', ownerId, tier: 'warm', status: 'trial' })
   const other = await store.create({ ...base, scope: 'workspace', ownerId: 'repo_2222222222222222' })
   const disabled = await store.create({ ...base, status: 'disabled', tier: 'hot' })
-  const result = retrieveRelevantTaste(store, { ownerId, questions })
+  const view = createRuntimeTasteView(store, ownerId)
+  const result = retrieveRelevantTaste(view, { questions })
   assert.deepEqual(result.map(x => x.entryId), [hot.entryId, analogy.entryId, trial.entryId])
-  const narrow = retrieveRelevantTaste(store, { ownerId, questions, hotMaxEntries: 0 })
+  const narrow = retrieveRelevantTaste(view, { questions, hotMaxEntries: 0 })
   assert.ok(!narrow.some(x => [analogy.entryId, other.entryId, disabled.entryId].includes(x.entryId)))
   assert.ok(narrow.some(x => x.entryId === trial.entryId), 'option text alone can supply FTS terms')
-  assert.ok(!retrieveRelevantTaste(store, { questions }).some(x => x.scope === 'workspace'))
+  assert.ok(!retrieveRelevantTaste(createRuntimeTasteView(store), { questions }).some(x => x.scope === 'workspace'))
   for (let i = 0; i < 15; i++) await store.create({ ...base, tier: 'warm' })
-  assert.equal(retrieveRelevantTaste(store, { ownerId, questions, hotMaxTokens: 0 }).length, 12)
+  assert.equal(retrieveRelevantTaste(view, { questions, hotMaxTokens: 0 }).length, 12)
 })
 
 test('recent summary is bounded to two live turns of prose and discards tool and code dumps', () => {

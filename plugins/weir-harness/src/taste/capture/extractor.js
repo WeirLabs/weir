@@ -1,5 +1,6 @@
 import { EXTRACT_CONTRACT_VERSION, EXTRACT_MAX_ACTIONS, EXTRACT_SYSTEM, parseExtractionAction } from './contract.js'
 import { extractJsonObject } from '../json.js'
+import { createRuntimeTasteView } from '../runtime-visibility.js'
 import { streamTasteSidecar } from '../sidecar.js'
 import { normalizeTasteText, redactLocalPaths, TasteContractError } from '../store/contracts.js'
 import { counterfactualText, tasteFingerprint } from '../store/entries.js'
@@ -53,31 +54,32 @@ export async function runExtraction({ llm, route, timeoutMs, signal, broker, ses
   if (cancelled()) return null
   if (route?.kind === 'unavailable' || !route?.provider || !route?.model || !llm?.stream) return settled('unavailable')
   const store = broker.entries
-  const target = session ? broker.workspaces.targetForSession(session) : await broker.workspaces.targetForId(sessionId, workspaceKey)
+  const liveSession = () => broker.agents?.get?.(sessionId)?.session ?? session
+  const initialSession = liveSession()
+  const target = initialSession ? broker.workspaces.targetForSession(initialSession) : await broker.workspaces.targetForId(sessionId, workspaceKey)
   if (cancelled()) return null
-  let workspace = broker.workspaceFor(target)
-  let ownerId = workspace?.ownerId ?? null
+  const workspace = broker.workspaceFor(target)
+  let view = createRuntimeTasteView(store, workspace?.ownerId)
   const allowWrite = () => {
     if (cancelled()) return false
-    const currentTarget = session ? broker.workspaces.targetForSession(session) : target
+    const currentSession = liveSession()
+    const currentTarget = currentSession ? broker.workspaces.targetForSession(currentSession) : target
+    if (currentTarget?.path !== target?.path || currentTarget?.workspaceId !== target?.workspaceId) return false
     const current = broker.workspaceFor(currentTarget)
-    return (current?.ownerId ?? null) === ownerId && current?.workspaceId === workspace?.workspaceId
+    return (current?.ownerId ?? null) === view.ownerId && current?.workspaceId === workspace?.workspaceId
   }
-  const filters = { ownerId, includeGlobal: true, statuses: extractableStatuses }
   const resolveOwner = db => broker.workspaces.saveTarget(db, target)
-  const refresh = () => {
-    workspace = broker.workspaceFor(target)
-    ownerId = workspace?.ownerId ?? null
-    filters.ownerId = ownerId
-  }
-  const related = store.list({ ...filters, query: keywords, matchAny: true, limit: 8 })
+  // Advance only to the owner committed by our own write, never to a binding
+  // that another operation may publish while the transaction is settling.
+  const refresh = ownerId => { view = createRuntimeTasteView(store, ownerId) }
+  const related = view.list({ statuses: extractableStatuses, query: keywords, matchAny: true, limit: 8 })
   const targets = new Map()
   for (const id of (Array.isArray(citedEntryIds) ? citedEntryIds.slice(0, 8) : [])) {
-    const entry = store.get(id)
-    if (entry && entry.deletedAt === null && extractableStatuses.includes(entry.status) && (entry.scope === 'global' || entry.ownerId === ownerId)) targets.set(id, entry)
+    const entry = view.get(id)
+    if (entry && extractableStatuses.includes(entry.status)) targets.set(id, entry)
   }
   for (const entry of related) if (targets.size < 8) targets.set(entry.entryId, entry)
-  const suppressions = store.listSuppressions({ ownerId, includeGlobal: true })
+  const suppressions = view.listSuppressions()
   const searchTerms = features(keywords ?? '')
   const relevantSuppressions = suppressions.map(item => ({ item, relevance: similarity(searchTerms, features(item.summary)) }))
     .sort((a, b) => b.relevance - a.relevance).slice(0, 8).map(({ item: { scope, fingerprint, summary } }) => ({ scope, fingerprint, summary }))
@@ -107,18 +109,18 @@ export async function runExtraction({ llm, route, timeoutMs, signal, broker, ses
       switch (action.action) {
         case 'create': {
           if (isDegenerateCounterfactual(action) || (action.scope === 'workspace' && !workspace)) { counts.filtered++; break }
-          const candidate = { ...action, ownerId }
+          const candidate = { ...action, ownerId: view.ownerId }
           const fingerprint = tasteFingerprint(candidate)
           const status = action.confidence === 'high' || strength === 'strong' ? 'trial' : 'candidate'
           const entry = await store.create({ ...action, status, reinforcements: 1, actor: 'auto_extract' }, {
             evidence, resolveOwner: action.scope === 'workspace' ? resolveOwner : undefined,
             // Recheck under the serialized write: a withdrawal, or another
             // capture of the same tuple, may have committed during inference.
-            guard: () => allowWrite() && !matchesSuppression(candidate, store.listSuppressions({ ownerId, includeGlobal: true })) &&
-              !store.list({ ...filters, scope: action.scope }).some(existing => tasteFingerprint(existing) === fingerprint),
+            guard: () => allowWrite() && !matchesSuppression(candidate, view.listSuppressions()) &&
+              !view.list({ statuses: extractableStatuses, scope: action.scope }).some(existing => tasteFingerprint(existing) === fingerprint),
           })
           if (!entry) { counts.filtered++; break }
-          if (action.scope === 'workspace') refresh()
+          if (action.scope === 'workspace') refresh(entry.ownerId)
           counts.created++
           if (status === 'trial') notify('trial_created', entry)
           break
@@ -138,11 +140,11 @@ export async function runExtraction({ llm, route, timeoutMs, signal, broker, ses
             if (reinforced) counts.reinforced++
             if (promotedToTrial) notify('trial_promoted', entry)
           } else {
-            const revised = { ...target, ...action.patch, ownerId }
+            const revised = { ...target, ...action.patch, ownerId: view.ownerId }
             const changesTuple = ['when', 'prefer', 'over', 'because'].some(key => Object.hasOwn(action.patch, key))
             if (changesTuple && isDegenerateCounterfactual(revised)) { counts.filtered++; break }
             const entry = await store.update(targetEntryId, action.patch, { actor: 'auto_refine', expectedRevision, evidence,
-              guard: () => allowWrite() && (!changesTuple || !matchesSuppression(revised, store.listSuppressions({ ownerId, includeGlobal: true }))),
+              guard: () => allowWrite() && (!changesTuple || !matchesSuppression(revised, view.listSuppressions())),
             })
             if (!entry) { counts.filtered++; break }
             if (entry.revision !== expectedRevision) counts.refined++
@@ -153,7 +155,7 @@ export async function runExtraction({ llm, route, timeoutMs, signal, broker, ses
         case 'suggest_repo_doc':
           if (!workspace) { counts.filtered++; break }
           const doc = await store.addDocSuggestion({ ...action, sessionId }, { guard: allowWrite, resolveOwner })
-          if (doc) { refresh(); counts.docSuggested++ }
+          if (doc) { refresh(doc.ownerId); counts.docSuggested++ }
           break
       }
     } catch (error) {

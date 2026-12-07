@@ -108,7 +108,11 @@
 
 ### Host 范围与管理 RPC
 
-运行时只用**全局 + 有效 owner**：先核对根会话的工作区成员关系，再匹配规范化后的精确目录（不会向上查找 Git 根）；有注册表但没有匹配时只读全局。没有 `workspaceRegistry` 的 headless 用会话精确目录作为本机关联，新组在保存时建立，目录后来登记后可接续。`workspaceRegistry` 由 Host 可选获得，调用 `list()`、`get(id)` 和异步 `resolveByPath(path)`；同步提示词从注册表的已发布快照与已存在绑定取数，不写入归属。绑定变化即改变后续注入、召回、捕捉、代答和新子代理切片的读取范围；既有 `child_taste_slices` 及历史修订不重写。宽限卡自动应用前再次核对有效范围与引用；若期间变了，未应用的自动建议中断并让原生提问接管。
+运行时只读**全局 + 当前会话的有效 owner**。先核对根会话的工作区成员关系，再匹配规范化后的精确目录（不会向上查找 Git 根）；未绑定或没有有效工作区时，只读全局，`taste_recall` 若限定 `scope: 'workspace'` 则返回空列表。没有 `workspaceRegistry` 的 headless 会话也按精确目录解析：读取不会创建 owner 或本机关联；首次成功保存工作区偏好时，关联与条目在同一事务中建立，条目不会降为全局。该目录以后登记为工作区时可接续原关联。
+
+`runtime-visibility.js` 为核心品味卡、召回、新子代理切片、捕捉候选与抑制、代答检索和引用提供同一只读视图，按 ID 读取也不能越过归属或显示已删除条目。状态、类别、层级和预算仍由各调用方筛选：捕捉可以印证可见的 `candidate`，实时注入和代答只使用 `active` / `trial`，历史代答仍可显示未删除且归属可见的已停用引用。核心品味卡同步生成，按 owner、`storeVersion` 和预算缓存；已有的子代理切片不重新筛选，冷恢复按保存时的文本原样重放。
+
+绑定变化影响后续读取，但读取范围不授予写入权限。捕捉在串行写事务内复核目标及 owner；推理期间归属改变时不把旧结果写入新旧任一组。自动代答在推理后以及宽限卡应用前重新核对有效 owner 和实时引用；若失效，未应用的自动建议中断并让原生提问接管。管理查询及显式选择的编辑目标独立于会话的可见范围。
 
 客户端调用 `connection.rpc.call('/api', 'weirTaste/<method>', {args:{args: payload}})`，依次解开网关和插件两层结果信封 `{ok:true,value}` / `{ok:false,error:{code,message}}`。管理读取和卡片读写不要求会话：
 
@@ -138,7 +142,7 @@
   - 捕捉流水线：`capture-triggers.test.js`（5 类触发器、代码剥离、程序性过滤）、`capture-extractor.test.js`（反事实退化门、抑制指纹、`user_locked` 待审建议、`suggest_repo_doc`）。
   - 自动代答与宽限卡：`auto-answer-safety.test.js`（安全基线命中与非误拦矩阵）、`auto-answer-evaluator.test.js`（FTS 召回、严格答案校验）、`auto-answer-grace.test.js`（动态时长、立即应用/held/到期/取消/事后纠正）。
   - Broker 与客户端：`broker-remote.test.js`、`client-taste-model.test.js`、`client-taste-page.test.js`、`client-taste-card.test.js`、`client-taste-toggle.test.js`。
-- **工作区 Host 回归**：`workspace-ownership.test.js` 覆盖普通目录/同远端隔离、确认与过期确认、改绑后重开、历史引用与子代理切片。`workspace-installed.test.js` 可在已安装 Electron 的 Node 模式验证真实工作区注册表与 Typert RPC，使用独立临时库，不加载用户 profile：
+- **工作区 Host 回归**：`workspace-ownership.test.js` 使用真实 SQLite 验证全局、A、B、未绑定会话的读范围（包括按 ID 取条目与抑制），并核对管理三态、实际捕捉与代答的 sidecar 请求、推理中改绑、headless 首写、历史引用与冻结子代理切片。`workspace-installed.test.js` 可在已安装 Electron 的 Node 模式验证真实工作区注册表与 Typert RPC，使用独立临时库，不加载用户 profile：
 
   ```sh
   ELECTRON_RUN_AS_NODE=1 WEIR_TASTE_HOST_INSTALL="/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh" \

@@ -6,6 +6,7 @@ import { TasteEntriesStore } from './store/entries.js'
 import { computeDecayHints, exportJsonBackup, exportMarkdown, tasteExportMetadata, TASTE_EXPORT_DIR, writeTasteExportFile } from './store/export.js'
 import { exportSyncOps, importSyncOps } from './store/sync.js'
 import { TasteWorkspaces } from './workspaces.js'
+import { createRuntimeTasteView } from './runtime-visibility.js'
 import { inspectLegacyDecisionDb, importLegacyDecisionDb } from './migration/legacy-decision.js'
 import { renderTasteCard, summarizeTasteCard, DEFAULT_HOT_MAX_ENTRIES, DEFAULT_HOT_MAX_TOKENS } from './injection/prompt.js'
 import { renderChildTasteSlice } from './injection/slice.js'
@@ -24,8 +25,6 @@ export const TASTE_DEFAULTS = Object.freeze({
 })
 const editable = ['when', 'prefer', 'over', 'because', 'exceptions', 'categories', 'tier']
 const editableOf = input => Object.fromEntries(editable.filter(key => Object.hasOwn(input, key)).map(key => [key, input[key]]))
-
-const workspaceVisibility = workspace => ({ ownerId: workspace?.ownerId ?? null, includeGlobal: true })
 
 export class TasteBroker {
   #database = null
@@ -78,7 +77,7 @@ export class TasteBroker {
         store: this.#autoAnswerStore, entries: this.#entries,
         audit: (data, row) => this.auditAutoAnswer(data, { id: row.rootSessionId, header: { cwd: row.workspaceKey || undefined } }),
         getAgent: id => this.agents?.get?.(id), recordGraceOverride: input => this.recordGraceOverride(input),
-        entryIdsFor: row => this.#visibleCitations(row, this.#liveCaseTarget(row)).map(entry => entry.entryId),
+        entryIdsFor: row => this.#visibleCitations(row, this.#runtimeView(this.#liveCaseTarget(row))).map(entry => entry.entryId),
       })
       if (this.#database.recoveredAutoAnswerCases) this.#audit('recover', { action: 'interrupt', count: this.#database.recoveredAutoAnswerCases })
     }
@@ -140,12 +139,14 @@ export class TasteBroker {
 
   workspaceFor(target) { return this.workspaces.effective(this.entries.database.db, target) }
 
+  #runtimeView(target) { return createRuntimeTasteView(this.entries, this.workspaceFor(target)?.ownerId) }
+
   async overview({ sessionId } = {}) {
     const workspace = this.workspaceFor(await this.workspaces.targetForId(sessionId))
-    const filters = workspaceVisibility(workspace)
-    const entries = this.entries.list(filters)
+    const view = createRuntimeTasteView(this.entries, workspace?.ownerId)
+    const entries = view.list()
     const counts = { active: 0, trial: 0, candidate: 0, disabled: 0, rejected: 0, pendingSuggestions: 0,
-      docSuggestions: this.entries.listDocSuggestions(filters).length }
+      docSuggestions: view.listDocSuggestions().length }
     for (const entry of entries) {
       counts[entry.status]++
       counts.pendingSuggestions += entry.pendingSuggestions.length
@@ -263,12 +264,12 @@ export class TasteBroker {
     if (typeof query !== 'string') throw new TasteContractError('INVALID_INPUT', 'query must be a string.')
     if (category !== undefined) canonicalEnum(category, TASTE_CATEGORIES, 'category')
     if (scope !== undefined) canonicalEnum(scope, TASTE_SCOPES, 'scope')
-    const workspace = this.workspaceFor(this.workspaces.targetForSession(session))
-    if (scope === 'workspace' && !workspace?.ownerId) return []
-    const entries = this.entries.list({ ...workspaceVisibility(workspace), query, category,
+    const view = this.#runtimeView(this.workspaces.targetForSession(session))
+    if (scope === 'workspace' && view.ownerId === null) return []
+    const entries = view.list({ query, category,
       ...(scope ? { scope } : {}), statuses: LIVE_STATUSES, limit: Number.isSafeInteger(limit) ? Math.min(20, Math.max(1, limit)) : 8 })
     if (entries.length) await this.entries.incrementStats(entries.map(e => e.entryId), 'recall_count')
-    this.#audit('recall', { action: 'recall', ownerId: workspace?.ownerId, count: entries.length }, session)
+    this.#audit('recall', { action: 'recall', ownerId: view.ownerId, count: entries.length }, session)
     return entries
   }
 
@@ -276,12 +277,12 @@ export class TasteBroker {
     const { tasteLearningEnabled, tasteHotMaxEntries, tasteHotMaxTokens } = this.config()
     if (!tasteLearningEnabled || isDelegatedChild(context)) return ''
     const store = this.entries
-    const workspace = this.workspaceFor(this.workspaces.targetForSession(context?.agent?.session))
+    const ownerId = this.workspaceFor(this.workspaces.targetForSession(context?.agent?.session))?.ownerId ?? null
     const version = store.storeVersion()
     if (version !== this.#cacheVersion) { this.#cache.clear(); this.#cacheVersion = version }
-    const key = JSON.stringify([workspace?.ownerId ?? null, version, tasteHotMaxEntries, tasteHotMaxTokens])
+    const key = JSON.stringify([ownerId, version, tasteHotMaxEntries, tasteHotMaxTokens])
     if (!this.#cache.has(key)) {
-      const entries = store.list({ ...workspaceVisibility(workspace), statuses: LIVE_STATUSES })
+      const entries = createRuntimeTasteView(store, ownerId).list({ statuses: LIVE_STATUSES })
       if (this.#cache.size >= 128) this.#cache.delete(this.#cache.keys().next().value)
       this.#cache.set(key, renderTasteCard({ entries, hotMaxEntries: tasteHotMaxEntries, hotMaxTokens: tasteHotMaxTokens }))
     }
@@ -291,8 +292,8 @@ export class TasteBroker {
   async renderChildSlice({ workspaceKey, session, targetKind, targetName, maxEntries, maxChars }) {
     const { tasteLearningEnabled, tasteHotMaxEntries, tasteHotMaxTokens } = this.config()
     if (!tasteLearningEnabled) return ''
-    const workspace = this.workspaceFor(session ? this.workspaces.targetForSession(session) : await this.workspaces.targetForId(undefined, workspaceKey))
-    const entries = this.entries.list({ ...workspaceVisibility(workspace), statuses: LIVE_STATUSES })
+    const target = session ? this.workspaces.targetForSession(session) : await this.workspaces.targetForId(undefined, workspaceKey)
+    const entries = this.#runtimeView(target).list({ statuses: LIVE_STATUSES })
     return renderChildTasteSlice({ entries, targetKind, targetName, maxEntries: Math.min(tasteHotMaxEntries, maxEntries ?? Infinity),
       maxChars: Math.min(tasteHotMaxTokens * 4, maxChars ?? Infinity) })
   }
@@ -351,7 +352,7 @@ export class TasteBroker {
     const remaining = () => Math.max(1, tasteTimeoutMs - (Date.now() - started))
     const resolved = await withTasteDeadline(async preparationSignal => {
       preparationSignal.throwIfAborted()
-      const entries = retrieveRelevantTaste(this.entries, { ownerId: workspace?.ownerId, questions: request.questions,
+      const entries = retrieveRelevantTaste(createRuntimeTasteView(this.entries, workspace?.ownerId), { questions: request.questions,
         hotMaxEntries: tasteHotMaxEntries, hotMaxTokens: tasteHotMaxTokens })
       if (!entries.length) return { entries }
       const route = await resolveTasteModelRoute({ llm: this.llm, chain: tasteSidecarChain,
@@ -369,16 +370,15 @@ export class TasteBroker {
 
   sameEffectiveWorkspace(workspace, session, citedEntryIds = []) {
     if (this.#closed) return false
-    const target = this.workspaces.targetForSession(session)
-    return (this.workspaceFor(target)?.ownerId ?? null) === (workspace?.ownerId ?? null) &&
-      this.#visibleCitations({ citedEntryIds }, target, { liveOnly: true }).length === citedEntryIds.length
+    const view = this.#runtimeView(this.workspaces.targetForSession(session))
+    return view.ownerId === (workspace?.ownerId ?? null) &&
+      citedEntryIds.every(id => LIVE_STATUSES.includes(view.get(id)?.status))
   }
 
-  #visibleCitations(row, target, { liveOnly = false } = {}) {
-    const ownerId = this.workspaceFor(target)?.ownerId
+  #visibleCitations(row, view) {
     return (row.citedEntryIds ?? []).flatMap(entryId => {
-      const entry = this.#entries.get(entryId)
-      return entry && entry.deletedAt === null && (!liveOnly || LIVE_STATUSES.includes(entry.status)) && (entry.ownerId === null || entry.ownerId === ownerId)
+      const entry = view.get(entryId)
+      return entry
         ? [{ entryId, prefer: entry.prefer, status: entry.status }] : []
     })
   }
@@ -395,7 +395,8 @@ export class TasteBroker {
     const { workspaceKey, ...result } = row
     const target = this.#closed ? null : await this.#caseTarget(row)
     if (this.#closed) return { ...result, ownerId: null, citedEntries: [] }
-    return { ...result, ownerId: this.workspaceFor(target)?.ownerId ?? null, citedEntries: this.#visibleCitations(row, target) }
+    const view = this.#runtimeView(this.#liveCaseTarget(row, target))
+    return { ...result, ownerId: view.ownerId, citedEntries: this.#visibleCitations(row, view) }
   }
 
   autoAnswerHistory({ sessionId, limit } = {}) {
@@ -412,7 +413,7 @@ export class TasteBroker {
   async #feedbackEntryIds({ caseId }) {
     const row = this.autoAnswerStore.getCase(caseId)
     const target = row && await this.#caseTarget(row)
-    return current => this.#visibleCitations(current, this.#liveCaseTarget(current, target))
+    return current => this.#visibleCitations(current, this.#runtimeView(this.#liveCaseTarget(current, target)))
       .map(entry => entry.entryId)
   }
   async acknowledgeCase(args) {
