@@ -64,6 +64,7 @@ import delegateParallel from './delegate-parallel.js'
 import tasteInjection from './taste-injection.js'
 import tasteCapture from './taste-capture.js'
 import tasteAutoAnswer from './taste-auto-answer.js'
+import customModes from './custom-modes.js'
 
 import editlockLspRename from './editlock-lsp-rename.js'
 import editlockLspUncertain from './editlock-lsp-uncertain.js'
@@ -137,6 +138,7 @@ SCENARIOS.push(customSkillPaths)
 // Parallel foreground delegation: real two-child overlap by causal handshake.
 SCENARIOS.push(delegateParallel)
 SCENARIOS.push(tasteInjection, tasteCapture, tasteAutoAnswer)
+SCENARIOS.push(customModes)
 
 /**
  * Find a scenario entry by id.

@@ -148,3 +148,22 @@ describe('Taste composition', () => {
     }
   })
 })
+
+describe('custom modes composition', () => {
+  it('both presets and the test harness isolate modes with delegate and todo-driver', () => {
+    const mirror = readFileSync(new URL('../../weir-test-harness/cordis.patch.yml', import.meta.url), 'utf8')
+    const groups = PATCH.split(/\n(?= {10}- id: delegation\n)/).slice(1).map(chunk => chunk.split(/\n {10}- id: /)[0])
+    groups.push(mirror.split('- id: weir-it-editing\n')[1].split(/\n {4}- id: /)[0])
+    expect(groups).toHaveLength(3)
+    for (const [index, group] of groups.entries()) {
+      const indent = index === 2 ? '        ' : '              '
+      expect(group).toContain(`${indent}weirModes: true`)
+      const row = group.indexOf(`${indent}- id: modes\n${indent}  name: 'weir-harness/modes'`)
+      expect(row).toBeGreaterThan(-1)
+      expect(group.indexOf(`name: 'weir-harness/delegate'`) > row).toBe(true)
+      expect(group.indexOf(`name: 'weir-harness/todo-driver'`) > row).toBe(true)
+    }
+    expect(PATCH).toContain("    - id: weir-modes-remote\n      name: 'weir-harness/modes-remote'\n      inject: [typert, sessionQuery]")
+    expect(PATCH.indexOf('- id: weir-modes-remote') < PATCH.indexOf('- id: preset-weir')).toBe(true)
+  })
+})

@@ -24,6 +24,7 @@
     "src",
     "lib",
     "skills",
+    "modes",
     "cordis.patch.yml",
     "whitelist-defaults.json",
     "icon.svg"
@@ -39,6 +40,8 @@
     "./core": "./src/core/index.js",
     "./creative-guide": "./src/creative-guide/index.js",
     "./intent-gate": "./src/intent-gate/index.js",
+    "./modes": "./src/modes/index.js",
+    "./modes-remote": "./src/modes/remote.js",
     "./delegate": "./src/delegate/index.js",
     "./todo-driver": "./src/todo-driver/index.js",
     "./context-guard": "./src/context-guard/index.js",

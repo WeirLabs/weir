@@ -225,7 +225,7 @@ function runScenario(scenario) {
 // A separate profile boots the actual product bundle, never the host-mounted
 // test mirror. Disable host delegation rows as Web does, including controls so
 // positive catalog assertions cannot be rescued by dsh-base registrations.
-async function runPresetDelegationSurface(scenario, preset) {
+async function runProductionPreset(scenario, preset, probe, extraRows = []) {
   const profileName = `weir-it-${preset}`
   const profile = join(HOME, 'profiles', profileName)
   mkdirSync(profile, { recursive: true })
@@ -243,7 +243,8 @@ async function runPresetDelegationSurface(scenario, preset) {
     { id: 'weir-it-agent-presets', name: '@deepseek-ai/dsh-agent-preset-registry', config: { default: preset } },
     { id: 'weir-it-mock-llm', name: 'weir-test-harness/mock-llm' },
     { id: 'weir-it-event-tap', name: 'weir-test-harness/event-tap' },
-    { id: 'weir-it-preset-delegation-surface-probe', name: join(HERE, 'src/preset-delegation-surface-probe.js') },
+    { id: 'weir-it-production-probe', name: join(HERE, 'src', probe) },
+    ...extraRows,
   ] })
   // JSON is a YAML subset; production !!js expressions remain in the product
   // bundle and are interpreted by Loader, not copied or evaluated by this test.
@@ -255,7 +256,8 @@ async function runPresetDelegationSurface(scenario, preset) {
 }
 
 /** The context handed to a scenario's optional run override (rehydrate, filelease-*). */
-const driverCtx = { IT_ROOT: RUN_ROOT, WS_ROOT, spawnHeadless, scenarioEnv, runPresetDelegationSurface }
+const driverCtx = { IT_ROOT: RUN_ROOT, WS_ROOT, spawnHeadless, scenarioEnv, runProductionPreset,
+  runPresetDelegationSurface: (scenario, preset) => runProductionPreset(scenario, preset, 'preset-delegation-surface-probe.js') }
 
 // ---------- assertion collection ----------
 

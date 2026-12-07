@@ -455,6 +455,54 @@ window.__ModuleLoader__.load({
   .weir-taste-grace-actions { align-items: stretch; }
   .weir-taste-grace-actions .weir-ui-button { flex: 1 1 auto; }
 }
+/* Custom Modes shares menu material and the settings control scale. */
+.weir-mode-pill { display: inline-flex; align-items: center; min-width: 0; max-width: min(168px, 100%); border-radius: var(--dsw-radius-sm); }
+.weir-mode-pill[data-active] { background: var(--dsw-alias-bg-layer-1); }
+.weir-mode-pill[data-active] .weir-mode-icon:not([data-accent]) { color: var(--dsw-alias-state-business-primary); }
+.weir-mode-pill[data-pending] { outline: 1px dashed var(--dsw-alias-label-tertiary); outline-offset: -1px; }
+.weir-mode-pill .weir-ui-button { min-width: 0; padding: 0 6px; font-size: var(--dsw-font-xs-13-font-size); line-height: var(--dsw-font-xs-13-line-height); }
+.weir-mode-pill svg, .weir-mode-row-icon { flex: none; }
+.weir-ui-button.weir-mode-icon-button { box-sizing: border-box; width: 28px; min-width: 28px; height: 28px; flex: none; padding: 0; }
+.weir-mode-icon-button[aria-pressed="true"] { color: var(--dsw-alias-state-business-primary); background: var(--dsw-alias-bg-layer-3); }
+.weir-mode-warning-dot { flex: none; width: 6px; height: 6px; border-radius: var(--dsw-radius-xs); background: var(--dsw-alias-state-warn-primary); }
+.weir-mode-icon[data-accent="blue"] { color: var(--dsw-alias-state-business-primary); }
+.weir-mode-icon[data-accent="green"] { color: var(--dsw-alias-state-success-primary); }
+.weir-mode-icon[data-accent="amber"] { color: var(--dsw-alias-state-warn-label); }
+.weir-mode-icon[data-accent="red"] { color: var(--dsw-alias-state-error-primary); }
+.weir-ui-menu.weir-mode-menu { width: 300px; }
+.weir-mode-menu .weir-ui-notice { margin: 4px; padding: 8px; }
+.weir-mode-menu .weir-ui-menu-item { width: 100%; padding-block: 4px; }
+.weir-mode-row-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; }
+.weir-mode-row-subtitle, .weir-mode-row-cue { color: var(--dsw-alias-label-secondary); font-size: var(--dsw-font-xs-13-font-size); line-height: var(--dsw-font-xs-13-line-height); }
+.weir-mode-row-cue { min-width: 0; max-width: 40%; flex: none; }
+.weir-mode-menu .weir-ui-menu-mark { display: inline-flex; flex: none; }
+.weir-mode-studio .weir-ui-page-inner { max-width: 960px; height: auto; }
+.weir-mode-layout { min-width: 0; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 16px; }
+.weir-mode-list { min-width: 0; flex: 1 1 160px; display: flex; flex-direction: column; gap: 12px; }
+.weir-mode-list > * { flex: none; }
+.weir-mode-list .weir-ui-button { width: 100%; justify-content: flex-start; }
+.weir-mode-list .weir-ui-button[aria-pressed="true"] { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-3); }
+.weir-mode-scope { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.weir-mode-scope h3 { margin: 0 0 2px; color: var(--dsw-alias-label-secondary); font-size: var(--dsw-font-xs-13-font-size); line-height: var(--dsw-font-xs-13-line-height); }
+.weir-mode-editor { flex: 3 1 330px; box-sizing: border-box; min-width: 0; max-width: 100%; border: 0.5px solid var(--dsw-alias-settings-card-stroke); display: flex; flex-direction: column; gap: 12px; }
+.weir-mode-editor > * { flex: none; }
+.weir-mode-fields { min-width: 0; display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.weir-mode-fields > * { flex: 1 1 120px; }
+.weir-mode-identity > :first-child { flex: 3 1 150px; }
+.weir-mode-identity > :not(:first-child) { flex-basis: 110px; }
+.weir-mode-form-group { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.weir-mode-check { display: flex; align-items: center; gap: 6px; min-height: 28px; overflow-wrap: anywhere; }
+.weir-mode-check input { width: auto; min-height: 0; flex: none; }
+.weir-mode-editor textarea { resize: vertical; }
+.weir-mode-markdown { white-space: pre-wrap; overflow-wrap: anywhere; }
+.weir-mode-editor output { display: block; overflow-wrap: anywhere; }
+.weir-capability-skill-row { min-width: 0; display: flex; align-items: center; gap: 4px; }
+.weir-capability-skill-row > label { flex: 1; min-width: 0; }
+@media (max-width: 480px) {
+  .weir-mode-studio .weir-ui-page-inner { padding: 12px; }
+  .weir-mode-editor { padding: 12px; }
+  .weir-mode-pill { max-width: min(132px, 100%); }
+}
 `;
 
     function WeirStyles() {
@@ -471,8 +519,16 @@ window.__ModuleLoader__.load({
       "search": [["circle", 7, 7, 4.3], "m10.3 10.3 3.2 3.2"],
       "close": ["m4 4 8 8m0-8-8 8"],
       "pin": ["M5.5 2.5h5l-.8 3.8 2 1.8v1.1H4.3V8.1l2-1.8-.8-3.8ZM8 9.2v4.3"],
+      "code": ["m5.5 4.8-3.2 3.2 3.2 3.2m5-6.4 3.2 3.2-3.2 3.2M9 3.5l-2 9"],
+      "terminal": ["M3.2 3.2h9.6c.6 0 1 .4 1 1v7.6c0 .6-.4 1-1 1H3.2c-.6 0-1-.4-1-1V4.2c0-.6.4-1 1-1Zm1.6 3 2 1.8-2 1.8M8.5 10h2.7"],
+      "bug": ["M5 7.2a3 3 0 0 1 6 0v3.3a3 3 0 0 1-6 0V7.2Zm0 .5L2.8 6.4m8.2 1.3 2.2-1.3M5 10.4H2.8m8.2 0h2.2M6.3 4.7 5.2 2.6m4.5 2.1 1.1-2.1M8 8v5"],
+      "git-branch": [["circle", 4, 3, 1.4], ["circle", 4, 13, 1.4], ["circle", 12, 4, 1.4], "M4 4.4v7.2m8-6.2c0 2.6-2 4-4.6 4H4"],
+      "book-open": ["M2.5 3.4c1.6-.6 3.5-.6 5.5.4 2-.9 3.9-1 5.5-.4v9.2c-1.6-.6-3.5-.5-5.5.4-2-.9-3.9-1-5.5-.4V3.4ZM8 3.8v9.2"],
+      "beaker": ["M6 2.5h4M6.7 2.5v4l-3.5 5.3a1 1 0 0 0 .9 1.7h7.8a1 1 0 0 0 .9-1.7L9.3 6.5v-4M4.7 9.6h6.6"],
+      "shield": ["M8 2.2 13.2 4v3.5c0 3-2.4 5.2-5.2 6.3-2.8-1.1-5.2-3.3-5.2-6.3V4L8 2.2Zm-2 5.7 1.4 1.5 2.7-2.8"],
+      "rocket": ["M6.5 10.8 5.2 9.5c1-4.3 4.6-7 8.3-7 .1 3.7-2.7 7.3-7 8.3ZM5.8 7H4l-2 2 3.2.5m3.8.7V12l-2 2-.5-3.2m-2.4.8-1.6 1.6", ["circle", 10.3, 5.7, .8]],
       "sparkles": ["M8 2.2 9.1 5.6 12.5 6.7 9.1 7.8 8 11.2 6.9 7.8 3.5 6.7 6.9 5.6 8 2.2ZM12.3 10.4l.5 1.4 1.4.5-1.4.5-.5 1.4-.5-1.4-1.4-.5 1.4-.5.5-1.4Z"],
-      "book": ["M2.5 3.4c1.6-.6 3.5-.6 5.5.4 2-.9 3.9-1 5.5-.4v9.2c-1.6-.6-3.5-.5-5.5.4-2-.9-3.9-1-5.5-.4V3.4ZM8 3.8v9.2"],
+      get book() { return this["book-open"]; },
       "globe": [["circle", 8, 8, 5.8], "M2.4 8h11.2M8 2.2c1.8 1.7 2.6 3.7 2.6 5.8S9.8 12.1 8 13.8C6.2 12.1 5.4 10.1 5.4 8S6.2 3.9 8 2.2Z"],
       "folder": ["M2.2 4.3c0-.7.6-1.3 1.3-1.3h3l1.3 1.5h4.7c.7 0 1.3.6 1.3 1.3v6.2c0 .7-.6 1.3-1.3 1.3h-9c-.7 0-1.3-.6-1.3-1.3V4.3Z"],
       "lock": ["M4.2 7.3h7.6c.5 0 .9.4.9.9v4.4c0 .5-.4.9-.9.9H4.2c-.5 0-.9-.4-.9-.9V8.2c0-.5.4-.9.9-.9ZM5.5 7.3V5.4a2.5 2.5 0 0 1 5 0v1.9"],
@@ -492,7 +548,7 @@ window.__ModuleLoader__.load({
       "arrow-right": ["M3.2 8h9.6M9.2 4.4 12.8 8l-3.6 3.6"],
       "cat-architecture": ["M8 2.3 13.5 5.2 8 8.1 2.5 5.2 8 2.3ZM2.5 8.2 8 11.1l5.5-2.9M2.5 11.1 8 14l5.5-2.9"],
       "cat-ui": ["M2.6 3.6c0-.6.5-1 1-1h8.8c.6 0 1 .4 1 1v8.8c0 .6-.4 1-1 1H3.6c-.5 0-1-.4-1-1V3.6ZM2.6 6.4h10.8M6.5 6.4v7"],
-      "cat-coding": ["M5.6 4.8 2.4 8l3.2 3.2M10.4 4.8 13.6 8l-3.2 3.2M8.9 3.6 7.1 12.4"],
+      get "cat-coding"() { return this.code; },
       "cat-writing": ["M3.4 2.6h6.4l2.8 2.8v8c0 .5-.4.8-.8.8H3.4c-.5 0-.8-.3-.8-.8V3.4c0-.5.3-.8.8-.8ZM5 7.5h6M5 10.3h4.2"],
       "cat-workflow": [["circle", 3.6, 4.2, 1.4], ["circle", 12.4, 8, 1.4], ["circle", 3.6, 11.8, 1.4], "M5 4.2h2.2c1.4 0 2 .8 2 2.2v3.2c0 1.4-.6 2.2-2 2.2H5M9.2 8h1.8"],
       "cat-communication": ["M2.6 3.8c0-.7.6-1.2 1.2-1.2h8.4c.7 0 1.2.5 1.2 1.2v6c0 .7-.5 1.2-1.2 1.2H6.5L3.6 13.4V11h-.2c-.5 0-.8-.4-.8-.9V3.8Z"],
@@ -509,7 +565,7 @@ window.__ModuleLoader__.load({
       return jsx.jsxs("svg", {
         width: size, height: size, viewBox: "0 0 16 16", fill: "none",
         stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round",
-        className: props.className, style: props.style, "aria-hidden": "true",
+        className: props.className, style: props.style, "aria-hidden": "true", "data-accent": props.accent,
         "data-weir-icon": name, children,
       });
     }
@@ -1123,7 +1179,7 @@ window.__ModuleLoader__.load({
       return jsx.jsx("div", { className: "weir-ui-menu-separator", role: "separator" });
     }
 
-    function Menu({ open, anchorRef, onClose, focusKey, label, modelPicker, children }) {
+    function Menu({ open, anchorRef, onClose, focusKey, label, modelPicker, className, portal, outsideRef, children }) {
       const menuRef = react.useRef(null);
       const items = () => Array.from(menuRef.current?.querySelectorAll('[role="menuitem"]:not([disabled]), [role="menuitemradio"]:not([disabled])') ?? []);
       const close = reason => {
@@ -1173,14 +1229,14 @@ window.__ModuleLoader__.load({
         // Click (not pointerdown): the browser's pointer focus default has
         // already run, so it cannot override restoration on a focusable target.
         const onOutsideClick = event => {
-          if (!menu.contains(event.target) && !anchorRef.current?.contains(event.target)) close("outside");
+          if (!menu.contains(event.target) && !anchorRef.current?.contains(event.target) && !outsideRef?.current?.contains(event.target)) close("outside");
         };
         menu.ownerDocument.addEventListener("click", onOutsideClick, true);
         return () => menu.ownerDocument.removeEventListener("click", onOutsideClick, true);
-      }, [open, anchorRef, onClose]);
+      }, [open, anchorRef, onClose, outsideRef]);
       if (!open) return null;
-      return jsx.jsx("div", {
-        ref: menuRef, className: "weir-ui-menu", role: "menu", "aria-label": label, tabIndex: -1,
+      const content = jsx.jsx("div", {
+        ref: menuRef, className: ["weir-ui-menu", className].filter(Boolean).join(" "), role: "menu", "aria-label": label, tabIndex: -1,
         popover: typeof globalThis.HTMLElement?.prototype.showPopover === "function" ? "manual" : undefined,
         "data-model-picker": modelPicker || undefined,
         onKeyDown: event => {
@@ -1206,6 +1262,7 @@ window.__ModuleLoader__.load({
         },
         children,
       });
+      return portal ? require("react-dom").createPortal(content, anchorRef.current.ownerDocument.body) : content;
     }
 
     exports.WEIR_UI_CSS = WEIR_UI_CSS;

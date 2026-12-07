@@ -125,7 +125,8 @@ function apply(ctx) {
     providerInfo: (provider) => ({ id: provider, name: 'Mock LLM' }),
     providerRetryPolicy: () => undefined,
     imageRequestPricing: () => undefined,
-    listModels: async (provider) => [{ provider, id: 'mock-1', name: 'Mock One', inputModalities: ['text'] }],
+    listModels: async (provider) => (scenario.id === 'custom-modes' ? ['mock-1', 'mock-2', 'mock-3'] : ['mock-1'])
+      .map(id => ({ provider, id, name: id === 'mock-1' ? 'Mock One' : id, inputModalities: ['text'] })),
     resolveModel: async (provider, model) => modelInfo(provider, model),
     prepareCall: async (provider, model) => ({
       config: { provider, model },

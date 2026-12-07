@@ -1,4 +1,4 @@
-// Weir client chunks: {"client.blackboard-model.js":"1407a5d19f93533aa16d6ea7ac58409713bb3fbd09fdabfb0eeb99d0f48e5405","client.blackboard-panel.js":"d8c37dd5d748d1eb0fd9d94718d06b367800b391a5850616cf4e1f87bc79823b","client.capability-badge.js":"9d7d0564dc10378e44b1c90095055a9dc0ff787073029dad68d98d0f3c250e7b","client.capability-manager.js":"8bac2944eb109a8d88e554934f84e791065eda158f9bcf02065fbfc72cc9a5f3","client.capability-model.js":"6bc91433669cfe62b2018a2cfd241a72470d4edaa8bb5830edcc309fca2b695e","client.capability-presets.js":"11898f8b4d1827e77184a02cee989d10a74e07f07960a0f5f3c4482ad4b01852","client.chain-editor.js":"2092a503922c43353cb155961ab50945d1f981ed8dea057c2d16a67a3e932268","client.chain-model.js":"2e885922cf8c2972725c6eef8bf20c7d1202d961edfb8ad41574dac062d74371","client.disabled-categories-editor.js":"e41783d740be5f444e03572fc42e8e5336ff459a2a7d0e3415cfbd5fc7b2a2e9","client.file-lease-badge.js":"b48b77c28d55fa7f5072201c1f50372ab957609c835122db23edca740ee36533","client.file-lease-tool-model.js":"f72d87b049454ec489b4dffac1f32dabc273947b8a4c55fe07c91ddf320bd899","client.file-lease-tool-view.js":"04364925aff70be05cc21276e81974e778f1e73ae9a426231b5187266d18198f","client.hash-edit-model.js":"71727d47a6ef32ebd2abfb063fa93499a5e607d6716e3ec8983ae056c4fb317f","client.hash-edit-view.js":"a005c1c5bd3c918ffb5014d7f626ce3de4bc28136a40ccddafe7abbee6a472b5","client.lsp-model.js":"30943ed1ed11c1f2770a724da855ea2417c11566c2778c79e17cfc2de499cd80","client.lsp-panel.js":"269fa95270d7b37f740db031e9357faa4ff79871014ea174a925319b7cd05ac1","client.lsp-toggle.js":"ff0b09643a5dda934093821ddbb5c3978709e5fe01cf0a65c1beeea05eaec907","client.mcp-manager.js":"570572c1cdc6d2dff81846a80a1ff5e69e11ee53d186b1f789d2bc51fd57d03b","client.model-picker.js":"243bbf5895d814e32b1bb6c9cf7237957de06e2cf3ae6e8f888009721f2bae18","client.notify-permissions.js":"c2fdfbc57de06ac943bcc5cd554ba3c2fd61c8715b5ade9646900bdf55f06b85","client.notify-web.js":"0943f67d5526ff0fb7cb4f69580e0a9ea54ed06465c513afc51a5a7fb1c55ccf","client.robash-editor.js":"4304e1b27b62563ddef083fc049c1b919cb531364c3c4104d1f99321d13bb7a8","client.robash-model.js":"f4395338a773e8bb48e4f96aeb737cd634edcca0b90af992a7dbbe47be42e451","client.settings-page.js":"3fd09ccd479b133f3f809fbef8078dfc4598015efec04663c3b13df69e985b28","client.taste-card.js":"31054d5f97c411b7ba278af90c77b6a72f7a91ceb49d8a743d6b05e67acc7a3d","client.taste-model.js":"27c296f4d7b53ac52408821a6f4e20f7a78ca22d572415ada7cfc7bd082e3ee4","client.taste-page.js":"cb3ecfbc69c251ba50dc85476139813fca6552bac91a51fba7c724804cee70aa","client.taste-toggle.js":"4ca655974c17432b330a15968fbe6d454c99b11b6c46350eed530cd7ab6cfed2","client.weir-ui.js":"cce60a91d492b56fcca5f6260d9ae5b6d969e3d731c47eed8f949230e4ec6858","client.worktree-model.js":"a2a417c86740647d0e2c786f0f62dcfe1405c580d223f47ecd9c56437baca067","client.worktree-view.js":"218eb6e6fe32b4d07c2d7579526767df22992ac773b99303f322914536982c68"}
+// Weir client chunks: {"client.blackboard-model.js":"1407a5d19f93533aa16d6ea7ac58409713bb3fbd09fdabfb0eeb99d0f48e5405","client.blackboard-panel.js":"d8c37dd5d748d1eb0fd9d94718d06b367800b391a5850616cf4e1f87bc79823b","client.capability-badge.js":"9d7d0564dc10378e44b1c90095055a9dc0ff787073029dad68d98d0f3c250e7b","client.capability-manager.js":"63580416383103caf8d2fe863e2a3f86e0c2d79b5baccf8242421afa85bdf98d","client.capability-model.js":"6bc91433669cfe62b2018a2cfd241a72470d4edaa8bb5830edcc309fca2b695e","client.capability-presets.js":"11898f8b4d1827e77184a02cee989d10a74e07f07960a0f5f3c4482ad4b01852","client.chain-editor.js":"2092a503922c43353cb155961ab50945d1f981ed8dea057c2d16a67a3e932268","client.chain-model.js":"2e885922cf8c2972725c6eef8bf20c7d1202d961edfb8ad41574dac062d74371","client.disabled-categories-editor.js":"e41783d740be5f444e03572fc42e8e5336ff459a2a7d0e3415cfbd5fc7b2a2e9","client.file-lease-badge.js":"b48b77c28d55fa7f5072201c1f50372ab957609c835122db23edca740ee36533","client.file-lease-tool-model.js":"f72d87b049454ec489b4dffac1f32dabc273947b8a4c55fe07c91ddf320bd899","client.file-lease-tool-view.js":"04364925aff70be05cc21276e81974e778f1e73ae9a426231b5187266d18198f","client.hash-edit-model.js":"71727d47a6ef32ebd2abfb063fa93499a5e607d6716e3ec8983ae056c4fb317f","client.hash-edit-view.js":"a005c1c5bd3c918ffb5014d7f626ce3de4bc28136a40ccddafe7abbee6a472b5","client.lsp-model.js":"30943ed1ed11c1f2770a724da855ea2417c11566c2778c79e17cfc2de499cd80","client.lsp-panel.js":"269fa95270d7b37f740db031e9357faa4ff79871014ea174a925319b7cd05ac1","client.lsp-toggle.js":"ff0b09643a5dda934093821ddbb5c3978709e5fe01cf0a65c1beeea05eaec907","client.mcp-manager.js":"570572c1cdc6d2dff81846a80a1ff5e69e11ee53d186b1f789d2bc51fd57d03b","client.mode-model.js":"d6a3776cf5439c0209e2f21d87715ed631cd7b12493b24ca3d26936c8c0a710c","client.mode-studio.js":"13611ebc62523ff3726e74be254a005d37bc504f5fb8b61ae0285fa89fb7a979","client.mode-switcher.js":"b7b24fdce22d8e582f30ed1ba605709dc2267208b037425d39d571b584f9dbe2","client.model-picker.js":"243bbf5895d814e32b1bb6c9cf7237957de06e2cf3ae6e8f888009721f2bae18","client.notify-permissions.js":"c2fdfbc57de06ac943bcc5cd554ba3c2fd61c8715b5ade9646900bdf55f06b85","client.notify-web.js":"0943f67d5526ff0fb7cb4f69580e0a9ea54ed06465c513afc51a5a7fb1c55ccf","client.robash-editor.js":"4304e1b27b62563ddef083fc049c1b919cb531364c3c4104d1f99321d13bb7a8","client.robash-model.js":"f4395338a773e8bb48e4f96aeb737cd634edcca0b90af992a7dbbe47be42e451","client.settings-page.js":"3fd09ccd479b133f3f809fbef8078dfc4598015efec04663c3b13df69e985b28","client.taste-card.js":"31054d5f97c411b7ba278af90c77b6a72f7a91ceb49d8a743d6b05e67acc7a3d","client.taste-model.js":"27c296f4d7b53ac52408821a6f4e20f7a78ca22d572415ada7cfc7bd082e3ee4","client.taste-page.js":"cb3ecfbc69c251ba50dc85476139813fca6552bac91a51fba7c724804cee70aa","client.taste-toggle.js":"4ca655974c17432b330a15968fbe6d454c99b11b6c46350eed530cd7ab6cfed2","client.weir-ui.js":"a252ce0fa003e539d41015d6431ea18b8a9f6989a5b579155c8f9612d0c41339","client.worktree-model.js":"a2a417c86740647d0e2c786f0f62dcfe1405c580d223f47ecd9c56437baca067","client.worktree-view.js":"218eb6e6fe32b4d07c2d7579526767df22992ac773b99303f322914536982c68"}
 window.__ModuleLoader__.load({
 	id: "weir-harness",
 	factory: (require) => {
@@ -35,6 +35,9 @@ window.__ModuleLoader__.load({
 			loading: "Loading Weir settings…",
 			loadFailed: "Weir settings could not be loaded:",
 			tasteTitle: "Preferences & Taste",
+			modesTitle: "Weir Modes",
+			modesLoading: "Loading modes…",
+			modesLoadFailed: "Modes could not be loaded.",
 			tastePanelLabel: "Preferences & Taste",
 			tasteLoading: "Loading preferences…",
 			tasteReadFailed: "Preferences could not be loaded.",
@@ -89,6 +92,9 @@ window.__ModuleLoader__.load({
 			loading: "正在加载 Weir 设置…",
 			loadFailed: "Weir 设置加载失败：",
 			tasteTitle: "偏好与品味",
+			modesTitle: "自定义模式",
+			modesLoading: "正在加载模式…",
+			modesLoadFailed: "无法加载模式。",
 			tastePanelLabel: "偏好与品味",
 			tasteLoading: "正在加载偏好与品味…",
 			tasteReadFailed: "偏好与品味读取失败。",
@@ -140,6 +146,7 @@ window.__ModuleLoader__.load({
 		const ROUTING_SECTION_ID = "weir-model-routing";
 		const ROUTING_ITEM_SLOT = "settings.weir-routing.item";
 		const TASTE_SECTION_ID = "weir-taste";
+		const MODES_SECTION_ID = "weir-modes";
 		const TASTE_ITEM_SLOT = "settings.weir-taste.item";
 		// ---- Chunk-carried dictionaries ----
 		// Every lazily delivered feature chunk carries a pure { en, zh } data
@@ -672,6 +679,64 @@ window.__ModuleLoader__.load({
 				require.async("./client.model-picker.js"),
 				loadSharedUi(),
 			]).then(([picker, ui]) => picker.createModelPicker(ui)));
+			const modesNs = "settings.weir.modes";
+			const modesT = ctx.locale.bind(modesNs);
+			const studioNs = "settings.weir.mode-studio";
+			const studioT = ctx.locale.bind(studioNs);
+			const modeConnection = { rpc: { call: (...args) => ctx.get("connection").rpc.call(...args) } };
+			const loadModeModel = lazyChunks(() => require.async("./client.mode-model.js").then(model => {
+				registerChunkDictionaries(modesNs, model.dictionaries);
+				return { model, channel: model.createModeChannel(modeConnection) };
+			}));
+			const loadModeSwitcher = lazyChunks(() => Promise.all([loadModeModel(), loadSharedUi(), require.async("./client.mode-switcher.js")]));
+			const loadModeStudio = lazyChunks(() => Promise.all([loadModeModel(), loadSharedUi(), require.async("./client.mode-studio.js")]).then(chunks => {
+				registerChunkDictionaries(studioNs, chunks[2].dictionaries);
+				return chunks;
+			}));
+			let modeRevision = 0;
+			const modeListeners = new Set();
+			const modeRevisions = {
+				getSnapshot: () => modeRevision,
+				subscribe: listener => { modeListeners.add(listener); return () => modeListeners.delete(listener); },
+			};
+			const notifyModeRead = () => { modeRevision++; for (const listener of modeListeners) listener(); };
+			const executeMode = async (sessionId, target) => {
+				const { model } = await loadModeModel();
+				await model.executeMode(ctx.remote.commands, sessionId, target);
+				notifyModeRead();
+			};
+			const modePinFace = lazyChunks(() => Promise.all([loadModeModel(), loadSharedUi()]).then(([{ model, channel }, ui]) => ({ model, channel, ui, execute: executeMode, t: modesT })));
+			const manageModes = () => {
+				// DSH's settings shell shares this already-created root store across
+				// launchers. Do not replace settings.launcher (the Account menu).
+				const shell = ctx.slots.entriesOfSlot("sidebar.settings")[0]?.store;
+				const actions = shell?.create()?.actions;
+				if (!actions?.openSection) throw new Error("Settings section navigation unavailable.");
+				actions.openSection(MODES_SECTION_ID);
+			};
+			function ModeSwitcherWrapper(props) {
+				const preset = typeof props.useProjection === "function" ? props.useProjection("agentPreset") : undefined;
+				const enabled = Boolean(props.sessionId) && (preset === undefined || preset === "weir" || preset === "weir-creative");
+				const arrival = useChunkArrival(loadModeSwitcher, enabled);
+				if (!enabled || !arrival?.chunks) return null;
+				const [{ model, channel }, ui, { ModeSwitcher }] = arrival.chunks;
+				return react_jsx_runtime.jsx(ModeSwitcher, { ...props, model, ui, channel, t: modesT, execute: executeMode, manage: manageModes, revisions: modeRevisions }, props.sessionId);
+			}
+			const noSessions = { getSnapshot: () => undefined, subscribe: () => () => {} };
+			let sessionList = noSessions;
+			ctx.inject?.(["sessions"], scope => { sessionList = scope.sessions.list; return () => { sessionList = noSessions; }; });
+			const getModeSession = () => ctx.remote.session;
+			function ModeStudioWrapper(props) {
+				const arrival = useChunkArrival(loadModeStudio);
+				const picker = useChunkArrival(loadModelPickerChunk);
+				const list = react.useSyncExternalStore(sessionList.subscribe, sessionList.getSnapshot);
+				if (!arrival?.chunks) return react_jsx_runtime.jsx("div", { role: "status", children: props.t(arrival?.error ? "modesLoadFailed" : "modesLoading") });
+				const [{ model, channel }, ui, { ModeStudio }] = arrival.chunks;
+				const sessionId = model.mainSessionOf(list);
+				const translate = key => Object.hasOwn(model.dictionaries.en, key) ? modesT(key) : studioT(key);
+				return react_jsx_runtime.jsx(ModeStudio, { title: props.t("modesTitle"), model, ui, t: translate, channel, sessionId,
+					picker: picker?.chunks, getSession: getModeSession, onCatalogChanged: notifyModeRead }, sessionId ?? "profile");
+			}
 			// Web notification delivery: the page half of "notify as DeepSeek Harness".
 			// It long-polls the host for notes the host decided to send and shows
 			// them as web notifications. Started here (not from the settings page) so
@@ -931,6 +996,7 @@ window.__ModuleLoader__.load({
 			// mutations and preset verbs via the /capabilities command surface).
 			const capabilityVerbs = (sessionId) => ({
 				sessionId,
+				loadModePin: () => modePinFace(),
 				fetchReceipt: (sid) => capabilityRead("receipt", sid, null),
 				fetchSkillPaths: (sid) => capabilityRead("skillPaths", sid, {
 					status: "unavailable", saved: false, revision: 0, paths: [],
@@ -950,13 +1016,21 @@ window.__ModuleLoader__.load({
 				},
 				// The panel distinguishes loading (promise pending) from failure
 				// (explicit error surface) — a null payload maps to the error state.
-				applySelection: (sid, draft) => capabilityPayload(sid, `/capabilities apply ${JSON.stringify(draft)}`, true),
+				applySelection: async (sid, draft) => {
+					const response = await capabilityPayload(sid, `/capabilities apply ${JSON.stringify(draft)}`, true);
+					notifyModeRead();
+					return response;
+				},
 				mcpAdd: (sid, spec) => capabilityPayload(sid, `/capabilities mcp-add ${JSON.stringify(spec)}`),
 				mcpPreview: (sid, request) => capabilityMutation("mutate", sid, request),
 				mcpMutate: (sid, request) => capabilityMutation("mutate", sid, request),
 				mcpBatch: (sid, request) => capabilityMutation("batch", sid, request),
 				skillPathAdd: (sid, request) => capabilityMutation("skillPathAdd", sid, request),
-				skillPathRemove: (sid, request) => capabilityMutation("skillPathRemove", sid, request),
+				skillPathRemove: async (sid, request) => {
+					const response = await capabilityMutation("skillPathRemove", sid, request);
+					if (response.saved) notifyModeRead();
+					return response;
+				},
 				fetchListing: (sid) => capabilityRead("list", sid, { error: true }),
 				fetchConditions: (sid) => capabilityRead("conditions", sid, { error: true }),
 				// The manager forwards only its established props. Adapt the lazy view
@@ -1006,7 +1080,10 @@ window.__ModuleLoader__.load({
 								...panelProps,
 								fetchSkillPaths: props.fetchSkillPaths,
 								skillPathAdd: props.skillPathAdd,
-								skillPathRemove: props.skillPathRemove
+								skillPathRemove: props.skillPathRemove,
+								loadModePin: props.loadModePin,
+								useProjection: props.useProjection,
+								key: props.sessionId,
 							});
 							return { Badge: badge.CapabilityBadge, model, Panel, McpManagerView: mcp?.McpManagerView, McpManagerBoundary: mcp?.McpManagerBoundary };
 						});
@@ -1055,7 +1132,7 @@ window.__ModuleLoader__.load({
 				const [model, panel, mcp] = arrival.chunks;
 				// The same view tree the composer popover renders — the sidebar is
 				// just the outer frame (D1). No onClose: the pane chrome owns closing.
-				return react_jsx_runtime.jsx(panel.CapabilityManagerPanel, { ...props, t: capabilityT, model, shell: "sidebar", McpManagerView: mcp?.McpManagerView, McpManagerBoundary: mcp?.McpManagerBoundary });
+				return react_jsx_runtime.jsx(panel.CapabilityManagerPanel, { ...props, t: capabilityT, model, shell: "sidebar", McpManagerView: mcp?.McpManagerView, McpManagerBoundary: mcp?.McpManagerBoundary }, props.sessionId);
 			}
 			ctx.inject?.(["sidebarRightTabs"], (sidebarScope) => {
 				capabilitySidebarTab = true;
@@ -1636,6 +1713,13 @@ window.__ModuleLoader__.load({
 			}, TasteGraceCardWrapper)), "ui-weir-settings: taste grace card");
 			ctx.effect(() => ctx.slots.inject("sidebar.panellist", () => ctx.slots.register({ name: "sidebar.panellist", id: "weir-taste", order: 11, label: () => t("tastePanelLabel") }, TastePanelIcon)), "ui-weir-settings: taste panel entry");
 			ctx.effect(() => ctx.slots.inject("main", () => ctx.slots.register({ name: "main", key: "weir-taste", children: { "weir-taste.tab": { kind: "list", scope: "root" } } }, TastePageWrapper)), "ui-weir-settings: taste page");
+			ctx.effect(() => ctx.slots.inject("conversation.input.left", () => ctx.slots.register({
+				name: "conversation.input.left", id: "weir-mode-switcher", order: 10, locale: NS,
+				inject: sessionId => ({ sessionId }),
+			}, ModeSwitcherWrapper)), "ui-weir-settings: composer modes");
+			ctx.effect(() => ctx.slots.inject("settings.section", () => ctx.slots.register({
+				name: "settings.section", id: MODES_SECTION_ID, order: 43, label: () => t("modesTitle"), locale: NS,
+			}, ModeStudioWrapper)), "ui-weir-settings: mode studio");
 		}
 		exports.NS = NS;
 		exports.apply = apply;

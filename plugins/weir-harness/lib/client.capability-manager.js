@@ -910,6 +910,13 @@ window.__ModuleLoader__.load({
 				]
 			});
 		}
+		function ModePinButton({ ui, t, action, name, disabled, onChoose }) {
+			const label = t(action.pressed ? "unpin" : "pin").replace("{name}", name);
+			return react_jsx_runtime.jsx(ui.Button, { className: "weir-mode-icon-button", variant: "ghost", disabled,
+				"aria-label": label, title: label, "aria-pressed": action.pressed,
+				onClick: () => onChoose(action.target), children: react_jsx_runtime.jsx(ui.WeirIcon, { name: "pin" }),
+			});
+		}
 		function CapabilityManagerPanel(props) {
 			const model = props.model;
 			// Echo-guard like the Badge: an unregistered dictionary entry must
@@ -936,6 +943,23 @@ window.__ModuleLoader__.load({
 			const listingRequest = react.useRef(0);
 			const applying = react.useRef(false);
 			const [commit, setCommit] = react.useState(null);
+			const [pin, setPin] = react.useState(null);
+			const [pinBusy, setPinBusy] = react.useState(false);
+			const [pinError, setPinError] = react.useState(false);
+			const [pinCatalog, setPinCatalog] = react.useState(null);
+			const pinFlight = react.useRef(false);
+			const modeWire = typeof props.useProjection === "function" ? props.useProjection("weirMode") : undefined;
+			async function choosePin(target) {
+				if (pinFlight.current || applying.current) return;
+				pinFlight.current = true;
+				setPinBusy(true); setPinError(false);
+				try {
+					await pin.execute(props.sessionId, target);
+					if (modeWire === undefined) await refreshAll();
+				}
+				catch { setPinError(true); }
+				finally { pinFlight.current = false; setPinBusy(false); }
+			}
 
 			const refreshReceipt = async () => {
 				if (typeof props.fetchReceipt !== "function") return null;
@@ -983,6 +1007,20 @@ window.__ModuleLoader__.load({
 				}
 				return () => { alive = false; ++receiptRequest.current; ++listingRequest.current; };
 			}, [props.sessionId]);
+			react.useEffect(() => {
+				if (tab !== "skills" || !props.loadModePin || pin) return;
+				let live = true;
+				props.loadModePin().then(face => { if (live) setPin(face); }, () => {});
+				return () => { live = false; };
+			}, [tab, props.loadModePin, pin]);
+			react.useEffect(() => {
+				if (tab !== "skills" || !pin || !listing || listing.error) return;
+				let live = true;
+				Promise.all([pin.channel.catalog(props.sessionId), modeWire === undefined ? pin.channel.status(props.sessionId) : null]).then(([catalog, status]) => {
+					if (live) setPinCatalog({ listing, enabled: new Set(catalog.enabledSkills.map(skill => skill.id)), status });
+				}, () => { if (live) setPinCatalog(null); });
+				return () => { live = false; };
+			}, [tab, pin, props.sessionId, listing, modeWire]);
 			const toggle = (kind, name) => {
 				if (draft && commit?.phase !== "submitting") { setDraft(model.draftToggle(draft, kind, name)); setCommit(null); }
 			};
@@ -1094,6 +1132,8 @@ window.__ModuleLoader__.load({
 			}
 			const partition = model.partitionManagerListing(listing);
 			const skillRows = model.groupSkillRows(model.filterSkillRows(partition.skills, query));
+			const activeMode = modeWire === undefined ? pinCatalog?.status?.active : pin?.model.stateOf(modeWire).active;
+			const appliedSkills = draft?.appliedSourceIssue ? [] : draft?.applied.skills;
 			const skillKeys = new Set((draft?.skills ?? []).map(model.skillEntryKeyOf));
 			const check = model.skillDraftConflicts(draft, listing);
 			const sourceLabels = model.skillSourceLabels(partition.skills);
@@ -1122,7 +1162,9 @@ window.__ModuleLoader__.load({
 				const selectedConflict = selectedKeys.has(model.skillEntryKeyOf(skill.identity));
 				const source = skill.identity ? sourceOf(skill.identity) : skill.source;
 				const rest = selected ? tint(ACCENT, 8) : "transparent";
-				return react_jsx_runtime.jsxs("label", {
+				const eligible = pinCatalog?.listing === listing && pinCatalog?.enabled.has(skill.name);
+				const action = eligible && pin?.model.skillPinOf(skill, appliedSkills, activeMode, model.skillEntryKeyOf);
+				return react_jsx_runtime.jsxs("div", { className: "weir-capability-skill-row", children: [react_jsx_runtime.jsxs("label", {
 					style: { ...S.row.base, background: rest },
 					...ring,
 					...hover(selected ? tint(ACCENT, 12) : HOVER_BG, rest),
@@ -1146,7 +1188,8 @@ window.__ModuleLoader__.load({
 							skill.description ? react_jsx_runtime.jsx("span", { style: S.row.desc, title: skill.description, children: skill.description }) : null
 						] })
 					]
-				}, `${model.skillIdentityKeyOf(skill.identity) ?? `${skill.scopeKey}:${skill.name}`}:${index}`);
+				}), action ? react_jsx_runtime.jsx(ModePinButton, { ui: pin.ui, t: pin.t, action, name: skill.name, disabled: pinBusy || selectionDisabled, onChoose: choosePin }) : null
+				] }, `${model.skillIdentityKeyOf(skill.identity) ?? `${skill.scopeKey}:${skill.name}`}:${index}`);
 			};
 			const legacyActions = [...ambiguous, ...unknown].map(item => react_jsx_runtime.jsxs("div", { style: S.list.card, children: [
 				react_jsx_runtime.jsx("div", { style: S.form.title, children: t("capability.unresolvedNameTitle", "Choose a source for legacy name {name}").replace("{name}", item.name) }),
@@ -1157,7 +1200,8 @@ window.__ModuleLoader__.load({
 			] }, item.name));
 			const body = tab === "skills"
 				? react_jsx_runtime.jsxs(react_jsx_runtime.Fragment, {
-						children: [...(skillRows.length === 0 ? [react_jsx_runtime.jsx(StatePanel, { icon: "search", title: t("capability.noSkills", "No skills match.") })] : skillRows.map((group) => react_jsx_runtime.jsxs("div", {
+						children: [pinError && pin ? react_jsx_runtime.jsx(pin.ui.Notice, { tone: "error", children: pin.t("switchFailed") }) : null,
+							...(skillRows.length === 0 ? [react_jsx_runtime.jsx(StatePanel, { icon: "search", title: t("capability.noSkills", "No skills match.") })] : skillRows.map((group) => react_jsx_runtime.jsxs("div", {
 							style: S.list.group,
 							children: [
 								react_jsx_runtime.jsxs("div", {
@@ -1350,6 +1394,7 @@ window.__ModuleLoader__.load({
 		};
 		exports.dictionaries = dictionaries;
 		exports.CapabilityManagerPanel = CapabilityManagerPanel;
+		exports.ModePinButton = ModePinButton;
 		return module.exports;
 	}
 });

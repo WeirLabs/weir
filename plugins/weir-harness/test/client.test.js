@@ -45,6 +45,7 @@ describe('weir settings client half', () => {
         return undefined
       },
       useRef: (initial) => ({ current: initial }),
+      useSyncExternalStore: (_subscribe, read) => read(),
       Component: class {
         constructor(props) {
           this.props = props
@@ -142,6 +143,7 @@ describe('weir settings client half', () => {
     const weirUiChunk = { WeirStyles: () => null }
     const entryWindow = globalThis.window
     const { exports: tasteModelChunk } = await loadClientChunk('lib/client.taste-model.js')
+    const { exports: modeModelChunk } = await loadClientChunk('lib/client.mode-model.js')
     globalThis.window = entryWindow
     const tastePageChunk = { TastePage: (props) => ({ __tastePage: props }) }
     const chunkModules = {
@@ -174,6 +176,9 @@ describe('weir settings client half', () => {
       './client.weir-ui.js': weirUiChunk,
       './client.taste-model.js': tasteModelChunk,
       './client.taste-page.js': tastePageChunk,
+      './client.mode-model.js': modeModelChunk,
+      './client.mode-switcher.js': { ModeSwitcher: () => null },
+      './client.mode-studio.js': { ModeStudio: () => null, dictionaries: markerDict('modeStudio') },
     }
     if (realPicker) {
       const { exports: ui } = await loadClientChunk('lib/client.weir-ui.js', requireStub)
@@ -413,6 +418,7 @@ describe('weir settings client half', () => {
       // the seven read-only edit-lock conversation cards (edit-lock-tool-cards D2)
       'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview',
       'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main',
+      'conversation.input.left', 'settings.section',
       'settings.section', 'settings.weir.item',
       // the model-routing page: its own section + item slot registrations
       'settings.section', 'settings.weir-routing.item',
@@ -488,7 +494,27 @@ describe('weir settings client half', () => {
     // the model-routing page (order 41) and the Taste page (order 42)
     slotInjects.filter(inject => inject.name === 'settings.section').forEach(inject => inject.fn())
     const sectionEntries = slotRegistrations.filter((registration) => registration.definition.name === 'settings.section')
-    expect(sectionEntries).toHaveLength(3)
+    expect(sectionEntries).toHaveLength(4)
+    const modes = sectionEntries.find(registration => registration.definition.id === 'weir-modes')
+    expect(modes.definition.order).toBe(43)
+    expect(modes.definition.label()).toBe('modesTitle')
+    expect(modes.definition.children).toBeUndefined()
+    slotInjects.find(inject => inject.name === 'conversation.input.left').fn()
+    const modeSwitcher = slotRegistrations.find(registration => registration.definition.id === 'weir-mode-switcher')
+    expect(modeSwitcher.definition.order).toBe(10)
+    expect(modeSwitcher.definition.inject('s1')).toEqual({ sessionId: 's1' })
+    const openedSections = []
+    ctx.slots.entriesOfSlot = name => {
+      expect(name).toBe('sidebar.settings')
+      return [{ options: {}, store: { create: () => ({ actions: { openSection: id => openedSections.push(id) } }) } }]
+    }
+    reactStub.begin()
+    modeSwitcher.component({ sessionId: 's1' })
+    await flush()
+    reactStub.begin()
+    modeSwitcher.component({ sessionId: 's1' }).manage()
+    expect(openedSections).toEqual(['weir-modes'])
+    reactStub.reset()
     const { definition: sectionDef, component: sectionComponent } = sectionEntries.find((registration) => registration.definition.id === 'weir-settings')
     const routingSectionEntry = sectionEntries.find((registration) => registration.definition.id === 'weir-model-routing')
     expect(routingSectionEntry).toBeTruthy()
@@ -792,7 +818,12 @@ describe('weir settings client half', () => {
     expect(surface.inject).toContain('remote.commands')
     const { ctx, slotInjects, slotRegistrations, executed } = makeCtx()
     surface.apply(ctx)
-    expect(slotInjects.map((inject) => inject.name)).toEqual(['conversation.input.right', 'tool.call.toolview', 'conversation.input.right', 'sidebar.session.row.leading', 'conversation.session.header.utilities', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'conversation.input.right', 'conversation.session.header.utilities', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main'])
+    expect(slotInjects.map(inject => inject.name)).toEqual([
+      'conversation.input.right', 'tool.call.toolview', 'conversation.input.right', 'sidebar.session.row.leading', 'conversation.session.header.utilities',
+      ...Array(7).fill('tool.call.toolview'), 'conversation.input.right', 'conversation.session.header.utilities',
+      ...Array(7).fill('tool.call.toolview'), 'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main',
+      'conversation.input.left', 'settings.section',
+    ])
     slotInjects[0].fn()
     const { definition } = slotRegistrations[0]
     expect(definition.id).toBe('weir-lsp-toggle')
@@ -2398,6 +2429,7 @@ describe('weir settings client half', () => {
     'tasteGraceMaxMs', 'tasteGraceMaxMsHint', 'tasteTimeoutMs', 'tasteTimeoutMsHint',
     // Taste shell, visual sidecar editor, and management page.
     'tasteTitle', 'tastePanelLabel', 'tasteLoading', 'tasteReadFailed',
+    'modesTitle', 'modesLoading', 'modesLoadFailed',
     'tastePendingBubbleTitle', 'tastePendingAnnounce', 'tasteChainProvider', 'tasteChainModel',
     'tasteChainEffort', 'tasteChainIncomplete', 'tastePageTitle', 'tastePageSummaryGlobal',
     'tastePageSummaryWorkspace', 'tastePageSummaryAll', 'tasteNewPreference', 'tasteLoadFailed',

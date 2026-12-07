@@ -83,7 +83,7 @@ test('the panel keeps an identical hook count across loading, loaded and MCP vie
   expect(findAll(mcp, node => typeof node.__type === 'function' && node.managed)).toHaveLength(1)
   const hookCounts = renders.map(render => `${render.useState}/${render.useEffect}`)
   expect(new Set(hookCounts).size).toBe(1)
-  expect(hookCounts[0]).toBe('7/1')
+  expect(hookCounts[0]).toBe('11/3')
 })
 
 // Visual polish (capabilities-panel-visual-polish): additive structural
