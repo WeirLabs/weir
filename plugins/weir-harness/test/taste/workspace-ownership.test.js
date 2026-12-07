@@ -7,10 +7,30 @@ import { TasteBroker } from '../../src/taste/broker.js'
 import { createTasteRemoteService } from '../../src/taste/remote.js'
 import { runExtraction } from '../../src/taste/capture/extractor.js'
 import { applyTasteAutoAnswerHook } from '../../src/taste/auto-answer/hook.js'
+import { createRuntimeTasteView } from '../../src/taste/runtime-visibility.js'
 
 const tuple = { when: 'Drafting', prefer: 'Use plain language', over: 'Use jargon', because: 'Readers can follow', tier: 'hot' }
 const target = workspaceId => ({ scope: 'workspace', workspaceId })
 const global = { scope: 'global' }
+const { tier: _tier, ...counterfactual } = tuple
+const route = { provider: 'mock', model: 'taste' }
+const questions = [{ id: 'draft', question: 'How should we draft this?', options: [{ label: 'Plain' }, { label: 'Formal' }] }]
+const proposal = entry => ({ outcome: 'propose', answers: [{ id: 'draft', selected: ['Plain'] }], rationale: 'Matches the visible preference', citedEntryIds: [entry.entryId] })
+const ids = rows => rows.map(row => row.entryId).sort()
+const reinforce = entry => ({ action: 'reinforce', targetEntryId: entry.entryId })
+const create = (scope, prefer) => ({ ...counterfactual, prefer, scope, action: 'create', confidence: 'high', categories: ['general'] })
+
+function sidecar(respond) {
+  return { listProviders: () => [{ id: route.provider }], listModels: () => [{ id: route.model }], resolveModelInfo: () => ({ id: route.model }),
+    async *stream({ messages }) {
+      const payload = await respond(JSON.parse(messages[0].content[0].text))
+      yield { type: 'text-delta', text: JSON.stringify(payload) }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    } }
+}
+
+const extract = (broker, llm, session, citedEntryIds) => runExtraction({ llm, route, timeoutMs: 2000, broker, session,
+  sessionId: session.id, workspaceKey: session.header.cwd, triggerKind: 'question_answer', strength: 'strong', windowText: 'Drafting', keywords: 'Drafting', citedEntryIds })
 
 function fixture(t) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'weir-taste-workspaces-')))
@@ -45,6 +65,141 @@ function fixture(t) {
 }
 
 const render = (broker, session) => broker.renderTier1({ agent: { session } })
+
+async function ownedFixture(t, options) {
+  const f = fixture(t)
+  const sessions = ['a', 'b', 'unbound'].map(id => {
+    const path = f.dir(id)
+    f.register(id, path)
+    return Object.assign(f.session(`s-${id}`, path), { requestContext: () => route })
+  })
+  const broker = f.broker('ownership', undefined, options)
+  const seed = (where, prefer) => broker.createEntry({ entry: { ...tuple, prefer }, target: where })
+  const entries = await Promise.all([seed(global, 'Global rule'), seed(target('a'), 'A private rule'), seed(target('b'), 'B private rule')])
+  const rejected = await Promise.all([seed(global, 'Reject global rule'), seed(target('a'), 'Reject A private rule'), seed(target('b'), 'Reject B private rule')])
+  for (const entry of rejected) await broker.setStatus({ entryId: entry.entryId, status: 'rejected' })
+  return { broker, sessions, entries, rejected }
+}
+
+test('SQLite runtime selection is global plus one owner, never a management owner override', async t => {
+  const { broker, sessions, entries, rejected } = await ownedFixture(t)
+  const [universal, a, b] = entries
+  const [sa, sb, unbound] = sessions
+  const inventory = await broker.listWorkspaces()
+  const live = { statuses: ['active'] }
+  for (const [session, ownerId, selected, suppressed] of [
+    [sa, a.ownerId, [universal, a], rejected.slice(0, 2)],
+    [sb, b.ownerId, [universal, b], [rejected[0], rejected[2]]],
+    [unbound, undefined, [universal], rejected.slice(0, 1)],
+  ]) {
+    const view = createRuntimeTasteView(broker.entries, ownerId)
+    // Even extra raw-store flags cannot widen the view or expose tombstones.
+    assert.deepEqual(ids(view.list({ ...live, ownerId: undefined, includeGlobal: false })), ids(selected))
+    const narrowed = view.list({ ...live, scope: 'workspace', ownerId: session === sb ? a.ownerId : b.ownerId })
+    assert.deepEqual(ids(narrowed), ids(selected.filter(entry => entry.scope === 'workspace')))
+    assert.deepEqual(ids(view.listSuppressions({ ownerId: undefined })), ids(suppressed))
+    assert.deepEqual(ids(entries.map(entry => view.get(entry.entryId)).filter(Boolean)), ids(selected))
+    assert.deepEqual(ids(await broker.recall({ query: 'Drafting', ownerId: b.ownerId }, session)), ids(selected))
+    assert.deepEqual(ids(await broker.recall({ scope: 'workspace' }, session)), ids(narrowed))
+    const card = render(broker, session)
+    const slice = await broker.renderChildSlice({ workspaceKey: session.header.cwd, targetKind: 'category', targetName: 'deep' })
+    for (const entry of entries) {
+      assert.equal(card.includes(entry.prefer), selected.includes(entry))
+      assert.equal(slice.includes(entry.prefer), selected.includes(entry))
+    }
+    assert.equal(render(broker, session), card)
+  }
+  assert.deepEqual(await broker.listWorkspaces(), inventory)
+  assert.equal(inventory.workspaces.find(row => row.workspaceId === 'unbound').ownerId, null)
+  for (const [filters, selected, suppressed] of [[{}, entries, rejected], [{ ownerId: null }, [universal], [rejected[0]]],
+    [{ ownerId: b.ownerId }, [b], [rejected[2]]]]) {
+    assert.deepEqual(ids(broker.listEntries({ ...filters, ...live })), ids(selected))
+    assert.deepEqual(ids(broker.listSuppressions(filters)), ids(suppressed))
+  }
+  const deleted = await broker.deleteEntry({ entryId: a.entryId })
+  const view = createRuntimeTasteView(broker.entries, a.ownerId)
+  assert.equal(view.get(a.entryId), null)
+  assert.deepEqual(ids(view.list({ ...live, includeDeleted: true })), [universal.entryId])
+  assert.equal(broker.getEntry({ entryId: a.entryId }).deletedAt, deleted.deletedAt)
+})
+
+test('actual capture and answer packs keep identical owner boundaries with different status rules', async t => {
+  const packs = []
+  let reply
+  const llm = sidecar(pack => { packs.push(pack); return reply })
+  const { broker, sessions: [sa, sb, unbound], entries: [universal, a, b], rejected } = await ownedFixture(t, { llm })
+  const candidate = await broker.remember({ ...tuple, when: 'Reviewing headings', prefer: 'A candidate rule', scope: 'workspace' }, sa)
+  await broker.setStatus({ entryId: candidate.entryId, status: 'candidate' })
+  const disabled = await broker.createEntry({ entry: { ...tuple, prefer: 'A disabled rule' }, target: target('a') })
+  await broker.setStatus({ entryId: disabled.entryId, status: 'disabled' })
+  const deleted = await broker.createEntry({ entry: { ...tuple, prefer: 'A deleted rule' }, target: target('a') })
+  await broker.deleteEntry({ entryId: deleted.entryId })
+  const cited = [b, a, candidate, disabled, deleted, universal].map(entry => entry.entryId)
+  const fingerprints = new Map(broker.listSuppressions().map(row => [row.entryId, row.fingerprint]))
+  for (const [session, eligible, answerEntries, suppressed] of [
+    [unbound, [universal], [universal], rejected.slice(0, 1)],
+    [sa, [universal, a, candidate], [universal, a], rejected.slice(0, 2)],
+    [sb, [universal, b], [universal, b], [rejected[0], rejected[2]]],
+  ]) {
+    // The same direct IDs (including foreign, disabled and deleted rows) enter
+    // each run. The candidate has no match for the capture query, so only
+    // the direct lookup can admit it.
+    reply = { actions: [reinforce(candidate), reinforce(b)] }
+    const capture = await extract(broker, llm, session, cited)
+    assert.equal(capture.reinforced, Number(session !== unbound))
+    assert.equal(capture.filtered, session === unbound ? 2 : 1)
+    assert.deepEqual(ids(packs.at(-1).existing), ids(eligible))
+    assert.deepEqual(packs.at(-1).suppressions.map(row => row.fingerprint).sort(), suppressed.map(row => fingerprints.get(row.entryId)).sort())
+    reply = proposal(universal)
+    assert.equal((await broker.handleQuestionHook({ agent: { session }, request: { questions } })).outcome, 'propose')
+    assert.deepEqual(ids(packs.at(-1).entries), ids(answerEntries))
+  }
+  assert.equal(broker.getEntry({ entryId: candidate.entryId }).reinforcements, 1)
+  assert.equal((await broker.listWorkspaces()).workspaces.find(row => row.workspaceId === 'unbound').ownerId, null)
+})
+
+test('rebinding inside the inference window rejects both stale writes and stale answers', { timeout: 5000 }, async t => {
+  const captureStarted = Promise.withResolvers(), answerStarted = Promise.withResolvers(), resume = Promise.withResolvers()
+  let paused = true
+  const llm = sidecar(async pack => {
+    if (!paused) return proposal(b)
+    const capture = 'existing' in pack
+    const started = capture ? captureStarted : answerStarted
+    started.resolve(pack)
+    await resume.promise
+    return capture ? { actions: [create('global', 'Stale global rule'), create('workspace', 'Stale workspace rule'),
+      reinforce(a), { action: 'refine', targetEntryId: universal.entryId, addExceptions: ['Stale exception'] },
+      { action: 'suggest_repo_doc', title: 'Stale note', content: 'Do not save', targetDoc: 'AGENTS.md' }] } : proposal(a)
+  })
+  const { broker, sessions: [session], entries: [universal, a, b], rejected } = await ownedFixture(t, { llm, config: { tasteTimeoutMs: 2000 } })
+  const input = { agent: { session }, questions, wait: { callId: 'stale-answer' } }
+  let handler
+  applyTasteAutoAnswerHook({ on: (_event, listener) => { handler = listener } }, () => broker)
+  const capture = extract(broker, llm, session)
+  const answer = handler(input, () => 'native fallback')
+  const [capturePack, answerPack] = await Promise.all([captureStarted.promise, answerStarted.promise])
+  try {
+    assert.deepEqual(ids(capturePack.existing), ids([universal, a]))
+    assert.deepEqual(ids(answerPack.entries), ids([universal, a]))
+    const binding = { ownerId: b.ownerId, workspaceId: 'a' }
+    await broker.bindWorkspace({ ...binding, confirmation: broker.previewWorkspaceBinding(binding).confirmation })
+  } finally { resume.resolve() }
+  const captured = await capture
+  assert.equal(captured.outcome, 'noop')
+  assert.equal(captured.created + captured.reinforced + captured.refined + captured.docSuggested, 0)
+  assert.equal(await answer, 'native fallback')
+  assert.equal(await broker.caseForCall({ sessionId: session.id, callId: input.wait.callId }), null)
+  assert.equal(broker.getEntry({ entryId: a.entryId }).appliedCount, 0)
+  assert.equal(broker.getEntry({ entryId: a.entryId }).reinforcements, 0)
+  assert.deepEqual(broker.listEvidence({ entryId: a.entryId }), [])
+  assert.deepEqual(broker.listEvidence({ entryId: universal.entryId }), [])
+  assert.deepEqual(broker.listDocSuggestions(), [])
+  assert.deepEqual(ids(broker.listEntries()), ids([universal, a, b, ...rejected]))
+  assert.deepEqual(ids(await broker.recall({ scope: 'workspace' }, session)), [b.entryId])
+  paused = false
+  const next = await broker.handleQuestionHook({ agent: { session }, request: { questions } })
+  assert.deepEqual(next.citedEntryIds, [b.entryId])
+})
 
 test('management RPC creates for another ordinary directory without leaking across runtime owners', async t => {
   const f = fixture(t)
@@ -124,9 +279,10 @@ test('headless exact cwd creates only on write and continues when that directory
   const alias = join(f.home, 'alias'); symlinkSync(cwd, alias, 'junction')
   const sa = f.session('sa', alias), sb = f.session('sb', nested)
   let broker = f.broker('headless', null)
-  await broker.createEntry({ entry: { ...tuple, prefer: 'Global note' } })
+  const universal = await broker.createEntry({ entry: { ...tuple, prefer: 'Global note' } })
+  assert.deepEqual(ids(await broker.recall({}, sa)), [universal.entryId])
+  assert.deepEqual(await broker.recall({ scope: 'workspace' }, sa), [])
   assert.deepEqual((await broker.listWorkspaces()).owners, [])
-  assert.equal(await broker.recall({ scope: 'workspace' }, sa).then(x => x.length), 0)
   const local = await broker.remember({ ...tuple, scope: 'workspace', prefer: 'Plain folder note' }, sa)
   assert.match(render(broker, sa), /Plain folder note/)
   assert.doesNotMatch(render(broker, sb), /Plain folder note/)
@@ -137,6 +293,52 @@ test('headless exact cwd creates only on write and continues when that directory
   await broker.reconcileWorkspaces()
   assert.equal((await broker.listWorkspaces()).workspaces[0].ownerId, local.ownerId)
   assert.match(render(broker, sa), /Plain folder note/)
+})
+
+test('capture cannot save to an old exact-directory target when an unowned live session changes cwd during inference', { timeout: 5000 }, async t => {
+  const f = fixture(t)
+  const a = f.dir('a'), b = f.dir('b')
+  const session = f.session('sa', a)
+  const broker = f.broker('headless', null)
+  const universal = await broker.createEntry({ entry: { ...tuple, prefer: 'Global note' } })
+  const requested = Promise.withResolvers(), reply = Promise.withResolvers()
+  const flight = extract(broker, sidecar(() => { requested.resolve(); return reply.promise }), session)
+  await requested.promise
+  session.header.cwd = b // Both directories still have the same global-only read range.
+  assert.equal(broker.sameEffectiveWorkspace({ ownerId: null }, session, [universal.entryId]), true)
+  reply.resolve({ actions: [create('workspace', tuple.prefer)] })
+  const result = await flight
+  assert.equal(result.outcome, 'noop')
+  assert.equal(result.filtered, 1)
+  assert.deepEqual(ids(broker.listEntries()), [universal.entryId])
+  assert.deepEqual((await broker.listWorkspaces()).owners, [])
+})
+
+test('first headless capture commits ownership with the entry and reuses it for later actions', async t => {
+  const f = fixture(t)
+  const session = f.session('sa', f.dir('a'))
+  const broker = f.broker('headless', null)
+  const universal = await broker.createEntry({ entry: { ...tuple, prefer: 'Global note' } })
+  assert.deepEqual(ids(await broker.recall({}, session)), [universal.entryId])
+  assert.deepEqual((await broker.listWorkspaces()).owners, [])
+  const first = create('workspace', 'Use a compact outline')
+  const second = create('workspace', 'Link to related guides')
+  const llm = sidecar(pack => {
+    assert.equal(pack.workspaceAvailable, true)
+    assert.deepEqual(ids(pack.existing), [universal.entryId])
+    return { actions: [first, first, second] }
+  })
+  const result = await extract(broker, llm, session)
+  assert.equal(result.created, 2)
+  assert.equal(result.filtered, 1)
+  const owners = (await broker.listWorkspaces()).owners
+  assert.equal(owners.length, 1)
+  const [owner] = owners
+  assert.equal(owner.entryCount, 2)
+  assert.equal(broker.listEntries({ ownerId: owner.ownerId }).length, 2)
+  const visible = await broker.recall({ scope: 'workspace' }, session)
+  assert.deepEqual(visible.map(entry => entry.prefer).sort(), [first.prefer, second.prefer].sort())
+  assert.ok(visible.every(entry => entry.ownerId === owner.ownerId))
 })
 
 test('one remote hint matches only unique on both sides and never shares a bound owner', async t => {
@@ -171,27 +373,21 @@ test('one remote hint matches only unique on both sides and never shares a bound
   assert.match(render(third, f.session('sc', c)), /Second distinct rule/)
 })
 
-
 test('same-remote capture, recall, live answers and history share one effective owner', async t => {
   const f = fixture(t)
   const origin = 'https://example.test/team/shared.git'
   const a = f.dir('a', origin), b = f.dir('b', origin)
   f.register('a', a); f.register('b', b)
-  const sa = f.session('sa', a), sb = f.session('sb', b)
-  for (const session of [sa, sb]) session.requestContext = () => ({ provider: 'mock', model: 'taste' })
+  const sb = f.session('sb', b)
+  sb.requestContext = () => route
   const packs = []
   let output
-  const llm = { listProviders: () => [{ id: 'mock' }], listModels: () => [{ id: 'taste' }], resolveModelInfo: () => ({ id: 'taste' }),
-    async *stream({ messages }) {
-      packs.push(JSON.parse(messages[0].content[0].text))
-      yield { type: 'text-delta', text: JSON.stringify(output) }
-      yield { type: 'finish', reason: { kind: 'stop' } }
-    } }
+  const llm = sidecar(pack => { packs.push(pack); return output })
   const broker = f.broker('one', undefined, { llm })
-  const create = (id, prefer) => broker.createEntry({ entry: { ...tuple, prefer }, target: target(id) })
-  const left = await create('a', 'Draft A-only rule')
-  const right = await create('b', 'Draft B-only rule')
-  const reject = await create('a', 'Draft with named sections')
+  const seed = (id, prefer) => broker.createEntry({ entry: { ...tuple, prefer }, target: target(id) })
+  const left = await seed('a', 'Draft A-only rule')
+  const right = await seed('b', 'Draft B-only rule')
+  const reject = await seed('a', 'Draft with named sections')
   await broker.setStatus({ entryId: reject.entryId, status: 'rejected' })
   await broker.entries.addDocSuggestion({ ownerId: left.ownerId, title: 'A-only note', content: 'A-only note', targetDoc: 'AGENTS.md' })
   assert.deepEqual(broker.listSuppressions({ ownerId: right.ownerId }), [])
@@ -199,17 +395,15 @@ test('same-remote capture, recall, live answers and history share one effective 
   assert.equal((await broker.overview({ sessionId: sb.id })).counts.docSuggestions, 0)
   assert.deepEqual((await broker.recall({ scope: 'workspace' }, sb)).map(item => item.entryId), [right.entryId])
   assert.doesNotMatch(await broker.renderChildSlice({ session: sb, targetKind: 'category', targetName: 'deep' }), /A-only/)
-  output = { actions: [{ action: 'create', scope: 'workspace', confidence: 'high', when: reject.when, prefer: reject.prefer, over: reject.over, because: reject.because, categories: ['general'] }] }
-  const capture = await runExtraction({ llm, route: { provider: 'mock', model: 'taste' }, timeoutMs: 500, broker, session: sb, sessionId: sb.id,
-    workspaceKey: b, triggerKind: 'question_answer', strength: 'strong', windowText: 'Draft with named sections', keywords: 'Drafting' })
+  output = { actions: [create('workspace', reject.prefer)] }
+  const capture = await extract(broker, llm, sb)
   assert.equal(capture.created, 1)
   assert.deepEqual(packs.at(-1).suppressions, [])
   assert.ok(!packs.at(-1).existing.some(item => item.entryId === left.entryId))
 
   let handler
   applyTasteAutoAnswerHook({ on: (_event, listener) => { handler = listener } }, () => broker)
-  const questions = [{ id: 'draft', question: 'How should we draft this?', options: [{ label: 'Plain' }, { label: 'Formal' }] }]
-  output = { outcome: 'propose', answers: [{ id: 'draft', selected: ['Plain'] }], rationale: 'Matches the visible preference', citedEntryIds: [right.entryId] }
+  output = proposal(right)
   const flight = handler({ agent: { id: sb.id, session: sb }, questions, wait: { callId: 'answer-b' } }, () => 'native fallback')
   const card = await broker.waitForCase({ sessionId: sb.id, callId: 'answer-b' }, AbortSignal.timeout(500))
   assert.deepEqual(card.citedEntries.map(item => item.entryId), [right.entryId])
@@ -223,6 +417,26 @@ test('same-remote capture, recall, live answers and history share one effective 
   assert.equal(broker.getEntry({ entryId: right.entryId }).appliedCount, 0)
 })
 
+test('historical citations keep visible disabled entries but never expose foreign or deleted entries', async t => {
+  const { broker, sessions: [sa, sb, unbound], entries: [universal, a, b] } = await ownedFixture(t)
+  const discarded = await broker.createEntry({ entry: { ...tuple, prefer: 'Discarded global rule' } })
+  const citedEntryIds = [universal, a, b, discarded].map(entry => entry.entryId)
+  // Persist a historical record, then change the current entry states. Its
+  // immutable evidence IDs are not themselves presentable citations.
+  for (const session of [sa, sb, unbound]) {
+    const row = await broker.autoAnswerStore.createCase({ rootSessionId: session.id, workspaceKey: session.header.cwd,
+      callId: 'historical', questions, proposedAnswers: proposal(universal).answers, rationale: 'Original judgement', citedEntryIds, graceMs: 5000 })
+    await broker.autoAnswerStore.transitionCase(row.caseId, ['grace_countdown'], { state: 'applied', finalAnswers: row.proposedAnswers })
+  }
+  await broker.setStatus({ entryId: universal.entryId, status: 'disabled' })
+  await broker.deleteEntry({ entryId: discarded.entryId })
+  for (const [session, visible] of [[sa, [universal, a]], [sb, [universal, b]], [unbound, [universal]]]) {
+    const [row] = await broker.autoAnswerHistory({ sessionId: session.id })
+    assert.deepEqual(ids(row.citedEntries), ids(visible))
+    assert.equal(row.citedEntries.find(entry => entry.entryId === universal.entryId).status, 'disabled')
+    assert.equal(broker.sameEffectiveWorkspace({ ownerId: row.ownerId }, session, [universal.entryId]), false)
+  }
+})
 
 test('a closed database copy or JSONL restores the whole ordinary-folder group with one association', async t => {
   const f = fixture(t)

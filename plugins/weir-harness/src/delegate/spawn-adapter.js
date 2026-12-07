@@ -170,7 +170,10 @@ async function prepareTasteSlice({ parent, tasteTarget }, deps, childId) {
   if (!tasteTarget || !deps.tasteBroker) return ''
   try {
     const broker = deps.tasteBroker()
-    const slice = await broker?.renderChildSlice({ workspaceKey: parent?.session?.header?.cwd, ...tasteTarget })
+    // The parent's recorded workspace can differ from today's cwd resolution.
+    // Route metadata selects categories, never the workspace identity.
+    const { targetKind, targetName } = tasteTarget
+    const slice = await broker?.renderChildSlice({ session: parent?.session, targetKind, targetName })
     if (!slice) return ''
     await broker.saveChildSlice(childId, slice)
     return slice

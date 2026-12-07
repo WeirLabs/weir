@@ -132,6 +132,23 @@ describe('spawn-adapter composition shim', () => {
     expect(h.children[0].applied.restrictions[0].deny).toEqual([...CHILD_DENY_TOOLS])
   })
 
+  it('uses only the parent session as Taste identity, even if route metadata carries other fields', async () => {
+    const h = createSpawnHarness()
+    const assignment = assignmentOf(baseTarget(), {
+      tasteTarget: {
+        targetKind: 'category', targetName: 'quick',
+        session: { id: 'other', header: { cwd: '/other' } }, workspaceKey: '/other',
+      },
+    })
+    let rendered
+    await spawnGuardedChild(assignment, oneShotLane(), {
+      ...h.deps,
+      tasteBroker: () => ({ renderChildSlice: input => { rendered = input; return '' } }),
+    })
+    expect(rendered).toEqual({ session: assignment.parent.session, targetKind: 'category', targetName: 'quick' })
+    expect(rendered.session).toBe(assignment.parent.session)
+  })
+
   it('persists only the guard metadata required for cold composition', async () => {
     const h = createSpawnHarness()
     let composition
