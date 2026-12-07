@@ -1,4 +1,5 @@
 import { describe, expect, it } from './helpers.js'
+import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
 import { WORKTREE_CODES, WorktreeError } from '../src/worktree/errors.js'
@@ -369,6 +370,28 @@ describe('worktree ledger', () => {
       const { readdirSync } = await import('node:fs')
       expect(readdirSync(dir).filter((name) => name.includes('.corrupt-'))).toHaveLength(1)
       expect(validateLedger({ schemaVersion: 1, seq: 0, lanes: [{ id: 'x', state: 'bogus', path: 'p', branch: 'b' }] })).toMatch(/unknown state/)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('leaves corrupt ledger bytes alone if the locked rebuild producer fails', async () => {
+    const { root, cleanup } = makeRepo()
+    try {
+      const ledger = createLedger(join(root, 'lanes'))
+      await ledger.update(() => ({}))
+      const corrupt = '{ not json'
+      writeFileSync(ledger.file, corrupt)
+      const failure = new Error('could not enumerate worktrees')
+      const lockFile = join(ledger.directory, '.lock')
+      await assert.rejects(ledger.replace(async () => {
+        expect(existsSync(lockFile)).toBe(true)
+        throw failure
+      }), (error) => error === failure)
+      expect(readFileSync(ledger.file, 'utf8')).toBe(corrupt)
+      expect(existsSync(lockFile)).toBe(false)
+      await ledger.replace(async () => ({ schemaVersion: 1, seq: 1, lanes: [lane('working')] }))
+      expect(ledger.read()).toEqual({ schemaVersion: 1, seq: 1, lanes: [lane('working')], watches: [] })
     } finally {
       cleanup()
     }

@@ -64,11 +64,11 @@ function harness({ ask = null, shell = nodeShellRun, settings = {}, mode = false
 
 /** A second lane-service instance over the SAME fixture repository (the
  * multi-instance race: two host processes sharing one ledger). */
-function secondInstance(h, { clock, pid } = {}) {
+function secondInstance(h, { clock, pid, gitRun = nodeGitRun } = {}) {
   const notices = []
   const audits = []
   const service = createLaneService({
-    git: createGit(nodeGitRun),
+    git: createGit(gitRun),
     shellRun: null,
     settings: () => ({ enabled: true, root: '.weir/worktrees', maxActive: 4, autoSetup: true }),
     ask: null,
@@ -510,6 +510,80 @@ describe('worktree observed decisions (real git)', () => {
       assert.equal(h.asked.length, 1)
       assert.equal(h.audits.some(({ type }) => type === 'abandon' || type === 'reconcile-binding'), false)
     } finally { h.cleanup() }
+  })
+
+  it('rebuilds only the topology left after an admitted abandon removes the worktree and branch', async () => {
+    const removing = Promise.withResolvers()
+    const remove = Promise.withResolvers()
+    const deleting = Promise.withResolvers()
+    const deleteBranch = Promise.withResolvers()
+    const order = []
+    const h = harness({ ask: ([card]) => ({ answers: [{ id: card.id, selected: [card.options[2].label] }] }), gitRun: async (argv, options) => {
+      if (argv[1] === 'worktree' && argv[2] === 'remove') {
+        order.push('remove started')
+        removing.resolve()
+        await remove.promise
+      }
+      if (argv[1] === 'branch' && argv[2] === '-D') {
+        order.push('delete started')
+        deleting.resolve()
+        await deleteBranch.promise
+        const output = await nodeGitRun(argv, options)
+        order.push('delete finished')
+        return output
+      }
+      return nodeGitRun(argv, options)
+    } })
+    let abandoning
+    let rebuilding
+    let binding
+    try {
+      const id = await workedLane(h)
+      const { path, branch } = await laneOf(h, id)
+      const surviving = await h.service.open(h.session, { title: 'Unrelated worktree' })
+      const rival = secondInstance(h, { gitRun: (argv, options) => {
+        if (argv[1] === 'worktree' && argv[2] === 'list') {
+          order.push('topology read')
+          // Capture real Git output at this exact point (not whenever a child
+          // process happens to finish). It must not contain pre-removal paths.
+          return Promise.resolve({ code: 0, stdout: sh(options.cwd, ...argv.slice(1)), stderr: '' })
+        }
+        return nodeGitRun(argv, options)
+      } }).service
+      const session = { ...h.session, id: 'rival-session' }
+      await rival.repoFor(h.repo) // warm repo discovery; measure only the rebuild read
+      order.length = 0
+
+      abandoning = h.service.abandon(h.agent, id)
+      await Promise.race([removing.promise, abandoning])
+      rebuilding = rival.reconcile(session, { rebuild: true })
+      binding = rival.prepareBind(session, id, writer).then(
+        () => ({ admitted: true }),
+        (error) => ({ admitted: false, code: error.code }),
+      )
+      // Let the rival reach the lock (or its unprotected topology read) before
+      // releasing the first barrier; this is an event-loop turn, not a delay.
+      await new Promise(setImmediate)
+      remove.resolve()
+      await Promise.race([deleting.promise, abandoning])
+      deleteBranch.resolve()
+
+      const [abandoned, rebuilt, attempted] = await Promise.all([abandoning, rebuilding, binding])
+      assert.deepEqual(rebuilt.rebuilt, [surviving.lane], 'a removed worktree must not reappear in the ledger')
+      assert.equal(abandoned.state, 'abandoned')
+      assert.deepEqual(order, ['remove started', 'delete started', 'delete finished', 'topology read'])
+      assert.equal(attempted.admitted, false, 'a writer cannot reserve a lane during abandon publication')
+      assert.ok(['LANE_NOT_DISPATCHABLE', 'UNKNOWN_LANE'].includes(attempted.code))
+      await assert.rejects(rival.prepareBind(session, id, writer), { code: 'UNKNOWN_LANE' })
+      assert.equal(existsSync(path), false)
+      assert.equal(sh(h.repo, 'branch', '--list', branch), '')
+      assert.equal(existsSync(surviving.path), true)
+    } finally {
+      remove.resolve()
+      deleteBranch.resolve()
+      await Promise.allSettled([abandoning, rebuilding, binding])
+      h.cleanup()
+    }
   })
 
   for (const change of ['another lane binds', 'this lane expands its scope']) {
@@ -1376,6 +1450,30 @@ describe('worktree lane service: cleanup and abandon', () => {
     } finally {
       h.cleanup()
     }
+  })
+
+  it('records partial abandon when Git removes the worktree but refuses to delete the branch', async () => {
+    const h = harness({ ask: pick('Remove worktree and branch') })
+    try {
+      const id = await workedLane(h)
+      const { path, branch } = await laneOf(h, id)
+      const head = sh(path, 'rev-parse', 'HEAD')
+      mkdirSync(join(path, '.weir'))
+      writeFileSync(join(path, '.weir', 'scratch.txt'), 'keep this scratch')
+      // Git itself refuses to delete the locked ref, after successful removal.
+      writeFileSync(join(h.repo, '.git', 'refs', 'heads', `${branch}.lock`), '')
+
+      await assert.rejects(h.service.abandon(h.agent, id), { code: 'GIT_FAILED' })
+      const record = await laneOf(h, id)
+      assert.equal(record.state, 'abandoned')
+      assert.equal(record.cleanup.mode, 'worktree')
+      assert.equal(record.cleanup.blocked, undefined)
+      assert.equal(readFileSync(join(record.cleanup.scratch, 'scratch.txt'), 'utf8'), 'keep this scratch')
+      assert.equal(existsSync(path), false)
+      assert.equal(sh(h.repo, 'rev-parse', `refs/heads/${branch}`), head)
+      assert.equal(h.audits.filter(({ type }) => type === 'abandon').length, 1)
+      assert.equal(existsSync(join(h.repo, '.weir', 'worktrees', '.lock')), false)
+    } finally { h.cleanup() }
   })
 
   it('a typed-mode abandon on a dirty lane is blocked and never forced', async () => {

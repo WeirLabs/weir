@@ -288,7 +288,9 @@ export function createLaneCore(deps) {
   /**
    * Transition one lane under the ledger lock. Operation-specific checks
    * retain priority; a stale observation is refused (or skipped if silent)
-   * before an event factory can publish. No nested ledger calls or user waits.
+   * before an event factory can run. The lock covers the factory's Git effects
+   * and the resulting atomic write; audit and delivery run after release. No
+   * nested ledger calls or user waits in the factory.
    * @param {any} repo @param {string} laneId @param {any} decision @param {(lane: any, ledger: any) => void} [check]
    * @param {LaneObservation} [observation]
    */

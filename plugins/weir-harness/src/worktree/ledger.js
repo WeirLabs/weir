@@ -141,7 +141,7 @@ export function createLedger(directory, options = {}) {
     }
   }
 
-  /** @param {{ schemaVersion: number, seq: number, lanes: any[], watches: any[] }} value */
+  /** @param {{ schemaVersion: number, seq: number, lanes: any[], watches?: any[] }} value */
   function write(value) {
     const problem = validateLedger(value)
     if (problem) throw new Error(`refusing to write an invalid ledger: ${problem}`)
@@ -173,11 +173,20 @@ export function createLedger(directory, options = {}) {
         release()
       }
     },
-    /** Replace the ledger wholesale (explicit user rebuild only). */
-    async replace(/** @type {any} */ value) {
+    /**
+     * Replace the ledger wholesale without reading the old (possibly corrupt)
+     * file. A producer runs under the lock so rebuild snapshots cannot age
+     * while waiting for a worktree publisher. It must not call the ledger.
+     * @template {{ schemaVersion: number, seq: number, lanes: any[], watches?: any[] }} T
+     * @param {T | (() => T | Promise<T>)} replacement
+     * @returns {Promise<T>}
+     */
+    async replace(replacement) {
       await acquire()
       try {
+        const value = typeof replacement === 'function' ? await replacement() : replacement
         write(value)
+        return value
       } finally {
         release()
       }
