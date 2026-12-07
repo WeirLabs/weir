@@ -5,20 +5,23 @@
 // evidence cold readers live in src/shared/terminal-evidence.js (shared with
 // the worktree plugin).
 import { CURATED_AGENTS } from './agents.js'
+import { DEFAULT_CATEGORIES } from './categories.js'
 import { createSettingsOverlay } from './settings-overlay.js'
 import { createTargetResolver } from './target-resolver.js'
 import { createStatusTool } from './status-tool.js'
 import { createSkillConsumerView } from '../capabilities/consumer-view.js'
 import { skillSelectionFor } from '../capabilities/skill-selection-plugin.js'
 import { createResumeTool, createTerminateTool } from './supervision-tools.js'
-import { mountSupervision } from './supervision-mount.js'
+import { listDirectChildren, mountSupervision } from './supervision-mount.js'
 import { createAudit } from '../shared/audit.js'
 import { FALLBACK_TABLES } from './whitelist-defaults.js'
 import { createDelegateTool } from './tool.js'
 import { attachWorktreeModeGuard } from './worktree-mode.js'
 import { DOCTRINE_SECTION_ORDER } from '../core/doctrine.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
-import { createChildComposition } from './child-composition.js'
+import { createChildComposition, validReceipt } from './child-composition.js'
+import { createChildReplayStore } from './child-replay-store.js'
+import { userTextMessage } from '../shared/user-message.js'
 import {
   DELEGATE_TARGETS_SECTION_NAME,
   DELEGATE_TARGETS_SECTION_ORDER_OFFSET,
@@ -53,18 +56,23 @@ function apply(ctx, config = {}) {
   // gate flip or a late mount is seen by the next delegation.
   const lanes = () => ctx.get?.('weirWorktreeLanes')
   const tasteBroker = () => ctx.get?.('weirTasteBroker')
+  const agents = { ...CURATED_AGENTS, ...(config.agents ?? {}) }
+  const receiptPolicy = { agents, categories: { ...DEFAULT_CATEGORIES, ...(config.categories ?? {}) }, shellName: overlay.shellName }
+  const replayStore = createChildReplayStore(ctx.get?.('profileContext'))
   const mount = mountSupervision({
     ctx,
     audit,
     settings,
     supervisionNow: overlay.supervisionNow,
-    onChildSettled: (childId, parent) => {
-      void lanes()?.childSettled(childId, parent?.session)?.catch?.((error) => ctx.logger?.warn?.(`weir-delegate: lane settlement failed: ${error?.message ?? error}`))
+    onChildSettled: (childId, parent) => lanes()?.childSettled(childId, parent?.session),
+    onColdTerminal: (child, parent, stillCold, onProven) => {
+      const receipt = replayStore.read(child.id, parent.session.header?.cwd)
+      if (validReceipt(receipt, child.id, parent.id, receiptPolicy) && receipt.lane === 'supervised' && receipt.worktree && !receipt.readOnly) {
+        return lanes()?.recoverChildBinding(child.id, parent.session, receipt.worktree, child.status, stillCold, onProven)
+      }
     },
   })
   const { coordinatorFor } = mount
-
-  const agents = { ...CURATED_AGENTS, ...(config.agents ?? {}) }
 
   // Standing delegation-target guidance: the tool's usage contract plus the
   // live list of ENABLED targets, so the model knows how to call `delegate`
@@ -99,13 +107,20 @@ function apply(ctx, config = {}) {
     onAdaptersUpdated: (fn) => ctx.on('llm/adapters-updated', fn),
   })
 
-  // Creation-window child composition (DSH 0.2.1 removed the request-level
-  // persona/toolFilter): the shim applies the reserved spawn's composition in
-  // the child's agent/created window and replays it from the audit channel on
-  // cold resume. One instance per plugin context; dispose unregisters it.
+  // Apply the reserved composition before initial delivery; on cold resume,
+  // restore restrictions from the separate host-owned spawn receipt.
   const composition = createChildComposition({
     ctx,
     audit,
+    robash: overlay.robashNow,
+    lanes,
+    ...receiptPolicy,
+    replayStore,
+    presetOf: (agent) => ctx.get?.('agentPresets')?.presetForSession?.(agent.session) ?? undefined,
+    notifyRefusal: (parentId, message) => {
+      const parent = ctx.get?.('agents')?.get?.(parentId)
+      parent?.inject?.(userTextMessage(message, 'weir-supervision'))
+    },
     logger: ctx.logger,
     restrictableNames: () => ctx.tools.view?.(undefined)?.restrictableNames,
     // Feed the supervision catalog cross-check the same durable fact without a
@@ -122,9 +137,6 @@ function apply(ctx, config = {}) {
       subagents: ctx.subagents,
       agents: ctx.get('agents'),
       jobs: ctx.get('jobs'),
-      // A getter, not a snapshot: tool.js calls deps.robash() per delegation so
-      // the guard reflects whatever the settings committed at that moment.
-      robash: overlay.robashNow,
       coordinatorFor,
       lanes,
       tasteBroker,
@@ -148,13 +160,7 @@ function apply(ctx, config = {}) {
   ctx.tools.register(
     createStatusTool({
       coordinatorFor,
-      listChildren: async (parentId) => {
-        try {
-          return await ctx.subagents.listChildren(parentId)
-        } catch {
-          return null
-        }
-      },
+      listDirectChildren: (parentId) => listDirectChildren(ctx.subagents, parentId),
     }),
   )
 

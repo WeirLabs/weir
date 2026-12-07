@@ -12,15 +12,34 @@
 //
 // Cold resume: the applied sections/restrictions are runtime state of one
 // agent incarnation, so a host restart loses them. Every spawn therefore also
-// writes a `delegate/spawn` fact on the shared audit channel (the cold-safe
-// channel — never a custom session event type, S13) and this listener replays
-// the composition for a resumed child whose fact is still in the audit tail.
-// Missing fact: persona/allow-lists degrade fail-open (same posture as the
-// supervision rebuild), while the orchestrator-tool deny floor is still applied
-// whenever the child is attributable to a weir-managed parent session.
+// mirrors a `delegate/spawn` fact to the workspace audit. Authorization and
+// composition replay use the host-owned receipt, not that editable mirror.
 import { AUDIT_TYPES, AUDIT_SUBTYPES } from '../shared/audit.js'
-import { auditFilePathOf, readAuditTail } from '../shared/terminal-evidence.js'
-import { CHILD_DENY_TOOLS, childToolFilter } from '../shared/child-scope.js'
+import { childToolFilter } from '../shared/child-scope.js'
+import { isAbsolute } from 'node:path'
+import { CURATED_AGENTS, READONLY_BLACKBOARD_TOOLS, READONLY_TOOLS, supportedReadOnlyTools } from './agents.js'
+import { DEFAULT_CATEGORIES } from './categories.js'
+import { readOnlyShellName } from './settings-overlay.js'
+import { attachReadOnlyBashGuard } from './robash-guard.js'
+import { attachLaneGuard } from '../worktree/guard.js'
+
+const CHILD_RESUME_REFUSAL = 'WEIR_CHILD_RESUME_REFUSED'
+
+/** DSH wraps a creation rejection in NOT_RESUMABLE; only unwrap our own verdict. */
+export function childResumeRefusal(error) {
+  const seen = new Set()
+  for (let cause = error; cause instanceof Error && !seen.has(cause); cause = cause.cause) {
+    if (cause instanceof ChildResumeError) return cause
+    seen.add(cause)
+  }
+}
+
+class ChildResumeError extends Error {
+  code = CHILD_RESUME_REFUSAL
+  constructor(childId, cause) {
+    super(`delegate: cannot resume Weir child "${childId}" — ${String(cause?.message ?? cause)}. Re-delegate through the normal supervision or worktree flow; the previous session and any lane work are preserved.`, { cause })
+  }
+}
 
 /**
  * The spawn-fact audit type AS PASSED TO the audit sink: UNPREFIXED, because
@@ -49,6 +68,10 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
  * @property {string} persona - full persona text applied as the child's prefix section
  * @property {string} [tasteSlice] - private spawn-time text, never included in audit data
  * @property {{ allow?: string[], deny?: string[] }} [toolFilter] - requested child tool filter
+ * @property {boolean} [readOnly]
+ * @property {{ kind: 'agent' | 'category', name: string }} [target] - stable profile target, not a display label
+ * @property {Parameters<typeof attachReadOnlyBashGuard>[1]} [shellGuard] - fresh-spawn snapshot, never serialized
+ * @property {{ laneId: string, readOnly: boolean, lanePath: string, scope: string[] | null }} [worktree]
  */
 
 /**
@@ -60,17 +83,25 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
  * @param {() => Set<string> | undefined} [deps.restrictableNames] - fallback composition view
  * @param {(fact: { session?: object | null, childId: string, lane?: string }) => void} [deps.onSpawn] - live spawn-fact sink (supervision catalog cross-check)
  * @param {(childId: string) => string | undefined} [deps.readTasteSlice] - device-local cold replay reader
- * @returns {{ beginSpawn: (composition: SpawnComposition & { session?: object | null }) => { outcome: () => { ok: boolean, error?: Error }, forget: () => void }, dispose: () => void }}
+ * @param {ReturnType<typeof import('./settings-overlay.js').createSettingsOverlay>['robashNow']} [deps.robash]
+ * @param {() => Pick<ReturnType<typeof import('../worktree/lanes.js').createLaneService>, 'guardSpecOf' | 'claimChildBinding' | 'writerBindingOf'> | undefined} [deps.lanes]
+ * @param {ReturnType<typeof import('./child-replay-store.js').createChildReplayStore>} [deps.replayStore]
+ * @param {(agent: any) => string | undefined} [deps.presetOf] - host-recorded composition when the header is untagged
+ * @param {Record<string, any>} [deps.agents] - configured agent registry
+ * @param {Record<string, any>} [deps.categories] - configured category registry
+ * @param {string} [deps.shellName] - supported platform shell
+ * @param {(parentId: string, message: string) => void} [deps.notifyRefusal] - report to the parent when DSH masks the creation error
+ * @returns {{ beginSpawn: (composition: SpawnComposition & { session?: { id?: string, header?: { cwd?: string } } | null }) => { outcome: () => { ok: boolean, error?: Error }, forget: () => void }, dispose: () => void }}
  */
-export function createChildComposition({ ctx, audit, logger, restrictableNames, onSpawn, readTasteSlice }) {
-  /** @type {Map<string, { session: object | null, childId: string, lane: string, label: string, persona: string, toolFilter?: object, applied: boolean, error?: Error }>} */
+export function createChildComposition({ ctx, audit, logger, restrictableNames, onSpawn, readTasteSlice, robash, lanes, replayStore, presetOf, notifyRefusal, agents = CURATED_AGENTS, categories = DEFAULT_CATEGORIES, shellName = readOnlyShellName(process.platform) }) {
+  /** @type {Map<string, SpawnComposition & { session: object | null, applied: boolean, error?: Error }>} */
   const pending = new Map()
 
   /**
    * Reserve one composition and write its cold-safe spawn fact. Called
    * synchronously BEFORE startActivation: the child's creation window runs
    * inside that call, so the entry is always present when the listener fires.
-   * @param {SpawnComposition & { session?: object | null }} composition
+   * @param {SpawnComposition & { session?: { id?: string, header?: { cwd?: string } } | null }} composition
    */
   function beginSpawn(composition) {
     const entry = {
@@ -80,6 +111,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       label: composition.label ?? '',
       persona: withTasteSlice(composition.persona ?? '', composition.tasteSlice),
       toolFilter: composition.toolFilter,
+      shellGuard: composition.shellGuard,
       applied: false,
       error: undefined,
     }
@@ -95,6 +127,17 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       // is mirrored into the workspace audit channel, never its taste prose.
       ...(composition.tasteSlice ? { tasteSliceId: entry.childId } : {}),
       ...(entry.toolFilter ? { toolFilter: entry.toolFilter } : {}),
+      ...(composition.readOnly !== undefined ? { readOnly: composition.readOnly } : {}),
+      ...(composition.worktree ? { worktree: { laneId: composition.worktree.laneId, readOnly: composition.worktree.readOnly } } : {}),
+    }
+    try {
+      replayStore?.save(entry.childId, entry.session?.header?.cwd, {
+        ...fact, version: 1, parentId: entry.session?.id, target: composition.target, worktree: composition.worktree ?? null,
+      })
+    } catch (error) {
+      // The pending in-process composition still controls fresh startup. A
+      // child without a usable receipt will fail closed on cold resume.
+      logger?.warn?.(`weir-delegate: could not persist child permissions for "${entry.childId}": ${String(error?.message ?? error)}`)
     }
     audit(entry.session, SPAWN_FACT_TYPE, fact)
     // Live consumers (the supervision catalog cross-check) see the same fact
@@ -152,11 +195,11 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
     const known = restrictableNamesOf(agent) ?? restrictableNames?.()
     const merged = childToolFilter(filter, known)
     const deny = Array.isArray(merged.deny) && known ? merged.deny.filter((name) => known.has(name)) : merged.deny
-    const effective = deny === merged.deny ? merged : { ...merged, deny }
-    const hasAllow = effective.allow !== undefined
-    const hasDeny = Array.isArray(effective.deny) && effective.deny.length > 0
-    if (!hasAllow && !hasDeny) return
-    tools.restrict(effective)
+    const allow = Array.isArray(merged.allow) && known
+      ? merged.allow.filter((name) => !READONLY_BLACKBOARD_TOOLS.includes(name) || known.has(name))
+      : merged.allow
+    if (allow === undefined && !deny?.length) return
+    tools.restrict({ ...(allow !== undefined ? { allow } : {}), ...(deny?.length ? { deny } : {}) })
   }
 
   /** Resolve the child scope's restrictable tool names (undefined when unavailable). */
@@ -170,55 +213,65 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
     return undefined
   }
 
-  /**
-   * Replay the composition of a cold-resumed child from the audit tail.
-   * @param {any} agent
-   * @param {object} header - the child session header
-   */
-  function replayFromAudit(agent, header) {
-    const file = auditFilePathOf(agent.session)
-    const records = readAuditTail(file)
-    if (records.length === 0) return
-    let fact
-    let parentManaged = false
-    for (const record of records) {
-      if (!record || typeof record !== 'object') continue
-      if (record.session !== header.parentSession) continue
-      if (typeof record.type !== 'string' || !record.type.startsWith('weir/')) continue
-      parentManaged = true
-      if (record.type === SPAWN_FACT_RECORD_TYPE && record.data?.childId === agent.id) fact = record.data
-    }
-    if (!parentManaged) return // not a weir-managed parent session: not our child
-    if (!fact) {
-      // Degraded: the spawn fact aged out of the tail (or the audit channel was
-      // unavailable). Persona and allow-lists stay unapplied, but the
-      // orchestrator-tool deny floor never does.
-      logger?.warn?.(`weir-delegate: child "${agent.id}" has no delegate/spawn fact in the audit tail — replaying the static orchestrator-tool deny floor only`)
-      applyDenyFloor(agent)
-      return
-    }
+  /** Restore before the serial creation announcement can admit input. */
+  function replay(agent, header) {
+    const preset = header.agentPreset ?? presetOf?.(agent)
+    if (preset !== undefined && preset !== 'weir' && preset !== 'weir-creative') return
+    const knownWeir = preset === 'weir' || preset === 'weir-creative'
     try {
+      const receipt = replayStore?.read(agent.id, header.cwd)
+      if (!knownWeir && receipt === undefined) return
+      if (!validReceipt(receipt, agent.id, header.parentSession, { agents, categories, shellName })) {
+        throw new Error('trusted evidence does not establish the original role and lane restrictions')
+      }
+      const liveRobash = receipt.readOnly ? robash?.() : undefined
+      if (liveRobash?.enabled && receipt.toolFilter.allow.includes(shellName)) attachReadOnlyBashGuard(agent, liveRobash.lists)
+      // Never add a shell that was absent at spawn, or expose the old shell
+      // allowlist when current settings have disabled the guard.
+      const toolFilter = receipt.readOnly && !liveRobash?.enabled
+        ? { allow: receipt.toolFilter.allow.filter((name) => name !== 'bash' && name !== 'pwsh') }
+        : receipt.toolFilter
       let slice
-      if (fact.tasteSliceId === agent.id) {
+      if (receipt.tasteSliceId === agent.id) {
         try { slice = readTasteSlice?.(agent.id) } catch { /* The base composition still replays. */ }
       }
-      apply(agent, { ...fact, persona: withTasteSlice(fact.persona ?? '', slice) })
+      const restoreComposition = () => apply(agent, { toolFilter, persona: withTasteSlice(receipt.persona, slice) })
+      if (!receipt.worktree && !receipt.readOnly) {
+        // The receipt is not evidence of absence. In particular, supervised
+        // children can be either lane-bound or ordinary writers.
+        return Promise.resolve(lanes?.()?.writerBindingOf?.(agent.session, agent.id)).then((binding) => {
+          if (binding === 'bound') throw new Error('no-lane receipt conflicts with an authoritative lane binding')
+          if (binding !== 'unbound') throw new Error('could not verify the absence of an authoritative lane binding')
+          restoreComposition()
+        }).catch((error) => { throw refused(agent.id, header.parentSession, error) })
+      }
+      restoreComposition()
+      if (receipt.worktree) {
+        const { laneId, lanePath, readOnly, scope } = receipt.worktree
+        const service = lanes?.()
+        return Promise.resolve(service?.guardSpecOf(agent.session, laneId, {
+          readOnly, childId: agent.id, cwd: header.cwd,
+        })).then(async (spec) => {
+          if (!spec || spec.lanePath !== lanePath || spec.readOnly !== readOnly || JSON.stringify(spec.scope) !== JSON.stringify(scope)) {
+            throw new Error(`lane ${laneId}: no matching live guard spec for this child`)
+          }
+          attachLaneGuard(agent, spec)
+          if (!readOnly && !await service.claimChildBinding(agent.session, spec, agent.id, header.parentSession)) {
+            throw new Error(`lane ${laneId}: the writer binding could not be claimed by this host`)
+          }
+        }).catch((error) => { throw refused(agent.id, header.parentSession, error) })
+      }
     } catch (error) {
-      logger?.warn?.(`weir-delegate: child "${agent.id}" composition replay failed (fail-open): ${String(error?.message ?? error)}`)
-      applyDenyFloor(agent)
+      throw refused(agent.id, header.parentSession, error)
     }
   }
 
-  /** Apply only the static orchestrator-tool deny floor (best-effort, warns). */
-  function applyDenyFloor(agent) {
-    try {
-      const known = restrictableNamesOf(agent) ?? restrictableNames?.()
-      const deny = known ? CHILD_DENY_TOOLS.filter((name) => known.has(name)) : [...CHILD_DENY_TOOLS]
-      if (deny.length === 0) return
-      agent.ctx.tools.restrict({ deny })
-    } catch (error) {
-      logger?.warn?.(`weir-delegate: child "${agent.id}" deny-floor application failed: ${String(error?.message ?? error)}`)
-    }
+  function refused(childId, parentId, cause) {
+    const error = new ChildResumeError(childId, cause)
+    // The stock send_message/browser path masks creation errors. Inject a
+    // note into the already-live parent without waking or altering the child.
+    try { notifyRefusal?.(parentId, error.message) } catch { /* Keep the refusal. */ }
+    return error
   }
 
   /**
@@ -237,6 +290,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
     if (entry) {
       pending.delete(childId)
       try {
+        if (entry.shellGuard) attachReadOnlyBashGuard(agent, entry.shellGuard)
         apply(agent, entry)
         entry.applied = true
       } catch (error) {
@@ -245,7 +299,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       }
       return
     }
-    replayFromAudit(agent, header)
+    if (payload.source === 'resume' || payload.source === 'compact') return replay(agent, header)
   }
 
   const off = ctx.on('agent/created', onAgentCreated)
@@ -257,6 +311,29 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       off?.()
     },
   }
+}
+
+export function validReceipt(receipt, childId, parentId, { agents, categories, shellName }) {
+  if (receipt?.version !== 1 || receipt.childId !== childId || !parentId || receipt.parentId !== parentId ||
+      typeof receipt.readOnly !== 'boolean' || typeof receipt.persona !== 'string' ||
+      !['one-shot', 'continuable', 'supervised'].includes(receipt.lane)) return false
+  const strings = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string' && item.length > 0)
+  const filter = receipt.toolFilter
+  if (receipt.readOnly ? !strings(filter?.allow) || filter.deny !== undefined
+    : filter?.allow !== undefined || !strings(filter?.deny)) return false
+  const target = receipt.target
+  const registry = target?.kind === 'agent' ? agents : target?.kind === 'category' ? categories : null
+  if (typeof target?.name !== 'string' || !registry || !Object.hasOwn(registry, target.name)) return false
+  const role = registry[target.name]
+  if (!role || receipt.readOnly !== (target.kind === 'agent' || Boolean(role.readOnly))) return false
+  if (receipt.readOnly) {
+    const allowed = target.kind === 'agent' ? supportedReadOnlyTools(role.tools) : READONLY_TOOLS
+    if (!filter.allow.every(name => name === shellName || allowed.includes(name))) return false
+  }
+  const lane = receipt.worktree
+  return lane === null || (receipt.lane !== 'continuable' && typeof lane?.laneId === 'string' && lane.laneId.length > 0 &&
+    typeof lane.lanePath === 'string' && isAbsolute(lane.lanePath) && lane.readOnly === receipt.readOnly &&
+    (lane.scope === null || strings(lane.scope)))
 }
 
 function withTasteSlice(persona, slice) {

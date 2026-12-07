@@ -164,7 +164,7 @@ export function attachLaneGuard(agent, spec) {
 /**
  * Decide one tool call of a MAIN agent while its session is in Worktree mode.
  * @param {{ name: string, arguments?: any }} execution
- * @param {(command: string, shell: string) => string | undefined} checkReadOnlyShell - the read-only shell guard
+ * @param {(command: string, shell: string, allowLiteralCommand: (words: string[]) => boolean) => string | undefined} checkReadOnlyShell - the read-only shell guard
  * @returns {string | undefined}
  */
 /** `git branch` flags that only list (no rename / delete / create). */
@@ -198,39 +198,6 @@ export function isLaneQuery(words) {
   return true
 }
 
-const SAFE_WORD = /^[A-Za-z0-9_./:=@%+,-]+$/
-/** @param {string} word */
-const quote = (word) => (SAFE_WORD.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`)
-
-/**
- * Replace every pure lane-query segment with `true` so the read-only checker
- * judges the rest of the command unchanged. Commands with substitutions or
- * redirections are returned untouched (the checker decides them as before).
- * @param {string} command
- */
-export function maskLaneQueries(command) {
-  if (/[`<>]|\$\(/.test(command)) return command
-  const tokens = tokenize(command)
-  /** @type {string[]} */
-  const out = []
-  /** @type {string[]} */
-  let segment = []
-  const flush = () => {
-    if (segment.length) out.push(...(isLaneQuery(segment) ? ['true'] : segment.map(quote)))
-    segment = []
-  }
-  for (const token of tokens) {
-    if (SEPARATORS.has(token)) {
-      flush()
-      out.push(token)
-    } else {
-      segment.push(token)
-    }
-  }
-  flush()
-  return out.join(' ')
-}
-
 export function decideModeCall(execution, checkReadOnlyShell) {
   if (PATH_WRITE_TOOLS.includes(execution.name) || UNBOUNDED_WRITE_TOOLS.includes(execution.name)) {
     return 'Worktree mode is on: the main agent does not edit files. Open a lane with worktree_open and delegate the change with delegate(worktree=<lane>)'
@@ -241,7 +208,7 @@ export function decideModeCall(execution, checkReadOnlyShell) {
     // Lane inspection (`git branch`, `git worktree list`) is a read the shared
     // read-only whitelist does not list; Worktree mode allows exactly those
     // listing forms without widening the whitelist for read-only children.
-    const refusal = checkReadOnlyShell(execution.name === 'bash' ? maskLaneQueries(command) : command, execution.name)
+    const refusal = checkReadOnlyShell(command, execution.name, isLaneQuery)
     return refusal ? `Worktree mode is on: the main agent's shell is read-only (${refusal}). Delegate changes to a lane` : undefined
   }
   return undefined

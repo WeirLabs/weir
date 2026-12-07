@@ -44,8 +44,8 @@ function decide(options, obs) {
   // the tool takes `agent` (a name resolved through the tree catalog), not the
   // retired `agent_id` session-id parameter.
   if (history.includes('CONTINUABLE_FIRST_RESULT')) {
-    const match = history.match(/Background subagent (\S+) finished/)
-    if (!match) return textChunks('continuable child name not found in the settlement notice')
+    const match = history.match(/\(agent: ([^,]+), childId: [^)]+\)/)
+    if (!match) return textChunks('continuable child name not found in the delegate receipt')
     return toolCallChunks('send_message', { agent: match[1], message: 'CONTINUABLE_FOLLOWUP: answer with the second marker' })
   }
   // Parent: the delegation returned the child id — pad the busy window until
@@ -70,6 +70,7 @@ function decide(options, obs) {
     return toolCallChunks('delegate', {
       category: 'quick',
       mode: 'continuable',
+      name: 'reviewer',
       prompt: 'CONTINUABLE_CHILD\nTASK: reply with the exact marker text CONTINUABLE_FIRST_RESULT\nDELIVERABLE: the marker line\nSCOPE: nothing else\nVERIFY: the reply contains the marker\nSTOP WHEN: the marker is sent',
       task_summary: 'continuable probe child',
     })
@@ -79,6 +80,7 @@ function decide(options, obs) {
 
 function observe(obs) {
   return {
+    addressFromReceipt: obs.transcript.includes('(agent: reviewer, childId: '),
     sawContinuableProbe: obs.transcript.includes('continuable-probe'),
     // A child request carries the delegation prompt but never the parent's
     // probe prompt (the parent transcript carries both in its tool calls).
@@ -95,6 +97,7 @@ function assert(run) {
   const settled = events.filter((e) => e.type === 'user/message' && e.source === 'subagent-settled')
   run.check('parent delegated with mode continuable', requests.some((r) => r.emittedNames?.includes('delegate') && r.sawContinuableProbe), JSON.stringify(requests.map((r) => r.emitted)))
   run.check('continuable child session created as subagent at depth 1', run.created.some((r) => r.origin === 'subagent' && r.depth === 1), JSON.stringify(run.created))
+  run.check('delegate returned the addressable reviewer name and parent did not call list_agents', requests.some(r => r.addressFromReceipt) && !requests.some(r => r.emittedNames?.includes('list_agents')))
   run.check('child ran its first turn', requests.some((r) => r.childFirstTurnSeen), JSON.stringify(requests.map((r) => r.childFirstTurnSeen)))
   run.check('first built-in settlement notice reached the parent session', settled.length >= 1, JSON.stringify(events.filter((e) => e.type === 'user/message').map((e) => [e.session, e.source])))
   run.check('first result reached the parent through the notice', requests.some((r) => r.firstResultInParentContext), JSON.stringify(requests.map((r) => r.firstResultInParentContext)))

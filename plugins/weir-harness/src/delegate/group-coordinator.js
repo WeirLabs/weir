@@ -2,6 +2,8 @@
 // Pure logic (no DSH imports) — the mount layer (index.js/tool.js) feeds it
 // session events and injects the effectors (sendMessage/interrupt/timers).
 import { isTerminalStatus, parseTerminalStatus } from '../shared/terminal-evidence.js'
+import { parseEscalation } from './escalate.js'
+import { childResumeRefusal } from './child-composition.js'
 
 export const SUPERVISION_CONTRACT = `
 
@@ -20,6 +22,7 @@ REPORT: <what blocks you, what you tried, what you need>
 Rules:
 - These are your ONLY verdicts. You may NOT declare the task unnecessary or abandon it — that judgment belongs to your parent.
 - Use blocked only for genuine blockers you cannot clear yourself (missing access, failing provider, ambiguous requirements). Your parent can resume you with context, redirect the task with a fresh child, or terminate it.
+- If you need escalation to another category (such as deep-plus), use STATUS: blocked with the recommended target and findings in REPORT:. Do not return a bare ESCALATE: line.
 - Put STATUS on its own line, REPORT: on the next line. Nothing after the report matters.`
 
 export const DEFAULT_SUPERVISION = {
@@ -86,7 +89,7 @@ export function untrackedCatalogEntries(entries, isTracked, spawnFactOf) {
  * @param {(delayMs: number, fn: () => void) => void} deps.schedule - delayed retry scheduler
  * @param {(reason: string) => void} [deps.onAudit]
   * @param {(fact: object) => void} [deps.onFact] - structured supervision facts (durability)
- * @param {(text: string) => void} [deps.notifyParent] - deliver a parent-facing signal (timer-deferred followup)
+ * @param {(text: string, group: string) => void} [deps.notifyParent] - deliver a parent-facing signal (timer-deferred followup)
  * @param {(childId: string) => { lane?: string } | undefined} [deps.spawnFactOf] - durable delegate/spawn fact for one child id (lane decides orphan resurrection; see untrackedCatalogEntries)
   */
 export function createGroupCoordinator(deps, config = {}) {
@@ -97,6 +100,8 @@ export function createGroupCoordinator(deps, config = {}) {
   const groups = new Map()
   /** Settlement notices observed in the parent log, per member id (ordering gate). */
   const noticesSeen = new Set()
+  const pendingSignals = new Map()
+  const pendingByMember = new Map()
   /** Coordination state (no outbox — parent signals go through deps.notifyParent). */
   let meta
 
@@ -119,7 +124,7 @@ export function createGroupCoordinator(deps, config = {}) {
   function registerMember({ id, name, group }) {
     children.set(id, createMemberRecord({ id, name, group }))
     let entry = groups.get(group)
-    if (!entry) {
+    if (!entry || entry.settled) {
       entry = createGroupRecord(group)
       groups.set(group, entry)
     }
@@ -129,20 +134,23 @@ export function createGroupCoordinator(deps, config = {}) {
   }
 
   /** Seal a group after its batch is fully registered. */
-  function sealGroup(name) {
+  function sealGroup(name, memberIds) {
     const entry = groups.get(name)
     if (entry) {
+      if (memberIds) entry.memberIds = [...memberIds]
       entry.sealed = true
       deps.onFact?.({ kind: 'seal', group: name, memberIds: [...entry.memberIds] })
+      checkGroupCompletion(name)
     }
   }
 
   function memberByRef(ref) {
     if (children.has(ref)) return children.get(ref)
-    for (const child of children.values()) {
-      if (child.name === ref) return child
+    const matches = [...children.values()].filter((child) => child.name === ref)
+    if (matches.length > 1) {
+      throw new Error(`ambiguous supervised child name "${ref}" matches ${matches.length} children (${matches.map((child) => child.id).join(', ')}) — address the child by its id`)
     }
-    return undefined
+    return matches[0]
   }
 
   /** Ownership query: is this child session supervised by this coordinator? */
@@ -212,7 +220,7 @@ export function createGroupCoordinator(deps, config = {}) {
     if (!allSettled) return
     entry.settled = true
     deps.onFact?.({ kind: 'group-settled', group: groupName })
-    requestSignal(groupName)
+    requestSignal(entry)
   }
 
   /**
@@ -222,39 +230,47 @@ export function createGroupCoordinator(deps, config = {}) {
    * timer keeps the signal from being lost when a notice never arrives (e.g.
    * a bookkeeping-terminated member whose activation already settled).
    */
-  function requestSignal(groupName) {
-    const entry = groups.get(groupName)
-    if (!entry) return
-    const allNoticed = entry.memberIds.every((id) => noticesSeen.has(id))
-    if (allNoticed) {
-      deps.notifyParent?.(renderGroupSettled(groupName, entry.memberIds.length))
-      return
-    }
-    entry.signalPending = true
-    deps.schedule(SIGNAL_FALLBACK_MS, () => {
-      const current = groups.get(groupName)
-      if (current && current.signalPending) {
-        current.signalPending = false
-        deps.notifyParent?.(renderGroupSettled(groupName, current.memberIds.length))
-      }
-    })
+  function requestSignal(entry) {
+    const queue = pendingSignals.get(entry.name) ?? []
+    pendingSignals.set(entry.name, queue)
+    const missing = new Set(entry.memberIds.filter(id => !noticesSeen.delete(id)))
+    const delivery = { entry, missing, ready: missing.size === 0 }
+    queue.push(delivery)
+    for (const id of missing) pendingByMember.set(id, delivery)
+    if (!delivery.ready) deps.schedule(SIGNAL_FALLBACK_MS, () => readySignal(delivery))
+    flushSignals(entry.name)
   }
 
-  /**
-   * Observe one built-in settlement notice in the parent log. Only a notice
-   * arriving AFTER the child reached its terminal status counts — a resumed
-   * or nudged child's earlier notice must not satisfy the ordering gate.
-   */
+  function readySignal(delivery) {
+    if (delivery.ready) return
+    delivery.ready = true
+    for (const id of delivery.missing) pendingByMember.delete(id)
+    delivery.missing.clear()
+    flushSignals(delivery.entry.name)
+  }
+
+  function flushSignals(name) {
+    const queue = pendingSignals.get(name)
+    while (queue?.[0]?.ready) {
+      const { entry } = queue.shift()
+      deps.notifyParent?.(renderGroupSettled(name, entry.memberIds.length), name)
+    }
+    if (queue?.length === 0) pendingSignals.delete(name)
+  }
+
+  /** Only log notices observed after the member's terminal status count. */
   function noteSettlementNotice(childId) {
     const child = children.get(childId)
-    if (!child) return
-    if (!isTerminalStatus(child.status)) return
-    noticesSeen.add(childId)
+    if (!isTerminalStatus(child?.status)) return
+    const delivery = pendingByMember.get(childId)
+    if (delivery) {
+      pendingByMember.delete(childId)
+      delivery.missing.delete(childId)
+      if (delivery.missing.size === 0) readySignal(delivery)
+      return
+    }
     const entry = groups.get(child.group)
-    if (!entry || !entry.settled || !entry.signalPending) return
-    if (!entry.memberIds.every((id) => noticesSeen.has(id))) return
-    entry.signalPending = false
-    deps.notifyParent?.(renderGroupSettled(entry.name, entry.memberIds.length))
+    if (entry && !entry.settled && entry.memberIds.includes(childId)) noticesSeen.add(childId)
   }
 
   /**
@@ -270,6 +286,11 @@ export function createGroupCoordinator(deps, config = {}) {
       const terminal = parseTerminalStatus(child.lastText)
       if (terminal) {
         settle(child, terminal.status, terminal.report)
+        return 'settled'
+      }
+      const escalation = parseEscalation(child.lastText)
+      if (escalation) {
+        settle(child, 'blocked', `Escalation requested (${escalation.target}): ${escalation.findings}`.trimEnd())
         return 'settled'
       }
       if (child.retries >= cfg.maxRetries) {
@@ -349,15 +370,21 @@ export function createGroupCoordinator(deps, config = {}) {
     if (child.status !== 'blocked') {
       throw new Error(`resume_agent: child "${child.name}" is ${child.status}, not blocked`)
     }
+    const { retries, lastText, report } = child
     child.retries = 0
+    child.lastText = ''
     child.status = 'running'
     deps.onFact?.({ kind: 'resume', childId: child.id })
     try {
       await (deps.resumeTo ?? deps.sendTo)(child.id, renderResumeMessage(context))
     } catch (error) {
-      child.status = 'blocked'
+      child.retries = retries
+      child.lastText = lastText
+      // Counter the tentative resume fact; the next process must also rebuild
+      // this member as blocked, without changing its lane or previous report.
+      settle(child, 'blocked', report)
       deps.onAudit?.(`child ${child.name}: resume delivery failed`)
-      throw new Error(`resume_agent: could not deliver resume context to "${child.name}" — ${String(error?.message ?? error)}`)
+      throw new Error(`resume_agent: could not deliver resume context to "${child.name}" — ${String((childResumeRefusal(error) ?? error)?.message ?? error)}`)
     }
     return { id: child.id, name: child.name, status: child.status }
   }
@@ -407,9 +434,8 @@ export function createGroupCoordinator(deps, config = {}) {
 
   /**
    * Load a rehydrated state snapshot (restart rebuild). Fills the registry,
-   * records rehydration meta for the visibility tool, and re-emits one
-   * group-settled signal per fully-settled group.
-   * @param {{ children: object[], groups: object[], untracked: object[], confidence: string, recovered?: Array<{ childId: string, status: string, report: string }> }} state
+   * records rehydration meta and emits only missing settlements/signals.
+   * @param {{ children: object[], groups: object[], untracked: object[], confidence: string, recovered?: Array<{ childId: string, status: string, report: string }>, persistedTerminalChildren?: Set<string>, persistedGroupSettled?: Set<string>, recoveredGroup?: { name: string, memberIds: string[] } }} state
    */
   function hydrate(state) {
     for (const child of state.children ?? []) {
@@ -431,20 +457,21 @@ export function createGroupCoordinator(deps, config = {}) {
       }))
     }
     meta = { confidence: state.confidence ?? 'partial', untracked: state.untracked ?? [], hydrated: true }
-    // Re-emit every TERMINAL member settlement (worktree-zombie-lane-reclamation
-    // D3, narrowed by resumable-lane-workers D6): the live settle/terminate fact
-    // is the ONLY signal that frees a lane binding, and a member that settled
-    // while no live listener existed never had its fact delivered. The
-    // re-emission rides the audit channel again (recovered: true — recovery
-    // promotions used to leave zero trace) and lanes.childSettled is idempotent
-    // on unbound lanes, so redelivery deduplicates naturally. A blocked member
-    // is deliberately SKIPPED: blocked is not terminal, the rebuilt member
-    // stays resumable, and a restart must not manufacture fresh settle evidence
-    // that zombie-binding reconciliation would read as terminal. `evidence`
-    // names how the terminal state is known: replayed facts, or the child-log
-    // recovery list rehydrate.js produced (state.recovered).
-    const logRecovered = new Set((state.recovered ?? []).map((/** @type {any} */ entry) => entry?.childId))
+    // A catalog orphan has no durable membership yet. Record the synthetic
+    // group before its settle facts so a later replay can attach those facts.
+    if (state.recoveredGroup) {
+      const { name, memberIds } = state.recoveredGroup
+      for (const id of memberIds) {
+        const child = children.get(id)
+        deps.onFact?.({ kind: 'spawn', childId: id, name: child.name, group: name })
+      }
+      deps.onFact?.({ kind: 'seal', group: name, memberIds })
+    }
+    // A durable terminal fact needs no replay. Newly recovered terminal
+    // members still reach the lane handoff gate, which requires quiescence.
+    const logRecovered = new Set((state.recovered ?? []).map((entry) => entry.childId))
     for (const child of children.values()) {
+      if (!logRecovered.has(child.id) && state.persistedTerminalChildren?.has(child.id)) continue
       const evidence = logRecovered.has(child.id) ? 'session-log' : 'audit-replay'
       if (child.status === 'completed') {
         deps.onFact?.({ kind: 'settle', childId: child.id, status: child.status, report: child.report ?? '', recovered: true, evidence })
@@ -453,8 +480,9 @@ export function createGroupCoordinator(deps, config = {}) {
       }
     }
     for (const group of groups.values()) {
-      if (group.sealed && group.settled && group.memberIds.length > 0) {
-        deps.notifyParent?.(renderGroupSettled(group.name, group.memberIds.length))
+      if (group.sealed && group.settled && group.memberIds.length > 0 && !state.persistedGroupSettled?.has(group.name)) {
+        deps.onFact?.({ kind: 'group-settled', group: group.name })
+        deps.notifyParent?.(renderGroupSettled(group.name, group.memberIds.length), group.name)
       }
     }
   }

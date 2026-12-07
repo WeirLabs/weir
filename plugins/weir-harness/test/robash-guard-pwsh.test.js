@@ -267,6 +267,24 @@ describe('robash-guard-pwsh: deny list double-name matching', () => {
   })
 })
 
+describe('robash-guard-pwsh: git argument policy', () => {
+  for (const [command, reason] of [
+    ['git --exec-path=/tmp/git-tools status', /not recognized/],
+    ["git -c 'diff.external=helper' diff", /git config key 'diff.external'/],
+    ["git -c 'CoRe.FsMoNiToR=helper' status", /git config key 'CoRe.FsMoNiToR'/],
+    ['git -c core.quotepath status', /git config key 'core.quotepath'/],
+    ['git diff --output report.txt', /git flag '--output'/],
+    ['git show --output=report.txt', /git flag '--output'/],
+    ['git log --ext-diff', /git flag '--ext-diff'/],
+  ]) {
+    it(`refuses ${command}`, () => expect(denyReason(command)).toMatch(reason))
+  }
+
+  it('allows safe case-insensitive keys and path names after --', () => {
+    expect(denyReason('git -c CORE.QUOTEPATH=false diff -- --output')).toBeUndefined()
+  })
+})
+
 describe('robash-guard-pwsh: GIT_CONFIG_* smuggling', () => {
   it('refuses GIT_CONFIG_* environment assignments (git config through the environment)', () => {
     expect(denyReason("$env:GIT_CONFIG_COUNT='1'; $env:GIT_CONFIG_KEY_0='core.pager'; $env:GIT_CONFIG_VALUE_0='cat'; git -p log")).toMatch(/GIT_CONFIG_\*/)

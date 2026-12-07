@@ -1,8 +1,8 @@
 {
   "scenario": "lane-resumable",
-  "home": "/Users/young/Documents/Orrery/.weir/it-root/home",
+  "home": "/Users/young/Documents/Orrery/.weir/worktrees/multi-agent-collaboration-harden-422/plugins/weir-test-harness/test/.weir/rereview-record/lane-resumable/home",
   "code": 0,
   "stdout": "parent observed the landable lane after the resume\n",
   "stderr": "",
-  "sessionId": null
+  "sessionId": "session-1f071cbb-f94c-483b-a1fe-c55d4037265f"
 }

@@ -11,10 +11,10 @@ function makeCoordinator() {
   })
 }
 
-function makeTool({ coordinator, listChildren }) {
+function makeTool({ coordinator, listDirectChildren }) {
   return createStatusTool({
     coordinatorFor: () => coordinator,
-    listChildren: listChildren ?? (async () => []),
+    listDirectChildren: listDirectChildren ?? (async () => []),
   })
 }
 
@@ -40,6 +40,19 @@ describe('supervised_status tool', () => {
     expect(text).toContain('No untracked delegated children in the DSH catalog.')
   })
 
+  it('renders the current group before its members and highlights blocked-only work', async () => {
+    const coordinator = makeCoordinator()
+    coordinator.registerMember({ id: 'blocked', name: 'alpha', group: 'g' })
+    coordinator.registerMember({ id: 'done', name: 'beta', group: 'g' })
+    coordinator.sealGroup('g')
+    coordinator.noteAssistantText('blocked', 'STATUS: blocked\nREPORT: needs review')
+    coordinator.noteAssistantText('done', 'STATUS: completed')
+    await coordinator.onTurnEnd('blocked', { kind: 'completed' })
+    await coordinator.onTurnEnd('done', { kind: 'completed' })
+    const text = renderStatus(await makeTool({ coordinator }).execute({}, execStub()))
+    expect(text).toMatch(/group "g" — 2 member\(s\).*\n  \[WAITING FOR ADJUDICATION: 1 blocked, 0 running[^\n]*\n  - alpha/)
+  })
+
   it('reports an empty registry rather than an error', async () => {
     const tool = makeTool({ coordinator: makeCoordinator() })
     const value = await tool.execute({}, execStub())
@@ -50,7 +63,7 @@ describe('supervised_status tool', () => {
 
   it('flags fact-less catalog orphans and tolerates every catalog mode verbatim', async () => {
     const coordinator = makeCoordinator()
-    const listChildren = async () => [
+    const listDirectChildren = async () => [
       { id: 'child-1', label: 'tracked', mode: 'continuable' },
       { id: 'orphan-9', label: 'leftover from before restart', mode: 'continuable' },
       { id: 'external-1', label: 'external leftover', mode: 'external' },
@@ -58,7 +71,7 @@ describe('supervised_status tool', () => {
     ]
     // 0.2.1: all local children report mode 'continuable'; the spawn fact is
     // what keeps a one-shot child out of the orphan list (covered below).
-    const tool = makeTool({ coordinator, listChildren })
+    const tool = makeTool({ coordinator, listDirectChildren })
     coordinator.registerMember({ id: 'child-1', name: 'alpha', group: 'scan' })
     coordinator.sealGroup('scan')
 
@@ -80,7 +93,7 @@ describe('supervised_status tool', () => {
     })
     const tool = makeTool({
       coordinator,
-      listChildren: async () => [
+      listDirectChildren: async () => [
         { id: 'oneshot-1', label: 'one-shot job', mode: 'continuable' },
         { id: 'orphan-9', label: 'leftover', mode: 'continuable' },
       ],
@@ -93,7 +106,7 @@ describe('supervised_status tool', () => {
   it('reports the cross-check as unavailable when the catalog read fails', async () => {
     const tool = makeTool({
       coordinator: makeCoordinator(),
-      listChildren: async () => {
+      listDirectChildren: async () => {
         throw new Error('no subagents service')
       },
     })
@@ -111,7 +124,7 @@ describe('supervised_status tool', () => {
   it('has an object-rooted schema with no required arguments', () => {
     const tool = makeTool({ coordinator: makeCoordinator() })
     expect(tool.parameters.type).toBe('object')
-    expect(tool.parameters.required).toBeUndefined()
+    expect(tool.parameters.required).toEqual([])
   })
 
   it('surfaces the rehydration confidence marker when present', async () => {

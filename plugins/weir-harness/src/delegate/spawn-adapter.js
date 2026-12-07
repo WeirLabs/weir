@@ -22,17 +22,17 @@
 // throws. Callers can never receive an uncomposed or unguarded child.
 import { randomUUID } from 'node:crypto'
 import { SUPERVISION_CONTRACT } from './group-coordinator.js'
-import { attachReadOnlyBashGuard } from './robash-guard.js'
 import { attachLaneGuard } from '../worktree/guard.js'
 import { CONTINUABLE_CONTRACT, WORKER_CONTRACT, childToolFilter } from '../shared/child-scope.js'
 
 /**
  * @typedef {object} SpawnAssignment
- * @property {{ persona: string, label: string, agentOptions?: object, toolFilter?: { allow?: string[], deny?: string[] }, readOnly?: boolean }} target - resolved target
+ * @property {{ persona: string, label: string, agentOptions?: object, toolFilter?: { allow?: string[], deny?: string[] }, readOnly?: boolean, robash?: ReturnType<ReturnType<typeof import('./settings-overlay.js').createSettingsOverlay>['robashNow']> }} target - resolved target
  * @property {{targetKind: 'category' | 'agent', targetName: string}} [tasteTarget] - stable route identity, not a display label
  * @property {Array<object>} prompt - child prompt blocks
  * @property {object} parent - parent agent handle
  * @property {object} signal - abort signal for the spawn
+ * @property {string} [name] - optional runtime addressing name
  * @property {string} [label] - child label; defaults to target.label
  * @property {import('../worktree/guard.js').LaneGuardSpec} [laneGuard] - worktree lane guard for a lane-bound child
  */
@@ -55,8 +55,8 @@ import { CONTINUABLE_CONTRACT, WORKER_CONTRACT, childToolFilter } from '../share
  * returning.
  * @param {SpawnAssignment} assignment
  * @param {SpawnLane} lane
- * @param {object} deps - DelegateDeps subset { subagents, robash, agents, restrictableNames?, composition?, reserveChildId? }
- * @returns {Promise<{ id: string, childId: string, agent?: object, result: Promise<object>, dispose: () => Promise<void> | void, messageId?: string }>}
+ * @param {object} deps - DelegateDeps subset { subagents, agents, restrictableNames?, composition?, reserveChildId? }
+ * @returns {Promise<{ id: string, childId: string, agent?: object, result: Promise<object>, dispose: () => Promise<void> | void, messageId?: string, agentName?: string }>}
  *   the normalized handle: `id` aliases the durable child id, `agent` is the
  *   live child agent captured at spawn (0.2.1 resolves `result` only after
  *   teardown, so the handle must be captured now).
@@ -71,6 +71,9 @@ export async function spawnGuardedChild(assignment, lane, deps) {
   // every other filter gets CHILD_DENY_TOOLS merged in (intersected with the
   // composition's restrictable names — tools.restrict() rejects unknown deny
   // names), so no spawned child can see orchestrator-only tools.
+  if (target.readOnly && (!deps.composition || !target.robash || !Array.isArray(target.toolFilter?.allow))) {
+    throw new Error('delegate: read-only spawn requires a resolved tool and shell policy')
+  }
   const label = assignment.label ?? target.label
   const toolFilter = childToolFilter(lane.toolFilterFor(target.toolFilter), deps.restrictableNames?.())
   const persona = lane.personaFor(target)
@@ -90,6 +93,13 @@ export async function spawnGuardedChild(assignment, lane, deps) {
     persona,
     ...(tasteSlice ? { tasteSlice } : {}),
     ...(toolFilter ? { toolFilter } : {}),
+    readOnly: Boolean(target.readOnly),
+    target: assignment.tasteTarget && { kind: assignment.tasteTarget.targetKind, name: assignment.tasteTarget.targetName },
+    ...(target.robash?.enabled ? { shellGuard: target.robash.lists } : {}),
+    ...(assignment.laneGuard ? { worktree: {
+      laneId: assignment.laneGuard.laneId, readOnly: assignment.laneGuard.readOnly,
+      lanePath: assignment.laneGuard.lanePath, scope: assignment.laneGuard.scope,
+    } } : {}),
   })
   // Activation spec shape (S52): DSH >= 0.2.2-rc.2 reads the FLAT spec
   // (`spec.parent`, `spec.prompt`, `spec.maxDepth`, `spec.agentOptions`) and
@@ -110,6 +120,7 @@ export async function spawnGuardedChild(assignment, lane, deps) {
     raw = await deps.subagents.startActivation({
       provider: 'spawn',
       label,
+      ...(typeof assignment.name === 'string' && assignment.name.trim().length > 0 ? { name: assignment.name } : {}),
       childId,
       ...activationRequest,
       request: activationRequest,
@@ -134,40 +145,12 @@ export async function spawnGuardedChild(assignment, lane, deps) {
     }
     throw outcome.error
   }
-  // Unified guard core (D5), in contract order: the lane's pre-guard hook runs
-  // BEFORE any guard code (the supervised register-before-guard ordering, once
-  // a comment-level contract, is now structural); the handle is resolved
-  // BEFORE the disabled check, so a supervised member with a missing handle
-  // throws even when the guard is disabled in this snapshot; a disabled
-  // snapshot skips BOTH lanes silently (resolveTarget already withheld the
-  // shell tool in that snapshot, so there is no shell surface left to guard).
   lane.beforeGuardAttach?.(started, target)
-  if (target.readOnly || assignment.laneGuard) {
-    const handle = lane.guardHandleFor(started, deps)
-    if (target.readOnly) {
-      // deps.robash is a live resolver (the settings overlay can change between
-      // delegations), so resolve it once here: the enabled check and the lists
-      // handed to the guard must describe the same committed snapshot.
-      const robash = deps.robash?.()
-      // robash.lists carries both list sets ({ bash, pwsh }); the guard
-      // dispatches on execution.name.
-      if (robash?.enabled) {
-        try {
-          attachReadOnlyBashGuard(handle, robash.lists)
-        } catch (error) {
-          await lane.onGuardFailure(error, started)
-        }
-      }
-    }
-    // A lane-bound child additionally gets the lane guard (workdir, write
-    // paths/scope, branch-moving git) — same fail-closed teardown: a bound
-    // child never runs without it.
-    if (assignment.laneGuard) {
-      try {
-        attachLaneGuard(handle, assignment.laneGuard)
-      } catch (error) {
-        await lane.onGuardFailure(error, started)
-      }
+  if (assignment.laneGuard) {
+    try {
+      attachLaneGuard(lane.guardHandleFor(started, deps), assignment.laneGuard)
+    } catch (error) {
+      await lane.onGuardFailure(error, started)
     }
   }
   // 0.2.1's activation signal is PRE-PUBLICATION cancellation only ("callers
@@ -241,10 +224,16 @@ function normalizeStarted(raw, reservedChildId, deps) {
   } catch {
     agent = undefined
   }
+  agent ??= raw?.agent
+  let agentName = raw?.name
+  if (!(typeof agentName === 'string' && agentName.length > 0) && agent) {
+    try { agentName = deps.subagents?.namesOf?.(agent)?.self } catch { /* Live authority can disappear. */ }
+  }
   return {
     id: childId,
     childId,
-    agent: agent ?? raw?.agent,
+    agent,
+    ...(typeof agentName === 'string' && agentName.length > 0 ? { agentName } : {}),
     result: raw?.result,
     dispose: () => (typeof raw?.dispose === 'function' ? raw.dispose() : Promise.resolve()),
     ...(raw?.messageId !== undefined ? { messageId: raw.messageId } : {}),
@@ -278,7 +267,7 @@ export function oneShotLane() {
       } catch {
         // best-effort teardown of the unguarded child
       }
-      throw new Error(`delegate: failed to attach the read-only bash guard — ${String(error?.message ?? error)}`)
+      throw new Error(`delegate: failed to attach the lane guard — ${String(error?.message ?? error)}`)
     },
   }
 }
@@ -305,7 +294,7 @@ export function supervisedLane({ coordinator, groupName, members }) {
       // Register BEFORE the guard attach: a guard failure must leave the member
       // in the rollback list so it is terminated, never left running unguarded.
       const member = coordinator.registerMember({ id: started.childId, name: target.label, group: groupName })
-      members.push({ id: started.childId, name: target.label, member })
+      members.push({ id: started.childId, name: target.label, member, started })
     },
     // The live agent captured at spawn is the guard handle (same guard, same
     // fail-closed semantics as the one-shot lane).

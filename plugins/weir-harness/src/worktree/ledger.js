@@ -62,10 +62,13 @@ export function createLedger(directory, options = {}) {
   const file = join(directory, LEDGER_FILE)
   const lockFile = join(directory, LOCK_FILE)
 
-  /** @returns {{ schemaVersion: number, seq: number, lanes: any[], watches: any[] }} */
-  function read() {
-    if (!existsSync(file)) return emptyLedger()
-    const text = readFileSync(file, 'utf8')
+  /** @param {{ verify?: boolean }} [opts] @returns {{ schemaVersion: number, seq: number, lanes: any[], watches: any[] }} */
+  function read({ verify = false } = {}) {
+    let text
+    try { text = readFileSync(file, 'utf8') } catch (error) {
+      if (/** @type {any} */ (error)?.code === 'ENOENT') return emptyLedger()
+      throw error
+    }
     let parsed
     let problem = null
     try {
@@ -75,6 +78,7 @@ export function createLedger(directory, options = {}) {
       problem = `invalid JSON (${/** @type {any} */ (error)?.message ?? error})`
     }
     if (problem) {
+      if (verify) throw new WorktreeError(WORKTREE_CODES.LEDGER_CORRUPT, `${file}: ${problem}`)
       const backup = backupCorrupt()
       throw new WorktreeError(WORKTREE_CODES.LEDGER_CORRUPT, `${file}: ${problem}. A copy is kept at ${backup}; the ledger is not rebuilt automatically`, {
         next: { waitFor: 'user', hint: 'the user rebuilds the ledger from git with /worktree reconcile --rebuild' },

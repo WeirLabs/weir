@@ -71,47 +71,102 @@ export const reasons = {
   writeRedirect: (target) => `read-only agent: write redirection to '${target}' is not allowed`,
 }
 
-/** git global flags accepted before the subcommand. */
-export const GIT_GLOBAL_FLAGS = new Set([
-  '-p', '-P', '--paginate', '--no-pager', '--no-optional-locks', '--bare',
-  '--literal-pathspecs', '--glob-pathspecs', '--noglob-pathspecs', '--icase-pathspecs', '--no-replace-objects',
-  '--html-path', '--man-path', '--info-path', '--version', '--help',
+// Only exact options are admitted. A setting can select a supported Git
+// subcommand, but cannot supply a proof for a new command or option grammar.
+const globals = new Set([
+  '-P', '--no-pager', '--no-optional-locks', '--bare', '--literal-pathspecs',
+  '--glob-pathspecs', '--noglob-pathspecs', '--icase-pathspecs', '--no-replace-objects',
 ])
-/** Value-taking git global flags (consume the next arg, or use =). */
-export const GIT_GLOBAL_VALUE_FLAGS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path'])
+const globalValues = new Set(['-C', '--git-dir', '--work-tree', '--namespace'])
+const safeConfigKeys = new Set([
+  'core.quotepath', 'core.abbrev', 'diff.algorithm', 'diff.renames', 'diff.renamelimit', 'diff.context', 'diff.noprefix',
+  'log.date', 'log.decorate', 'log.mailmap', 'i18n.commitencoding', 'i18n.logoutputencoding',
+  'grep.linenumber', 'grep.column', 'grep.patterntype', 'status.short', 'status.branch',
+  'status.showuntrackedfiles', 'blame.showroot', 'blame.blankboundary', 'blame.showemail',
+  'color.ui', 'color.diff', 'color.status', 'color.branch', 'color.grep', 'color.decorate', 'color.blame',
+])
+const colorSlots = /^color\.(?:diff|status|branch|grep|decorate|blame)\.[a-z][a-z0-9-]*$/i
 
-/** git: skip known global flags, then gate the subcommand. Shared by both
- * shell adapters (the gitAllow list is merged once, on the bash side). */
+const number = /^\d+$/
+const word = /^(?!-).+$/s
+const untracked = /^(?:no|normal|all)$/
+const historyFlags = '--oneline --graph --all --branches --tags --remotes --decorate --no-decorate --no-merges --merges --first-parent --reverse --left-right --ancestry-path --full-history --follow --no-show-signature'
+const diffFlags = '--patch --no-patch --stat --shortstat --numstat --name-only --name-status --summary --raw --cached --staged --no-index --check --exit-code --quiet --no-ext-diff --no-textconv --no-renames --find-renames --find-copies --color --no-color --no-prefix --minimal --word-diff --compact-summary --ignore-space-change --ignore-all-space --ignore-space-at-eol --ignore-blank-lines'
+const formatValues = { '--format': word, '--pretty': word }
+const historyValues = { ...formatValues, '--max-count': number, '--skip': number, '--since': word, '--until': word, '--author': word, '--committer': word, '--grep': word }
+const diffValues = { '--unified': number, '--diff-filter': /^[ACDMRTUXBacdmrtuxb*]+$/ }
+const diffOptional = { '--color': /^(?:always|never|auto)$/, '--word-diff': /^(?:color|plain|porcelain|none)$/ }
+
+function grammar(long, short = '', { values = {}, optional = {}, shortValues = {}, shortOptional = {}, count = false } = {}) {
+  return { long: new Set(long.split(' ').filter(Boolean)), short, values, optional, shortValues, shortOptional, count }
+}
+const gitGrammar = new Map(Object.entries({
+  status: grammar('--short --branch --show-stash --long --porcelain --null --no-renames --untracked-files', 'sbz', { optional: { '--porcelain': /^(?:v1|v2)$/, '--untracked-files': untracked }, shortOptional: { u: untracked } }),
+  log: grammar(`${historyFlags} ${diffFlags}`, 'pqw', { values: { ...historyValues, ...diffValues }, optional: diffOptional, shortValues: { n: number, U: number }, count: true }),
+  show: grammar(`--oneline --no-show-signature ${diffFlags}`, 'pqw', { values: { ...formatValues, ...diffValues }, optional: diffOptional, shortValues: { U: number } }),
+  diff: grammar(diffFlags, 'pqwR', { values: diffValues, optional: diffOptional, shortValues: { U: number } }),
+  blame: grammar('--line-porcelain --porcelain --show-name --show-number --show-email --ignore-whitespace --root --no-progress', 'pwlsef', { shortValues: { L: /^(?:\d+)(?:,[+-]?\d+)?$/ } }),
+  grep: grammar('--line-number --column --ignore-case --invert-match --count --files-with-matches --files-without-match --fixed-strings --extended-regexp --basic-regexp --cached --no-index --no-color --full-name --word-regexp --quiet', 'invlLcwFEGq', { shortValues: { e: /.+/s, A: number, B: number, C: number }, values: { '--max-count': number, '--threads': number } }),
+  'ls-files': grammar('--cached --deleted --modified --others --ignored --stage --exclude-standard --full-name --error-unmatch --unmerged --deduplicate', 'cdmoiszutv', { values: formatValues }),
+  'ls-tree': grammar('--name-only --name-status --object-only --long --full-name --full-tree --abbrev', 'drtzl', { values: formatValues, optional: { '--abbrev': number } }),
+  'rev-parse': grammar('--show-toplevel --show-prefix --show-cdup --git-dir --absolute-git-dir --git-common-dir --is-inside-work-tree --is-bare-repository --verify --quiet --short --abbrev-ref --symbolic-full-name --show-object-format --end-of-options', 'q', { optional: { '--short': number, '--abbrev-ref': /^(?:strict|loose)$/ } }),
+  describe: grammar('--tags --all --always --long --dirty --exact-match --contains --first-parent', '', { values: { '--abbrev': number, '--candidates': number, '--match': word, '--exclude': word } }),
+  shortlog: grammar('--summary --numbered --email --all --no-merges', 'sne', { values: historyValues, shortValues: { n: number }, count: true }),
+}))
+
+/** Git argv policy shared by Bash and PowerShell. No Git process is spawned here. */
 export function checkGitArgs(args, gitAllow) {
-  // `git --version` / `git --help` are complete read-only invocations.
-  if (args.length > 0 && args.every((arg) => arg === '--version' || arg === '--help')) return undefined
+  if (args.length === 1 && ['--version', '--help'].includes(args[0])) return undefined
   let i = 0
-  while (i < args.length) {
-    const arg = args[i]
-    if (!arg.startsWith('-')) break
-    const flagName = arg.split('=', 1)[0]
-    if (GIT_GLOBAL_FLAGS.has(flagName)) {
-      i++
-      continue
-    }
-    if (GIT_GLOBAL_VALUE_FLAGS.has(flagName)) {
-      // -c <name>=<value>: alias.* keys redefine subcommands, and core.pager
-      // /pager.* keys run an arbitrary pager executable — all smuggle
-      // executables (git -c alias.log=!rm log, git -p -c core.pager=cat log)
-      // — always denied (case-insensitive).
-      const value = arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : args[i + 1]
-      if (flagName === '-c' && typeof value === 'string' && /^(alias\.|core\.pager($|=)|pager\.)/i.test(value)) {
-        return `read-only agent: git config key '${value.split('=', 1)[0]}' is not allowed`
+  while (args[i]?.startsWith('-')) {
+    const arg = args[i++]
+    if (globals.has(arg)) continue
+    if (arg === '-c') {
+      const value = args[i++] ?? ''
+      const [key] = value.split('=', 1)
+      if (!value.includes('=') || !(safeConfigKeys.has(key.toLowerCase()) || colorSlots.test(key))) {
+        return `read-only agent: git config key '${key}' is not allowed`
       }
-      i += arg.includes('=') ? 1 : 2
       continue
     }
+    if (globalValues.has(arg) && args[i] && word.test(args[i])) { i++; continue }
+    if (arg.startsWith('-c=')) return `read-only agent: git config key '${arg.slice(3).split('=', 1)[0]}' is not allowed in this form`
     return `read-only agent: git flag '${arg}' is not recognized`
   }
-  const subcommand = args[i]
-  if (subcommand === undefined) return 'read-only agent: git without a subcommand is not allowed'
-  if (!gitAllow.has(subcommand)) {
-    return `read-only agent: git subcommand '${subcommand}' is not on the read-only allow list`
+  const subcommand = args[i++]
+  if (!subcommand) return 'read-only agent: git without a subcommand is not allowed'
+  if (!gitAllow.has(subcommand)) return `read-only agent: git subcommand '${subcommand}' is not on the read-only allow list`
+  const spec = gitGrammar.get(subcommand)
+  if (!spec) return `read-only agent: git subcommand '${subcommand}' has no supported read-only option policy`
+  const deny = flag => `read-only agent: git flag '${flag}' is not allowed for ${subcommand}`
+  for (; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === '--') break
+    if (!arg.startsWith('-') || arg === '-') continue
+    if (arg.startsWith('--')) {
+      const split = arg.indexOf('=')
+      const flag = split < 0 ? arg : arg.slice(0, split)
+      const value = split < 0 ? undefined : arg.slice(split + 1)
+      if (Object.hasOwn(spec.values, flag)) {
+        if (!spec.values[flag].test(value ?? args[++i] ?? '')) return deny(flag)
+      } else if (value === undefined ? !spec.long.has(flag) : !Object.hasOwn(spec.optional, flag) || !spec.optional[flag].test(value)) {
+        return deny(flag)
+      }
+      continue
+    }
+    if (spec.count && /^-\d+$/.test(arg)) continue
+    for (let j = 1; j < arg.length; j++) {
+      const flag = arg[j]
+      if (Object.hasOwn(spec.shortValues, flag)) {
+        if (!spec.shortValues[flag].test(arg.slice(j + 1) || args[++i] || '')) return deny(arg)
+        break
+      }
+      if (Object.hasOwn(spec.shortOptional, flag)) {
+        if (arg.length > j + 1 && !spec.shortOptional[flag].test(arg.slice(j + 1))) return deny(arg)
+        break
+      }
+      if (!spec.short.includes(flag)) return deny(arg)
+    }
   }
   return undefined
 }

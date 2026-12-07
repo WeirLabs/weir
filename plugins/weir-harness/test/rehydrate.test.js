@@ -184,6 +184,39 @@ describe('coordinator.hydrate', () => {
     expect(deps.notifications[0]).not.toContain('alpha done')
   })
 
+  it('recovers a reused group only once across successive restarts', async () => {
+    const records = []
+    const append = (fact) => records.push(record('parent-1', `weir/supervision/${fact.kind}`, fact))
+    for (const fact of [
+      { kind: 'spawn', childId: 'old', group: 'lane:a-001' },
+      { kind: 'seal', group: 'lane:a-001', memberIds: ['old'] },
+      { kind: 'terminate', childId: 'old' },
+      { kind: 'group-settled', group: 'lane:a-001' },
+      { kind: 'spawn', childId: 'new', group: 'lane:a-001' },
+      { kind: 'seal', group: 'lane:a-001', memberIds: ['new'] },
+    ]) append(fact)
+    const replay = () => rehydrateSupervision({ parentId: 'parent-1', records, catalogChildren: [] })
+    const state = replay()
+    expect(state.groups).toEqual([{ name: 'lane:a-001', memberIds: ['new'], sealed: true, settled: false }])
+    expect([...state.persistedGroupSettled]).toEqual([])
+    expect([...state.persistedTerminalChildren]).toEqual(['old'])
+    const deps = plainDeps()
+    const count = records.length
+    createGroupCoordinator({ ...deps, onFact: append }).hydrate(await applyChildLogRecovery(state, async (id) => {
+      expect(id).toBe('new')
+      return 'STATUS: completed\nREPORT: recovered'
+    }))
+    expect(deps.notifications).toHaveLength(1)
+    expect(records.slice(count).map(({ data }) => data)).toEqual([
+      { kind: 'settle', childId: 'new', status: 'completed', report: 'recovered', recovered: true, evidence: 'session-log' },
+      { kind: 'group-settled', group: 'lane:a-001' },
+    ])
+    deps.notifications.length = 0
+    createGroupCoordinator({ ...deps, onFact: append }).hydrate(replay())
+    expect(deps.notifications).toHaveLength(0)
+    expect(records).toHaveLength(count + 2)
+  })
+
   it('does not re-emit a group-settled signal for unsettled groups', () => {
     const deps = plainDeps()
     const coordinator = createGroupCoordinator(deps)

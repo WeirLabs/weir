@@ -1,5 +1,5 @@
 import { describe, expect, it } from './helpers.js'
-import { attachReadOnlyBashGuard, checkBashCommand, DEFAULT_ROBASH } from '../src/delegate/robash-guard.js'
+import { attachReadOnlyBashGuard, checkBashCommand, checkSegment, DEFAULT_ROBASH } from '../src/delegate/robash-guard.js'
 import { DEFAULT_ROBASH_PWSH } from '../src/delegate/robash-guard-pwsh.js'
 
 const LISTS = DEFAULT_ROBASH
@@ -47,6 +47,8 @@ describe('robash-guard: allowed corpus', () => {
     'echo $(<file)',
     'echo a | grep a > /dev/null',
     'git --version',
+    'git -c CoRe.QuotePath=false -c color.ui=never status',
+    'git diff -- --output',
     'git -c color.ui=false log',
     // ripgrep/uniq/date legitimate read-only uses: the dangerous-argument
     // table must not over-block these (the --pre rule keys on the flag, not on
@@ -74,6 +76,49 @@ describe('robash-guard: allowed corpus', () => {
   }
 })
 
+describe('Bash literal words and control syntax', () => {
+  it('allows the literal Bash [ builtin with ordinary quoting and word boundaries', () => {
+    for (const command of ['[ -n ready ]', "'[' -n ready ]", String.raw`\[ -n ready ]`, 'echo $([ -n ready ])', '[ -n ready ] >/dev/null']) {
+      expect(denyReason(command), command).toBe(undefined)
+    }
+    expect(checkBashCommand('[ -n ready ]', { ...LISTS, deny: ['['] })).toMatch(/explicitly denied/)
+  })
+
+  it('requires positive lexical proof regardless of the executable token value', () => {
+    const sets = {
+      allow: new Set(['[', 'echo']),
+      deny: new Set(),
+      gitAllow: new Set(),
+      allowLiteralCommand: () => { throw new Error('Unproven executable reached the literal policy') },
+    }
+    for (const value of ['[', 'echo']) {
+      for (const provenance of [{ literal: false }, {}, { literal: 'unknown' }]) {
+        const token = { kind: 'word', value, ...provenance }
+        expect(checkSegment([token], sets), JSON.stringify(token)).toBe('read-only agent: command could not be proven read-only (nonliteral executable)')
+      }
+    }
+  })
+
+  it('keeps quoted Git pathspecs and punctuation as literal argument words', () => {
+    for (const word of ["'*.txt'", "'file[1]?.txt'", "'>'", "'<'", "'&&'", "';'", "''", String.raw`\*\.txt`]) {
+      expect(denyReason(`git ls-files -- ${word}`)).toBe(undefined)
+    }
+    expect(denyReason(`git ls-files -- '>' 'notes.txt'`)).toBe(undefined)
+    expect(denyReason(`git ls-files -- > notes.txt`)).toMatch(/write redirection/)
+  })
+
+  it('distinguishes an I/O number from a quoted numeric argument', () => {
+    expect(denyReason(`uniq '2'>/dev/null notes.txt`)).toMatch(/more than one file/)
+    expect(denyReason(`uniq 2>/dev/null notes.txt`)).toBe(undefined)
+  })
+
+  it('does not decide Git options from arguments subject to expansion', () => {
+    for (const word of ['*.txt', 'notes?.txt', '"$sample"', '$(echo notes.txt)']) {
+      expect(denyReason(`git ls-files -- ${word}`)).toMatch(/literal argument words/)
+    }
+  })
+})
+
 describe('robash-guard: denied corpus', () => {
   const corpus = [
     ['rm -rf build/', /'rm' is explicitly denied/],
@@ -96,13 +141,25 @@ describe('robash-guard: denied corpus', () => {
     ['git checkout .', /git subcommand 'checkout'/],
     ['git -c alias.log=!rm log', /git config key 'alias.log'/],
     ['git -c=alias.st=!x st', /git config key 'alias.st'/],
-    ['git -p -c core.pager=cat log', /git config key 'core.pager'/],
+    ['git -p -c core.pager=cat log', /git flag '-p'/],
     ['git -c core.Pager=cat log', /git config key 'core.Pager'/],
     ['git -c pager.log=cat log', /git config key 'pager.log'/],
     ['git -c core.pager log', /git config key 'core.pager'/],
     ['GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0=cat git -p log', /GIT_CONFIG_\*/],
     ['GIT_CONFIG_KEY_0=alias.st=!x git st', /GIT_CONFIG_\*/],
-    ['git --exec-path', /git without a subcommand|not recognized/],
+    ['git --exec-path', /not recognized/],
+    ['git --exec-path=/tmp/git-tools status', /not recognized/],
+    ['git -c diff.external=helper diff', /git config key 'diff.external'/],
+    ['git -c CORE.FSMONITOR=helper status', /git config key 'CORE.FSMONITOR'/],
+    ['git -c core.sshCommand=helper log', /git config key 'core.sshCommand'/],
+    ['git -c gpg.program=helper log', /git config key 'gpg.program'/],
+    ['git -c core.hooksPath=helpers status', /git config key 'core.hooksPath'/],
+    ['git -c credential.helper=helper status', /git config key 'credential.helper'/],
+    ['git -c core.quotepath status', /git config key 'core.quotepath'/],
+    ['git -c =false status', /git config key ''/],
+    ['git diff --output report.txt', /git flag '--output'/],
+    ['git show --output=report.txt', /git flag '--output'/],
+    ['git log --ext-diff', /git flag '--ext-diff'/],
     ['find . -exec rm {} \\;', /find flag '-exec'/],
     ['find . -delete', /find flag '-delete'/],
     ['sort -o out.txt in.txt', /sort flag/],
@@ -113,7 +170,7 @@ describe('robash-guard: denied corpus', () => {
     ['echo "unclosed', /unbalanced quotes/],
     ['if ls; then echo x; fi', /'if' is not on the read-only allow list/],
     ['unknowncmd --help', /'unknowncmd' is not on the read-only allow list/],
-    ['echo $(( a[$(rm x)] ))', /'rm' is explicitly denied/],
+    ['echo $(( a[$(rm x)] ))', /nonliteral arithmetic expression/],
     // dangerous per-command ARGUMENTS (the class this table closes): a flag
     // that executes a command or writes a file turns an allow-listed binary
     // into an escape. --pre is an arbitrary-command primitive.

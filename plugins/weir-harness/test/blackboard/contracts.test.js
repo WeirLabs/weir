@@ -4,7 +4,7 @@
 // retrieval discipline. The audience gating (child vs main, tools visibility)
 // is pinned in index.test.js through the registered variable providers.
 import { describe, expect, it } from '../helpers.js'
-import { BLACKBOARD_RETRIEVAL_SECTION, BLACKBOARD_WRITE_CONTRACT, BLACKBOARD_WRITE_CONTRACT_HEADING, PROMOTION_REQUEST_TEMPLATE } from '../../src/blackboard/contracts.js'
+import { BLACKBOARD_READONLY_CONTRACT, BLACKBOARD_RETRIEVAL_SECTION, BLACKBOARD_WRITE_CONTRACT, BLACKBOARD_WRITE_CONTRACT_HEADING, PROMOTION_REQUEST_TEMPLATE } from '../../src/blackboard/contracts.js'
 
 describe('blackboard write contract text (English template layer)', () => {
   it('starts with the pinned heading and names the five tools', () => {
@@ -86,4 +86,10 @@ describe('promotion request template (design D6: the injected brief is complete 
     expect(BLACKBOARD_WRITE_CONTRACT.match(/promot/i)).toBeNull()
     expect(BLACKBOARD_RETRIEVAL_SECTION.match(/promot/i)).toBeNull()
   })
+})
+
+it('read-only prompt recommends reuse and names no unavailable tools', () => {
+  expect(BLACKBOARD_READONLY_CONTRACT).toContain('keys your parent referenced')
+  expect([...new Set(BLACKBOARD_READONLY_CONTRACT.match(/blackboard_[a-z_]+/g))].sort()).toEqual(['blackboard_list', 'blackboard_read'])
+  expect(/promot/i.test(BLACKBOARD_READONLY_CONTRACT)).toBe(false)
 })

@@ -31,7 +31,7 @@ function delegateDeps(overrides = {}) {
         spawned.push(spec)
         return { childId: spec.childId, result: Promise.resolve({ output: [{ type: 'text', text: 'done' }], stopReason: 'completed' }), dispose: async () => {} }
       },
-      async listChildren() { return [] },
+      async listDescendants() { return [] },
     },
     loadSkill: async name => `BODY_${name}`,
     ...overrides,

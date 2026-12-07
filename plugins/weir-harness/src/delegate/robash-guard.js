@@ -5,7 +5,7 @@
 // parsing path in robash-guard-pwsh.js.
 
 import { checkPwshCommand } from './robash-guard-pwsh.js'
-import { checkDepth, DEFAULT_TABLES, gateExecutable, isGitConfigEnvName, isRedirectSink, reasons } from './robash-guard-core.js'
+import { checkDepth, DANGEROUS_FLAGS, DEFAULT_TABLES, gateExecutable, isGitConfigEnvName, reasons } from './robash-guard-core.js'
 
 /** Tool names the guard inspects: bash and pwsh are each validated through
  * their own parser (dispatched by execution name). */
@@ -26,15 +26,17 @@ export const DEFAULT_ROBASH = {
  * Validate one bash command line against the read-only lists.
  * @param {string} command
  * @param {{ allow: Iterable<string>, gitAllow: Iterable<string>, deny: Iterable<string> }} lists
+ * @param {{ allowLiteralCommand?: (words: string[]) => boolean }} [options]
  * @returns {string | undefined} denial reason (English template), or undefined when allowed
  */
-export function checkBashCommand(command, lists) {
+export function checkBashCommand(command, lists, options = {}) {
   const sets = {
     allow: new Set(lists.allow),
     gitAllow: new Set(lists.gitAllow),
     deny: new Set(lists.deny),
+    allowLiteralCommand: options.allowLiteralCommand,
   }
-  return analyze(command, sets, 0)
+  return analyze(command, sets, 0).error
 }
 
 /** Attach the guard to one read-only child's scope. Dispatches on the tool
@@ -58,378 +60,173 @@ export function attachReadOnlyBashGuard(agent, lists) {
   })
 }
 
-// ---------------------------------------------------------------------------
-// Layer 1: scan the command line — validate command substitutions recursively,
-// split top-level segments (pipes/sequences/newlines), then check each segment.
-// ---------------------------------------------------------------------------
+// A single lexer owns syntax and quote removal. A word stores the actual
+// literal bytes (and whether expansion can change them); syntax never enters
+// the argv array, even when shell punctuation is present in a literal word.
+const unproven = detail => `read-only agent: command could not be proven read-only (${detail})`
+const redirectAt = /^(?:&>>|&>|<<<|<<-|<<|<>|<&|>>|>\||>&|<|>)/
+const assignmentPrefix = /^[A-Za-z_][A-Za-z0-9_]*$/
 
-function analyze(command, sets, depth) {
-  const depthExceeded = checkDepth(depth)
-  if (depthExceeded) return depthExceeded
-  if (typeof command !== 'string' || command.trim().length === 0) return undefined
-  const text = command.replace(/\r\n/g, '\n').replace(/\\\n/g, '')
-
-  const segments = []
-  let current = ''
-  let quote = null // null | "'" | '"'
-  let i = 0
-
-  const flushSegment = () => {
-    segments.push(current)
-    current = ''
-  }
-
-  while (i < text.length) {
-    const ch = text[i]
-
-    if (quote === "'") {
-      if (ch === "'") quote = null
-      current += ch
-      i++
-      continue
-    }
-    if (ch === '\\') {
-      if (i + 1 >= text.length) return 'read-only agent: command could not be proven read-only (trailing backslash)'
-      current += ch + text[i + 1]
-      i += 2
-      continue
-    }
-    if (quote === '"') {
-      if (ch === '"') {
-        quote = null
-        current += ch
-        i++
-        continue
-      }
-      // inside double quotes: no structural separators; substitutions still live
-    } else {
-      if (ch === "'") {
-        quote = "'"
-        current += ch
-        i++
-        continue
-      }
-      if (ch === '"') {
-        quote = '"'
-        current += ch
-        i++
-        continue
-      }
-      // structural separators, top level only
-      if (ch === ';' || ch === '\n') {
-        flushSegment()
-        i++
-        continue
-      }
-      if (ch === '|') {
-        if (current.endsWith('>')) {
-          // `>|` (noclobber override) is one redirection operator
-          current += ch
-          i++
-          continue
-        }
-        if (text[i + 1] === '|') i++
-        flushSegment()
-        i++
-        continue
-      }
-      if (ch === '&') {
-        const prev = current[current.length - 1]
-        const next = text[i + 1]
-        if (prev === '>' || next === '>') {
-          // &> / >& / &>> redirection operators: keep verbatim
-          current += ch
-          i++
-          continue
-        }
-        if (next === '&') i++
-        flushSegment()
-        i++
-        continue
-      }
-      if (ch === '(' || ch === ')') {
-        return 'read-only agent: command could not be proven read-only (subshell grouping)'
-      }
-      if ((ch === '<' || ch === '>') && text[i + 1] === '(') {
-        return 'read-only agent: process substitution is not allowed'
-      }
-    }
-
-    // command substitutions $( ... ) — live in normal and double-quoted mode
-    if (ch === '$' && text[i + 1] === '(') {
-      const arithmetic = text[i + 2] === '('
-      const inner = readParen(text, arithmetic ? i + 2 : i + 1)
-      if (inner === null) return 'read-only agent: command could not be proven read-only (unbalanced command substitution)'
-      // arithmetic content is expressions, not commands — scan it only for
-      // nested substitutions (array subscripts etc.); command substitutions
-      // get the full per-segment validation.
-      const nested = arithmetic ? scanExpansions(inner.body, sets, depth + 1) : analyze(inner.body, sets, depth + 1)
-      if (nested) return nested
-      if (arithmetic) {
-        // consume the second closing paren of $(( ... ))
-        if (text[inner.end] !== ')') return 'read-only agent: command could not be proven read-only (unbalanced arithmetic expansion)'
-        current += '\x00'
-        i = inner.end + 1
-      } else {
-        current += '\x00'
-        i = inner.end
-      }
-      continue
-    }
-    // backtick substitution — live in normal and double-quoted mode
-    if (ch === '`') {
-      const close = text.indexOf('`', i + 1)
-      if (close === -1) return 'read-only agent: command could not be proven read-only (unbalanced backtick substitution)'
-      const nested = analyze(text.slice(i + 1, close), sets, depth + 1)
-      if (nested) return nested
-      current += '\x00'
-      i = close + 1
-      continue
-    }
-
-    current += ch
-    i++
-  }
-  if (quote !== null) return 'read-only agent: command could not be proven read-only (unbalanced quotes)'
-  flushSegment()
-
-  for (const segment of segments) {
-    const reason = checkSegment(segment, sets)
-    if (reason) return reason
-  }
-  return undefined
-}
-
-/** Scan expansions (arithmetic bodies etc.): validate only nested substitutions. */
-function scanExpansions(text, sets, depth) {
-  const depthExceeded = checkDepth(depth)
-  if (depthExceeded) return depthExceeded
+function analyze(text, sets, depth, start = 0, substitution = false) {
+  const error = checkDepth(depth)
+  if (error) return { error }
+  let tokens = []
+  let word = null
   let quote = null
-  let i = 0
-  while (i < text.length) {
-    const ch = text[i]
-    if (quote === "'") {
-      if (ch === "'") quote = null
-      i++
-      continue
-    }
-    if (ch === '\\') {
-      i += 2
-      continue
-    }
-    if (ch === "'" && quote === null) {
-      quote = "'"
-      i++
-      continue
-    }
-    if (ch === '"') {
-      quote = quote === '"' ? null : '"'
-      i++
-      continue
-    }
-    if (ch === '$' && text[i + 1] === '(') {
-      const arithmetic = text[i + 2] === '('
-      const inner = readParen(text, arithmetic ? i + 2 : i + 1)
-      if (inner === null) return 'read-only agent: command could not be proven read-only (unbalanced command substitution)'
-      const nested = arithmetic ? scanExpansions(inner.body, sets, depth + 1) : analyze(inner.body, sets, depth + 1)
-      if (nested) return nested
-      if (arithmetic) {
-        if (text[inner.end] !== ')') return 'read-only agent: command could not be proven read-only (unbalanced arithmetic expansion)'
-        i = inner.end + 1
-      } else {
-        i = inner.end
-      }
-      continue
-    }
-    if (ch === '`') {
-      const close = text.indexOf('`', i + 1)
-      if (close === -1) return 'read-only agent: command could not be proven read-only (unbalanced backtick substitution)'
-      const nested = analyze(text.slice(i + 1, close), sets, depth + 1)
-      if (nested) return nested
-      i = close + 1
-      continue
-    }
-    i++
-  }
-  if (quote !== null) return 'read-only agent: command could not be proven read-only (unbalanced quotes)'
-  return undefined
-}
-
-/** Read a balanced (...) group starting at the opening paren index. */function readParen(text, openIndex) {
-  let depth = 0
-  let quote = null
-  let i = openIndex
-  while (i < text.length) {
-    const ch = text[i]
-    if (quote === "'") {
-      if (ch === "'") quote = null
-      i++
-      continue
-    }
-    if (ch === '\\') {
-      i += 2
-      continue
-    }
-    if (quote === '"') {
-      if (ch === '"') quote = null
-      i++
-      continue
-    }
-    if (ch === "'") {
-      quote = "'"
-      i++
-      continue
-    }
-    if (ch === '"') {
-      quote = '"'
-      i++
-      continue
-    }
-    if (ch === '(') depth++
-    else if (ch === ')') {
-      depth--
-      if (depth === 0) {
-        return { body: text.slice(openIndex + 1, i), end: i + 1 }
-      }
-    }
-    i++
-  }
-  return null
-}
-
-// ---------------------------------------------------------------------------
-// Layer 2: per-segment checks — words, redirections, the command itself.
-// ---------------------------------------------------------------------------
-
-function checkSegment(segment, sets) {
-  const tokens = tokenizeSegment(segment)
-  if (tokens === null) return 'read-only agent: command could not be proven read-only (unparseable segment)'
-
-  const words = []
-  for (let t = 0; t < tokens.length; t++) {
-    const redirect = parseRedirect(tokens[t])
-    if (redirect) {
-      if (redirect.kind === 'heredoc') return 'read-only agent: here-documents are not allowed'
-      if (redirect.kind === 'write') {
-        const target = unquote(tokens[t + 1] ?? '')
-        if (isRedirectSink('bash', target)) {
-          t++ // /dev/null sink, fd duplication (>&1), fd close (>&-): no writes
-          continue
-        }
-        return reasons.writeRedirect(target)
-      }
-      // read redirection: consume its target word
-      t++
-      continue
-    }
-    words.push(tokens[t])
-  }
-
-  // Strip leading environment assignments (FOO=bar, quoted or substituted values).
-  // GIT_CONFIG_* names smuggle `-c`-equivalent git config (pager included)
-  // through the environment — refuse them outright.
-  let cursor = 0
-  while (cursor < words.length) {
-    const assignment = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(words[cursor])
-    if (assignment === null) break
-    // bash matched case-sensitively here before the core extraction (:394)
-    if (isGitConfigEnvName(assignment[1])) {
-      return reasons.gitConfigEnv()
-    }
-    cursor++
-  }
-  if (cursor >= words.length) return undefined // assignments only: no command runs
-
-  const commandWord = unquote(words[cursor]).replace(/^\\+/, '')
-  const command = basenameOf(commandWord)
-  const args = words.slice(cursor + 1).map(unquote)
-
-  return gateExecutable({ name: command, rawName: command, args, sets, shell: 'bash' })
-}
-
-/** Split a segment into shell words; substitution spans are \x00 placeholders. */
-function tokenizeSegment(segment) {
-  const tokens = []
-  let current = ''
-  let quote = null
-  let i = 0
+  let needCommand = false
+  const touch = () => word ??= { kind: 'word', value: '', literal: true, plain: true, assignment: null }
   const flush = () => {
-    if (current.length > 0) {
-      tokens.push(current)
-      current = ''
-    }
+    if (word) tokens.push(word)
+    word = null
   }
-  while (i < segment.length) {
-    const ch = segment[i]
+  const segment = () => {
+    flush()
+    const reason = checkSegment(tokens, sets)
+    tokens = []
+    return reason
+  }
+
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]
+    const next = text[i + 1]
+    if (ch === '\x00') return { error: unproven('NUL byte') }
     if (quote === "'") {
       if (ch === "'") quote = null
-      else current += ch
-      i++
+      else word.value += ch
       continue
     }
     if (ch === '\\') {
-      if (i + 1 >= segment.length) return null
-      current += ch + segment[i + 1]
-      i += 2
-      continue
-    }
-    if (quote === '"') {
-      if (ch === '"') quote = null
-      else current += ch
-      i++
-      continue
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch
-      i++
-      continue
-    }
-    if (/\s/.test(ch)) {
-      flush()
-      i++
-      continue
-    }
-    if (ch === '<' || ch === '>' || (ch === '&' && (segment[i + 1] === '>' || segment[i + 1] === '<'))) {
-      // fold a pending fd number ('2' in '2>') into the operator token
-      let op = ''
-      if (/^\d+$/.test(current)) {
-        op = current
-        current = ''
-      } else {
-        flush()
-      }
-      // greedy operator read: < << <<< <<- <> <& > >> >| >& &> &>> <>
-      while (i < segment.length && /[<>&|-]/.test(segment[i]) && op.replace(/^\d+/, '').length < 3) {
-        op += segment[i]
+      if (next === undefined) return { error: unproven('trailing backslash') }
+      // Refuse continuations rather than splitting a joined syntactic token.
+      if (next === '\n') return { error: unproven('line continuation') }
+      const current = touch()
+      current.plain = false
+      if (!quote || '"\\$`'.includes(next)) {
+        current.value += next
         i++
-      }
-      tokens.push(op)
+      } else current.value += ch
       continue
     }
-    current += ch
-    i++
+    if (ch === '"' || (ch === "'" && !quote)) {
+      touch().plain = false
+      quote = quote ? null : ch
+      continue
+    }
+    if (!quote) {
+      if (ch === ' ' || ch === '\t') { flush(); continue }
+      if (ch === '#' && !word) {
+        const end = text.indexOf('\n', i)
+        i = (end < 0 ? text.length : end) - 1
+        continue
+      }
+      if (ch === ')' && substitution) {
+        if (needCommand && !word && !tokens.length) return { error: unproven('missing command') }
+        return { error: segment(), end: i + 1 }
+      }
+      if (ch === '(' || ch === ')') return { error: unproven('subshell grouping') }
+      if ('<>'.includes(ch) && next === '(') return { error: 'read-only agent: process substitution is not allowed' }
+      if ('<>&'.includes(ch)) {
+        const op = redirectAt.exec(text.slice(i))?.[0]
+        if (op) {
+          // Only adjacent, unquoted digits form an IO_NUMBER; "2" is argv.
+          if (word?.plain && /^\d+$/.test(word.value) && !op.startsWith('&')) word = null
+          flush()
+          tokens.push({ kind: 'redirect', value: op })
+          i += op.length - 1
+          continue
+        }
+      }
+      if (';\n|&'.includes(ch)) {
+        const empty = !word && tokens.length === 0
+        if (empty && ch === '\n') continue
+        if (empty) return { error: unproven('missing command') }
+        const reason = segment()
+        if (reason) return { error: reason }
+        const doubled = (ch === '|' || ch === '&') && next === ch
+        needCommand = ch === '|' || doubled
+        if (doubled) i++
+        continue
+      }
+      if (ch === '$' && (next === "'" || next === '"')) return { error: unproven('extended shell quoting') }
+      if (ch === '=' && word?.plain && word.literal && assignmentPrefix.test(word.value)) word.assignment = word.value
+    }
+    if (ch === '$' && next === '(') {
+      let nested
+      if (text[i + 2] === '(') {
+        const end = text.indexOf('))', i + 3)
+        // Only plain numeric arithmetic is supported. Never interpret a shell
+        // expression as an argument, even after inspecting nested commands.
+        if (end < 0 || !/^[0-9+*/%() \t-]+$/.test(text.slice(i + 3, end))) {
+          return { error: unproven('nonliteral arithmetic expression') }
+        }
+        nested = { end: end + 2 }
+      } else nested = analyze(text, sets, depth + 1, i + 2, true)
+      if (nested.error) return nested
+      touch().literal = false
+      word.plain = false
+      i = nested.end - 1
+      continue
+    }
+    if (ch === '`') {
+      const close = text.indexOf('`', i + 1)
+      if (close < 0) return { error: unproven('unbalanced backtick substitution') }
+      const body = text.slice(i + 1, close)
+      if (body.includes('\\')) return { error: unproven('backtick escape') }
+      const nested = analyze(body, sets, depth + 1)
+      if (nested.error) return nested
+      touch().literal = false
+      word.plain = false
+      i = close
+      continue
+    }
+    if (ch === '$' && next === '{') return { error: unproven('parameter expression') }
+    const current = touch()
+    // A bare '[' starting and ending a word cannot open a glob pattern.
+    const bareBracket = ch === '[' && !current.value && current.plain
+      && (next === undefined || ' \t\n;|&<>'.includes(next) || (substitution && next === ')'))
+    const globOrBrace = '*?[]{}'.includes(ch) && !bareBracket
+    if (ch === '$' || (!quote && (globOrBrace || (ch === '~' && (!current.value || /[=:]$/.test(current.value)))))) current.literal = false
+    current.value += ch
   }
-  if (quote !== null) return null
-  flush()
-  return tokens
+  if (quote) return { error: unproven('unbalanced quotes') }
+  if (substitution) return { error: unproven('unbalanced command substitution') }
+  if (needCommand && !word && !tokens.length) return { error: unproven('missing command') }
+  return { error: segment() }
 }
 
-/** Classify one operator token; returns null when it is not a redirection. */
-function parseRedirect(token) {
-  if (!/^(\d*)(<<<|<<-?|<>|<&|<|&>>?|&<|>>?|>\||>&)/.test(token ?? '')) return null
-  const op = token.replace(/^\d+/, '')
-  if (op === '<<' || op === '<<-') return { kind: 'heredoc' }
-  if (op === '<<<' || op === '<' || op === '<&' || op === '&<') return { kind: 'read' }
-  return { kind: 'write' } // > >> >| >& <> &> &>>
-}
+/** Decide one segment from lexer tokens without executing anything. */
+export function checkSegment(tokens, sets) {
+  const words = []
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]
+    if (token.kind === 'word') { words.push(token); continue }
+    const op = token.value
+    if (op === '<<' || op === '<<-') return 'read-only agent: here-documents are not allowed'
+    const target = tokens[++i]
+    if (target?.kind !== 'word' || !target.literal) return unproven('redirection target')
+    if (op === '<' || op === '<<<') continue
+    if ((op === '>&' || op === '<&') && /^(?:\d+|-)$/.test(target.value)) continue
+    if (op !== '<>' && op !== '<&' && target.value === '/dev/null') continue
+    return reasons.writeRedirect(target.value)
+  }
 
-function basenameOf(word) {
-  const normalized = word.replace(/\\(.)/g, '$1')
-  const parts = normalized.split('/')
-  return parts[parts.length - 1]
-}
-
-/** Remove backslash escapes and substitution placeholders from one word. */
-function unquote(word) {
-  return word.replace(/\x00/g, '').replace(/\\(.)/g, '$1')
+  let first = 0
+  for (; words[first]?.assignment; first++) {
+    if (isGitConfigEnvName(words[first].assignment)) return reasons.gitConfigEnv()
+  }
+  const executable = words[first]
+  if (!executable) return undefined
+  if (executable.literal !== true) return unproven('nonliteral executable')
+  const name = executable.value.split('/').at(-1)
+  const argv = words.slice(first + 1)
+  if (argv.some(arg => !arg.literal)) {
+    if (name === 'git') return 'read-only agent: Git requires literal argument words'
+    if (Object.hasOwn(DANGEROUS_FLAGS.bash, name)) {
+      return gateExecutable({ name, rawName: name, args: argv.filter(arg => arg.literal).map(arg => arg.value), sets, shell: 'bash' })
+        ?? unproven('nonliteral argument words')
+    }
+  }
+  const args = argv.map(arg => arg.value)
+  if (first === 0 && !sets.deny.has(name) && argv.every(arg => arg.literal) && sets.allowLiteralCommand?.([executable.value, ...args])) return undefined
+  return gateExecutable({ name, rawName: name, args, sets, shell: 'bash' })
 }

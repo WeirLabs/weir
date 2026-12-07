@@ -3,7 +3,7 @@
 // LLM writes (WEIR_IT_TRACE), and taps the cordis weir/* audit channel
 // (session logs no longer carry custom-typed events — see
 // weir-harness/src/shared/audit.js). Dev-only.
-import { appendFileSync, mkdirSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { textOf } from './message-text.js'
 import { defaultItRoot } from './it-root.js'
@@ -57,11 +57,19 @@ function apply(ctx) {
   for (const type of AUDIT_SUBSCRIPTIONS) {
     ctx.on(`weir/${type}`, (record) => {
       tap({ kind: 'session-event', session: record?.session ?? null, type: record?.type ?? `weir/${type}`, data: record?.data ?? null })
+      if (process.env.WEIR_IT_CAPTURE_ZOMBIE_BINDING === '1' && record?.type === 'weir/worktree/bind' && record.data?.outcome === 'committed') {
+        const path = join(process.env.WEIR_IT_ROOT, 'ws', '.weir', 'worktrees', 'lanes.json')
+        const lane = JSON.parse(readFileSync(path, 'utf8')).lanes.find(row => row.id === record.data.lane)
+        tap({ kind: 'zombie-binding-before-check', lane })
+      }
     })
   }
   ctx.on('agent/created', (payload) => {
     tap({ kind: 'agent-created', session: payload?.agent?.id, origin: payload?.agent?.session?.header?.origin, depth: payload?.agent?.session?.header?.delegationDepth })
   })
+  if (process.env.WEIR_IT_CAPTURE_ZOMBIE_BINDING === '1') {
+    ctx.on('subagent/end', ({ id, runId }) => tap({ kind: 'subagent-ended', session: id, runId }))
+  }
   ctx.on('agent/inbox/inserted', (payload) => {
     tap({ kind: 'inbox-inserted', session: payload?.agent?.id, text: textOf(payload?.message, { limit: 600 }) })
   })

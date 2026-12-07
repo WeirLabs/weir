@@ -16,6 +16,14 @@ import { SCENARIOS } from '../src/scenarios/index.js'
 // generic fields + all 38 scenario-specific fields + seq from the writer).
 const PRE_MIGRATION_KEYS = [
   'seq',
+  'addressFromReceipt',
+  'coldLaneGuardSeen',
+  'rehydrateReadGuardSeen',
+  'catalogOrphanSeen',
+  'adjudicationSeen',
+  'backgroundPreflightRejected',
+  'specialistChild',
+  'specialistContract',
   'scenario',
   'purpose',
   'tools',
@@ -31,6 +39,7 @@ const PRE_MIGRATION_KEYS = [
   'sawRobashChild',
   'roBashWaitSeen',
   'roBashRmDenied',
+  'roBashLiteralSeen',
   'sawClassifyCall',
   'sawGroupProbe',
   'groupRetrySeen',
@@ -192,6 +201,8 @@ const PRE_MIGRATION_KEYS = [
   'implicitGroupSeen',
   'workerBlockedSeen',
   'resumeContextSeen',
+  'resumeRefusalSeen',
+  'controlChildSeen',
   'workerCommittedSeen',
   'workerDoneSeen',
   // worktree-auto-approve scenario observations (per-session auto-approve

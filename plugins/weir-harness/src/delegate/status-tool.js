@@ -14,7 +14,7 @@ export function digestReport(report, max = 200) {
  * Build the supervised_status tool definition.
  * @param {object} deps
  * @param {(parent: object) => object} deps.coordinatorFor - coordinator registry for one parent agent
- * @param {(parentId: string) => Promise<object[] | null>} deps.listChildren - DSH catalog cross-check (null when unavailable)
+ * @param {(parentId: string) => Promise<object[] | null>} deps.listDirectChildren - DSH catalog cross-check (null when unavailable)
  */
 export function createStatusTool(deps) {
   return {
@@ -23,6 +23,7 @@ export function createStatusTool(deps) {
     parameters: {
       type: 'object',
       properties: {},
+      required: [],
     },
     output: {
       schema: { type: 'object' },
@@ -33,7 +34,7 @@ export function createStatusTool(deps) {
       if (depth >= 1) throw new Error('supervised_status: only the main agent may inspect supervised children')
       const coordinator = await deps.coordinatorFor(exec.agent)
       const value = collectStatus(coordinator)
-      value.untracked = await catalogUntracked(coordinator, exec.agent.id, deps.listChildren)
+      value.untracked = await catalogUntracked(coordinator, exec.agent.id, deps.listDirectChildren)
       return value
     },
   }
@@ -60,6 +61,7 @@ export function collectStatus(coordinator) {
       memberCount: group.memberIds.length,
       sealed: group.sealed === true,
       settled: group.settled === true,
+      memberIds: [...group.memberIds],
     })
   }
   return { children, groups, untracked: null, meta: snap.meta ?? {} }
@@ -71,10 +73,10 @@ export function collectStatus(coordinator) {
  * must be surfaced, never hidden.
  * @returns {Promise<object[] | null>} untracked rows, or null when the catalog is unavailable
  */
-export async function catalogUntracked(coordinator, parentId, listChildren) {
+export async function catalogUntracked(coordinator, parentId, listDirectChildren) {
   let catalog
   try {
-    catalog = await listChildren(parentId)
+    catalog = await listDirectChildren(parentId)
   } catch {
     return null
   }
@@ -89,23 +91,29 @@ export function renderStatus(value) {
   lines.push(`Supervised registry of this session${confidence ? ` (rehydration confidence: ${confidence})` : ''}:`)
   lines.push('')
 
-  if (value.children.length === 0) {
-    lines.push('No supervised children in this registry.')
-  } else {
-    for (const child of value.children) {
-      lines.push(`- ${child.name} (${child.id}) — ${child.status} — group "${child.group}" — retries ${child.retries}`)
-      if (child.report) lines.push(`  report: ${child.report}`)
+  const byId = new Map(value.children.map((child) => [child.id, child]))
+  const renderChild = (child, indent = '') => {
+    lines.push(`${indent}- ${child.name} (${child.id}) — ${child.status} — group "${child.group}" — retries ${child.retries}`)
+    if (child.report) lines.push(`${indent}  report: ${child.report}`)
+  }
+  if (value.children.length === 0) lines.push('No supervised children in this registry.')
+  if (value.groups.length === 0) lines.push('No supervised groups in this registry.')
+  for (const group of value.groups) {
+    const members = group.memberIds.map((id) => byId.get(id)).filter(Boolean)
+    const state = group.settled ? 'settled' : group.sealed ? 'sealed, not settled' : 'not sealed'
+    lines.push(`- group "${group.name}" — ${group.memberCount} member(s) — ${state}`)
+    const blockedCount = members.filter(({ status }) => status === 'blocked').length
+    if (group.sealed && !group.settled && blockedCount > 0 && !members.some(({ status }) => status === 'running')) {
+      lines.push(`  [WAITING FOR ADJUDICATION: ${blockedCount} blocked, 0 running — use resume_agent or terminate_agent]`)
+    }
+    for (const child of members) {
+      renderChild(child, '  ')
+      byId.delete(child.id)
     }
   }
-  lines.push('')
-
-  if (value.groups.length === 0) {
-    lines.push('No supervised groups in this registry.')
-  } else {
-    for (const group of value.groups) {
-      const state = group.settled ? 'settled' : group.sealed ? 'sealed, not settled' : 'not sealed'
-      lines.push(`- group "${group.name}" — ${group.memberCount} member(s) — ${state}`)
-    }
+  if (byId.size > 0) {
+    lines.push('Members outside the current groups:')
+    for (const child of byId.values()) renderChild(child)
   }
   lines.push('')
 

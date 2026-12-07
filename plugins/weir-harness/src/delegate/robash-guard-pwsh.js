@@ -538,7 +538,11 @@ function checkTokens(tokens, sets) {
   const expanded = PWSH_ALIASES[rawName] ?? resolved
   const parts = expanded.split(/[\\/]/)
   const name = parts[parts.length - 1].toLowerCase()
-  const args = words.slice(commandIndex + 1).map((word) => resolveWord(word).replace(/\x00/g, ''))
+  const argumentWords = words.slice(commandIndex + 1)
+  if (name === 'git' && argumentWords.some(word => /[\x00$@]/.test(word))) {
+    return 'read-only agent: Git requires literal argument words'
+  }
+  const args = argumentWords.map((word) => resolveWord(word).replace(/\x00/g, ''))
 
   return gateExecutable({ name, rawName, args, sets, shell: 'pwsh' })
 }

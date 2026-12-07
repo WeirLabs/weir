@@ -67,6 +67,11 @@ async function boundLane(h, childId = 'child-1', title = 'Zombie work') {
   const opened = await h.service.open(h.session, { title })
   const bound = await h.service.prepareBind(h.session, opened.lane, { readOnly: false })
   await bound.commit(childId)
+  const repo = await h.service.repoFor(h.repo)
+  await repo.ledger.update(ledger => {
+    delete ledger.lanes.find(lane => lane.id === opened.lane).boundHostPid
+    return { ledger }
+  })
   return opened.lane
 }
 
@@ -481,11 +486,15 @@ describe('restart rebuild (D3): cold terminal facts do not prove runtime quiesce
         subagents: {
           sendMessage: async () => {},
           interrupt: () => {},
-          listChildren: async () => [{ id: 'c1', label: 'zombie', mode: 'continuable' }],
+          listDescendants: async (parentId) => [{ kind: 'child', parentId, id: 'c1', label: 'zombie', mode: 'continuable' }],
         },
         get: (name) => ({
           sessionQuery: {
-            readSession: async () => ({ events: [{ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'STATUS: completed\nREPORT: done before the restart' }] } } }] }),
+            readSession: async () => ({ inheritedEventCount: 0, events: [
+              { type: 'turn/start', data: { turn: 1 } },
+              { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: 'STATUS: completed\nREPORT: done before the restart' }] } } },
+              { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+            ] }),
           },
         })[name],
         logger: { warn: () => {} },
@@ -526,7 +535,7 @@ describe('resumable lane workers (resumable-lane-workers D1/D2): terminal-only l
     const handlers = new Map()
     const ctx = {
       on: (event, fn) => handlers.set(event, fn),
-      subagents: { sendMessage: async () => {}, interrupt: () => {}, listChildren: async () => [] },
+      subagents: { sendMessage: async () => {}, interrupt: () => {}, listDescendants: async () => [] },
       get: () => undefined,
       logger: { warn: () => {} },
     }

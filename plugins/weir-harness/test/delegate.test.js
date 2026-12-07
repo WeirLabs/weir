@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { describe, expect, it } from './helpers.js'
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -5,6 +6,7 @@ import { join } from 'node:path'
 import { CURATED_AGENTS } from '../src/delegate/agents.js'
 import { DEFAULT_CATEGORIES } from '../src/delegate/categories.js'
 import { parseEscalation } from '../src/delegate/escalate.js'
+import { createGroupCoordinator } from '../src/delegate/group-coordinator.js'
 import { modelFamily, pickVariant } from '../src/delegate/target-resolver.js'
 import { resolveTargetRoute, rungResolves, snapshotProviders } from '../src/delegate/resolver.js'
 import { createDelegateTool, normalizeItems, supervisedToolFilter, DELEGATE_DESCRIPTION } from '../src/delegate/tool.js'
@@ -485,6 +487,28 @@ describe('delegate tool', () => {
     expect(calls[1].label).toContain('(escalated)')
     expect(calls[1].prompt.at(-1).text).toContain('found the boundary')
   })
+
+  for (const [role, stopReason, marker] of [
+    [{ agent: 'finder' }, 'completed', 'deep-plus'],
+    [{ category: 'deep' }, 'aborted', 'deep-plus'],
+    [{ category: 'deep' }, 'completed', 'quick'],
+  ]) {
+    it(`does not auto-respawn ${role.agent ?? role.category} (${stopReason}, ${marker})`, async () => {
+      const activations = []
+      const deps = fakeDeps()
+      const original = deps.subagents.startActivation
+      deps.subagents.startActivation = async (spec) => {
+        activations.push(spec.label)
+        return { ...await original(spec), result: Promise.resolve({
+          output: [{ type: 'text', text: `ESCALATE: ${marker}\nreview note` }], stopReason,
+        }) }
+      }
+      const result = await createDelegateTool(deps).execute({ ...role, prompt: 'Review the note' }, fakeExec())
+      assert.equal(activations.length, 1)
+      assert.equal(result.results[0].escalated, undefined)
+      assert.equal(result.results[0].status, stopReason)
+    })
+  }
 })
 
 describe('delegate continuable mode', () => {
@@ -591,12 +615,13 @@ describe('delegate continuable mode', () => {
     const deps = fakeDeps()
     const tool = createDelegateTool(deps)
     const value = await tool.execute({ category: 'quick', prompt: 'TASK: x', mode: 'continuable', name: 'alpha' }, fakeExec())
-    expect(value).toEqual({ continuable: true, children: [{ childId: 'child-c1', label: 'alpha', name: 'alpha' }] })
+    expect(value).toEqual({ continuable: true, children: [{ childId: 'child-c1', label: 'alpha', name: 'alpha', agent: 'alpha' }] })
     expect(deps.spawned).toHaveLength(0) // the one-shot lane stays untouched
     expect(deps.continued).toHaveLength(1)
     const spec = deps.continued[0]
     expect(spec.provider).toBe('spawn')
     expect(spec.label).toBe('alpha')
+    expect(spec.name).toBe('alpha')
     expect(spec.delivery).toBe('parent')
     expect('label' in spec.request).toBe(false)
     expect('signal' in spec.request).toBe(false)
@@ -610,7 +635,9 @@ describe('delegate continuable mode', () => {
     expect(deps.children[0].applied.restrictions[0].deny).toEqual([...CHILD_DENY_TOOLS])
     const rendered = tool.output.render({}, value)[0].text
     expect(rendered).toContain('continuable')
-    expect(rendered).toContain('child-c1')
+    expect(rendered).toContain('agent: alpha, childId: child-c1')
+    expect(rendered).toContain('send_message({ agent: "alpha", message })')
+    expect(rendered).not.toContain('list_agents')
     expect(rendered).toContain('settlement notice')
   })
 
@@ -663,8 +690,8 @@ describe('delegate continuable mode', () => {
     const contA = deps.continued.find((spec) => spec.label === 'cont-a').childId
     const contB = deps.continued.find((spec) => spec.label === 'cont-b').childId
     expect(value.children).toEqual([
-      { childId: contA, label: 'cont-a', name: 'cont-a' },
-      { childId: contB, label: 'cont-b', name: 'cont-b' },
+      { childId: contA, label: 'cont-a', name: 'cont-a', agent: 'cont-a' },
+      { childId: contB, label: 'cont-b', name: 'cont-b', agent: 'cont-b' },
     ])
     expect(value.results.map((result) => [result.label, result.text])).toEqual([
       ['one-a', 'one a done'],
@@ -675,61 +702,24 @@ describe('delegate continuable mode', () => {
     expect(rendered.indexOf('one a done') < rendered.indexOf('one b done')).toBe(true)
   })
 
-  it('keeps genuine residual child ids but never invents one for failed mixed-batch starts', async () => {
-    const boom = new Error('guard exploded')
-    const deps = fakeDeps({
-      resolveTarget: async (item) => ({ persona: 'persona', label: item.name, readOnly: item.name === 'residual' }),
-      robash: () => ({ enabled: true, lists: { bash: { allow: ['ls'], gitAllow: [], deny: [] }, pwsh: { allow: [], gitAllow: [], deny: [] } } }),
-    })
-    const originalStart = deps.subagents.startActivation
+  it('does not manufacture child ids when starts reject', async () => {
+    const deps = fakeDeps()
+    const start = deps.subagents.startActivation
     deps.subagents.startActivation = async (spec) => {
       if (spec.label === 'unpublished') throw new Error('spawn failed before publication')
-      return originalStart(spec)
+      return start(spec)
     }
-    const getAgent = deps.agents.get
-    deps.agents.get = (id) => {
-      const agent = getAgent(id)
-      if (deps.continued.some((spec) => spec.childId === id && spec.label === 'residual')) {
-        agent.ctx.tools.guard = () => { throw boom }
-      }
-      return agent
-    }
-    const interruptAttempts = []
-    deps.subagents.interrupt = (id) => {
-      interruptAttempts.push(id)
-      throw new Error('interrupt failed')
-    }
-
     const tool = createDelegateTool(deps)
-    const value = await tool.execute({
-      tasks: [
-        { category: 'quick', prompt: 'TASK: sibling', name: 'sibling' },
-        { category: 'quick', prompt: 'TASK: unpublished', name: 'unpublished', mode: 'continuable' },
-        { category: 'quick', prompt: 'TASK: residual', name: 'residual', mode: 'continuable' },
-        { category: 'quick', prompt: 'TASK: healthy', name: 'healthy', mode: 'continuable' },
-      ],
-    }, fakeExec())
-
-    expect(value.results.map((result) => [result.label, result.status])).toEqual([['sibling', 'completed']])
-    expect(value.children.map((child) => [child.label, child.status ?? 'started'])).toEqual([
-      ['unpublished', 'error'],
-      ['residual', 'error'],
-      ['healthy', 'started'],
-    ])
-    expect('childId' in value.children[0]).toBe(false)
-    const residualId = deps.continued.find((spec) => spec.label === 'residual').childId
-    const healthyId = deps.continued.find((spec) => spec.label === 'healthy').childId
-    expect(value.children[1].childId).toBe(residualId)
-    expect(value.children[2].childId).toBe(healthyId)
-    expect(interruptAttempts).toEqual([residualId])
-
-    const rendered = tool.output.render({}, value)[0].text
-    expect(rendered).not.toContain('(undefined)')
-    expect(rendered).toContain('spawn failed before publication')
-    expect(rendered).toContain(residualId)
-    expect(rendered).toMatch(/possibly residual.*needs cleanup/)
-    expect(rendered).toContain(healthyId)
-    expect(rendered).toContain('done the thing')
+    const result = await tool.execute({ tasks: [
+      { category: 'quick', prompt: 'TASK: sibling', name: 'sibling' },
+      { category: 'quick', prompt: 'TASK: unpublished', name: 'unpublished', mode: 'continuable' },
+      { category: 'quick', prompt: 'TASK: healthy', name: 'healthy', mode: 'continuable' },
+    ] }, fakeExec())
+    expect(result.results.map(({ status }) => status)).toEqual(['completed'])
+    expect(result.children.map(({ status }) => status)).toEqual(['error', undefined])
+    expect('childId' in result.children[0]).toBe(false)
+    expect(result.children[1].childId).toBe(deps.continued[0].childId)
+    expect(deps.interrupted).toHaveLength(0)
   })
 
   it('keeps resolve and capacity failures item-local without child ids or sibling cancellation', async () => {
@@ -812,26 +802,6 @@ describe('delegate continuable mode', () => {
     expect(error.message).toContain('one-shot')
     expect(error.message).toContain('wait for a resident continuable child to settle')
     expect(deps.interrupted).toHaveLength(0) // nothing was published, nothing to interrupt
-  })
-
-  it('best-effort interrupts the known child when the guard attach fails after a successful start', async () => {
-    const boom = new Error('no tools service')
-    const deps = fakeDeps({
-      resolveTarget: async () => ({ persona: 'p', label: 'ro', readOnly: true }),
-      agents: { get: () => ({ ctx: { tools: { guard: () => { throw boom } } } }) },
-      robash: () => ({ enabled: true, lists: { bash: { allow: ['ls'], gitAllow: [], deny: [] }, pwsh: { allow: [], gitAllow: [], deny: [] } } }),
-    })
-    const tool = createDelegateTool(deps)
-    const error = await tool.execute({ agent: 'finder', prompt: 'x', mode: 'continuable' }, fakeExec()).then(
-      () => { throw new Error('expected a rejection') },
-      (caught) => caught,
-    )
-    // the original error propagates untouched (continuable handles have no
-    // dispose); the catch side interrupted the residual child it knows.
-    expect(error).toBe(boom)
-    expect(deps.interrupted).toHaveLength(1)
-    expect(deps.interrupted[0].targetId).toBe('child-c1')
-    expect(deps.interrupted[0].authority.kind).toBe('ancestor')
   })
 
   it('the tool surface documents the mode option as an object-rooted enum at both levels', () => {
@@ -967,7 +937,7 @@ describe('delegate plugin apply', () => {
     expect(error.message).not.toContain('oracle')
     expect(spawned).toHaveLength(0)
   })
-  function applyHarness(config = {}, settingsSections = undefined, settingsService = undefined, llm = undefined) {
+  function applyHarness(config = {}, settingsSections = undefined, settingsService = undefined, llm = undefined, onInitialInput = undefined) {
     const registered = []
     const spawned = []
     const guards = []
@@ -1003,7 +973,8 @@ describe('delegate plugin apply', () => {
             },
           }
           children.set(childId, { agent, applied })
-          handlers['agent/created']?.({ agent, source: 'startup' })
+          await handlers['agent/created']?.({ agent, source: 'startup' })
+          onInitialInput?.({ applied, guards })
           return {
             childId,
             result: Promise.resolve({ output: [{ type: 'text', text: 'ro findings' }], stopReason: 'completed' }),
@@ -1137,6 +1108,26 @@ describe('delegate plugin apply', () => {
     expect([...children.values()][1].applied.restrictions[0].allow).not.toContain(shell)
   })
 
+  it('hot reload between target resolution and initial input cannot grant a naked shell', async () => {
+    const live = liveSettings()
+    const snapshots = []
+    const { tool } = applyHarness({}, undefined, live.service, {
+      listProviders: () => ['mock'],
+      listModels: async () => {
+        live.commit('robash', { enabled: false })
+        return []
+      },
+    }, ({ applied, guards }) => snapshots.push({ allow: applied.restrictions[0].allow, guard: guards.at(-1) }))
+    const shell = readOnlyShellName(process.platform)
+
+    await tool.execute({ agent: 'finder', prompt: 'first' }, execStub())
+    expect(snapshots[0].allow).toContain(shell)
+    expect(typeof snapshots[0].guard).toBe('function')
+    expect(snapshots[0].guard({ name: shell, arguments: { command: 'unlisted-reader' } })).toMatch(/read-only agent/)
+    await tool.execute({ agent: 'finder', prompt: 'second' }, execStub())
+    expect(snapshots[1].allow).not.toContain(shell)
+  })
+
   it('hot reload: a committed allow list governs the next delegation fail-closed', async () => {
     const live = liveSettings()
     const { tool, guards } = applyHarness({}, undefined, live.service)
@@ -1219,23 +1210,7 @@ describe('delegate plugin apply', () => {
     expect(guards[0]({ name: 'pwsh', arguments: { command: 'Get-ChildItem' } })).toBe(undefined)
   })
 
-  it('a failing guard attach disposes the child and fails the call', async () => {
-    const h = createSpawnHarness({
-      deps: { resolveTarget: async () => ({ persona: 'p', label: 'ro', readOnly: true }) },
-      onChild: (child) => {
-        child.agent.ctx.tools.guard = () => { throw new Error('no tools service') }
-      },
-    })
-    const deps = {
-      ...h.deps,
-      jobs: undefined,
-      // deps.robash is a live resolver resolved per delegation (see tool.js)
-      robash: () => ({ enabled: true, lists: { bash: { allow: ['ls'], gitAllow: [], deny: [] }, pwsh: { allow: ['Get-Content'], gitAllow: [], deny: [] } } }),
-    }
-    const guardedTool = createDelegateTool(deps)
-    await expect(async () => guardedTool.execute({ agent: 'finder', prompt: 'x' }, execStub())).rejects.toThrow(/failed to attach/)
-    expect(h.children[0].disposed).toBe(1)
-  })
+
 })
 
 describe('supervised groups (mount layer)', () => {
@@ -1288,7 +1263,7 @@ describe('supervised groups (mount layer)', () => {
         interrupt(targetId, authority) {
           interruptedCalls.push({ targetId, authority })
         },
-        listChildren: async () => catalogEntries,
+        listDescendants: async (parentId) => catalogEntries.map((entry) => ({ kind: 'child', parentId, ...entry })),
       },
       llm: { listProviders: () => [], listModels: async () => [] },
       skills: {},
@@ -1738,5 +1713,147 @@ describe('supervisedToolFilter', () => {
     expect(merged.deny).toEqual(['write', 'send_message'])
     const deduped = supervisedToolFilter({ deny: ['send_message', 'write'] })
     expect(deduped.deny).toEqual(['send_message', 'write'])
+  })
+})
+
+
+describe('batch lane orchestration', () => {
+  const fakeExec = () => ({ agent: { id: 'root', session: { id: 'root', header: { delegationDepth: 0 } } }, signal: new AbortController().signal })
+  const tasks = ['first', 'second'].map((lane) => ({ category: 'quick', prompt: lane, worktree: lane, name: lane }))
+
+  function kit({ resolveTarget, jobs, reserve } = {}) {
+    const h = createSpawnHarness()
+    const log = []
+    const coordinator = createGroupCoordinator({ sendTo: async () => {}, interruptChild: (id) => log.push(['interrupt', id]), schedule: () => {} })
+    const lanes = {
+      enabled: () => true,
+      resolveArgPath: (_cwd, path) => path,
+      async prepareBind(_session, lane, options) {
+        log.push(['reserve', lane, options.readOnly])
+        await reserve?.(lane)
+        let held = true
+        return {
+          lane: { id: lane }, spec: { laneId: lane, lanePath: `/repo/${lane}`, scope: null, readOnly: options.readOnly },
+          contract: `work in ${lane}`,
+          commit: async (id) => { held = false; log.push(['commit', lane, id]) },
+          rollback: async () => { if (held) log.push(['rollback', lane]); held = false },
+          transfer: async (from, to) => log.push(['transfer', lane, from, to]),
+        }
+      },
+      childSettled: async (id) => { log.push(['settle', id]); return null },
+    }
+    const deps = {
+      ...h.deps, jobs, lanes: () => lanes, coordinatorFor: async () => coordinator,
+      resolveTarget: resolveTarget ?? (async (item) => {
+        log.push(['resolve', item.name])
+        return { persona: '', label: item.name, ...(item.model ? { agentOptions: { model: item.model } } : {}) }
+      }),
+    }
+    const tool = createDelegateTool(deps)
+    return { ...h, tool, deps, log, coordinator }
+  }
+
+  it('reserves each lane before concurrent starts and seals in input order', async () => {
+    const { tool, deps, log, coordinator } = kit()
+    const first = Promise.withResolvers()
+    const start = deps.subagents.startActivation
+    deps.subagents.startActivation = async (spec) => {
+      log.push(['start', spec.name])
+      if (spec.name === 'first') await first.promise
+      return start(spec)
+    }
+    const exec = fakeExec()
+    const pending = tool.execute({ group: 'workers', tasks }, exec)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(log.slice(0, 6), [
+      ['resolve', 'first'], ['resolve', 'second'], ['reserve', 'first', false], ['reserve', 'second', false], ['start', 'first'], ['start', 'second'],
+    ])
+    await assert.rejects(tool.execute({ group: 'workers', tasks }, exec), /already live/)
+    first.resolve()
+    const { members } = await pending
+    assert.deepEqual(members.map(({ name }) => name), ['first', 'second'])
+    assert.deepEqual(coordinator.snapshot().groups[0].memberIds, members.map(({ id }) => id))
+  })
+
+  it('waits for every concurrent start before terminating and rolling back a failed batch', async () => {
+    const { tool, deps, log, children, coordinator } = kit()
+    const gate = Promise.withResolvers()
+    const start = deps.subagents.startActivation
+    deps.subagents.startActivation = async (spec) => {
+      if (spec.name === 'first') throw new Error('first startup failed')
+      await gate.promise
+      return start(spec)
+    }
+    const exec = fakeExec()
+    const pending = tool.execute({ group: 'workers', tasks }, exec)
+    const rejected = assert.rejects(pending, /first startup failed/)
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.ok(!log.some(([kind]) => kind === 'rollback'))
+    gate.resolve()
+    await rejected
+    assert.deepEqual(log.slice(-3), [['commit', 'second', children[0].id], ['rollback', 'first'], ['interrupt', children[0].id]])
+    assert.equal(children[0].disposed, 1)
+    assert.equal(coordinator.memberOf(children[0].id).status, 'terminated')
+    deps.subagents.startActivation = start
+    assert.equal((await tool.execute({ group: 'workers', tasks }, exec)).members.length, 2)
+  })
+
+  it('resolves batch agent model overrides independently of inherited lanes', async () => {
+    const h = kit()
+    const value = await h.tool.execute({ worktree: 'default', model: 'default-model', tasks: [
+      { agent: 'finder', name: 'a', prompt: 'a', worktree: 'own', model: 'own-model' },
+      { agent: 'advisor', name: 'b', prompt: 'b' },
+    ] }, fakeExec())
+    assert.deepEqual(value.results.map(({ label }) => label), ['a · lane:own', 'b · lane:default'])
+    assert.deepEqual(h.spawned.map(({ agentOptions }) => agentOptions.model), ['own-model', 'default-model'])
+  })
+
+  it('starts no background jobs when a target or a later lane fails preflight', async () => {
+    let starts = 0
+    const jobs = { start: () => ++starts }
+    const invalid = kit({ jobs, resolveTarget: async (item) => {
+      if (item.name === 'second') throw new Error('unknown_target')
+      return { persona: '', label: 'first' }
+    } })
+    await assert.rejects(invalid.tool.execute({ tasks, run_in_background: true }, fakeExec()), /unknown_target/)
+    assert.deepEqual(invalid.log, [])
+    const busy = kit({ jobs, reserve: async (lane) => { if (lane === 'second') throw new Error('LANE_BUSY') } })
+    await assert.rejects(busy.tool.execute({ tasks, run_in_background: true }, fakeExec()), /LANE_BUSY/)
+    assert.deepEqual(busy.log.slice(-3), [['reserve', 'first', false], ['reserve', 'second', false], ['rollback', 'first']])
+    assert.equal(starts, 0)
+  })
+
+  it('rolls back registry refusal without launching any registered background child', async () => {
+    let hooks
+    const jobs = {
+      start(spec) {
+        if (hooks) throw new Error('job admission refused')
+        hooks = spec.run({})
+        return 'job-1'
+      },
+      async wait() { return hooks.done },
+      remove: (id, owner) => removed.push([id, owner]),
+    }
+    const removed = []
+    const h = kit({ jobs })
+    const exec = fakeExec()
+    await assert.rejects(h.tool.execute({ tasks, run_in_background: true }, exec), /job admission refused/)
+    assert.deepEqual(removed, [['job-1', exec.agent.id]])
+    assert.deepEqual(h.log.slice(-2), [['rollback', 'first'], ['rollback', 'second']])
+    assert.equal(h.spawned.length, 0)
+  })
+
+  it('transfers and settles the escalated id in a background job', async () => {
+    let job
+    const h = kit({ jobs: { start(spec) { job = spec.run({ updateProgress: () => {} }); return 'job-1' } } })
+    const start = h.deps.subagents.startActivation
+    h.deps.subagents.startActivation = async (spec) => ({
+      ...await start(spec),
+      result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: spec.label.endsWith('(escalated)') ? 'done' : 'ESCALATE: deep-plus' }] }),
+    })
+    const value = await h.tool.execute({ category: 'deep', name: 'worker', worktree: 'first', prompt: 'start', run_in_background: true }, fakeExec())
+    assert.equal(value.jobs[0].job_id, 'job-1')
+    assert.equal((await job.done).result, 'done')
+    assert.deepEqual(h.log.slice(-2), [['transfer', 'first', 'child-1', 'child-2'], ['settle', 'child-2']])
   })
 })

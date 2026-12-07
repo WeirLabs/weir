@@ -192,7 +192,10 @@ export function createSettingsOverlay({ settings, config, logger, platform, fall
       },
     }
   }
-  const readOnlyTools = (base, resolved = robashNow()) => (resolved.enabled ? [...new Set([...base, shellName])] : base)
+  const readOnlyTools = (base, resolved = robashNow()) => {
+    const tools = base.filter(name => name !== 'bash' && name !== 'pwsh')
+    return [...new Set(resolved.enabled ? [...tools, shellName] : tools)]
+  }
 
   return { categoriesNow, agentsNow, supervisionNow, robashNow, readOnlyTools, shellName }
 }

@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict'
+import { createGroupCoordinator } from '../src/delegate/group-coordinator.js'
 import { describe, expect, it } from './helpers.js'
 import { createResumeTool, createTerminateTool, withUntrackedHint } from '../src/delegate/supervision-tools.js'
 
@@ -114,4 +116,34 @@ describe('withUntrackedHint', () => {
     expect(decorated.message).toContain('3 untracked continuable child(ren)')
     expect(decorated.message).toContain('partial confidence')
   })
+})
+
+it('refuses ambiguous names in both tools, prefers exact ids, and never resumes completed workers', async () => {
+  const sent = []
+  const interrupted = []
+  const coordinator = createGroupCoordinator({
+    sendTo: async (id) => sent.push(id), interruptChild: (id) => interrupted.push(id), schedule: () => {},
+  })
+  for (const id of ['c1', 'c2']) {
+    coordinator.registerMember({ id, name: 'worker', group: 'g' })
+    coordinator.noteAssistantText(id, 'STATUS: blocked')
+    await coordinator.onTurnEnd(id, { kind: 'completed' })
+  }
+  coordinator.registerMember({ id: 'worker', name: 'exact-id', group: 'g' })
+  coordinator.noteAssistantText('worker', 'STATUS: completed')
+  await coordinator.onTurnEnd('worker', { kind: 'completed' })
+  const deps = { coordinatorFor: async () => coordinator }
+  const resume = createResumeTool(deps)
+  const terminate = createTerminateTool(deps)
+  await assert.rejects(resume.execute({ agent: 'worker', context: 'go' }, execAt(0)), /completed, not blocked/)
+  assert.equal((await terminate.execute({ agent: 'worker' }, execAt(0))).id, 'worker')
+  const other = createGroupCoordinator({ sendTo: async (id) => sent.push(id), interruptChild: (id) => interrupted.push(id), schedule: () => {} })
+  for (const id of ['c1', 'c2']) other.registerMember({ id, name: 'worker', group: 'g' })
+  const ambiguous = { coordinatorFor: async () => other }
+  const reason = /ambiguous supervised child name "worker" matches 2 children \(c1, c2\)/
+  await assert.rejects(createResumeTool(ambiguous).execute({ agent: 'worker', context: 'go' }, execAt(0)), reason)
+  await assert.rejects(createTerminateTool(ambiguous).execute({ agent: 'worker' }, execAt(0)), reason)
+  assert.deepEqual(sent, [])
+  assert.deepEqual(interrupted, [])
+  assert.deepEqual(other.snapshot().children.map(({ status }) => status), ['running', 'running'])
 })

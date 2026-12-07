@@ -55,6 +55,12 @@ function decide(options, obs) {
     return toolCallChunks('blackboard_apply', { key: 'contend.key' })
   }
 
+  if (history.includes('BB_SPECIALIST') && !history.includes(prompt)) {
+    if (lastTool.includes(CONTENT)) return textChunks('BB_SPECIALIST_READ')
+    if (lastTool.includes('- writer.key (map)')) return toolCallChunks('blackboard_read', { keys: ['writer.key'] })
+    return toolCallChunks('blackboard_list', { query: 'writer' })
+  }
+
   // Parent brain.
   if (history.includes('BB_PARENT_DONE')) return textChunks('blackboard scenario finished')
   // Phase 5: verify search and lineage, then drive the remote probe.
@@ -99,6 +105,7 @@ function decide(options, obs) {
   if (history.includes('BB_WROTE')) {
     if (!history.includes('- writer.key (map)')) return toolCallChunks('blackboard_list', { query: 'writer' })
     if (!history.includes(CONTENT)) return toolCallChunks('blackboard_read', { keys: ['writer.key'] })
+    if (!history.includes('BB_SPECIALIST_READ')) return toolCallChunks('delegate', { agent: 'finder', prompt: 'BB_SPECIALIST: list and read writer.key, then report success' })
     if (!history.includes('Write authority granted for "contend.key"')) return toolCallChunks('blackboard_apply', { key: 'contend.key' })
     // Token held and the contender delegated: one pad keeps the process
     // alive while the child's first turn runs, then end the turn — the
@@ -124,6 +131,8 @@ function observe(obs) {
   const system = `${obs.system ?? ''}\n${history}`
   const isParentRequest = history.includes(prompt)
   return {
+    specialistChild: history.includes('BB_SPECIALIST') && !isParentRequest,
+    specialistContract: system.includes('Session blackboard (read-only)') && !/blackboard_(apply|write|delete|mark_promoted)/.test(system),
     writerChild: history.includes('BB_WRITER') && !history.includes(prompt),
     holderChild: history.includes('BB_HOLDER') && !history.includes(prompt),
     sawWriteContract: system.includes(BLACKBOARD_WRITE_CONTRACT_HEADING),
@@ -190,6 +199,10 @@ function assert(run) {
   run.check('the parent system prompt carries no write contract', Boolean(parent) && !parent.sawWriteContract)
   run.check('the category children carry the write contract section', requests.some((r) => r.writerChild && r.sawWriteContract) && requests.some((r) => r.holderChild && r.sawWriteContract), '')
   run.check('the children carry no retrieval discipline', requests.some((r) => r.writerChild && !r.sawRetrieval) && requests.some((r) => r.holderChild && !r.sawRetrieval), '')
+
+  const specialist = requests.filter(r => r.specialistChild && r.purpose !== 'intent-classify')
+  run.check('finder reused the real blackboard entry through list and read', specialist.some(r => r.emittedNames.includes('blackboard_list')) && specialist.some(r => r.lastTool.includes(CONTENT)))
+  run.check('finder saw only the read contract and two blackboard tools', specialist.some(r => r.specialistContract && r.tools.includes('blackboard_list') && r.tools.includes('blackboard_read')) && specialist.every(r => !r.tools.some(name => /^blackboard_(apply|write|delete|mark_promoted)$/.test(name))))
 
   const promotionTool = 'blackboard_mark_promoted'
   for (const [label, audience] of [

@@ -3,8 +3,10 @@
 // DSH tool surface (read/glob/grep + web tools for scholar). Read-only is
 // enforced by toolFilter, not by the prompt.
 
-/** Read-only tool allowlist shared by the curated agents. */
-export const READONLY_TOOLS = ['read', 'glob', 'grep']
+export const READONLY_BLACKBOARD_TOOLS = ['blackboard_list', 'blackboard_read']
+
+/** Read-only tool allowlist shared by specialists. */
+export const READONLY_TOOLS = ['read', 'glob', 'grep', ...READONLY_BLACKBOARD_TOOLS]
 
 /** Appended to curated agent personas when the read-only shell guard is enabled. */
 export function readOnlyShellNote(shell) {
@@ -142,3 +144,8 @@ Always end with this exact format:
 You are READ-ONLY: you never write, edit, or implement. Your deliverable is the decision, argued.`,
   },
 }
+
+// Row configuration may choose a subset of supported read-only tools; it
+// cannot turn an arbitrary tool into a read-only capability.
+const supportedReadTools = new Set(Object.values(CURATED_AGENTS).flatMap(agent => agent.tools))
+export const supportedReadOnlyTools = (tools) => tools.filter(name => supportedReadTools.has(name))

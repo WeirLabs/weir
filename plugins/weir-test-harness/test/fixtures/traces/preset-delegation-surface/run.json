@@ -1,6 +1,6 @@
 {
   "scenario": "preset-delegation-surface",
-  "home": "/Users/young/Documents/Orrery/.weir/it-root/home",
+  "home": "/Users/young/Documents/Orrery/.weir/worktrees/multi-agent-collaboration-harden-422/.weir/verify-preset-delegation-surface/home",
   "code": 0,
   "stdout": "parent observed both continuable settlements\n\nparent observed both continuable settlements\n",
   "stderr": "\n",

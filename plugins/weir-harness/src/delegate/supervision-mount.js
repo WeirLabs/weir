@@ -5,11 +5,24 @@
 // purity curation it stays out of include (same precedent as index.js and
 // group-coordinator.js).
 import { createGroupCoordinator } from './group-coordinator.js'
-import { rehydrateSupervision, applyChildLogRecovery } from './rehydrate.js'
-import { auditFilePathOf, isTerminalStatus, readAuditTail, readChildFinalText } from '../shared/terminal-evidence.js'
+import { rehydrateSupervision, applyChildLogRecovery, recomputeGroupSettle } from './rehydrate.js'
+import { auditFilePathOf, isTerminalStatus, parseTerminalStatus, readAuditTail } from '../shared/terminal-evidence.js'
 import { AUDIT_TYPES } from '../shared/audit.js'
 import { userTextMessage } from '../shared/user-message.js'
 import { contentText } from '../shared/content-text.js'
+import { SPAWN_FACT_RECORD_TYPE } from './child-composition.js'
+
+/** DSH's catalog includes transitive descendants and diagnostic rows. */
+export async function listDirectChildren(subagents, parentId) {
+  const entries = await subagents.listDescendants(parentId)
+  return entries.filter((entry) => entry?.kind === 'child' && entry.parentId === parentId)
+    .map(({ id, label, mode, name }) => ({ id, label: label ?? '', mode, ...(typeof name === 'string' ? { name } : {}) }))
+}
+
+const isRoot = (agent) => agent?.session && (agent.session.header?.delegationDepth ?? 0) === 0
+const isSupervisionFact = (record, id) => record?.session === id && (
+  record.type?.startsWith?.('weir/supervision/') || (record.type === SPAWN_FACT_RECORD_TYPE && record.data?.lane === 'supervised')
+)
 
 /**
  * Mount the supervision subsystem on the plugin ctx.
@@ -18,13 +31,15 @@ import { contentText } from '../shared/content-text.js'
  * @param {any} deps.audit - createAudit(ctx) sink: (session, type, payload) => void
  * @param {any} deps.settings - weirSettings service handle (absent = no commit push)
  * @param {() => object} deps.supervisionNow - overlay getter for supervision tuning
- * @param {(childId: string, parent: object) => void} [deps.onChildSettled] - a member reached a terminal fact (worktree lane settlement)
+ * @param {(child: object, parent: object, stillCold: () => boolean, onProven?: () => void) => unknown} [deps.onColdTerminal]
+ * @param {(childId: string, parent: object) => unknown} [deps.onChildSettled] - a member reached a terminal fact (worktree lane settlement)
  * @returns {{ coordinatorFor: (parent: object) => Promise<object>, noteSpawnFact: (fact: { session?: object | null, childId: string, lane?: string }) => void, dispose: () => void }}
  */
-export function mountSupervision({ ctx, audit, settings, supervisionNow, onChildSettled }) {
+export function mountSupervision({ ctx, audit, settings, supervisionNow, onChildSettled, onColdTerminal }) {
   // Supervised group coordinators, one per parent session.
   /** @type {Map<string, { coordinator: object, parent: object }>} */
   const coordinators = new Map()
+  const pendingCoordinators = new Map()
   // Durable delegate/spawn facts per parent session (childId → { lane }): the
   // catalog cross-check consults them because DSH 0.2.1 reports every local
   // child as mode 'continuable' (see untrackedCatalogEntries). Live spawns
@@ -51,7 +66,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
   // This gate exists even when Edit Lock is disabled in the composition.
   const quiescence = new Map()
   const handoffs = new Set()
-  const endedRuns = new Set()
+  const endedRuns = new Map()
   function runtimeFor(id, agent = ctx.get?.('agents')?.get?.(id)) {
     let record = quiescence.get(id)
     if (!record || (agent && record.agent && agent !== record.agent)) {
@@ -61,121 +76,212 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
     if (!record.agent) record.agent = agent
     return record
   }
-  ctx.on('agent/created', ({ agent }) => { runtimeFor(agent.id, agent) })
-  ctx.on('agent/disposed', ({ agent }) => {
+  const offCreated = ctx.on('agent/created', ({ agent }) => {
+    if (isRoot(agent)) return eagerRehydrate(agent)
+    runtimeFor(agent.id, agent)
+  })
+  const offDisposed = ctx.on('agent/disposed', ({ agent }) => {
+    if (isRoot(agent)) {
+      dropRoot(agent)
+      return
+    }
     const record = quiescence.get(agent.id)
     if (record?.agent && record.agent !== agent) return
     runtimeFor(agent.id, agent).resolve()
   })
-  ctx.on('subagent/end', ({ id, runId }) => {
-    if (runId && endedRuns.has(runId)) return
-    if (runId) endedRuns.add(runId)
+  const offEnd = ctx.on('subagent/end', ({ id, runId }) => {
+    if (runId) {
+      const runs = endedRuns.get(id) ?? new Set()
+      if (runs.has(runId)) return
+      runs.add(runId)
+      endedRuns.set(id, runs)
+    }
     runtimeFor(id).resolve()
   })
-  async function coordinatorFor(parent) {
-    let entry = coordinators.get(parent.id)
-    if (!entry) {
-      const coordinator = createGroupCoordinator(
-        {
-          sendTo: async (childId, text) => {
-            await ctx.subagents.sendMessage(parent, childId, [{ type: 'text', text }], { signal: new AbortController().signal })
-          },
-          resumeTo: (childId, text) =>
-            ctx.subagents.sendMessage(parent, childId, [{ type: 'text', text }], { signal: new AbortController().signal }),
-          interruptChild: (childId) => {
-            ctx.subagents.interrupt(childId, { kind: 'ancestor', agent: parent })
-          },
-          schedule: (delayMs, fn) => {
-            const timer = setTimeout(fn, delayMs)
-            timer.unref?.()
-          },
-          onAudit: (note) => {
-            audit(parent.session, AUDIT_TYPES.supervision, { note })
-          },
-          onFact: (fact) => {
-            audit(parent.session, `${AUDIT_TYPES.supervision}/${fact.kind}`, fact)
-            // A settled or terminated member frees its worktree lane (the host
-            // checks the lane) — TERMINAL outcomes only (resumable-lane-workers
-            // D1), with terminality defined by the shared isTerminalStatus
-            // predicate: a blocked member's binding must survive a possible
-            // resume; the blocked fact still rides the audit channel.
-            // Deferred: never run lane work inside the fact.
-            const settlesLane = fact.kind === 'terminate' || (fact.kind === 'settle' && isTerminalStatus(fact.status))
-            if (settlesLane && !handoffs.has(fact.childId)) {
-              handoffs.add(fact.childId)
-              const runtime = runtimeFor(fact.childId)
-              // No observed quiescence means no automatic handoff, including
-              // a cold bookkeeping fact. Lane reconciliation owns that case.
-              // Runtime quiescence is the ONLY gate: the retired Edit Lock
-              // disposition acknowledgement used to join here as well.
-              void runtime.promise
-                .then(() => onChildSettled?.(fact.childId, parent))
-                .catch(error => {
-                  const note = `child ${fact.childId}: terminal handoff failed; lane remains bound: ${error?.message ?? error}`
-                  ctx.logger?.warn?.(note)
-                  audit(parent.session, AUDIT_TYPES.supervision, { note })
-                })
-            }
-          },
-          notifyParent: (text) => {
-            // Reliable parent-facing delivery: timer-deferred, mirroring the
-            // built-in settlement channel (sendWaking): steer into the current
-            // turn when the parent is busy so the signal lands right after the
-            // last member's settlement notice; followup wake when idle. Bounded
-            // retry; the final failure is audited.
-            const message = userTextMessage(text, 'weir-delegate')
-            const deliver = (attempt) => {
-              const delay = attempt === 1 ? 0 : 200 * (attempt - 1)
-              const timer = setTimeout(() => {
-                let outcome
-                try {
-                  outcome = parent.status === 'idle' ? parent.followup(message) : parent.steer(message)
-                } catch (error) {
-                  outcome = Promise.reject(error)
-                }
-                Promise.resolve(outcome).catch((error) => {
-                  ctx.logger?.warn?.(`weir-delegate: group-settled signal delivery (attempt ${attempt}) failed: ${error?.message ?? error}`)
-                  if (attempt < 3) deliver(attempt + 1)
-                  else audit(parent.session, AUDIT_TYPES.supervision, { note: `group-settled signal delivery failed after ${attempt} attempts: ${String(error?.message ?? error)}` })
-                })
-              }, delay)
-              timer.unref?.() // never hold the process for a pending signal delivery
-            }
-            deliver(1)
-          },
-          // Lane decisions for the catalog cross-check come from the durable
-          // delegate/spawn facts (live-registered + rehydrated below).
-          spawnFactOf: (childId) => spawnFacts.get(parent.id)?.get(childId),
-        },
-        supervisionNow(),
-      )
-      // Restart rebuild: replay durable facts, cross-check the DSH catalog.
-      const state = await rehydrateForParent(parent)
-      coordinator.hydrate(state)
-      // Spawn facts ride the same tail: they decide which catalog children are
-      // orphans (one-shot/continuable children are never resurrected).
-      for (const fact of state.spawnFacts ?? []) noteSpawnFact({ session: parent.session, childId: fact.childId, lane: fact.lane })
-      entry = { coordinator, parent }
-      coordinators.set(parent.id, entry)
+
+  function dropRoot(parent) {
+    const { id } = parent
+    const entry = coordinators.get(id)
+    const pending = pendingCoordinators.get(id)
+    if ((entry && entry.parent !== parent) || (pending && pending.parent !== parent)) return
+    const children = new Set([
+      ...(spawnFacts.get(id)?.keys() ?? []),
+      ...(entry?.coordinator.snapshot().children.map((child) => child.id) ?? []),
+      ...(pending?.events.filter(([session]) => session.id !== id).map(([session]) => session.id) ?? []),
+    ])
+    entry?.disposeDelivery()
+    pending?.disposeDelivery?.()
+    coordinators.delete(id)
+    pendingCoordinators.delete(id)
+    spawnFacts.delete(id)
+    for (const childId of children) {
+      // Resolve captured waits so their closures can be released. Their
+      // parent-incarnation gate below prevents a disposed root's handoff.
+      quiescence.get(childId)?.resolve()
+      quiescence.delete(childId)
+      handoffs.delete(childId)
+      endedRuns.delete(childId)
     }
-    return entry.coordinator
+  }
+
+  function eagerRehydrate(parent) {
+    if (coordinators.has(parent.id)) return
+    const pending = pendingCoordinators.get(parent.id)
+    if (pending) return pending.promise.then(() => undefined, warnRehydrate)
+    const records = readAuditTail(auditFilePathOf(parent.session))
+    if (records.some((record) => isSupervisionFact(record, parent.id))) {
+      return coordinatorFor(parent, records).then(() => undefined, warnRehydrate)
+    }
+  }
+
+  function warnRehydrate(error) {
+    ctx.logger?.warn?.(`weir-delegate: eager supervision recovery failed: ${error?.message ?? error}`)
+  }
+
+  function coordinatorFor(parent, records) {
+    const entry = coordinators.get(parent.id)
+    if (entry) return Promise.resolve(entry.coordinator)
+    const pending = pendingCoordinators.get(parent.id)
+    if (pending) return pending.promise
+    const build = { parent, events: [], promise: undefined }
+    pendingCoordinators.set(parent.id, build)
+    build.promise = Promise.resolve().then(() => rebuild(build, records)).finally(() => {
+      if (pendingCoordinators.get(parent.id) === build) pendingCoordinators.delete(parent.id)
+    })
+    return build.promise
+  }
+
+  async function rebuild(build, records) {
+    const { parent, events } = build
+    const isCurrent = () => pendingCoordinators.get(parent.id) === build || coordinators.get(parent.id)?.coordinator === coordinator
+    const delivery = createParentDelivery(parent, isCurrent, ctx.logger, audit)
+    build.disposeDelivery = delivery.dispose
+    const coordinator = createGroupCoordinator(
+      {
+        sendTo: async (childId, text) => {
+          await ctx.subagents.sendMessage(parent, childId, [{ type: 'text', text }], { signal: new AbortController().signal })
+        },
+        resumeTo: (childId, text) =>
+          ctx.subagents.sendMessage(parent, childId, [{ type: 'text', text }], { signal: new AbortController().signal }),
+        interruptChild: (childId) => {
+          ctx.subagents.interrupt(childId, { kind: 'ancestor', agent: parent })
+        },
+        schedule: (delayMs, fn) => {
+          const timer = setTimeout(() => { if (isCurrent()) fn() }, delayMs)
+          timer.unref?.()
+        },
+        onAudit: (note) => {
+          audit(parent.session, AUDIT_TYPES.supervision, { note })
+        },
+        onFact: (fact) => {
+          audit(parent.session, `${AUDIT_TYPES.supervision}/${fact.kind}`, fact)
+          // A settled or terminated member frees its worktree lane (the host
+          // checks the lane) — TERMINAL outcomes only (resumable-lane-workers
+          // D1), with terminality defined by the shared isTerminalStatus
+          // predicate: a blocked member's binding must survive a possible
+          // resume; the blocked fact still rides the audit channel.
+          // Deferred: never run lane work inside the fact.
+          const settlesLane = fact.kind === 'terminate' || (fact.kind === 'settle' && isTerminalStatus(fact.status))
+          if (settlesLane && !fact.recovered && !handoffs.has(fact.childId)) {
+            handoffs.add(fact.childId)
+            const runtime = runtimeFor(fact.childId)
+            // No observed quiescence means no automatic handoff, including
+            // a cold bookkeeping fact. Lane reconciliation owns that case.
+            // Runtime quiescence is the ONLY gate: the retired Edit Lock
+            // disposition acknowledgement used to join here as well.
+            void runtime.promise
+              .then(() => { if (isCurrent()) return onChildSettled?.(fact.childId, parent) })
+              .catch(error => {
+                const note = `child ${fact.childId}: terminal handoff failed; lane remains bound: ${error?.message ?? error}`
+                ctx.logger?.warn?.(note)
+                audit(parent.session, AUDIT_TYPES.supervision, { note })
+              })
+          }
+        },
+        notifyParent: delivery.enqueue,
+        // Lane decisions for the catalog cross-check come from the durable
+        // delegate/spawn facts (live-registered + rehydrated below).
+        spawnFactOf: (childId) => spawnFacts.get(parent.id)?.get(childId),
+      },
+      supervisionNow(),
+    )
+    const { state, readChild } = await rehydrateForParent(parent, records)
+    if (onColdTerminal) await reconcileColdChildren(state, parent, isCurrent, readChild, true)
+    if (pendingCoordinators.get(parent.id) !== build) throw new Error('supervision parent disposed during recovery')
+    for (const fact of state.spawnFacts ?? []) {
+      const facts = spawnFactsFor(parent.id)
+      if (!facts.has(fact.childId)) facts.set(fact.childId, fact)
+    }
+    coordinator.setSupervision(supervisionNow())
+    coordinator.hydrate(state)
+    coordinators.set(parent.id, { coordinator, parent, disposeDelivery: delivery.dispose })
+    for (const [session, event] of events) onSessionEvent(session, event)
+    // Audit deduplication must not suppress outstanding ledger reconciliation.
+    if (onColdTerminal) await reconcileColdChildren(state, parent, isCurrent, readChild, false)
+    return coordinator
+  }
+
+  async function reconcileColdChildren(state, parent, isCurrent, readChild, discoverAbort) {
+    const agents = ctx.get?.('agents')
+    if (typeof agents?.get !== 'function') return
+    const children = state.children.filter(child => discoverAbort ? child.status === 'running' : isTerminalStatus(child.status) && !child.recoveredParentAbort)
+    if (children.length === 0) return
+    let entries
+    try { entries = await ctx.subagents.listDescendants(parent.id) } catch { return }
+    for (const child of children) {
+      const stillCold = () => isCurrent() && agents.get(parent.id) === parent && agents.get(child.id) === undefined && !quiescence.has(child.id)
+      const matches = entries.filter(row => row?.id === child.id)
+      const entry = matches[0]
+      if (!stillCold() || matches.length !== 1 || entry.kind !== 'child' || entry.parentId !== parent.id || entry.mode !== 'continuable' || entry.activity !== 'inactive') continue
+      try {
+        const read = await readChild(child.id)
+        if (read?.session?.id !== child.id || read.session.parentSession !== parent.id || read.session.origin !== 'subagent') continue
+        const turn = latestCommittedTurn(read)
+        if (!turn || turn.laterInput || !stillCold()) continue
+        const parentAborted = turn.reason?.kind === 'aborted' && turn.reason.reason?.kind === 'parent'
+        if (discoverAbort) {
+          if (!parentAborted) continue
+          const terminated = { ...child, status: 'terminated', report: 'Aborted (parent) before a terminal status was reported.' }
+          await onColdTerminal(terminated, parent, stillCold, () => {
+            // Only the locked handoff can prove that the binding host exited.
+            // Persist before releasing the binding; replay can retry a release
+            // interrupted after this fact, without duplicating it.
+            const fact = { kind: 'terminate', childId: child.id, reason: terminated.report, recovered: true, evidence: 'committed-parent-abort' }
+            audit(parent.session, `${AUDIT_TYPES.supervision}/terminate`, fact)
+            state.persistedTerminalChildren.add(child.id)
+            Object.assign(child, terminated, { recoveredParentAbort: true })
+          })
+        } else if (child.status === 'terminated' ? parentAborted :
+          turn.reason?.kind === 'completed' && turn.terminal?.status === 'completed' && turn.terminal.report === child.report) {
+          await onColdTerminal(child, parent, stillCold)
+        }
+      } catch (error) {
+        ctx.logger?.warn?.(`weir-delegate: could not reconcile cold writer ${child.id}: ${error?.message ?? error}`)
+      }
+    }
+    if (discoverAbort) recomputeGroupSettle(state)
   }
 
   /** Best-effort rehydration inputs for one parent: audit tail + catalog. */
-  async function rehydrateForParent(parent) {
-    const records = readAuditTail(auditFilePathOf(parent.session))
+  async function rehydrateForParent(parent, records = readAuditTail(auditFilePathOf(parent.session))) {
     let catalogChildren = []
     try {
-      catalogChildren = await ctx.subagents.listChildren(parent.id) ?? []
+      catalogChildren = await listDirectChildren(ctx.subagents, parent.id)
     } catch {
       // catalog unavailable: partial-confidence rebuild still proceeds
     }
     const state = rehydrateSupervision({ parentId: parent.id, records, catalogChildren })
     const sessionQuery = ctx.get?.('sessionQuery')
-    if (sessionQuery?.readSession) {
-      return applyChildLogRecovery(state, (childId) => readChildFinalText(sessionQuery, childId))
+    const reads = new Map()
+    const readChild = (childId) => {
+      if (!reads.has(childId)) reads.set(childId, sessionQuery?.readSession?.(childId))
+      return reads.get(childId)
     }
-    return state
+    await applyChildLogRecovery(state, async (childId) => {
+      const turn = latestCommittedTurn(await readChild(childId))
+      return turn?.reason?.kind === 'completed' && !turn.laterInput ? turn.text : null
+    })
+    return { state, readChild }
   }
 
   /** Find the entry owning a given child session id (event filter). */
@@ -190,7 +296,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
   // the parent's own log feeds the settlement-notice ordering gate. Parent-facing
   // signals are delivered through the coordinator's notifyParent effector
   // (timer-deferred dispatch), never synchronously from inside event dispatch.
-  ctx.on('session/event', (session, event) => {
+  function onSessionEvent(session, event) {
     const parentEntry = coordinators.get(session.id)
     if (parentEntry) {
       // Strict ordering: the group-settled signal must follow every member's
@@ -204,7 +310,14 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
       return
     }
     const entry = entryOfChild(session.id)
-    if (!entry) return
+    if (!entry) {
+      const parentId = session.header?.parentSession ?? session.id
+      const build = pendingCoordinators.get(parentId)
+      if (build && !coordinators.has(parentId) && ['assistant/message', 'turn/end', 'user/message'].includes(event?.type)) {
+        build.events.push([session, event])
+      }
+      return
+    }
     if (event?.type === 'assistant/message') {
       const text = contentText(event.data?.message?.content)
       entry.coordinator.noteAssistantText(session.id, text)
@@ -213,7 +326,11 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
     if (event?.type === 'turn/end') {
       void driveTurnEnd(entry, session.id, event.data?.reason)
     }
-  })
+  }
+  const offSession = ctx.on('session/event', onSessionEvent)
+  for (const agent of ctx.get?.('agents')?.list?.() ?? []) {
+    if (isRoot(agent)) void eagerRehydrate(agent)
+  }
 
   async function driveTurnEnd(entry, childId, reason) {
     try {
@@ -235,7 +352,79 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
 
   const dispose = () => {
     offSettings?.()
+    for (const off of [offCreated, offDisposed, offEnd, offSession]) if (typeof off === 'function') off()
+    for (const entry of coordinators.values()) entry.disposeDelivery()
+    for (const build of pendingCoordinators.values()) build.disposeDelivery?.()
+    coordinators.clear()
+    pendingCoordinators.clear()
+    spawnFacts.clear()
+    for (const record of quiescence.values()) record.resolve()
+    quiescence.clear()
+    handoffs.clear()
+    endedRuns.clear()
   }
 
   return { coordinatorFor, noteSpawnFact, dispose }
+}
+
+// Read only the child's own latest matched turn. The installed host persists
+// inbox inserts as splices; a later insert is not part of this terminal turn.
+function latestCommittedTurn(read) {
+  const inherited = read?.inheritedEventCount
+  if (!Array.isArray(read?.events) || !Number.isSafeInteger(inherited) || inherited < 0) return null
+  const events = read.events.slice(inherited)
+  const isBoundary = event => event?.type === 'turn/end' || event?.type === 'turn/start'
+  const end = events.findLastIndex(isBoundary)
+  if (end < 0 || events[end].type !== 'turn/end') return null
+  const { turn, reason } = events[end].data ?? {}
+  const start = events.slice(0, end).findLastIndex(isBoundary)
+  if (start < 0 || events[start].type !== 'turn/start' || !Number.isSafeInteger(turn) || events[start].data?.turn !== turn) return null
+  const laterInput = events.slice(end + 1).some(event => event?.type === 'agent/inbox/inserted' ||
+    (event?.type === 'agent/inbox/spliced' && event.data?.inserted?.length > 0))
+  const final = events.slice(start + 1, end).findLast(event => event?.type === 'assistant/message')
+  const text = final?.data?.turn === turn && !final.data.interrupted ? contentText(final.data.message?.content) : null
+  return { reason, laterInput, terminal: parseTerminalStatus(text), text }
+}
+
+// The coordinator orders readiness (including settlement-notice fallbacks).
+// This queue orders actual acceptance, independently for each group name.
+function createParentDelivery(parent, isCurrent, logger, audit) {
+  const queues = new Map()
+  const timers = new Set()
+
+  function enqueue(text, name) {
+    if (!isCurrent()) return
+    let queue = queues.get(name)
+    if (!queue) queues.set(name, queue = [])
+    queue.push(userTextMessage(text, 'weir-delegate'))
+    if (queue.length === 1) schedule(name, queue, 1)
+  }
+
+  function schedule(name, queue, attempt) {
+    const timer = setTimeout(async () => {
+      timers.delete(timer)
+      if (!isCurrent() || queues.get(name) !== queue) return
+      try {
+        const message = queue[0]
+        await (parent.status === 'idle' ? parent.followup(message) : parent.steer(message))
+      } catch (error) {
+        if (!isCurrent() || queues.get(name) !== queue) return
+        logger?.warn?.(`weir-delegate: group-settled signal delivery (attempt ${attempt}) failed: ${error?.message ?? error}`)
+        if (attempt < 3) { schedule(name, queue, attempt + 1); return }
+        audit(parent.session, AUDIT_TYPES.supervision, { group: name, note: `group-settled signal delivery failed after ${attempt} attempts: ${String(error?.message ?? error)}` })
+      }
+      if (!isCurrent() || queues.get(name) !== queue) return
+      queue.shift()
+      if (queue.length) schedule(name, queue, 1)
+      else queues.delete(name)
+    }, 200 * (attempt - 1))
+    timers.add(timer)
+    timer.unref?.()
+  }
+
+  return { enqueue, dispose() {
+    for (const timer of timers) clearTimeout(timer)
+    timers.clear()
+    queues.clear()
+  } }
 }
