@@ -274,5 +274,59 @@
     "All eleven prior installed scenario gates were rerun; preset-delegation-surface and terminate were added to the matrix.",
     "Scenario fixtures are tracked under plugins/weir-test-harness/test/fixtures/traces/{lane-resumable,robash,zombie-lane}. Raw run logs and isolated profiles are local to the lane and not committed.",
     "Evidence commit changes no product or test logic after the verified revision. No active profile or OpenSpec mutation."
-  ]
+  ],
+  "bashExecutableProvenanceRerun": {
+    "verifiedRevision": "9730e9a13b5e064263133d1097bfc6f4a6c6e5da",
+    "baselineRevision": "56877cfc19b78feae281da50c41ef1db0cce7d7e",
+    "tasks": ["1.2", "4.3"],
+    "runRoot": "plugins/weir-test-harness/test/.weir/exec-provenance",
+    "toolchain": { "node": "24.21.0", "pnpm": "11.7.0", "installedCli": "0.2.2-rc.5" },
+    "invocations": {
+      "setup": "BIN=\"$HOME/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies\"; export PATH=\"$BIN/node/bin:$PATH\"; ROOT=\"$PWD/plugins/weir-test-harness/test/.weir/exec-provenance\"; CLI=\"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh\"",
+      "build": "BUILD=\"$ROOT/build-input\"; PKG=\"$BUILD/plugins/weir-harness\"; mkdir -p \"$PKG/scripts\" \"$PKG/lib\"; cp \"$PWD/pnpm-workspace.yaml\" \"$BUILD/pnpm-workspace.yaml\"; cp \"$PWD/plugins/weir-harness/package.json\" \"$PKG/package.json\"; cp \"$PWD/plugins/weir-harness/scripts/build-client.js\" \"$PKG/scripts/build-client.js\"; cp \"$PWD\"/plugins/weir-harness/lib/client*.js \"$PKG/lib/\"; node \"$BIN/pnpm/bin/pnpm.mjs\" --dir \"$BUILD\" --filter weir-harness run build && cmp \"$PWD/plugins/weir-harness/lib/client.js\" \"$PKG/lib/client.js\"",
+      "check": "node \"$BIN/pnpm/bin/pnpm.mjs\" --filter weir-harness run check",
+      "product-test": "node \"$BIN/pnpm/bin/pnpm.mjs\" --filter weir-harness run test",
+      "harness-test": "node \"$BIN/pnpm/bin/pnpm.mjs\" --filter weir-test-harness run test",
+      "provenance-test": "node --test --test-name-pattern='literal Bash|positive lexical proof' plugins/weir-harness/test/robash-guard.test.js",
+      "focused-test": "node --test plugins/weir-harness/test/{child-composition,child-scope,robash-guard,robash-guard-pwsh,robash-git-options,robash-whitelist-parity,worktree-core,worktree-commit,worktree-surfaces,group-coordinator,rehydrate,supervision-mount}.test.js plugins/weir-test-harness/test/{zombie-lane,worktree-binding-reconcile}.test.js",
+      "bash-builtin": "/bin/bash --noprofile --norc -c 'type -t \"[\" && [ -n ready ] && printf \"literal builtin succeeded\\n\"'",
+      "installed": "unset WEIR_IT_RECORD DSH_PROFILE DSH_PROFILE_DIR; WEIR_IT_DSH_EXEC=\"$CLI\" WEIR_IT_ROOT=\"$ROOT/it-$id\" node plugins/weir-test-harness/run.mjs \"$id\"",
+      "git-gates": "git diff --check 56877cfc..HEAD && git diff --exit-code 56877cfc..HEAD -- 'plugins/weir-test-harness/test/fixtures/**' '*probe-other.ts' && git -c core.whitespace=cr-at-eol diff --check e748a114..HEAD && git diff --exit-code e748a114..HEAD -- '*probe-other.ts'"
+    },
+    "acceptance": {
+      "literalBuiltin": "The policy accepts plain, quoted and escaped literal bracket spellings; an explicit deny still wins. Installed robash executes the literal test on fixture.txt before the Git read. The durable tool call at seq 21 has a matching successful result at seq 24 containing the tracked filename and marker.",
+      "unprovenExecutable": "Six inert word objects (false, absent and unknown literal proof for each of two allow-listed values) all receive the nonliteral-executable denial before any literal-command callback can run. No shell is invoked by this test.",
+      "preservation": "The build validated 31 chunks and reproduced the existing entry byte-for-byte in lane-local scratch, without writing the out-of-scope client entry. Tracked replay fixtures, including intentional CRLF bytes, are unchanged. No active profile or OpenSpec mutation."
+    },
+    "suites": {
+      "build": { "exit": 0, "log": "build.log" },
+      "check": { "exit": 0, "log": "check.log" },
+      "provenance-red": { "exit": 1, "tests": 2, "pass": 1, "fail": 1, "skipped": 0, "log": "provenance-red.log", "note": "Unchanged baseline policy with the inert-token test seam exposed; expected failure." },
+      "provenance-test": { "exit": 0, "tests": 2, "pass": 2, "fail": 0, "skipped": 0, "log": "provenance-test.log" },
+      "focused-test": { "exit": 0, "tests": 537, "pass": 537, "fail": 0, "skipped": 0, "log": "focused-test.log" },
+      "product-test": { "exit": 0, "tests": 3456, "pass": 3454, "fail": 0, "skipped": 2, "log": "product-test.log" },
+      "harness-test": { "exit": 0, "tests": 388, "pass": 388, "fail": 0, "skipped": 0, "log": "harness-test.log" },
+      "bash-builtin": { "exit": 0, "log": "bash-builtin.log" },
+      "git-gates": { "exit": 0, "log": "git-gates.log" }
+    },
+    "installed": {
+      "logLayout": "All paths relative to runRoot: it-$id.log, isolated it-$id/home, and it-$id/trace-*.jsonl. The matched robash tool call and result are summarized in robash-literal-receipt.log.",
+      "totals": { "passed": 192, "total": 192, "scenarioCount": 13, "allExits": 0 },
+      "passedByScenario": {
+        "robash": 6,
+        "worktree": 8,
+        "lane-resumable": 20,
+        "preset-delegation-surface": 49,
+        "zombie-lane": 15,
+        "background": 7,
+        "blackboard": 27,
+        "child-prompt": 14,
+        "continuable": 12,
+        "escalate": 6,
+        "grouped": 9,
+        "rehydrate": 14,
+        "terminate": 5
+      }
+    }
+  }
 }
