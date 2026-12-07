@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { describe, expect, it } from './helpers.js'
 import { createGroupCoordinator } from '../src/delegate/group-coordinator.js'
 import { rehydrateSupervision, applyChildLogRecovery } from '../src/delegate/rehydrate.js'
@@ -12,6 +13,7 @@ const record = (session, type, data) => ({ time: 1, session, type, data })
  * pinned to what actually lands in .weir/audit.jsonl.
  */
 const spawnFact = (session, data) => record(session, SPAWN_FACT_RECORD_TYPE, data)
+const supervisionRecord = (fact) => record('parent-1', `weir/supervision/${fact.kind}`, fact)
 
 describe('rehydrateSupervision', () => {
   it('replays spawn/seal/settle/resume/terminate facts into a full-confidence registry', () => {
@@ -152,16 +154,18 @@ describe('rehydrateSupervision', () => {
 describe('coordinator.hydrate', () => {
   function plainDeps() {
     const notifications = []
+    const scheduled = []
     return {
       sendTo: async () => {},
       interruptChild: () => {},
-      schedule: () => {},
+      schedule: (delayMs, fn) => scheduled.push({ delayMs, fn }),
+      scheduled,
       notifyParent: (text) => notifications.push(text),
       notifications,
     }
   }
 
-  it('loads a rehydrated snapshot and re-emits one group-settled signal for settled groups', () => {
+  it('loads a rehydrated snapshot and signals proven settlement without a prior fact', () => {
     const deps = plainDeps()
     const coordinator = createGroupCoordinator(deps)
     const state = {
@@ -182,31 +186,75 @@ describe('coordinator.hydrate', () => {
     expect(deps.notifications[0]).toContain('group="scan"')
     expect(deps.notifications[0]).toContain('members="2"')
     expect(deps.notifications[0]).not.toContain('alpha done')
+    expect(deps.scheduled).toEqual([]) // cold recovery does not wait for old notices
   })
+
+  for (const factSurvives of [true, false]) {
+    it(`rebuilds after interruption before notification, ${factSurvives ? 'with' : 'without'} the batch fact`, async () => {
+      const records = []
+      const stopped = new Error('interrupted before notification')
+      const groupFact = { kind: 'group-settled', group: 'scan' }
+      const group = { name: 'scan', memberIds: ['c1'], sealed: true, settled: true }
+      const live = plainDeps()
+      const before = createGroupCoordinator({ ...live, onFact(fact) {
+        records.push(supervisionRecord(fact))
+        if (fact.kind === 'group-settled') throw stopped
+      } })
+      before.registerMember({ id: 'c1', group: 'scan' })
+      before.sealGroup('scan')
+      before.noteAssistantText('c1', 'STATUS: completed\nREPORT: report is not a group notification')
+      await assert.rejects(before.onTurnEnd('c1', { kind: 'completed' }), error => error === stopped)
+      expect(before.snapshot().groups).toEqual([group])
+      expect(records.at(-1).data).toEqual(groupFact)
+      expect(live.notifications).toEqual([])
+      expect(live.scheduled).toEqual([]) // stopped at the fact, before even arming fallback
+
+      if (!factSurvives) records.pop()
+      const count = records.length
+      // Only replay input survives. Each boot starts with a fresh registry and effects.
+      for (let boot = 0; boot < 3; boot++) {
+        const deps = plainDeps()
+        const restored = createGroupCoordinator({ ...deps, onFact: fact => records.push(supervisionRecord(fact)) })
+        restored.hydrate(rehydrateSupervision({ parentId: 'parent-1', records, catalogChildren: [] }))
+        expect(restored.snapshot().groups).toEqual([group])
+        expect(restored.memberOf('c1').status).toBe('completed')
+        expect(deps.scheduled).toEqual([])
+        expect(deps.notifications).toEqual(!factSurvives && boot === 0 ? [
+          '<supervised_group_settled group="scan" members="1">All 1 member(s) reached a terminal state.</supervised_group_settled>',
+        ] : [])
+        expect(records.slice(count).map(({ data }) => data)).toEqual(factSurvives ? [] : [groupFact])
+      }
+    })
+  }
 
   it('recovers a reused group only once across successive restarts', async () => {
     const records = []
-    const append = (fact) => records.push(record('parent-1', `weir/supervision/${fact.kind}`, fact))
+    const append = (fact) => records.push(supervisionRecord(fact))
     for (const fact of [
       { kind: 'spawn', childId: 'old', group: 'lane:a-001' },
       { kind: 'seal', group: 'lane:a-001', memberIds: ['old'] },
       { kind: 'terminate', childId: 'old' },
       { kind: 'group-settled', group: 'lane:a-001' },
       { kind: 'spawn', childId: 'new', group: 'lane:a-001' },
-      { kind: 'seal', group: 'lane:a-001', memberIds: ['new'] },
+      { kind: 'spawn', childId: 'new-peer', group: 'lane:a-001' },
+      { kind: 'seal', group: 'lane:a-001', memberIds: ['new', 'new-peer'] },
+      { kind: 'terminate', childId: 'new-peer' },
     ]) append(fact)
     const replay = () => rehydrateSupervision({ parentId: 'parent-1', records, catalogChildren: [] })
     const state = replay()
-    expect(state.groups).toEqual([{ name: 'lane:a-001', memberIds: ['new'], sealed: true, settled: false }])
+    expect(state.groups).toEqual([{ name: 'lane:a-001', memberIds: ['new', 'new-peer'], sealed: true, settled: false }])
     expect([...state.persistedGroupSettled]).toEqual([])
-    expect([...state.persistedTerminalChildren]).toEqual(['old'])
+    expect([...state.persistedTerminalChildren]).toEqual(['old', 'new-peer'])
     const deps = plainDeps()
     const count = records.length
     createGroupCoordinator({ ...deps, onFact: append }).hydrate(await applyChildLogRecovery(state, async (id) => {
       expect(id).toBe('new')
       return 'STATUS: completed\nREPORT: recovered'
     }))
-    expect(deps.notifications).toHaveLength(1)
+    expect(deps.notifications).toEqual([
+      '<supervised_group_settled group="lane:a-001" members="2">All 2 member(s) reached a terminal state.</supervised_group_settled>',
+    ])
+    expect(deps.scheduled).toEqual([])
     expect(records.slice(count).map(({ data }) => data)).toEqual([
       { kind: 'settle', childId: 'new', status: 'completed', report: 'recovered', recovered: true, evidence: 'session-log' },
       { kind: 'group-settled', group: 'lane:a-001' },
@@ -214,20 +262,30 @@ describe('coordinator.hydrate', () => {
     deps.notifications.length = 0
     createGroupCoordinator({ ...deps, onFact: append }).hydrate(replay())
     expect(deps.notifications).toHaveLength(0)
+    expect(deps.scheduled).toEqual([])
     expect(records).toHaveLength(count + 2)
   })
 
-  it('does not re-emit a group-settled signal for unsettled groups', () => {
-    const deps = plainDeps()
-    const coordinator = createGroupCoordinator(deps)
-    coordinator.hydrate({
-      children: [{ id: 'c1', name: 'alpha', group: 'scan', status: 'blocked', report: 'stuck' }],
-      groups: [{ name: 'scan', memberIds: ['c1'], sealed: true, settled: false }],
-      untracked: [],
-      confidence: 'full',
+  for (const [reason, memberIds, sealed, status] of [
+    ['blocked member', ['c1'], true, 'blocked'],
+    ['missing member evidence', ['c1', 'lost'], true, 'completed'],
+    ['unsealed batch', ['c1'], false, 'completed'],
+    ['empty batch', [], true, 'completed'],
+  ]) {
+    it(`does not signal on recovery: ${reason}`, () => {
+      const records = [supervisionRecord({ kind: 'spawn', childId: 'c1', group: 'scan' })]
+      if (sealed) records.push(supervisionRecord({ kind: 'seal', group: 'scan', memberIds }))
+      records.push(supervisionRecord({ kind: 'settle', childId: 'c1', status }))
+      const deps = plainDeps()
+      const facts = []
+      const coordinator = createGroupCoordinator({ ...deps, onFact: fact => facts.push(fact) })
+      coordinator.hydrate(rehydrateSupervision({ parentId: 'parent-1', records, catalogChildren: [] }))
+      expect(coordinator.snapshot().groups).toEqual([{ name: 'scan', memberIds, sealed, settled: false }])
+      expect(deps.notifications).toEqual([])
+      expect(deps.scheduled).toEqual([])
+      expect(facts).toEqual([])
     })
-    expect(deps.notifications).toEqual([])
-  })
+  }
 
   it('records partial-confidence meta with untracked rows', () => {
     const coordinator = createGroupCoordinator(plainDeps())

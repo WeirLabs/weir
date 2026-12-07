@@ -111,6 +111,12 @@ describe('group coordinator', () => {
       await complete('c3')
       coordinator.noteSettlementNotice('c3')
       expect(deps.notifications).toHaveLength(0)
+      const groupFacts = () => deps.facts.filter(fact => fact.kind === 'group-settled')
+      expect(groupFacts()).toEqual([
+        { kind: 'group-settled', group: 'scan' },
+        { kind: 'group-settled', group: 'scan' },
+      ])
+      expect(deps.scheduled.map(job => job.delayMs)).toEqual([1000, 1000])
       if (release === 'fallback') deps.scheduled[0].fn()
       else {
         coordinator.noteSettlementNotice('c2')
@@ -123,6 +129,7 @@ describe('group coordinator', () => {
       for (const id of ['c1', 'c2', 'c3']) coordinator.noteSettlementNotice(id)
       for (const job of deps.scheduled) job.fn()
       expect(deps.notifications).toHaveLength(2)
+      expect(groupFacts()).toHaveLength(2)
     })
   }
 
@@ -166,14 +173,16 @@ describe('group coordinator', () => {
     await coordinator.onTurnEnd('c1', { kind: 'completed' })
     coordinator.noteSettlementNotice('c1') // blocked-era notice: status not terminal
     expect(deps.notifications).toHaveLength(0)
+    coordinator.noteAssistantText('c2', 'STATUS: completed\nREPORT: beta done')
+    await coordinator.onTurnEnd('c2', { kind: 'completed' })
+    coordinator.noteSettlementNotice('c2')
+    expect(coordinator.groupLive('scan')).toBe(true)
+    expect(deps.facts.some(fact => fact.kind === 'group-settled')).toBe(false)
+    expect(deps.scheduled).toEqual([])
 
     await coordinator.resume('c1', 'unblocked')
     coordinator.noteAssistantText('c1', 'STATUS: completed\nREPORT: alpha finally done')
     await coordinator.onTurnEnd('c1', { kind: 'completed' })
-    coordinator.noteAssistantText('c2', 'STATUS: completed\nREPORT: beta done')
-    await coordinator.onTurnEnd('c2', { kind: 'completed' })
-    expect(deps.notifications).toHaveLength(0) // gate still closed: c1's terminal notice missing
-    coordinator.noteSettlementNotice('c2')
     expect(deps.notifications).toHaveLength(0)
     coordinator.noteSettlementNotice('c1') // terminal notice arrives last, after the signal would have fired
     expect(deps.notifications).toHaveLength(1)
@@ -193,6 +202,17 @@ describe('group coordinator', () => {
     await fallback.fn()
     expect(deps.notifications).toHaveLength(1)
     expect(deps.notifications[0]).toContain('supervised_group_settled')
+  })
+
+  it('does not settle or signal an empty sealed batch', () => {
+    const deps = fakeDeps()
+    const coordinator = createGroupCoordinator(deps)
+    coordinator.registerMember({ id: 'c1', group: 'scan' })
+    coordinator.sealGroup('scan', [])
+    expect(coordinator.snapshot().groups).toEqual([{ name: 'scan', memberIds: [], sealed: true, settled: false }])
+    expect(deps.facts.map(fact => fact.kind)).toEqual(['spawn', 'seal'])
+    expect(deps.scheduled).toEqual([])
+    expect(deps.notifications).toEqual([])
   })
 
   it('emits no parent notice on a blocked settle (the built-in settlement channel carries it)', async () => {
