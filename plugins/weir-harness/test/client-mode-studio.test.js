@@ -3,6 +3,8 @@ import { test } from 'node:test'
 import { loadClientChunk } from './helpers/load-client-chunk.js'
 import { findAll, makeReactRuntime, textOf } from './helpers/react-test-helpers.js'
 import { validateDefinition, resolveModePolicy } from '../src/modes/schema.js'
+import { parseModeMarkdown, serializeModeMarkdown } from '../src/modes/frontmatter.js'
+import { createModeStore } from '../src/modes/loader.js'
 
 const { exports: model } = await loadClientChunk('lib/client.mode-model.js')
 const jsx = (tag, props) => ({ tag, ...props })
@@ -135,4 +137,41 @@ test('scope groups retain shadowed built-ins; duplicate and delete use the indep
   assert.equal(revisions, 2)
   assert.equal(model.mainSessionOf({ byId: { p: { id: 'p', retainedBy: { rightPane: 1 } }, s1: { id: 's1', retainedBy: { mainView: 1 } } } }), 's1')
   assert.equal(model.mainSessionOf(null), null)
+})
+
+test('Studio offers five accents plus Automatic and saves untouched raw colors', async () => {
+  for (const [locale, automatic, purple] of [['en', 'Automatic', 'Purple'], ['zh', '自动', '紫色']]) {
+    const { studio, ui, t } = await kit(locale)
+    for (const raw of ['cyan', 'default', 'custom-accent']) {
+      const definition = parseModeMarkdown(`---\nid: review\nname: Local Review\ncolor: ${raw}\n---\nReview only.`)
+      const draft = studio.makeDraft({ ...shadow, definition })
+      const tree = studio.ModeEditor({ draft, catalog, model, ui, t })
+      const [select] = findAll(tree, node => node.tag === 'select' && node.value === raw)
+      assert.deepEqual(select.children.map(node => node.value), ['', 'blue', 'green', 'amber', 'red', 'purple', raw])
+      assert.equal(textOf(select.children[0]), automatic)
+      assert.equal(textOf(select.children[5]), purple)
+      assert.equal(textOf(select.children[6]), raw)
+      assert.equal(parseModeMarkdown(serializeModeMarkdown(studio.saveRequest(draft, catalog, model).definition)).color, raw)
+    }
+  }
+  const colors = { blue: 'blue', cyan: 'blue', brand: 'blue', green: 'green', amber: 'amber', orange: 'amber', yellow: 'amber', red: 'red', purple: 'purple', magenta: 'purple', default: undefined, typo: undefined, ['__proto__']: undefined, constructor: undefined }
+  for (const [color, accent] of Object.entries(colors)) assert.equal(model.colorOf({ color }), accent, color)
+})
+
+test('the bundled debug presentation is localized; Studio offers duplication but not editing', async () => {
+  const { modes } = createModeStore().catalog()
+  const debug = modes.find(mode => mode.id === 'debug')
+  for (const [locale, title, description, duplicate] of [
+    ['en', 'Debug', 'Diagnose issues with hypotheses, verify root cause, and clean up temporary instrumentation.', 'Duplicate to Profile'],
+    ['zh', '调试', '用假设定位问题、验证根因，并清理临时诊断手段。', '复制到个人'],
+  ]) {
+    const { studio, ui, t } = await kit(locale)
+    assert.deepEqual(model.rowOf(debug, t), { name: title, subtitle: description, cue: null })
+    assert.deepEqual([model.iconOf(debug), model.colorOf(debug)], ['bug', 'amber'])
+    const editor = studio.ModeEditor({ draft: studio.makeDraft(debug), catalog, model, ui, t })
+    assert.equal(textOf(findAll(editor, node => node.tag === 'h2')[0]), title)
+    assert.ok(textOf(editor).includes(description))
+    assert.equal(findAll(editor, node => node.tag === 'form').length, 0)
+    assert.equal(findAll(editor, node => node.tag === ui.Button && textOf(node) === duplicate).length, 1)
+  }
 })

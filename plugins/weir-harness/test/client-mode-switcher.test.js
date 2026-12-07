@@ -132,6 +132,100 @@ test('the shortcut handles both primary modifiers only in its own conversation a
   assert.equal(toggles, 2)
 })
 
+async function slashGestureKit({ pin = true, execute } = {}) {
+  const runtime = kit()
+  const { exports: ui } = await loadClientChunk('lib/client.weir-ui.js', runtime.stub)
+  const { exports: { ModeSwitcher } } = await loadClientChunk('lib/client.mode-switcher.js', runtime.stub)
+  const events = [], handlers = new Map()
+  const card = {}, occurrence = {}
+  const editor = { closest: selector => ({ '[data-composer-card]': card, '[data-conversation-session]': occurrence, '[data-composer-input][contenteditable="true"]': editor }[selector] ?? null), hasAttribute: () => false }
+  const doc = { activeElement: editor, addEventListener: (type, fn, capture) => { assert.equal(capture, true); handlers.set(type, fn) }, removeEventListener: type => handlers.delete(type) }
+  const trigger = { ownerDocument: doc, closest: selector => selector.startsWith('[data-composer-input]') ? null : editor.closest(selector), focus: () => { doc.activeElement = trigger } }
+  const props = {
+    model, ui, t, sessionId: 's1', channel: { status: async () => null, catalog: async () => ({}) },
+    revisions: { subscribe() {}, getSnapshot: () => 0 },
+    execute: async (sid, target) => { events.push([sid, model.commandFor(target)]); await execute?.() },
+    slashSkillPin: pin ? () => ({ name: 'tdd', consume: () => { events.push('consume'); return true } }) : undefined,
+  }
+  const render = () => {
+    runtime.begin()
+    const tree = ModeSwitcher(props)
+    tree.children[0].buttonRef.current = trigger
+    runtime.effects()
+    return tree
+  }
+  render()
+  function press(extra = {}) {
+    const event = { key: 'Enter', altKey: true, target: editor, preventDefault() { this.defaultPrevented = true }, stopPropagation() { this.stopped = true }, ...extra }
+    handlers.get('keydown')?.(event)
+    return event
+  }
+  return { render, press, events, props, editor, doc, occurrence, card, trigger, ui, handlers }
+}
+
+test('Alt+Enter consumes then pins once without moving focus; busy gestures and stale spans cannot act', async () => {
+  let release
+  const wait = new Promise(resolve => { release = resolve })
+  const { press, render, events, props, doc, editor } = await slashGestureKit({ execute: () => wait })
+  const accepted = press()
+  assert.ok(accepted.defaultPrevented && accepted.stopped)
+  const duplicate = press()
+  assert.ok(duplicate.defaultPrevented && duplicate.stopped)
+  assert.deepEqual(events, ['consume', ['s1', '/mode pin tdd']])
+  assert.equal(doc.activeElement, editor)
+  release()
+  await new Promise(resolve => setImmediate(resolve))
+  props.slashSkillPin = () => ({ name: 'tdd', consume: () => { events.push('stale'); return false } })
+  render()
+  const stale = press()
+  assert.ok(stale.defaultPrevented && stale.stopped)
+  assert.deepEqual(events, ['consume', ['s1', '/mode pin tdd'], 'stale'])
+  assert.equal(doc.activeElement, editor)
+})
+
+test('native Enter, modifiers, composition, non-editor targets and missing trigger service pass through', async () => {
+  const { render, press, events, editor, occurrence, card, trigger, doc, props, handlers } = await slashGestureKit()
+  const foreignEditor = (scope, container) => {
+    const other = { closest: selector => ({ '[data-composer-card]': container, '[data-conversation-session]': scope, '[data-composer-input][contenteditable="true"]': other }[selector] ?? null) }
+    return other
+  }
+  const sibling = foreignEditor(occurrence, {})
+  const otherSession = foreignEditor({}, card)
+  const nonEditor = { closest: selector => ({ '[data-composer-card]': card, '[data-conversation-session]': occurrence }[selector] ?? null) }
+  for (const extra of [{ altKey: false }, { ctrlKey: true }, { shiftKey: true }, { metaKey: true }, { repeat: true }, { isComposing: true }, { keyCode: 229 }, { getModifierState: key => key === 'AltGraph' }, { target: sibling }, { target: otherSession }, { target: nonEditor }, { target: trigger }, { defaultPrevented: true }]) {
+    assert.equal(press(extra).stopped, undefined)
+  }
+  for (const target of [sibling, otherSession]) {
+    doc.activeElement = target
+    assert.equal(press({ target }).stopped, undefined)
+  }
+  doc.activeElement = editor
+  editor.hasAttribute = name => name === 'data-composer-composing'
+  assert.equal(press().stopped, undefined)
+  editor.hasAttribute = () => false
+  handlers.get('compositionend')({ target: editor })
+  assert.equal(press().stopped, undefined)
+  props.slashSkillPin = () => ({ name: 'tdd extra', consume: () => assert.fail('invalid name') })
+  render()
+  assert.equal(press().stopped, undefined)
+  assert.deepEqual(events, [])
+  const without = await slashGestureKit({ pin: false })
+  assert.equal(without.press().defaultPrevented, undefined)
+  assert.deepEqual(without.events, [])
+})
+
+test('a failed slash pin leaves editor focus and exposes one localized notice on the mode menu', async () => {
+  const { press, render, ui, doc, editor } = await slashGestureKit({ execute: () => { throw new Error('host refused') } })
+  assert.equal(press().defaultPrevented, true)
+  await new Promise(resolve => setImmediate(resolve))
+  const failed = render()
+  assert.equal(doc.activeElement, editor)
+  assert.equal(findAll(failed.children[0], node => node.className === 'weir-mode-warning-dot').length, 1)
+  failed.children[0].onClick()
+  const notices = findAll(render().children[2], node => node.type === ui.Notice)
+  assert.deepEqual(notices.map(textOf), [t('switchFailed')])
+})
+
 test('the mode menu portals into the trigger document and all nine mode glyphs share the stroke grid', async () => {
   const body = {}
   const stub = name => name === 'react-dom' ? { createPortal: (node, into) => ({ node, into }) }

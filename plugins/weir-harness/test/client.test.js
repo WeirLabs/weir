@@ -582,6 +582,66 @@ describe('weir settings client half', () => {
     expect(sessionAccesses()).toBe(0)
   })
 
+  it('wires the composer slash Skill to the retained session and the host draft revision guard', async () => {
+    const { surface, reactStub } = await loadEntry()
+    const { ctx, slotInjects, slotRegistrations, executed } = makeCtx()
+    surface.apply(ctx)
+    slotInjects.find(inject => inject.name === 'conversation.input.left').fn()
+    const { component } = slotRegistrations.find(row => row.definition.id === 'weir-mode-switcher')
+    const render = () => { reactStub.begin(); return component({ sessionId: 's1' }) }
+    render(); await flush()
+    const { slashSkillPin, execute } = render()
+    expect(slashSkillPin('s1')).toBeUndefined()
+
+    const original = 'before /td after'
+    let draft = original, rev = 17, dismissals = 0
+    const span = { start: 7, end: 10, draftRev: 17 }
+    const guards = []
+    const actx = { bail(scope, event, { guard }) {
+      expect(scope).toBe(actx)
+      expect(event).toBe('slash/input-consume-token')
+      guards.push(guard)
+      if (guard.kind !== 'span' || guard.span.draftRev !== rev) return undefined
+      draft = draft.slice(0, guard.span.start) + draft.slice(guard.span.end)
+      rev++
+      return true
+    } }
+    const skill = { source: 'skill', status: 'ready', items: [{ name: 'not-picked' }, { name: 'tdd', label: 'Test-driven development' }] }
+    const menu = { open: true, hit: { trigger: '/', span }, highlight: { source: 'skill', index: 1 }, groups: [skill] }
+    let snap = menu
+    const controller = { menu: { getSnapshot: () => snap }, dismiss: () => { dismissals++ } }
+    const sessions = { scope: id => id === 's1' ? actx : undefined, subagentAddress: id => id === 'child' ? { mode: 'continuable' } : undefined }
+    const get = ctx.get
+    const inputTriggers = { sessionOf(scope) { expect(scope).toBe(actx); return controller } }
+    ctx.get = name => ({ sessions, inputTriggers }[name] ?? get(name))
+    expect(slashSkillPin('other')).toBeUndefined()
+    expect(slashSkillPin('child')).toBeUndefined()
+    for (const invalid of [
+      { open: false }, { highlight: { source: 'command', index: 1 } }, { highlight: { source: 'skill', index: 9 } },
+      { hit: { trigger: '@', span } }, { hit: { trigger: '/', span: { start: 7, end: 10 } } },
+      { groups: [{ ...skill, status: 'pending' }] }, { groups: [{ ...skill, items: [null, { name: 'folder', drill: true }] }] },
+    ]) {
+      snap = { ...menu, ...invalid }
+      expect(slashSkillPin('s1')).toBeUndefined()
+    }
+    expect(guards).toEqual([])
+    snap = menu
+    const pick = slashSkillPin('s1')
+    expect(pick.name).toBe('tdd')
+    expect(pick.consume()).toBe(true)
+    expect(draft).toBe('before  after')
+    expect(guards).toEqual([{ kind: 'span', span }])
+    expect(dismissals).toBe(1)
+    expect(pick.consume()).toBe(false)
+    expect(draft).toBe('before  after')
+    expect(dismissals).toBe(1)
+    inputTriggers.sessionOf = () => { throw new Error('retention ended') }
+    expect(slashSkillPin('s1')).toBeUndefined()
+    ctx.remote.commands.execute = async (...args) => { executed.push(args); return { ok: true, value: { result: { kind: 'success' } } } }
+    await execute('s1', { kind: 'skill', id: pick.name })
+    expect(executed).toEqual([['s1', '/mode pin tdd', []]])
+  })
+
   it('fans out the settings chunks plus the picker, constructs all three page controllers on arrival, and renders loading/arrived states', async () => {
     const { surface, reactStub, asyncCalls, controllerConstructed, sentinelSnapshot, settingsPageChunk, modelPickerChunk, chainEditorChunk, chainModelChunk, lspToggleChunk, disabledCategoriesEditorChunk } = await loadEntry()
     const { ctx, whileServedCalls, slotInjects, slotRegistrations, scope, sessionAccesses } = makeCtx()

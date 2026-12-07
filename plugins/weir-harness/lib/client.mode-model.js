@@ -4,7 +4,10 @@ window.__ModuleLoader__.load({
   factory: () => {
     const PROJECTION = "weirMode";
     const ICONS = Object.freeze(["code", "terminal", "bug", "git-branch", "book-open", "beaker", "shield", "rocket"]);
-    const COLORS = Object.freeze(["blue", "green", "amber", "red"]);
+    const COLORS = Object.freeze(["blue", "green", "amber", "red", "purple"]);
+    const accentAliases = new Map([["cyan", "blue"], ["brand", "blue"], ["orange", "amber"], ["yellow", "amber"], ["magenta", "purple"]]);
+    const BUILTIN_IDS = ["ask", "review", "architect", "debug"];
+    const localizedBuiltin = mode => mode?.scope === "builtin" && BUILTIN_IDS.includes(mode.id);
     const SCOPES = Object.freeze(["builtin", "profile", "project"]);
     const OFF = Object.freeze({ kind: "off" });
     const RESERVED = ["default", "off", "list", "status", "pin"];
@@ -43,11 +46,11 @@ window.__ModuleLoader__.load({
     function iconOf(mode) {
       return ICONS.includes(mode?.icon) ? mode.icon : mode?.kind === "skill" ? "pin" : "code";
     }
-    const colorOf = mode => COLORS.includes(mode?.color) ? mode.color : undefined;
-    const displayName = (mode, t) => mode?.scope === "builtin" && ["ask", "review", "architect"].includes(mode.id) ? t(`builtin-${mode.id}`) : mode?.name;
+    const colorOf = mode => COLORS.includes(mode?.color) ? mode.color : accentAliases.get(mode?.color);
+    const displayName = (mode, t) => localizedBuiltin(mode) ? t(`builtin-${mode.id}`) : mode?.name;
 
     function rowOf(mode, t) {
-      const description = mode.scope === "builtin" && ["ask", "review", "architect"].includes(mode.id) ? t(`describe-${mode.id}`) : text(mode.description);
+      const description = localizedBuiltin(mode) ? t(`describe-${mode.id}`) : text(mode.description);
       // Project provenance takes precedence when both cues apply.
       return {
         name: displayName(mode, t), subtitle: description.split(/\r?\n/, 1)[0],
@@ -129,6 +132,7 @@ window.__ModuleLoader__.load({
         readonly: "Read-only", "scope-builtin": "Built-in", "scope-profile": "Profile", "scope-project": "Project",
         "builtin-ask": "Ask", "builtin-review": "Review", "builtin-architect": "Architect",
         "describe-ask": "Answer questions without changing the workspace.", "describe-review": "Find actionable problems without editing files.", "describe-architect": "Evaluate designs and trade-offs without implementing them.",
+        "builtin-debug": "Debug", "describe-debug": "Diagnose issues with hypotheses, verify root cause, and clean up temporary instrumentation.",
         pinSection: "Pin an enabled Skill", manage: "Manage modes…", loading: "Loading modes…", loadFailed: "Modes could not be loaded.", manageFailed: "Settings could not be opened.",
         switchFailed: "The mode could not be changed.", pin: "Pin as Mode: {name}", unpin: "Unpin Mode: {name}",
         pinDrift: "The pinned Skill is no longer enabled or available.", modeMissing: "This mode is unavailable; exit it to return to Default.",
@@ -140,6 +144,7 @@ window.__ModuleLoader__.load({
         readonly: "只读", "scope-builtin": "内置", "scope-profile": "个人", "scope-project": "项目",
         "builtin-ask": "问答", "builtin-review": "审查", "builtin-architect": "架构",
         "describe-ask": "回答问题，不修改工作区。", "describe-review": "找出可修复的问题，不编辑文件。", "describe-architect": "评估设计与取舍，不实施变更。",
+        "builtin-debug": "调试", "describe-debug": "用假设定位问题、验证根因，并清理临时诊断手段。",
         pinSection: "固定已启用的技能", manage: "管理模式…", loading: "正在加载模式…", loadFailed: "无法加载模式。", manageFailed: "无法打开设置。",
         switchFailed: "无法更改模式。", pin: "固定为模式：{name}", unpin: "取消固定模式：{name}",
         pinDrift: "固定的技能已停用或不可用。", modeMissing: "此模式不可用，请退出以返回默认模式。",
@@ -148,7 +153,7 @@ window.__ModuleLoader__.load({
       },
     };
 
-    return { PROJECTION, ICONS, COLORS, SCOPES, OFF, validId, stateOf, catalogOf, keyOf, iconOf, colorOf, displayName, rowOf, warningOf, statusWarnings,
+    return { PROJECTION, ICONS, COLORS, SCOPES, OFF, validId, validSkill, stateOf, catalogOf, keyOf, iconOf, colorOf, displayName, rowOf, warningOf, statusWarnings,
       createModeChannel, commandFor, executeMode, skillPinOf, mainSessionOf, dictionaries };
   },
 });
