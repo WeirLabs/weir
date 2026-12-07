@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [2.7.1] - 2026-12-07
+
 ### Changed
 
 - [监督组通知](docs/features/category-delegation.md)明确重启去重语义：恢复时若已有本批结算记录，不再补发组通知，即使重启发生在记录与发送之间；结算状态仍可查询。
