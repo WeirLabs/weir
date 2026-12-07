@@ -96,7 +96,7 @@ export function createGroupCoordinator(deps, config = {}) {
   const cfg = { ...DEFAULT_SUPERVISION, ...config }
   /** @type {Map<string, { id: string, name: string, group: string, status: string, report: string, retries: number, lastText: string }>} */
   const children = new Map()
-  /** @type {Map<string, { name: string, memberIds: string[], settled: boolean }>} */
+  /** @type {Map<string, ReturnType<typeof createGroupRecord>>} */
   const groups = new Map()
   /** Settlement notices observed in the parent log, per member id (ordering gate). */
   const noticesSeen = new Set()
@@ -140,7 +140,7 @@ export function createGroupCoordinator(deps, config = {}) {
       if (memberIds) entry.memberIds = [...memberIds]
       entry.sealed = true
       deps.onFact?.({ kind: 'seal', group: name, memberIds: [...entry.memberIds] })
-      checkGroupCompletion(name)
+      settleGroup(entry)
     }
   }
 
@@ -210,35 +210,37 @@ export function createGroupCoordinator(deps, config = {}) {
     child.status = status
     child.report = report
     deps.onFact?.({ kind: 'settle', childId: child.id, status, report: report ?? '' })
-    checkGroupCompletion(child.group)
-  }
-
-  function checkGroupCompletion(groupName) {
-    const entry = groups.get(groupName)
-    if (!entry || entry.settled || !entry.sealed) return
-    const allSettled = entry.memberIds.every((id) => isTerminalStatus(children.get(id)?.status))
-    if (!allSettled) return
-    entry.settled = true
-    deps.onFact?.({ kind: 'group-settled', group: groupName })
-    requestSignal(entry)
+    settleGroup(groups.get(child.group))
   }
 
   /**
-   * Deliver the group-settled signal only after every member's terminal
-   * settlement notice has been observed in the parent log (strict ordering:
-   * the signal always follows the last Background notice). A bounded fallback
-   * timer keeps the signal from being lost when a notice never arrives (e.g.
-   * a bookkeeping-terminated member whose activation already settled).
+   * Decide once per sealed batch. A replayed group fact suppresses signaling,
+   * not settlement: the fact is written before any delivery, not as a receipt.
+   * @param {ReturnType<typeof createGroupRecord> | undefined} entry
+   * @param {{ alreadyRecorded: boolean }} [replay] - omit for live settlement
    */
-  function requestSignal(entry) {
-    const queue = pendingSignals.get(entry.name) ?? []
-    pendingSignals.set(entry.name, queue)
-    const missing = new Set(entry.memberIds.filter(id => !noticesSeen.delete(id)))
-    const delivery = { entry, missing, ready: missing.size === 0 }
+  function settleGroup(entry, replay) {
+    if (!entry?.sealed || entry.settled || entry.memberIds.length === 0) return
+    if (!entry.memberIds.every((id) => isTerminalStatus(children.get(id)?.status))) return
+    entry.settled = true
+    if (replay?.alreadyRecorded) return
+    deps.onFact?.({ kind: 'group-settled', group: entry.name })
+
+    // Only live batches wait for actual terminal notices. A cold batch enters
+    // the same queue ready, without consuming (or pretending to have seen) any.
+    const missing = new Set(replay ? [] : entry.memberIds.filter(id => !noticesSeen.delete(id)))
+    queueSignal(entry.name, renderGroupSettled(entry.name, entry.memberIds.length), missing)
+  }
+
+  /** Preserve same-name order even when an earlier batch needs the fallback. */
+  function queueSignal(name, text, missing) {
+    const queue = pendingSignals.get(name) ?? []
+    pendingSignals.set(name, queue)
+    const delivery = { name, text, missing, ready: missing.size === 0 }
     queue.push(delivery)
     for (const id of missing) pendingByMember.set(id, delivery)
     if (!delivery.ready) deps.schedule(SIGNAL_FALLBACK_MS, () => readySignal(delivery))
-    flushSignals(entry.name)
+    flushSignals(name)
   }
 
   function readySignal(delivery) {
@@ -246,14 +248,14 @@ export function createGroupCoordinator(deps, config = {}) {
     delivery.ready = true
     for (const id of delivery.missing) pendingByMember.delete(id)
     delivery.missing.clear()
-    flushSignals(delivery.entry.name)
+    flushSignals(delivery.name)
   }
 
   function flushSignals(name) {
     const queue = pendingSignals.get(name)
     while (queue?.[0]?.ready) {
-      const { entry } = queue.shift()
-      deps.notifyParent?.(renderGroupSettled(name, entry.memberIds.length), name)
+      const { text } = queue.shift()
+      deps.notifyParent?.(text, name)
     }
     if (queue?.length === 0) pendingSignals.delete(name)
   }
@@ -399,7 +401,7 @@ export function createGroupCoordinator(deps, config = {}) {
     child.status = 'terminated'
     child.report = reason ?? (wasRunning ? 'Terminated by the main agent.' : 'Terminated by the main agent (state bookkeeping).')
     deps.onFact?.({ kind: 'terminate', childId: child.id, reason: child.report })
-    checkGroupCompletion(child.group)
+    settleGroup(groups.get(child.group))
     return { id: child.id, name: child.name, status: child.status, interrupted: wasRunning }
   }
 
@@ -430,8 +432,6 @@ export function createGroupCoordinator(deps, config = {}) {
     if (config.maxBackoffMs !== undefined) cfg.maxBackoffMs = config.maxBackoffMs
   }
 
-
-
   /**
    * Load a rehydrated state snapshot (restart rebuild). Fills the registry,
    * records rehydration meta and emits only missing settlements/signals.
@@ -452,7 +452,6 @@ export function createGroupCoordinator(deps, config = {}) {
     for (const group of state.groups ?? []) {
       groups.set(group.name, createGroupRecord(group.name, {
         sealed: group.sealed === true,
-        settled: group.settled === true,
         memberIds: group.memberIds ?? [],
       }))
     }
@@ -480,10 +479,9 @@ export function createGroupCoordinator(deps, config = {}) {
       }
     }
     for (const group of groups.values()) {
-      if (group.sealed && group.settled && group.memberIds.length > 0 && !state.persistedGroupSettled?.has(group.name)) {
-        deps.onFact?.({ kind: 'group-settled', group: group.name })
-        deps.notifyParent?.(renderGroupSettled(group.name, group.memberIds.length), group.name)
-      }
+      // Replay already segmented spawn/seal/release by batch, so a same-name
+      // fact belongs to this batch only if the replayer kept it.
+      settleGroup(group, { alreadyRecorded: state.persistedGroupSettled?.has(group.name) === true })
     }
   }
 
