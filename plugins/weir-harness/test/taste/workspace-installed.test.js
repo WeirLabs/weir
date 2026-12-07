@@ -7,23 +7,26 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import * as brokerPlugin from '../../src/taste/broker-plugin.js'
 import * as remotePlugin from '../../src/taste/remote-plugin.js'
+import { createChildComposition } from '../../src/delegate/child-composition.js'
+import { createChildReplayStore } from '../../src/delegate/child-replay-store.js'
+import { continuableLane, spawnGuardedChild } from '../../src/delegate/spawn-adapter.js'
+import { createFakeChildAgent, createSpawnSurface } from '../helpers/spawn-harness.js'
 
 const install = process.env.WEIR_TASTE_HOST_INSTALL
 
 // Opt-in: run under the installed Electron's Node mode. The registry, its JSON
-// domain, Cordis and Typert are installed code; agent/header data are fixtures.
-test('installed profile registry and Typert dispatch the workspace owner contract', { skip: !install }, async t => {
+// domain, Cordis and Typert are installed code; session data and child activation are fixtures.
+async function installedHost(t) {
   const load = name => import(pathToFileURL(join(install, 'node_modules', '@deepseek-ai', name, 'lib', 'index.js')).href)
   const { Context } = await load('cordis')
   const { Storage } = await load('dsh-storage')
   const backend = await load('dsh-storage-json')
   const domain = await load('dsh-storage-domain')
   const { WorkspaceRegistry } = await load('dsh-workspace')
-  const { TypertRegistry } = await load('dsh-typert-registry')
-  const { TypertGatewayService } = await load('dsh-api-gateway')
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'weir-taste-installed-')))
   const ctx = new Context()
   const agents = new Map()
+  const sessions = new Map()
   const headers = new Map()
   const fibers = []
   t.after(async () => {
@@ -32,18 +35,28 @@ test('installed profile registry and Typert dispatch the workspace owner contrac
     assert.ok(home.startsWith(join(realpathSync(tmpdir()), 'weir-taste-installed-')))
     rmSync(home, { recursive: true, force: true })
   })
-  for (const [name, value] of Object.entries({ profileContext: { home, name: 'isolated' }, agents,
+  const profileContext = { home, name: 'isolated' }
+  for (const [name, value] of Object.entries({ profileContext, agents,
+    sessions: { get: id => sessions.get(id), list: () => [...sessions.values()] },
     sessionQuery: { readSession: async id => ({ session: headers.get(id), inheritedEventCount: 0, events: [] }) }, llm: {}, fs: {},
     sessionPersistence: { list: async () => [] }, remoteAccess: {} })) ctx.reflect.provide(name, value)
   const mount = async (plugin, config) => {
     const fiber = ctx.plugin(plugin, config)
     fibers.push(fiber)
     await fiber.inertia
+    return fiber
   }
   await mount(Storage)
   await mount(backend, { root: join(home, 'registry') })
   await mount(domain, { backend: 'json' })
-  await mount(brokerPlugin)
+  const brokerFiber = await mount(brokerPlugin)
+  return { load, ctx, home, profileContext, agents, sessions, headers, mount, WorkspaceRegistry, brokerFiber }
+}
+
+test('installed profile registry and Typert dispatch the workspace owner contract', { skip: !install }, async t => {
+  const { load, ctx, home, agents, headers, mount, WorkspaceRegistry } = await installedHost(t)
+  const { TypertRegistry } = await load('dsh-typert-registry')
+  const { TypertGatewayService } = await load('dsh-api-gateway')
   const broker = ctx.get('weirTasteBroker')
   assert.ok(broker)
   assert.equal(ctx.get('workspaceRegistry'), undefined)
@@ -112,4 +125,71 @@ test('installed profile registry and Typert dispatch the workspace owner contrac
   await new Promise(resolve => setImmediate(resolve))
   await broker.entries.database.write(() => {})
   assert.equal((await ok('listWorkspaces', {})).owners.find(owner => owner.ownerId === gitOwner).workspaceId, added.id)
+})
+
+test('fresh delegated Taste follows recorded parent membership, not the cwd alias, and replays frozen text', { skip: !install }, async t => {
+  const { ctx, home, profileContext, sessions, mount, WorkspaceRegistry, brokerFiber } = await installedHost(t)
+  await mount(WorkspaceRegistry)
+  const registry = ctx.get('workspaceRegistry')
+  const broker = ctx.get('weirTasteBroker')
+  const a = join(home, 'a'), b = join(home, 'b'), unowned = join(home, 'unowned'), alias = join(home, 'alias')
+  for (const path of [a, b, unowned]) mkdirSync(path)
+  symlinkSync(a, alias, 'junction')
+  const one = await registry.create(a), two = await registry.create(b)
+  const session = { id: 'parent', header: { id: 'parent', cwd: alias } }
+  const parent = { id: session.id, session }
+  sessions.set(session.id, session)
+  await one.attachSession(session.id)
+
+  const tuple = { when: 'Drafting', over: 'Jargon', because: 'Readers scan', tier: 'hot' }
+  const global = await broker.createEntry({ entry: { ...tuple, prefer: 'Universal rule' } })
+  const localA = await broker.createEntry({ entry: { ...tuple, prefer: 'A-specific test' }, target: { scope: 'workspace', workspaceId: one.id } })
+  const localB = await broker.createEntry({ entry: { ...tuple, prefer: 'B-specific test' }, target: { scope: 'workspace', workspaceId: two.id } })
+  const retarget = path => {
+    rmSync(alias)
+    symlinkSync(path, alias, 'junction')
+  }
+  retarget(b)
+  assert.ok(one.sessionIds.includes(session.id), 'the registry still records the parent in A')
+  assert.equal((await registry.resolveByPath(alias)).id, two.id, 'the same cwd now resolves to B')
+  const recall = async from => new Set((await from.recall({}, session)).map(row => row.prefer))
+  const parentTaste = await recall(broker)
+  assert.deepEqual(parentTaste, new Set([global.prefer, localA.prefer]))
+  const card = broker.renderTier1({ agent: parent })
+  assert.match(card, /Universal rule/)
+  assert.match(card, /A-specific test/)
+  assert.doesNotMatch(card, /B-specific test/)
+
+  const replayStore = createChildReplayStore(profileContext)
+  const listen = () => createChildComposition({ ctx, audit() {}, replayStore,
+    lanes: () => ({ writerBindingOf: async () => 'unbound' }), readTasteSlice: id => ctx.get('weirTasteBroker').loadChildSlice(id) })
+  const composition = listen()
+  t.after(() => composition.dispose())
+  const announce = (agent, source) => ctx.serial('agent/created', { agent, source })
+  const setChildHeader = ({ agent }) => Object.assign(agent.session.header, { cwd: alias, parentSession: session.id })
+  const surface = createSpawnSurface({ handlers: { 'agent/created': ({ agent, source }) => announce(agent, source) }, onChild: setChildHeader })
+  const { childId } = await spawnGuardedChild({
+    target: { persona: 'Synthetic child persona', label: 'Test child' }, tasteTarget: { targetKind: 'category', targetName: 'quick' },
+    parent, prompt: [{ type: 'text', text: 'Synthetic task' }], signal: new AbortController().signal,
+  }, continuableLane(), { ...surface, composition, tasteBroker: () => broker })
+  const frozen = broker.loadChildSlice(childId)
+  const fresh = surface.children[0].applied.sections[0].text
+  assert.ok(frozen && fresh.endsWith(`\n\n${frozen}`), 'the activated child receives the persisted slice')
+  assert.deepEqual(new Set([global, localA, localB].filter(row => frozen.includes(row.prefer)).map(row => row.prefer)), parentTaste,
+    'the persisted slice matches parent recall, without preferences from B')
+
+  retarget(unowned)
+  await one.detachSession(session.id)
+  assert.equal(await registry.resolveByPath(alias), undefined)
+  composition.dispose()
+  await brokerFiber.dispose()
+  await mount(brokerPlugin)
+  const reopened = ctx.get('weirTasteBroker')
+  assert.deepEqual(await recall(reopened), new Set([global.prefer]), 'the live parent no longer sees A')
+  assert.equal(reopened.loadChildSlice(childId), frozen)
+  const replay = listen()
+  t.after(() => replay.dispose())
+  const resumed = createFakeChildAgent(childId, { onChild: setChildHeader })
+  await announce(resumed.agent, 'resume')
+  assert.equal(resumed.applied.sections[0]?.text, fresh, 'cold composition replays the exact frozen text')
 })
