@@ -68,13 +68,14 @@ function apply(ctx, config = {}) {
     }
   }
 
+  const modeBlocks = agent => agent && ctx.get?.('weirModes')?.todoDriverEnabledFor(agent) === false
   const compactionBlocks = (agent) => agent && ctx.get?.('weirCompactionCoordinator')?.blocksContinuation(agent) === true
   /** Delayed followup continuation for the provider-error path. */
   function scheduleRetry(session, delayMs) {
     const fire = () => {
       cancelTimer(session.id)
       const agent = ctx.agents.get(session.id)
-      if (!agent) return
+      if (!agent || modeBlocks(agent)) return
       const remaining = remainingTodos(session)
       if (remaining.length === 0) return
       if (!stateOf(session.id).armed) return
@@ -91,7 +92,7 @@ function apply(ctx, config = {}) {
 
   // The sanctioned continuation boundary: steer and the turn runs on.
   function continueAtBoundary({ agent, signal }) {
-    if (compactionBlocks(agent)) return
+    if (modeBlocks(agent) || compactionBlocks(agent)) return
     if (!opts.enabled) return
     const state = stateOf(agent.id)
     const remaining = remainingTodos(agent.session)
@@ -133,6 +134,11 @@ function apply(ctx, config = {}) {
     if (event.type !== 'turn/end') return
     if (!opts.enabled) return
     const reason = event.data?.reason
+    if (reason?.kind !== 'aborted' && modeBlocks(ctx.agents.get(session.id))) {
+      cancelTimer(session.id)
+      providerErrorPending.delete(session.id)
+      return
+    }
     // Cancellation bookkeeping wins; all other counters freeze while yielding.
     if (reason?.kind !== 'aborted' && compactionBlocks(ctx.agents.get(session.id))) {
       cancelTimer(session.id)

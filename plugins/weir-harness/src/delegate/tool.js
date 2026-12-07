@@ -252,7 +252,7 @@ function tasteTargetOf(item) {
 }
 
 async function spawnForeground(item, deps, exec) {
-  const target = await deps.resolveTarget(item, parentRouteOf(exec))
+  const target = await deps.resolveTarget(item, parentRouteOf(exec), exec.agent)
   try {
     return await spawnForegroundResolved(item, deps, exec, target)
   } catch (error) {
@@ -286,7 +286,7 @@ async function spawnForegroundResolved(item, deps, exec, target) {
  * D3), so no lane binding ever exists on this path.
  */
 async function spawnContinuable(item, deps, exec) {
-  const target = await deps.resolveTarget(item, parentRouteOf(exec))
+  const target = await deps.resolveTarget(item, parentRouteOf(exec), exec.agent)
   try {
     return await spawnContinuableResolved(item, deps, exec, target)
   } catch (error) {
@@ -330,7 +330,7 @@ async function spawnContinuableResolved(item, deps, exec, target) {
 async function resolveBatch(items, deps, exec) {
   const plans = []
   for (const item of items) {
-    const target = await deps.resolveTarget(item, parentRouteOf(exec))
+    const target = await deps.resolveTarget(item, parentRouteOf(exec), exec.agent)
     const prompt = await buildPrompt(item, deps)
     plans.push({ item, target, prompt })
   }
@@ -435,7 +435,7 @@ async function withEscalation(started, item, originalTarget, deps, exec, binding
     category: escalation.target,
     prompt: `${item.prompt}\n\n<escalation_findings>\n${escalation.findings}\n</escalation_findings>`,
   }
-  const target = await deps.resolveTarget(escalatedItem, parentRouteOf(exec))
+  const target = await deps.resolveTarget(escalatedItem, parentRouteOf(exec), exec.agent)
   if (Boolean(target.readOnly) !== Boolean(originalTarget.readOnly)) {
     return { id: started.id, status: first.stopReason, text }
   }

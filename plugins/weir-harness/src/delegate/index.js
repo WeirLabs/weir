@@ -94,16 +94,22 @@ function apply(ctx, config = {}) {
     order: DOCTRINE_SECTION_ORDER + DELEGATE_TARGETS_SECTION_ORDER_OFFSET,
     text: `{{${DELEGATE_TARGETS_VARIABLE_NAME}}}`,
   })
-  ctx.systemPrompt.variable(DELEGATE_TARGETS_VARIABLE_NAME, (context) =>
-    isDelegatedChild(context)
-      ? ''
-      : renderDelegateTargetsSection({ categories: overlay.categoriesNow(), agents: overlay.agentsNow() }),
-  )
+  const delegationCeilingFor = agent => ctx.get?.('weirModes')?.delegationCeilingFor(agent) ?? 'allow'
+  ctx.systemPrompt.variable(DELEGATE_TARGETS_VARIABLE_NAME, context => {
+    const ceiling = delegationCeilingFor(context?.agent)
+    if (isDelegatedChild(context) || ceiling === 'deny') return ''
+    const categories = overlay.categoriesNow()
+    return renderDelegateTargetsSection({
+      categories: ceiling === 'readonly-only' ? Object.fromEntries(Object.entries(categories).filter(([, target]) => target.readOnly === true)) : categories,
+      agents: overlay.agentsNow(),
+    })
+  })
   const targetResolver = createTargetResolver({
     agents,
     userCategories: config.categories,
     overlay,
     llm: ctx.llm,
+    delegationCeilingFor,
     onAdaptersUpdated: (fn) => ctx.on('llm/adapters-updated', fn),
   })
 
@@ -131,7 +137,12 @@ function apply(ctx, config = {}) {
 
   ctx.tools.register(
     createDelegateTool({
-      resolveTarget: targetResolver.resolveTarget,
+      resolveTarget(item, route, parent) {
+        if (item.worktree && ctx.get?.('weirModes')?.worktreeEnabledFor?.(parent) === false) {
+          throw new Error('delegate: current mode does not allow worktree bindings')
+        }
+        return targetResolver.resolveTarget(item, route, parent)
+      },
       loadSkill,
     preflightLoadSkills,
       subagents: ctx.subagents,

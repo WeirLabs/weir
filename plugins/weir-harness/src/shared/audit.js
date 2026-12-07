@@ -59,6 +59,8 @@ export const AUDIT_TYPES = Object.freeze({
   // Taste observations: only ids, enums, counts and durations.
   taste: 'taste',
   toolUsage: 'tool-usage',
+  modeSwitched: 'mode-switched',
+  modeWarning: 'mode-warning',
 })
 /**
  * Known dynamic sub-event kinds: `<type>/<kind>` events emitted beside a base

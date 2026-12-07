@@ -60,10 +60,11 @@ function enabledNames(registry) {
  *   chain (a fresh array the registry does not carry)
  * @param {any} deps.userCategories - row config categories (config.categories)
  * @param {any} deps.overlay - settings overlay bundle { categoriesNow, agentsNow, robashNow, readOnlyTools, shellName }
+ * @param {(agent: any) => string} [deps.delegationCeilingFor]
  * @param {any} deps.llm - ctx.llm
  * @param {(fn: () => void) => void} deps.onAdaptersUpdated - llm/adapters-updated subscription
  */
-export function createTargetResolver({ agents, userCategories, overlay, llm, onAdaptersUpdated }) {
+export function createTargetResolver({ agents, userCategories, overlay, llm, onAdaptersUpdated, delegationCeilingFor = () => 'allow' }) {
   // Provider snapshot cache, invalidated on adapter topology changes.
   /** @type {Map<string, string[] | null> | null} */
   let snapshot = null
@@ -82,7 +83,9 @@ export function createTargetResolver({ agents, userCategories, overlay, llm, onA
    * parentRoute (when known) gates effort hints and the model override on
    * inherited routes.
    */
-  async function resolveTarget(item, parentRoute) {
+  async function resolveTarget(item, parentRoute, parent = undefined) {
+    const ceiling = delegationCeilingFor(parent)
+    if (ceiling === 'deny') throw new Error('delegate: current mode does not allow delegation')
     // Resolve the guard overlay once for this delegation, so every branch below
     // describes one committed snapshot (see the hot-reload contract in
     // docs/features/category-delegation.md).
@@ -168,6 +171,9 @@ export function createTargetResolver({ agents, userCategories, overlay, llm, onA
     // agree on one snapshot of the settings overlay.
     const categories = overlay.categoriesNow()
     const category = categories[item.category]
+    if (ceiling === 'readonly-only' && category?.readOnly !== true) {
+      throw new Error(`delegate: current mode permits only read-only targets; category "${item.category}" is not read-only`)
+    }
     if (!category) {
       throw new Error(`delegate: unknown_target category "${item.category}" (available: ${enabledNames(categories).join(', ') || 'none'})`)
     }

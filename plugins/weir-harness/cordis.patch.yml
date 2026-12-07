@@ -81,6 +81,9 @@
     # typert remote serving all five Badge/manager reads without session-log
     # writes. The host gateway resolves this service from the root (S27);
     # preset feeds are labeled and routed by the sessionQuery projection.
+    - id: weir-modes-remote
+      name: 'weir-harness/modes-remote'
+      inject: [typert, sessionQuery]
     - id: weir-capability-remote
       name: 'weir-harness/capability-remote'
       inject: [typert, sessionQuery]
@@ -207,6 +210,7 @@
               # Session blackboard: provider + tool consumers (slice 1) and the
               # delegate write-contract consumer (slice 2) share this realm.
               weirBlackboard: true
+              weirModes: true
             config:
               - id: compaction
                 name: cordis:group
@@ -243,6 +247,10 @@
               - id: worktree
                 name: 'weir-harness/worktree'
               # F3 分类委派：类别路由 + 精选只读代理 + 后台 job 道
+              - id: modes
+                name: 'weir-harness/modes'
+                config:
+                  presetId: weir
               - id: delegate
                 name: 'weir-harness/delegate'
               # 会话黑板：会话级 KV + 写入权仲裁 + 五个模型工具（提供 weirBlackboard 服务）
@@ -400,6 +408,7 @@
               weirCompactionCoordinator: true
               weirWorktreeLanes: true
               weirBlackboard: true
+              weirModes: true
             config:
               - id: compaction
                 name: cordis:group
@@ -429,6 +438,10 @@
                 name: 'weir-harness/intent-gate'
               - id: worktree
                 name: 'weir-harness/worktree'
+              - id: modes
+                name: 'weir-harness/modes'
+                config:
+                  presetId: weir-creative
               - id: delegate
                 name: 'weir-harness/delegate'
               - id: blackboard
