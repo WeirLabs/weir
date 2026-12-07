@@ -1,9 +1,8 @@
 // Scenario: grouped — supervised group with a provider-error retry, settlement
 // notices, and the group-settled signal. Migrated from mock-llm.js
 // decideGrouped / run.mjs assertGrouped (D1/D2).
-import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
-import { ensureWorkspaceRepo } from '../git-repo.js'
+import { ensureWorkspaceHead } from '../git-repo.js'
 import { errorChunks, shellCall, textChunks, toolCallChunks, transcript } from '../mock-kit.js'
 
 const id = 'grouped'
@@ -67,7 +66,7 @@ function observe(obs) {
 
 async function run(ctx) {
   const ws = join(ctx.IT_ROOT, 'ws')
-  if (ensureWorkspaceRepo(ws).initialized) execFileSync('git', ['commit', '-qm', 'fixture', '--allow-empty'], { cwd: ws })
+  ensureWorkspaceHead(ws)
   const trace = join(ctx.IT_ROOT, `trace-${id}.jsonl`)
   return { scenario: id, trace, ...await ctx.spawnHeadless(['weir-it', prompt], ctx.scenarioEnv(id, trace)) }
 }
@@ -75,7 +74,7 @@ async function run(ctx) {
 function assert(run) {
   const requests = run.requests
   const events = run.events
-  run.check('parent delegated a supervised group', requests.some((r) => r.emitted.includes('tool-call') && r.sawGroupProbe), JSON.stringify(requests.map((r) => r.emitted)))
+  run.check('parent delegated a supervised group', requests.some((r) => r.emittedNames?.includes('delegate') && r.sawGroupProbe), JSON.stringify(requests.map((r) => r.emittedNames)))
   const bindings = events.filter(e => e.type === 'weir/worktree/bind' && e.data?.outcome === 'committed')
   run.check('two separate scoped lanes were bound to distinct children of one group', new Set(bindings.filter(e => [laneA, laneB].includes(e.data.lane)).map(e => e.data.child)).size === 2)
   run.check('provider-error retry path exercised', requests.some((r) => r.groupRetrySeen), JSON.stringify(requests.map((r) => r.groupRetrySeen)))

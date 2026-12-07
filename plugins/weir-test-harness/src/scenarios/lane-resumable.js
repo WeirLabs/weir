@@ -12,7 +12,7 @@ import { zstdDecompressSync } from 'node:zlib'
 import { join } from 'node:path'
 import { IT_ROOT, lastOfRole, textChunks, toolCallChunks, transcript, waitForMarker } from '../mock-kit.js'
 import { parseJsonlLines, readJsonl } from '../jsonl.js'
-import { assertContained, ensureWorkspaceRepo } from '../git-repo.js'
+import { resetWorkspaceRepo } from '../git-repo.js'
 
 const id = 'lane-resumable'
 const prompt = 'lane-resumable-probe'
@@ -129,24 +129,6 @@ function observe(obs) {
   }
 }
 
-/** Same workspace ritual as the worktree/zombie-lane scenarios (shared WS, own lane id). */
-function resetWorkspace() {
-  const git = (...args) => execFileSync('git', args, { cwd: WS, stdio: 'ignore' })
-  ensureWorkspaceRepo(WS)
-  try {
-    execFileSync('git', ['worktree', 'prune'], { cwd: WS, stdio: 'ignore' })
-    for (const entry of execFileSync('git', ['branch', '--list', 'weir/*', '--format=%(refname:short)'], { cwd: WS, encoding: 'utf8' }).split('\n').filter(Boolean)) {
-      execFileSync('git', ['branch', '-D', entry], { cwd: WS, stdio: 'ignore' })
-    }
-  } catch {
-    // no lanes yet
-  }
-  rmSync(join(WS, '.weir', 'worktrees'), { recursive: true, force: true })
-  assertContained(WS)
-  git('add', '-A')
-  git('commit', '-qm', 'fixture', '--allow-empty')
-}
-
 // Run every refusal against the same real blocked worker before allowing the
 // positive restart. Only the disposable profile's receipt/audit is varied.
 async function exerciseRefusals(ctx, sessionId, seedTrace, boot) {
@@ -247,7 +229,7 @@ async function exerciseControls(ctx, seedTrace, boot, setPatch) {
   appendFileSync(seedTrace, JSON.stringify({ kind: CONTROL_EVIDENCE, rows }) + '\n')
 }
 async function run(ctx) {
-  resetWorkspace()
+  resetWorkspaceRepo(WS)
   const trace = join(ctx.IT_ROOT, `trace-${id}.jsonl`)
   const trace2 = join(ctx.IT_ROOT, `trace-${id}-phase2.jsonl`)
   const patch = join(ctx.IT_ROOT, 'home', 'profiles', 'weir-it', 'cordis.patch.yml')

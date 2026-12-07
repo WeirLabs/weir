@@ -1,9 +1,8 @@
 // Scenario: escalate — a deep child returns ESCALATE and is respawned at
 // deep-plus with the findings. Migrated from mock-llm.js decideEscalate /
 // run.mjs assertEscalate (D1/D2).
-import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
-import { ensureWorkspaceRepo } from '../git-repo.js'
+import { ensureWorkspaceHead } from '../git-repo.js'
 import { IT_ROOT, textChunks, toolCallChunks, transcript, waitForMarker } from '../mock-kit.js'
 
 const id = 'escalate'
@@ -44,7 +43,7 @@ function observe(obs) {
 
 async function run(ctx) {
   const ws = join(ctx.IT_ROOT, 'ws')
-  if (ensureWorkspaceRepo(ws).initialized) execFileSync('git', ['commit', '-qm', 'fixture', '--allow-empty'], { cwd: ws })
+  ensureWorkspaceHead(ws)
   const trace = join(ctx.IT_ROOT, `trace-${id}.jsonl`)
   return { scenario: id, trace, ...await ctx.spawnHeadless(['weir-it', prompt], ctx.scenarioEnv(id, trace)) }
 }
