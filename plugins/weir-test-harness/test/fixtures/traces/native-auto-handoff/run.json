@@ -1,6 +1,6 @@
 {
   "scenario": "native-auto-handoff",
-  "home": "/Users/young/Documents/Orrery/.weir/worktrees/handoff-integration-and-replay-432/.weir/it-handoff-green/home",
+  "home": "/Users/young/Documents/Orrery/.weir/worktrees/handoff-integration-and-replay-432/.weir/it-root/home",
   "code": 0,
   "stdout": "HANDOFF_BOARD_CONSUMED\n",
   "stderr": "",

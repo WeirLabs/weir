@@ -119,3 +119,39 @@ describe('assert replay over recorded green-run traces', () => {
     })
   }
 })
+
+const handoffMutations = [
+  ['missing todo rows', 'card carries both active and pending todos from the settled session', (view, card) => {
+    const withoutTodos = text => text.replace(/\n\nTodos:\n[^\n]+\n[^\n]+/, '')
+    card.text = withoutTodos(card.text)
+    for (const request of view.requests) {
+      for (const message of request.handoffMessages ?? []) message.text = withoutTodos(message.text)
+    }
+  }],
+  ['duplicate committed card', 'first post-settlement main request sees the same checkpoint and one committed handoff', (view, card) => {
+    const duplicate = view.records.find(row => row.kind === card.kind && row.session === card.session && row.type === 'assistant/message' && row.seq > card.seq)
+    Object.assign(duplicate, card, { seq: duplicate.seq, messageId: 'extra-card' })
+  }],
+  ['custom Session event', 'entire subject append feed has zero custom Session events', (view, card) => {
+    view.records.find(row => row.kind === card.kind && row.session === card.session && row.type === 'assistant/message').type = 'weir/fake-handoff'
+  }],
+  ['wrong blackboard key', 'model consumes that pointer after the handoff via one real successful blackboard_read', (view, card) => {
+    view.records.find(row => row.kind === card.kind && row.session === card.session && row.type === 'tool/call' && row.name === 'blackboard_read').arguments = '{"keys":["other.key"]}'
+  }],
+]
+
+for (const id of ['planned-compaction-handoff', 'native-auto-handoff']) {
+  const scenario = REPLAY_SCENARIOS.find(entry => entry.id === id)
+  for (const [name, failure, mutate] of handoffMutations) {
+    it(`${id}: replay rejects ${name}`, () => {
+      const { dir, run } = loadRun(id)
+      const failed = []
+      const view = makeRunView(run, { ws: join(dir, 'ws'), check: (label, ok) => { if (!ok) failed.push(label) } })
+      const card = view.records.find(row => row.kind === 'handoff-session-event' && row.type === 'user/message' && row.text?.startsWith('Structured Handoff Card\n'))
+      assert.ok(card, 'recording must contain a committed card before mutation')
+      mutate(view, card)
+      scenario.assert(view)
+      assert.deepEqual(failed, [failure])
+    })
+  }
+}
