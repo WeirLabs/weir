@@ -1,0 +1,63 @@
+{
+  "browser": {
+    "protocolVersion": "1.3",
+    "product": "Chrome/158.0.8127.108",
+    "revision": "@5ff9b21a37fbc784561076fb23670ae4694bb605",
+    "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+    "jsVersion": "15.8.62.84"
+  },
+  "transport": "offline file://, no app server",
+  "nativeEventsSha256": "ddc7792c987c9446f13045d6a990ce8d3b31b1230a7ac8cee648c42cc6b0c8c4",
+  "installedModules": {
+    "dsh-client-ui-conversation": "2692fd6b020b73de6338aed66a1581dd3acadd60012027be3da194a4daa382ca",
+    "dsh-client-ui-chat": "85d2fa18e900395bf90553549bc68902732882f345d68245c4e232df0e8f65cf",
+    "dsh-client-ui-tool": "8e8ecce91b771e59f390a3ce3f24b62e18478fdb4288cae313c8b1f414f8b852"
+  },
+  "installedLocaleSources": {
+    "dsh-client-ui-conversation/src/client/locales.ts": "0ebd75379bb275be2a213d6ff7e335d0d5dcc0af6f172dea7794349581d92b31",
+    "dsh-client-ui-chat/src/client/locale.ts": "20b1e10b02685044a8232d2c9a9c2ba3f98351818bfc902997e03dd0fd8fab28"
+  },
+  "installedAssets": {
+    "assets/index-CSAdOBx6.css": "d487cca8d8a97f1e0cc5eca02343528c873e544eb7ec3a5b323a0f035553551d",
+    "assets/index-Ciz7DZxv.js": "65411dabad4de33466b12643cf30376d3d41ea1b7ce10ce329e97c89992d308b",
+    "assets/vendor-BUMdD3V7.js": "7675048a90d0419365a342c4eb81713aa8582b82a76b08ba2a8fc27160575265",
+    "assets/vendor-DV2921Zo.css": "4cea59483551208ce61ff27251da83d5f7a0893ef34cfe4b808d61be6e13ebc7"
+  },
+  "result": [
+    {
+      "callId": "masking-call-0",
+      "name": "read",
+      "originalSeq": 20,
+      "replacementSeq": 79,
+      "incrementalSeq": 20,
+      "coldSeq": 20,
+      "replacementOnlyHasBody": false
+    },
+    {
+      "callId": "masking-call-3",
+      "name": "bash",
+      "originalSeq": 37,
+      "replacementSeq": 81,
+      "incrementalSeq": 37,
+      "coldSeq": 37,
+      "replacementOnlyHasBody": false
+    }
+  ],
+  "dom": [
+    {
+      "callId": "masking-call-0",
+      "expanded": true,
+      "original": true,
+      "pointer": false,
+      "preview": "Read\nobservation-masking/superseded.txt\ncodeBlock.title\nobservation-masking/superseded.txt\n1\nsuperseded first line\n2\nsuperseded quarantine-free observation payload 71ae\n3\nsuperseded quarantine-free observation payload 71ae\n4\nsuperseded quarantine-free observation payload 71ae\n… 64 more lines\n69\nsupe"
+    },
+    {
+      "callId": "masking-call-3",
+      "expanded": true,
+      "original": true,
+      "pointer": false,
+      "preview": "Bash\nCollect the one-shot observation\nDone\nws\ncat observation-masking/source.txt\ncopy\nMASKING_ORIGINAL_ONLY: café 試験\n  exact whitespace\t✓\nstable output source 75b9\nstable output source 75b9\nstable output source 75b9\nstable output source 75b9\nstable output source 75b9\nstable output source 75b9\nstable"
+    }
+  ],
+  "exceptions": 0
+}
