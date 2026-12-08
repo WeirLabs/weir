@@ -18,6 +18,7 @@ import { installBlackboardPersistenceProbe } from './blackboard-persistence-prob
 import { installBlackboardForkProbe } from './blackboard-fork-probe.js'
 import { installPlannedCompactionProbe } from './scenarios/planned-compaction-probe.mjs'
 import { installJobsAwareTodoProbe } from './scenarios/jobs-aware-todo-probe.mjs'
+import { installHandoffProbe } from './scenarios/context-handoff-probe.mjs'
 
 const name = 'weir-it-event-tap'
 const inject = ['fs', 'agents', 'tools']
@@ -48,6 +49,7 @@ function tap(record) {
 
 function apply(ctx) {
   installPlannedCompactionProbe(ctx, tap)
+  installHandoffProbe(ctx, tap)
   installJobsAwareTodoProbe(ctx, tap)
   installBlackboardPersistenceProbe(ctx, tap)
   installBlackboardColdProbe(ctx, tap)
@@ -71,7 +73,7 @@ function apply(ctx) {
     ctx.on('subagent/end', ({ id, runId }) => tap({ kind: 'subagent-ended', session: id, runId }))
   }
   ctx.on('agent/inbox/inserted', (payload) => {
-    tap({ kind: 'inbox-inserted', session: payload?.agent?.id, text: textOf(payload?.message, { limit: 600 }) })
+    tap({ kind: 'inbox-inserted', session: payload?.agent?.id, messageId: payload?.message?.id, text: textOf(payload?.message, { limit: 600 }) })
   })
   // The worktree ask funnel's notification side-emit (notify-worktree
   // scenario): a pure cordis event, never a session-log entry.

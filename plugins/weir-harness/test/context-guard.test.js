@@ -145,7 +145,7 @@ describe('context-guard plugin', () => {
         },
         snapshot(current, keys) {
           expect(current).toBe(session)
-          return { values: Object.fromEntries(keys.map(key => [key, projections[key]])) }
+          return { values: Object.fromEntries(keys.filter(key => Object.hasOwn(projections, key)).map(key => [key, projections[key]])) }
         },
       },
       compaction: { compactNow(agentCtx, signal, sourceCommandId) {
@@ -341,7 +341,11 @@ describe('context-guard plugin', () => {
   it('delivers one native card after manual compaction with bounded request fields and host evidence', async () => {
     const listCalls = []
     const h = harness(0.5, { projections: {
-      todos: { todos: [{ content: 'keep migrating', status: 'in_progress' }] },
+      todos: [
+        { content: 'keep migrating', status: 'in_progress' },
+        { content: 'compare checkpoint', status: 'pending' },
+        { content: 'finished setup', status: 'completed' },
+      ],
     } })
     h.services.weirBlackboard = { list: ({ agent }) => {
       listCalls.push(agent.session)
@@ -362,12 +366,26 @@ describe('context-guard plugin', () => {
     expect(h.followups).toHaveLength(1)
     const message = h.followups[0]
     const text = message.content[0].text
-    for (const fragment of ['Structured Handoff Card', 'Resume the task from the compaction summary', 'keep migrating', 'migrate.js', 'migration-fact', 'mapping evidence', '迁移完成', 'n'.repeat(300), 'd'.repeat(600)]) expect(text).toContain(fragment)
-    for (const absent of ['Verification:', 'UNVERIFIED', 'outdated', 'SECRET BODY']) expect(text.includes(absent)).toBe(false)
+    for (const fragment of ['Structured Handoff Card', 'Resume the task from the compaction summary', 'migrate.js', 'migration-fact', 'mapping evidence', '迁移完成', 'n'.repeat(300), 'd'.repeat(600)]) expect(text).toContain(fragment)
+    expect(text.split('\n\n')).toContain('Todos:\n- in_progress: "keep migrating"\n- pending: "compare checkpoint"')
+    for (const absent of ['Verification:', 'UNVERIFIED', 'outdated', 'SECRET BODY', 'finished setup']) expect(text.includes(absent)).toBe(false)
     expect(text.length <= 6000).toBe(true)
     expect(listCalls).toEqual([h.session])
     expect(h.trackerDefinition().key).toBe('weirContextTracker')
     expect(h.trackerDefinition().wire).toBeUndefined()
+  })
+
+  it('omits todos when DSH has no current projection, even after an earlier todo write', async () => {
+    for (const projections of [{ todos: null }, {}]) {
+      const h = harness(0.5, { projections })
+      await h.event('todo/write', { todos: [{ content: 'stale todo', status: 'pending' }] })
+      await h.event('turn/start', { turn: 2 })
+      await nativeCheckpoint(h)
+      const text = allText(await h.preStep())
+      expect(text).toContain('Structured Handoff Card')
+      expect(text.includes('Todos:')).toBe(false)
+      expect(text.includes('stale todo')).toBe(false)
+    }
   })
 
   it('does not attempt manual compaction inside the turn/end publication', async () => {

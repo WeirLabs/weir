@@ -46,7 +46,9 @@ export function finishHandoffEvidence(ctx, agent, tracker, evidence = {}) {
     if (status) children.push({ id, label, status })
   }
   return {
-    todos: projections.todos?.todos, modifiedPaths: state.modifiedPaths, readPaths: state.readPaths, children,
+    // DSH's todos wire is the list itself, or null before a write in this turn.
+    todos: Array.isArray(projections.todos) ? projections.todos : undefined,
+    modifiedPaths: state.modifiedPaths, readPaths: state.readPaths, children,
     lanes: ctx.get?.('weirWorktreeLanes') === evidence.worktree && Array.isArray(evidence.lanes) ? evidence.lanes : [],
     blackboardEntries: ctx.get?.('weirBlackboard') === evidence.board && Array.isArray(evidence.listed?.entries) ? evidence.listed.entries : [],
   }

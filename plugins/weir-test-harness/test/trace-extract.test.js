@@ -324,7 +324,8 @@ describe('trace record key migration', () => {
     }
     const tasteKeys = ['hasDoctrine', 'hasTasteHeading', 'recallResults', 'tasteAnswer', 'tasteCard', 'tasteChild', 'tasteExtract', 'tasteExtraction', 'tasteProse', 'tasteSlice', 'tasteTurn']
     const modeKeys = ['subject', 'review', 'sticky', 'modeNotice', 'continuation', 'model']
-    assert.deepEqual([...union].sort(), [...PRE_MIGRATION_KEYS, 'oneShotResultSeen', 'retiredGuidance', 'plannedSummaryRead', 'plannedResumeRead', 'plannedCheckpointIds', 'replyToolOffered', 'sessionId', 'managementComplete', 'aiApproved', 'incarnationRebound', ...tasteKeys, ...modeKeys, ...(process.env.WEIR_IT_CAPABILITY_DUAL === '1' || process.env.WEIR_IT_CAPABILITY_LIFECYCLE_DUAL === '1' || process.env.WEIR_IT_CAPABILITY_LIFECYCLE_RETAINED === '1' || process.env.WEIR_IT_MCP_SCOPED_CANARY === '1' ? ['probeServed'] : [])].sort())
+    const handoffKeys = ['handoffMessages', 'handoffCheckpoints', 'handoffBodyInRequest']
+    assert.deepEqual([...union].sort(), [...PRE_MIGRATION_KEYS, 'oneShotResultSeen', 'retiredGuidance', 'plannedSummaryRead', 'plannedResumeRead', 'plannedCheckpointIds', 'replyToolOffered', 'sessionId', 'managementComplete', 'aiApproved', 'incarnationRebound', ...tasteKeys, ...modeKeys, ...handoffKeys, ...(process.env.WEIR_IT_CAPABILITY_DUAL === '1' || process.env.WEIR_IT_CAPABILITY_LIFECYCLE_DUAL === '1' || process.env.WEIR_IT_CAPABILITY_LIFECYCLE_RETAINED === '1' || process.env.WEIR_IT_MCP_SCOPED_CANARY === '1' ? ['probeServed'] : [])].sort())
   })
 
   it('every scenario emits at least one observation key (no silent gap)', () => {
