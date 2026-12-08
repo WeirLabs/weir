@@ -103,7 +103,8 @@ window.__ModuleLoader__.load({
 			{ id: "guard", fields: [
 				{ field: "guardEnabled", kind: "boolean" },
 				{ field: "guardSoftThreshold", kind: "number", parent: "guardEnabled", when: enabledWhen("guardEnabled") },
-				{ field: "guardHardThreshold", kind: "number", parent: "guardEnabled", when: enabledWhen("guardEnabled") }
+				{ field: "guardHardThreshold", kind: "number", parent: "guardEnabled", when: enabledWhen("guardEnabled") },
+				{ field: "guardObservationMaskingEnabled", kind: "boolean", parent: "guardEnabled", when: enabledWhen("guardEnabled") }
 			] },
 			// The taste settings surface is mounted by the taste client composition.
 			{ id: "tasteBasics", page: "taste", fields: [
@@ -205,6 +206,11 @@ window.__ModuleLoader__.load({
 			guardEnabled: true,
 			guardSoftThreshold: 0.72,
 			guardHardThreshold: 0.88,
+			guardObservationMaskingEnabled: false,
+			guardMaskTriggerThreshold: 0.55,
+			guardMaskMinReclaimTokens: 12000,
+			guardMaskKeepRecentSteps: 6,
+			guardMaskMinResultChars: 1500,
 
 			tasteLearningEnabled: true,
 			tasteAutoAnswerDefault: true,
@@ -1221,6 +1227,8 @@ window.__ModuleLoader__.load({
 				guardSoftThresholdHint: "Above this fill ratio the assistant is asked to wrap up (default 0.72; must stay below the compaction threshold).",
 				guardHardThreshold: "Compaction threshold",
 				guardHardThresholdHint: "Above this fill ratio compaction is requested (default 0.88; not a completion guarantee).",
+				guardObservationMaskingEnabled: "Mask old tool outputs",
+				guardObservationMaskingEnabledHint: "Off by default. To free up space in long sessions, Weir uses DeepSeek Harness’s native context replacement to swap eligible older tool outputs for short pointers. Rewriting can invalidate the model’s prefix cache, so Weir batches changes to limit how often this happens. Turning this off stops new rewrites but does not undo ones already committed.",
 
 				hashlineHideStockEdit: "Anchor editing only",
 				hashlineHideStockEditHint: "Hides the built-in edit tool; file edits go through hash_edit anchors only.",
@@ -1378,6 +1386,8 @@ window.__ModuleLoader__.load({
 				guardSoftThresholdHint: "上下文用量超过该比例时提醒助手收尾（默认 0.72，须小于压缩阈值）。",
 				guardHardThreshold: "压缩阈值",
 				guardHardThresholdHint: "上下文用量超过该比例时请求立即压缩（默认 0.88，不保证压缩完成）。",
+				guardObservationMaskingEnabled: "遮蔽旧工具输出",
+				guardObservationMaskingEnabledHint: "默认关闭。为给长会话腾出上下文空间，Weir 使用 DeepSeek Harness 的原生上下文替换，将符合条件的旧工具输出换成简短的回查提示。改写可能使模型的前缀缓存失效，因此 Weir 采用批量处理来减少失效次数。关闭后停止新的改写，但不会撤销已提交的改写。",
 
 				hashlineHideStockEdit: "仅用锚点编辑",
 				hashlineHideStockEditHint: "隐藏内置 edit 工具，文件修改一律走 hash_edit 锚点编辑。",

@@ -30,6 +30,11 @@
         guardEnabled: true
         guardSoftThreshold: 0.72
         guardHardThreshold: 0.88
+        guardObservationMaskingEnabled: false
+        guardMaskTriggerThreshold: 0.55
+        guardMaskMinReclaimTokens: 12000
+        guardMaskKeepRecentSteps: 6
+        guardMaskMinResultChars: 1500
         tasteLearningEnabled: true
         tasteAutoAnswerDefault: true
         tasteHotMaxEntries: 20

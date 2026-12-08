@@ -10,7 +10,7 @@ import { guardOptions } from '../context-guard/pressure.js'
 
 /**
  * The single declaration of every flat settings key.
- * type: 'string' | 'number' | 'boolean' | { union: string[] }.
+ * type: 'string' | 'number' | 'boolean' | keyof typeof FIELD_REFINEMENTS | { union: string[] }.
  * list: true marks the five robash whitelist tables (append semantics).
  * restart: true marks keys whose consuming module snapshots them once at
  * apply, so a volatile settings commit only takes effect after an app
@@ -42,6 +42,11 @@ const FIELDS = [
   { key: 'guardEnabled', section: 'contextGuard', field: 'enabled', type: 'boolean', description: 'Context pressure guard switch (live)' },
   { key: 'guardSoftThreshold', section: 'contextGuard', field: 'softThreshold', type: 'number', description: 'Soft pressure threshold (live advisory; 0 < soft < hard < 1)' },
   { key: 'guardHardThreshold', section: 'contextGuard', field: 'hardThreshold', type: 'number', description: 'Hard pressure threshold (live maintenance request; not a completion guarantee)' },
+  { key: 'guardObservationMaskingEnabled', section: 'contextGuard', field: 'observationMaskingEnabled', type: 'strictBoolean', description: 'Enable batch replacement of eligible old tool outputs in model context (live; default off)' },
+  { key: 'guardMaskTriggerThreshold', section: 'contextGuard', field: 'maskTriggerThreshold', type: 'openRatio', description: 'Context pressure ratio for considering observation masking (strictly between 0 and 1)', page: false },
+  { key: 'guardMaskMinReclaimTokens', section: 'contextGuard', field: 'maskMinReclaimTokens', type: 'positiveInteger', description: 'Minimum estimated tokens reclaimed per masking batch', page: false },
+  { key: 'guardMaskKeepRecentSteps', section: 'contextGuard', field: 'maskKeepRecentSteps', type: 'positiveInteger', description: 'Number of recent steps protected from observation masking', page: false },
+  { key: 'guardMaskMinResultChars', section: 'contextGuard', field: 'maskMinResultChars', type: 'positiveInteger', description: 'Minimum tool output length in characters eligible for observation masking', page: false },
   { key: 'tasteLearningEnabled', section: 'taste', field: 'learningEnabled', type: 'boolean', description: 'Enable preference learning, prompt injection, and recall' },
   { key: 'tasteAutoAnswerDefault', section: 'taste', field: 'autoAnswerDefault', type: 'boolean', description: 'Enable automatic answers by default in new root sessions' },
   { key: 'tasteSidecarChain', section: 'taste', field: 'sidecarChain', type: 'string', description: 'Ordered sidecar model rungs; empty inherits the session route' },
@@ -119,6 +124,11 @@ export const FIELD_DEFAULTS = Object.freeze({
   guardEnabled: true,
   guardSoftThreshold: 0.72,
   guardHardThreshold: 0.88,
+  guardObservationMaskingEnabled: false,
+  guardMaskTriggerThreshold: 0.55,
+  guardMaskMinReclaimTokens: 12000,
+  guardMaskKeepRecentSteps: 6,
+  guardMaskMinResultChars: 1500,
   tasteLearningEnabled: true,
   tasteAutoAnswerDefault: true,
   tasteHotMaxEntries: 20,
@@ -149,19 +159,39 @@ export const FIELD_DEFAULTS = Object.freeze({
   blackboardWriteTokenTtlMinutes: 60,
 })
 
-const zs = z
+const FIELD_REFINEMENTS = {
+  strictBoolean: { base: 'boolean', accepts: (value) => typeof value === 'boolean', expected: 'a boolean' },
+  positiveInteger: { base: 'number', accepts: (value) => Number.isInteger(value) && value > 0, expected: 'a positive integer' },
+  openRatio: { base: 'number', accepts: (value) => Number.isFinite(value) && value > 0 && value < 1, expected: 'a finite ratio strictly between 0 and 1' },
+}
+
+function refinementFor(type) {
+  return typeof type === 'string' && Object.hasOwn(FIELD_REFINEMENTS, type) ? FIELD_REFINEMENTS[type] : undefined
+}
 
 function fieldSchema(type) {
-  if (typeof type === 'object' && type !== null && Array.isArray(type.union)) return zs.union(type.union)
-  if (type === 'number') return zs.number()
-  if (type === 'boolean') return zs.boolean()
-  return zs.string()
+  if (typeof type === 'object' && type !== null && Array.isArray(type.union)) return z.union(type.union)
+  const base = refinementFor(type)?.base ?? type
+  if (base === 'number') return z.number()
+  if (base === 'boolean') return z.boolean()
+  return z.string()
 }
 
 /** The one-stop Weir settings tree (flat; auto-generated Settings page). */
-export const Config = zs.object(
+export const Config = z.object(
   Object.fromEntries(FIELDS.map(({ key, type, description }) => [key, fieldSchema(type).volatile().description(description)])),
 )
+
+const refinedFields = FIELDS.flatMap(({ key, type }) => {
+  const refinement = refinementFor(type)
+  return refinement ? [{ key, ...refinement }] : []
+})
+function refinementIssue(flat) {
+  for (const { key, accepts, expected } of refinedFields) {
+    const value = flat[key]
+    if (value !== undefined && !accepts(value)) return { message: `${key} must be ${expected}`, path: [key] }
+  }
+}
 // Preserve the fixed object-path volatile schema for Settings projection.
 // A transform/intersect would make volatile paths invalid in the DSH fork.
 // Cordis resolveConfig and the config editor use this Standard Schema gate.
@@ -172,6 +202,8 @@ Object.defineProperty(Config, '~standard', { value: {
     const result = standardConfig.validate(raw)
     if (result.issues) return result
     const flat = flattenConfig(raw)
+    const issue = refinementIssue(flat)
+    if (issue) return { issues: [issue] }
     try {
       guardOptions({
         ...(flat.guardSoftThreshold === undefined ? {} : { softThreshold: flat.guardSoftThreshold }),

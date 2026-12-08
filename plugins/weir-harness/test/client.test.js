@@ -2094,6 +2094,8 @@ describe('weir settings client half', () => {
     'guardEnabledHint',
     'guardHardThreshold',
     'guardHardThresholdHint',
+    'guardObservationMaskingEnabled',
+    'guardObservationMaskingEnabledHint',
     'guardSoftThreshold',
     'guardSoftThresholdHint',
     'hashEditCodeLabel',

@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { apply as applyIntentGate } from '../src/intent-gate/index.js'
 import { apply as applyTodoDriver } from '../src/todo-driver/index.js'
 import { apply as applyHashline } from '../src/hashline-edit/index.js'
+import { updateVolatile } from '../src/vendor/cosmokit.js'
 
 describe('settings Config schema', () => {
   const validate = (value) => Config['~standard'].validate(value)
@@ -57,6 +58,24 @@ describe('settings Config schema', () => {
       { guardSoftThreshold: NaN }, { guardHardThreshold: Infinity },
     ]) expect(validate(fields).issues?.length > 0).toBe(true)
     expect(validate({ guardSoftThreshold: 0.5, guardHardThreshold: 0.6 }).issues).toBe(undefined)
+  })
+
+  it('rejects invalid observation masking settings through the Loader validator', () => {
+    const cases = {
+      guardObservationMaskingEnabled: ['true', 1, null],
+      guardMaskTriggerThreshold: [-0.1, 0, 1, 1.1, '0.55', null, NaN, Infinity, -Infinity],
+      guardMaskMinReclaimTokens: [0, -1, 2.5, '12000', null, NaN, Infinity, -Infinity],
+      guardMaskKeepRecentSteps: [0, -1, 2.5, '6', null, NaN, Infinity, -Infinity],
+      guardMaskMinResultChars: [0, -1, 2.5, '1500', null, NaN, Infinity, -Infinity],
+    }
+    for (const [key, values] of Object.entries(cases)) {
+      for (const value of values) {
+        expect(validate({ [key]: value }).issues?.[0]?.path, `${key} must reject ${String(value)}`).toEqual([key])
+      }
+    }
+    for (const guardMaskTriggerThreshold of [Number.MIN_VALUE, 0.55, 1 - Number.EPSILON / 2]) {
+      expect(validate({ guardMaskTriggerThreshold }).issues).toBeUndefined()
+    }
   })
 
   it('validates lspServers JSON structure (fail loud)', () => {
@@ -134,6 +153,41 @@ describe('settings plugin apply', () => {
     expect(provided[0].name).toBe('weirSettings')
     expect(service.get('todoDriver')).toEqual({ maxConsecutive: 3 })
     expect(service.get('intentGate')).toBe(undefined)
+  })
+
+  it('publishes live observation masking settings without filling in unset keys', () => {
+    const parse = (raw) => {
+      const result = Config['~standard'].validate(raw)
+      expect(result.issues).toBeUndefined()
+      return result.value
+    }
+    const config = parse({})
+    const { service, handlers } = harness(config)
+    expect(service.get('contextGuard')).toBeUndefined()
+
+    const overrides = parse({
+      guardObservationMaskingEnabled: true,
+      guardMaskTriggerThreshold: 0.48,
+      guardMaskMinReclaimTokens: 18000,
+      guardMaskKeepRecentSteps: 1,
+      guardMaskMinResultChars: 2000,
+    })
+    const keys = ['guardObservationMaskingEnabled', 'guardMaskTriggerThreshold', 'guardMaskMinReclaimTokens', 'guardMaskKeepRecentSteps', 'guardMaskMinResultChars']
+    const changes = []
+    service.onChange(() => changes.push(service.get('contextGuard')))
+    for (const key of keys) updateVolatile(config[key], overrides[key])
+    handlers['loader/volatile-update'](keys.map((key) => [key]))
+    expect(changes).toEqual([{
+      observationMaskingEnabled: true,
+      maskTriggerThreshold: 0.48,
+      maskMinReclaimTokens: 18000,
+      maskKeepRecentSteps: 1,
+      maskMinResultChars: 2000,
+    }])
+
+    const disabled = parse({ guardObservationMaskingEnabled: false })
+    for (const key of keys) updateVolatile(config[key], disabled[key])
+    expect(service.get('contextGuard')).toEqual({ observationMaskingEnabled: false })
   })
 
   it('parses categoryChains JSON into a validated object map', () => {
