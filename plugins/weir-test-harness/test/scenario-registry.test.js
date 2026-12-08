@@ -54,6 +54,7 @@ EXPECTED_ORDER.push('blackboard-fork')
 EXPECTED_ORDER.push('preset-delegation-surface')
 EXPECTED_ORDER.push('planned-compaction')
 EXPECTED_ORDER.push('planned-compaction-busy', 'planned-compaction-wake', 'planned-compaction-cancel', 'planned-compaction-noop', 'planned-compaction-hard')
+EXPECTED_ORDER.push('planned-compaction-handoff', 'native-auto-handoff')
 EXPECTED_ORDER.push('editlock-lsp-rename')
 EXPECTED_ORDER.push('editlock-lsp-uncertain')
 EXPECTED_ORDER.push('editlock-hashline-negatives')
@@ -183,6 +184,7 @@ describe('scenario registry', () => {
   // with one session id; worktree initializes a git repository in the workspace.
   const RUN_OVERRIDE = ['blackboard-persistence', 'rehydrate', 'worktree', 'cold-session', 'lifecycle-inheritance', 'mcp-gateway', 'mcp-defer-loading', 'mcp-management', 'preset-defaults', 'capability-presets-surface', 'resume-incarnation', 'worktree-watch', 'notify-worktree', 'worktree-auto-approve', 'capability-remote', 'zombie-lane', 'lane-resumable']
   RUN_OVERRIDE.push('preset-delegation-surface', 'grouped', 'escalate', 'robash')
+  RUN_OVERRIDE.push('planned-compaction-handoff', 'native-auto-handoff')
   RUN_OVERRIDE.push('editlock-lsp-rename', 'editlock-lsp-uncertain')
 RUN_OVERRIDE.push('filelease-turn-release', 'filelease-degrade', 'filelease-negotiation', 'filelease-fault-injection')
 RUN_OVERRIDE.push('filelease-lineage', 'filelease-wake', 'filelease-holder-death')
