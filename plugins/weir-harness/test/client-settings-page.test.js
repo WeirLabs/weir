@@ -291,14 +291,14 @@ describe('client.settings-page chunk', () => {
     for (const row of todoRows.slice(1)) expect(row.style.borderTop).toBe('0.5px solid var(--dsw-alias-border-l2)')
   })
 
-  it('renders only the opt-in masking switch and explains the cache and disabling trade-offs in both locales', async () => {
+  it('renders an opt-in switch and explains what masking changes in both locales', async () => {
     const { exports, editors, primitivesStub } = await loadPage()
     const dicts = await loadDictionaries()
     const field = 'guardObservationMaskingEnabled'
     const edits = []
-    for (const [locale, cacheWarning, offWarning] of [
-      ['en', /prefix cache/i, /stops new rewrites.*does not undo/i],
-      ['zh', /前缀缓存/, /停止.*改写.*不.*撤销/],
+    for (const [locale, copy] of [
+      ['en', [/off by default/i, /in the model context/i, /chat tool cards still show the original/i, /without rerunning the tool/i, /prefix cache/i, /stops new rewrites.*existing pointers still work/i]],
+      ['zh', [/默认关闭/, /模型上下文/, /聊天中的工具卡片仍显示原始输出/, /无需重跑工具/, /前缀缓存/, /停止新的改写.*已有指针仍可回查/]],
     ]) {
       const t = (key) => dicts[locale][key] ?? key
       const tree = renderCard(exports, editors, shellState(), { t, edit: (...args) => edits.push(args) })
@@ -309,7 +309,7 @@ describe('client.settings-page chunk', () => {
       expect(control.checked, locale).toBe(false)
       expect(control.label, locale).not.toBe(field)
       expect(findAll(rendered, (node) => node.__type === primitivesStub.Tag), locale).toHaveLength(0)
-      expect(findAll(rendered, (node) => typeof node.children === 'string' && cacheWarning.test(node.children) && offWarning.test(node.children)), locale).toHaveLength(1)
+      expect(findAll(rendered, (node) => typeof node.children === 'string' && copy.every(pattern => pattern.test(node.children))), locale).toHaveLength(1)
       expect(edits, `opening ${locale} must not stage an override`).toEqual([])
       control.onChange(true)
       expect(edits.splice(0)).toEqual([[field, 'true']])
