@@ -14,7 +14,6 @@
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { IT_ROOT, lastOfRole, shellCall, textChunks, toolCallChunks, transcript, waitForMarker } from '../mock-kit.js'
 import { parseJsonlLines, readJsonl } from '../jsonl.js'
 import { resetWorkspaceRepo } from '../git-repo.js'
@@ -152,14 +151,7 @@ function zombify(laneId, { child, owner, create = false }) {
 async function exerciseParentAbort(ctx, trace2) {
   const seedTrace = join(ctx.IT_ROOT, 'trace-zombie-lane-parent-abort-seed.jsonl')
   const env = ctx.scenarioEnv(id, seedTrace, { WEIR_IT_ZOMBIE_ABORT_CUT: '1', WEIR_IT_CAPTURE_ZOMBIE_BINDING: '1' })
-  const patch = join(ctx.IT_ROOT, 'home', 'profiles', 'weir-it', 'cordis.patch.yml')
-  const original = readFileSync(patch)
-  const probe = fileURLToPath(new URL('../zombie-abort-cut-probe.js', import.meta.url))
-  let seed
-  try {
-    writeFileSync(patch, JSON.stringify([{ id: 'weir-it-delegate', disabled: true }, { insert: [{ name: probe }] }]))
-    seed = await ctx.spawnHeadless(['weir-it', '--json', ABORT_SEED], env)
-  } finally { writeFileSync(patch, original) }
+  const seed = await ctx.spawnHeadless(['weir-it', '--json', ABORT_SEED], env)
   const rows = readJsonl(seedTrace)
   const cut = rows.find(row => row.kind === 'zombie-abort-cut')
   if (seed.code !== 76 || !cut?.flushed) throw new Error(`parent abort seed did not reach the durable cut: ${JSON.stringify({ code: seed.code, stderr: seed.stderr.slice(-1000), cut })}`)
