@@ -71,6 +71,60 @@ async function seedLane(/** @type {any} */ world, /** @type {string} */ id, /** 
   return lane
 }
 
+test('handoff evidence reads only owned active lanes and does not reconcile or verify', async (t) => {
+  const reads = []
+  const world = makeWorld([{
+    currentBranch: async (path) => `weir/${path.split('/').at(-1)}`,
+    tree: async path => path.endsWith('/stale') ? 'tree-2' : 'tree-1',
+    raw: async (argv, { cwd }) => {
+      assert.deepEqual(argv, ['git', '--no-optional-locks', '-c', 'core.fsmonitor=false', 'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none', '-z'])
+      reads.push(cwd)
+      return { code: 0, stdout: '?? uncommitted.js\0' }
+    },
+  }, { shellRun: () => assert.fail('handoff must not run checks') }])
+  t.after(world.cleanup)
+  world.git.repoOf = async (path) => ({ toplevel: path, mainRoot: world.dir, commonDir: join(world.dir, '.git') })
+  const check = { enabled: true, tree: 'tree-1', finishedAt: BASE_TIME }
+  const passed = await seedLane(world, 'passed', 'landable', { check, landableTree: 'tree-1', scope: ['src/**'] })
+  await seedLane(world, 'stale', 'check-failed', { check })
+  await seedLane(world, 'no-verifier', 'ready')
+  await seedLane(world, 'foreign', 'landable', { check, landableTree: 'tree-1', ownerSession: 's-foreign' })
+  const repo = await world.core.repoFor(world.dir)
+  const before = repo.ledger.read()
+  const rows = await world.views.handoffEvidence(world.session)
+  assert.deepEqual(rows.find(row => row.id === 'passed'), {
+    id: 'passed', ownerSession: world.session.id, state: 'landable', scope: ['src/**'],
+    branch: 'weir/passed', landableTree: 'tree-1', check,
+    currentBranch: 'weir/passed', currentTree: 'tree-1', dirty: true,
+  })
+  assert.equal(rows.find(row => row.id === 'stale')?.dirty, undefined)
+  assert.equal(rows.find(row => row.id === 'no-verifier')?.check, undefined)
+  assert.equal(rows.some(row => row.id === 'foreign'), false)
+  assert.deepEqual(reads, [passed.path])
+  assert.deepEqual(repo.ledger.read(), before)
+  assert.deepEqual(world.calls.audit, [])
+  assert.deepEqual(world.calls.notify, [])
+})
+
+test('handoff evidence discards a sampled check if its ledger record changes during Git I/O', async (t) => {
+  const reading = Promise.withResolvers(), release = Promise.withResolvers()
+  const world = makeWorld([{
+    currentBranch: async () => 'weir/changing',
+    raw: async () => { reading.resolve(); await release.promise; return { code: 0, stdout: '' } },
+  }])
+  t.after(world.cleanup)
+  world.git.repoOf = async (path) => ({ toplevel: path, mainRoot: world.dir, commonDir: join(world.dir, '.git') })
+  const lane = await seedLane(world, 'changing', 'landable', { landableTree: 'tree-1', check: { enabled: true, tree: 'tree-1', finishedAt: BASE_TIME } })
+  const repo = await world.core.repoFor(world.dir)
+  const evidence = world.views.handoffEvidence(world.session)
+  await reading.promise
+  await repo.ledger.update(ledger => {
+    ledger.lanes = [{ ...lane, state: 'working', boundChild: 'child', landableTree: null }]
+    return { ledger }
+  })
+  release.resolve()
+  assert.deepEqual(await evidence, [])
+})
 test('actionsFor derives the per-state enable matrix with refusal reasons', async () => {
   const world = makeWorld()
   try {

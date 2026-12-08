@@ -73,6 +73,9 @@ function apply(ctx, config = {}) {
     },
   })
   const { coordinatorFor } = mount
+  // Read-only companion in the existing delegation realm. The mount checks
+  // the exact live parent, not just a reusable session id.
+  ctx.reflect?.provide?.('weirSupervisionEvidence', { childStatusFor: mount.childStatusFor })
 
   // Standing delegation-target guidance: the tool's usage contract plus the
   // live list of ENABLED targets, so the model knows how to call `delegate`

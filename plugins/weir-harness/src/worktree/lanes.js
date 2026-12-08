@@ -22,10 +22,10 @@ export function createLaneService(deps) {
     initSuggestions, writeConfig, reconcile: reconcileCommand, resolveArgPath,
     approveGlobal: approveGlobalSafe,
   } = createLaneWorkflows(core)
-  const { view, diffOf, board, summaryOf, actionsFor } = createLaneViews(core)
+  const { view, diffOf, board, summaryOf, actionsFor, handoffEvidence } = createLaneViews(core)
   return {
     repoFor, refresh, open, expandScope, setup, prepareBind, guardSpecOf, childSettled, writerBindingOf, claimChildBinding, recoverChildBinding, check, land, askCleanup, cleanup, abandon, watch,
-    view, diffOf, board, summaryOf, initSuggestions, writeConfig, reconcile: reconcileCommand, resolveArgPath, actionsFor,
+    view, diffOf, board, summaryOf, initSuggestions, writeConfig, reconcile: reconcileCommand, resolveArgPath, actionsFor, handoffEvidence,
     approveGlobal: approveGlobalSafe,
   }
 }

@@ -204,6 +204,7 @@
               compaction: true
               toolResultPruner: true
               weirCompactionCoordinator: true
+              weirSupervisionEvidence: true
               # Worktree lanes service: provider (worktree) and consumer
               # (delegate) share this realm (S24 / S26 S-A).
               weirWorktreeLanes: true
@@ -406,6 +407,7 @@
               compaction: true
               toolResultPruner: true
               weirCompactionCoordinator: true
+              weirSupervisionEvidence: true
               weirWorktreeLanes: true
               weirBlackboard: true
               weirModes: true

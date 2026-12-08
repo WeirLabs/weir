@@ -112,8 +112,11 @@ describe('context-guard plugin', () => {
     const settings = { enabled: true, softThreshold: 0.72, hardThreshold: 0.88 }
     let tokens = pressure * 100000, publishing = false, phase = 'running'
     const turnAbort = new AbortController(), maintenanceAbort = new AbortController()
+    let definition, trackerState
+    const projections = options.projections ?? {}
+    const events = []
     const session = {
-      id: 's1', seq: 10, surface: { replaceGeneration: 0 },
+      id: 's1', seq: 10, firstLiveSeq: 10, header: { cwd: '/workspace' }, surface: { replaceGeneration: 0 },
       requestContext: () => ({ provider: 'mock', model: 'test', contextWindow: 100000 }),
       snapshotEvents: () => [],
       append() { throw new Error('custom session append forbidden') },
@@ -128,40 +131,244 @@ describe('context-guard plugin', () => {
         return Promise.resolve(job(maintenanceAbort.signal)).finally(() => { phase = 'idle' })
       },
     }
+    const agents = new Map([[agent.id, agent]])
     const ctx = {
       reflect: { provide: (key, value) => { services[key] = value } },
       get: (key) => key === 'weirSettings' ? { get: () => settings } : services[key],
-      tools: { register: (tool) => registered.push(tool) }, agents: { get: () => agent },
+      tools: { register: (tool) => registered.push(tool) }, agents: { get: (id) => agents.get(id) },
       tokenMeter: { measure: () => ({ totalTokens: tokens }) }, llm: {},
-      compaction: { compactNow(agentCtx, signal) {
+      sessionProjections: {
+        async register(unit) {
+          definition = unit
+          trackerState = events.reduce(unit.apply, unit.init(session.header, 0))
+          return { stateOf: (current) => { expect(current).toBe(session); return trackerState } }
+        },
+        snapshot(current, keys) {
+          expect(current).toBe(session)
+          return { values: Object.fromEntries(keys.map(key => [key, projections[key]])) }
+        },
+      },
+      compaction: { compactNow(agentCtx, signal, sourceCommandId) {
         compactions.push({ agentCtx, signal, phase, publishing })
         if (options.error) return Promise.reject(options.error)
-        return agentCtx.runMaintenance(async () => options.run ? options.run() : ('result' in options ? options.result : { summarySeq: 12, compactionId: 'c1' }))
+        return agentCtx.runMaintenance(async () => options.run ? options.run(sourceCommandId) : ('result' in options ? options.result : nativeCheckpoint({ session, event }, { turn: null, sourceCommandId })))
       } },
       emit: (_type, record) => audits.push(record.data),
       on: (event, handler) => { handlers[event] = handler },
       logger: { warn: (text) => warns.push(text) },
     }
-    const dispose = apply(ctx, {})
-    const event = async (type, data = {}) => {
+    const mounted = apply(ctx, {})
+    const event = async (type, data = {}, envelope = {}) => {
+      await mounted
+      const committed = { type, data, seq: session.seq++, ...envelope }
+      events.push(committed)
+      if (definition) trackerState = definition.apply(trackerState, committed)
       publishing = true
       let result
-      try { result = handlers['session/event'](session, { type, data, seq: session.seq++ }) } finally { publishing = false }
+      try { result = handlers['session/event'](session, committed) } finally { publishing = false }
       await result
     }
     const stopping = () => handlers['agent/turn-stopping']?.({ agent, turn: 1, signal: turnAbort.signal })
     const idle = async () => {
+      await mounted
       phase = 'idle'
       await handlers['agent/status']?.({ agent, status: 'idle' })
-      for (let i = 0; i < 10; i++) await Promise.resolve()
+      await new Promise(resolve => setImmediate(resolve))
     }
-    const preStep = async (messages = []) => handlers['agent/pre-step']?.({ agent, turn: 2, step: 1, messages, signal: turnAbort.signal }, async () => ({ kind: 'enter', messages }))
-    return { ctx, handlers, services, settings, injected, followups, compactions, audits, warns, session, agent, dispose, event, stopping, idle, preStep, turnAbort, maintenanceAbort,
+    const preStep = async (messages = [], next = async () => ({ kind: 'enter', messages })) => {
+      await mounted
+      return handlers['agent/pre-step']?.({ agent, turn: 2, step: 1, messages, signal: turnAbort.signal }, next)
+    }
+    return { ctx, handlers, services, settings, injected, followups, compactions, audits, warns, session, agent, agents, mounted, event, stopping, idle, preStep, turnAbort, maintenanceAbort,
+      trackerDefinition: () => definition,
       tokens: (value) => { tokens = value },
-      tool: registered.find((tool) => tool.name === 'compact_context'),
-      request: () => registered.find((tool) => tool.name === 'compact_context').execute({}, { agent, signal: turnAbort.signal, concludeTurn() {} }),
+      request: async (args = {}) => {
+        await mounted
+        return registered.find((tool) => tool.name === 'compact_context').execute(args, { agent, signal: turnAbort.signal, concludeTurn() {} })
+      },
     }
   }
+
+  async function nativeCheckpoint(h, { id = 'native', turn = 2, sourceCommandId, error, checkpoint = true } = {}) {
+    const start = h.session.seq
+    await h.event('user/message', { source: { kind: 'user' } }, { surfaceOp: 'append' })
+    const lifecycle = { compactionId: id, turn, ...(sourceCommandId ? { sourceCommandId } : {}) }
+    const startSeq = h.session.seq
+    await h.event('compaction/start', lifecycle)
+    const summarySeq = h.session.seq
+    await h.event('compaction/summary', { ...lifecycle, summary: [{ type: 'text', text: 'summary' }], shadowedRange: { start, end: start } })
+    if (checkpoint) {
+      h.session.surface.replaceGeneration++
+      await h.event('user/message', { source: { ...lifecycle, kind: 'compact-checkpoint' } },
+        { surfaceOp: { op: 'replace', startSeq: start, endSeq: start }, sourceEventSeqs: [startSeq, summarySeq, start] })
+    }
+    const endSeq = h.session.seq
+    await h.event('compaction/end', { ...lifecycle, ...(error ? { error } : {}) })
+    return { compactionId: id, summarySeq, endSeq, ...(sourceCommandId ? { sourceCommandId } : {}) }
+  }
+
+  const allText = (step) => step.messages.flatMap(message => message.content ?? []).map(block => block.text).join('\n')
+
+  it('adds a native automatic card to the same pre-step once, with only corroborated orchestration', async () => {
+    const identities = ['running', 'blocked', 'conflict', 'cold-unknown', 'foreign-child', 'settled', 'duplicate', 'duplicate']
+    const catalog = identities.map(id => ({ id, createdAt: 42, label: `catalog ${id}`, mode: 'continuable' }))
+    const h = harness(0.5, { projections: { subagentCatalog: catalog } })
+    for (const [id, parentSession] of [['running', 's1'], ['conflict', 's1'], ['foreign-child', 'other'], ['settled', 's1'], ['duplicate', 's1'], ['no-catalog', 's1']]) {
+      h.agents.set(id, { id, session: { id, header: { origin: 'subagent', parentSession, createdAt: 42 } }, status: 'running' })
+    }
+    h.services.weirSupervisionEvidence = { childStatusFor(agent, id) {
+      expect(agent).toBe(h.agent)
+      return ({ blocked: 'blocked', conflict: 'blocked', 'foreign-child': 'blocked', settled: 'completed' })[id]
+    } }
+    const passed = { id: 'pass', ownerSession: 's1', state: 'landable', scope: ['src/**'], branch: 'weir/pass', currentBranch: 'weir/pass', currentTree: 'tree-1', dirty: false, landableTree: 'tree-1', check: { enabled: true, tree: 'tree-1', finishedAt: 1 } }
+    h.services.weirWorktreeLanes = { handoffEvidence(session) {
+      expect(session).toBe(h.session)
+      return [passed, { ...passed, id: 'stale-lane', currentTree: 'tree-2' }, { ...passed, id: 'foreign-lane', ownerSession: 'other' }]
+    } }
+    await nativeCheckpoint(h)
+    const step = await h.preStep()
+    expect(step.messages).toHaveLength(1)
+    expect(step.messages[0].role).toBe('user')
+    const text = allText(step)
+    for (const fragment of ['Structured Handoff Card', 'Verification:', '"pass": recorded passed', '"stale-lane": landable', '"running": running', '"blocked": blocked', 'catalog blocked']) expect(text).toContain(fragment)
+    for (const absent of ['"stale-lane": recorded', 'foreign-lane', 'conflict', 'cold-unknown', 'foreign-child', 'settled', 'duplicate', 'no-catalog', 'Model handoff']) expect(text.includes(absent)).toBe(false)
+    expect((await h.preStep()).messages).toHaveLength(0)
+    expect(h.followups).toHaveLength(0)
+    expect(h.injected).toHaveLength(0)
+    expect(h.compactions).toHaveLength(0)
+  })
+
+  it('does not deliver from failed, incomplete, or pre-lifecycle native evidence', async () => {
+    const h = harness()
+    await nativeCheckpoint(h, { checkpoint: false })
+    await nativeCheckpoint(h, { id: 'failed', error: ['commit failed'] })
+    expect((await h.preStep()).messages).toHaveLength(0)
+    await nativeCheckpoint(h, { id: 'restored' })
+    h.session.firstLiveSeq = h.session.seq
+    await h.mounted.then(dispose => dispose())
+    await apply(h.ctx, {})
+    expect((await h.preStep()).messages).toHaveLength(0)
+  })
+
+  it('coalesced native completion reaching idle wakes once with its matching handoff', async () => {
+    const h = harness()
+    await h.request({ goal: 'idle-coalesced goal' })
+    await nativeCheckpoint(h)
+    await h.event('turn/end', { reason: { kind: 'completed' } })
+    await h.idle(); await h.idle()
+    expect(h.followups).toHaveLength(1)
+    expect(h.followups[0].content[0].text).toContain('idle-coalesced goal')
+    expect(h.compactions).toHaveLength(0)
+    expect((await h.preStep()).messages).toHaveLength(0)
+  })
+
+  it('does not deliver a manual card when Stop or genuine input wins during the evidence read', async () => {
+    for (const cause of ['stop', 'input']) {
+      const h = harness(0.5, { run: sourceCommandId => nativeCheckpoint(h, { turn: null, sourceCommandId }) })
+      const reading = Promise.withResolvers(), release = Promise.withResolvers()
+      h.services.weirWorktreeLanes = { handoffEvidence() { reading.resolve(); return release.promise } }
+      await h.request({ goal: 'stale private goal' })
+      await h.event('turn/end', { reason: { kind: 'completed' } }); await h.idle()
+      await reading.promise
+      if (cause === 'stop') h.maintenanceAbort.abort({ kind: 'user' })
+      else h.handlers['agent/inbox/inserted']({ agent: h.agent, message: { source: { kind: 'user' } } })
+      release.resolve([])
+      await h.idle()
+      expect(h.followups).toHaveLength(0)
+      expect(h.injected).toHaveLength(0)
+      expect(allText(await h.preStep([{ source: { kind: 'user' } }])).includes('stale private goal')).toBe(false)
+    }
+  })
+
+  it('drops an abandoned request payload before any later independent checkpoint', async () => {
+    for (const options of [{ result: null }, { error: { code: 'busy' } }, { error: { code: 'commit' } }]) {
+      const h = harness(0.5, options)
+      expect((await h.request({ decisions: 'old model text' })).queued).toBe(true)
+      await h.event('turn/end', { reason: { kind: 'completed' } }); await h.idle()
+      await nativeCheckpoint(h)
+      const text = allText(await h.preStep())
+      expect(text).toContain('Structured Handoff Card')
+      expect(text.includes('old model text')).toBe(false)
+      expect(h.followups).toHaveLength(0)
+    }
+  })
+
+  it('suppresses a card superseded by a newer checkpoint while evidence is in flight', async () => {
+    const h = harness()
+    const reading = Promise.withResolvers(), release = Promise.withResolvers()
+    h.services.weirWorktreeLanes = { handoffEvidence() { reading.resolve(); return release.promise } }
+    await nativeCheckpoint(h)
+    const step = h.preStep()
+    await reading.promise
+    await nativeCheckpoint(h, { id: 'newer' })
+    release.resolve([])
+    expect((await step).messages).toHaveLength(0)
+    expect(allText(await h.preStep())).toContain('Structured Handoff Card')
+    expect((await h.preStep()).messages).toHaveLength(0)
+  })
+
+  it('does not reoffer an automatic card when cancellation wins the pre-step waterfall', async () => {
+    const h = harness()
+    await nativeCheckpoint(h)
+    expect((await h.preStep([], async () => {
+      h.turnAbort.abort({ kind: 'user' })
+      return { kind: 'enter', messages: [] }
+    })).messages).toHaveLength(0)
+    const step = await h.handlers['agent/pre-step']({ agent: h.agent, messages: [], signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [] }))
+    expect(step.messages).toHaveLength(0)
+  })
+
+  it('blocks an already queued wake before maintenance and refuses invalid fields', async () => {
+    const h = harness()
+    expect((await h.request({ goal: 42 })).queued).toBe(false)
+    expect(h.audits).toHaveLength(0)
+    await h.request({ goal: 'do not reuse' })
+    h.agent.inbox = { nextTurn: [{ source: { kind: 'user' } }] }
+    await h.event('turn/end', { reason: { kind: 'completed' } }); await h.idle()
+    expect(h.compactions).toHaveLength(0)
+    expect(h.followups).toHaveLength(0)
+    expect(allText(await h.preStep([{ source: { kind: 'user' } }]))).toContain('Another wake was already queued')
+  })
+
+  it('does not treat a nominal successful manual result without the matching checkpoint as a handoff', async () => {
+    const h = harness(0.5, { run: sourceCommandId => ({ sourceCommandId, compactionId: 'uncommitted', summarySeq: 12, endSeq: 14 }) })
+    await h.request({ goal: 'uncommitted goal' })
+    await h.event('turn/end', { reason: { kind: 'completed' } }); await h.idle()
+    expect(h.audits.some(a => a.kind === 'failed')).toBe(true)
+    expect(h.followups).toHaveLength(0)
+    expect(allText(await h.preStep()).includes('uncommitted goal')).toBe(false)
+  })
+  it('delivers one native card after manual compaction with bounded request fields and host evidence', async () => {
+    const listCalls = []
+    const h = harness(0.5, { projections: {
+      todos: { todos: [{ content: 'keep migrating', status: 'in_progress' }] },
+    } })
+    h.services.weirBlackboard = { list: ({ agent }) => {
+      listCalls.push(agent.session)
+      return { entries: [
+        { key: 'migration-fact', entryType: 'map', summary: 'mapping evidence', updatedAt: 12, content: 'SECRET BODY' },
+        { key: 'outdated', entryType: 'map', summary: 'old fact', updatedAt: 20, supersededBy: ['migration-fact'] },
+      ] }
+    } }
+    const accepted = await h.request({ goal: '迁移完成', next_step: 'n'.repeat(301), decisions: 'd'.repeat(601) })
+    expect(accepted.queued).toBe(true)
+    expect(accepted.text).toContain('迁移完成')
+    expect(accepted.text).toContain('n'.repeat(300))
+    expect(accepted.text.includes('n'.repeat(301))).toBe(false)
+    expect(accepted.text.includes('d'.repeat(601))).toBe(false)
+    await h.event('tool/call', { name: 'write', callId: 'write1', arguments: '{"file_path":"migrate.js"}', turn: 1, step: 1 })
+    await h.event('tool/result', { message: { toolCallId: 'write1', content: [] }, meta: { operation: 'create', path: '/workspace/migrate.js', diffs: [{}] }, turn: 1, step: 1 }, { surfaceOp: 'append' })
+    await h.event('turn/end', { reason: { kind: 'completed' } }); await h.idle()
+    expect(h.followups).toHaveLength(1)
+    const message = h.followups[0]
+    const text = message.content[0].text
+    for (const fragment of ['Structured Handoff Card', 'Resume the task from the compaction summary', 'keep migrating', 'migrate.js', 'migration-fact', 'mapping evidence', '迁移完成', 'n'.repeat(300), 'd'.repeat(600)]) expect(text).toContain(fragment)
+    for (const absent of ['Verification:', 'UNVERIFIED', 'outdated', 'SECRET BODY']) expect(text.includes(absent)).toBe(false)
+    expect(text.length <= 6000).toBe(true)
+    expect(listCalls).toEqual([h.session])
+    expect(h.trackerDefinition().key).toBe('weirContextTracker')
+    expect(h.trackerDefinition().wire).toBeUndefined()
+  })
 
   it('does not attempt manual compaction inside the turn/end publication', async () => {
     const h = harness()
@@ -267,14 +474,12 @@ describe('context-guard plugin', () => {
 
   it('coalesces a verified native summary and replacement without manual compaction', async () => {
     const h = harness()
-    await h.request()
-    await h.event('compaction/start', { compactionId: 'native' })
-    await h.event('compaction/summary', { compactionId: 'native', summary: [{ type: 'text', text: 'summary' }] })
-    h.session.surface.replaceGeneration++
-    h.handlers['session/event'](h.session, { type: 'user/message', seq: 12, data: { source: { kind: 'compact-checkpoint', compactionId: 'native' } }, surfaceOp: { op: 'replace' }, sourceEventSeqs: [10, 11] })
-    await h.event('compaction/end', { compactionId: 'native' })
+    await h.request({ goal: 'coalesced goal' })
+    await nativeCheckpoint(h)
     const step = await h.preStep()
     expect(step.messages.some((m) => m.content?.some((b) => b.text?.includes('Resume the task')))).toBe(true)
+    expect(allText(step)).toContain('coalesced goal')
+    expect((await h.preStep()).messages).toHaveLength(0)
     await h.event('turn/end', { reason: { kind: 'completed' } }); await h.idle()
     expect(h.compactions).toHaveLength(0)
     expect(h.followups).toHaveLength(0)
@@ -296,6 +501,7 @@ describe('context-guard plugin', () => {
       { seq: 1, type: 'tool/call', data: { name: 'compact_context', callId: 'old' } },
       { seq: 2, type: 'tool/result', data: { message: { toolCallId: 'old', content: [{ type: 'text', text: 'Compaction request old queued, not completed.' }] } } },
     ]
+    await h.mounted
     await h.handlers['agent/created']?.({ agent: h.agent, source: 'resume' })
     expect(h.services.weirCompactionCoordinator.blocksContinuation(h.agent)).toBe(true)
     await h.idle()
@@ -309,6 +515,7 @@ describe('context-guard plugin', () => {
     let resolve
     h.session.requestContext = () => ({ provider: 'mock', model: 'unknown' })
     h.ctx.llm.resolveModelInfo = () => new Promise((done) => { resolve = done })
+    await h.mounted
     const measurement = h.stopping()
     h.settings.hardThreshold = 0.99
     resolve({ context: { contextWindow: 100000 } })
