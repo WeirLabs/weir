@@ -1228,7 +1228,7 @@ window.__ModuleLoader__.load({
 				guardHardThreshold: "Compaction threshold",
 				guardHardThresholdHint: "Above this fill ratio compaction is requested (default 0.88; not a completion guarantee).",
 				guardObservationMaskingEnabled: "Mask old tool outputs",
-				guardObservationMaskingEnabledHint: "Off by default. To free up space in long sessions, Weir uses DeepSeek Harness’s native context replacement to swap eligible older tool outputs for short pointers. Rewriting can invalidate the model’s prefix cache, so Weir batches changes to limit how often this happens. Turning this off stops new rewrites but does not undo ones already committed.",
+				guardObservationMaskingEnabledHint: "Off by default. Weir replaces eligible older tool outputs with short pointers in the model context to free up space. Chat tool cards still show the original recorded output, and the assistant can read it back without rerunning the tool. Weir batches rewrites to reduce disruption to the model’s prefix cache. Turning this off stops new rewrites; existing pointers still work.",
 
 				hashlineHideStockEdit: "Anchor editing only",
 				hashlineHideStockEditHint: "Hides the built-in edit tool; file edits go through hash_edit anchors only.",
@@ -1387,7 +1387,7 @@ window.__ModuleLoader__.load({
 				guardHardThreshold: "压缩阈值",
 				guardHardThresholdHint: "上下文用量超过该比例时请求立即压缩（默认 0.88，不保证压缩完成）。",
 				guardObservationMaskingEnabled: "遮蔽旧工具输出",
-				guardObservationMaskingEnabledHint: "默认关闭。为给长会话腾出上下文空间，Weir 使用 DeepSeek Harness 的原生上下文替换，将符合条件的旧工具输出换成简短的回查提示。改写可能使模型的前缀缓存失效，因此 Weir 采用批量处理来减少失效次数。关闭后停止新的改写，但不会撤销已提交的改写。",
+				guardObservationMaskingEnabledHint: "默认关闭。Weir 在模型上下文中将符合条件的旧工具输出换成简短指针，以腾出空间。聊天中的工具卡片仍显示原始输出；助手可回查原文，无需重跑工具。Weir 批量改写以减少模型前缀缓存失效。关闭后停止新的改写；已有指针仍可回查。",
 
 				hashlineHideStockEdit: "仅用锚点编辑",
 				hashlineHideStockEditHint: "隐藏内置 edit 工具，文件修改一律走 hash_edit 锚点编辑。",

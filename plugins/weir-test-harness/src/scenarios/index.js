@@ -19,6 +19,7 @@ import pressure from './pressure.js'
 import plannedCompaction, { plannedCase } from './planned-compaction.js'
 import plannedHandoff from './planned-compaction-handoff.js'
 import nativeAutoHandoff from './native-auto-handoff.js'
+import observationMasking from './observation-masking.js'
 import robash from './robash.js'
 import semantic from './semantic.js'
 import grouped from './grouped.js'
@@ -117,6 +118,7 @@ SCENARIOS.push(presetDelegationSurface)
 SCENARIOS.push(plannedCompaction)
 SCENARIOS.push(plannedCase('busy'), plannedCase('wake'), plannedCase('cancel'), plannedCase('noop'), plannedCase('hard'))
 SCENARIOS.push(plannedHandoff, nativeAutoHandoff)
+SCENARIOS.push(observationMasking)
 SCENARIOS.push(editlockLspRename)
 SCENARIOS.push(editlockLspUncertain)
 SCENARIOS.push(editlockHashlineNegatives)

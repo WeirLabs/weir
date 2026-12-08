@@ -1,0 +1,8 @@
+{
+  "scenario": "observation-masking",
+  "home": "/Users/young/Documents/Orrery/.weir/worktrees/masking-integration-and-gui-acce-435/.weir/it-root/home",
+  "code": 0,
+  "stdout": "MASKING_LIVE_DONE\nMASKING_COLD_DONE\n",
+  "stderr": "",
+  "sessionId": "session-6921cecd-f6a3-40c6-b1e7-85ec0f4456f8"
+}
