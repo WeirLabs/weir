@@ -1,7 +1,7 @@
 ![Weir — Orchestrator preset for DeepSeek Harness](docs/assets/readme-hero.svg)
 
 <p>
-  <img src="https://img.shields.io/badge/版本-2.7.1-0a0a0b?labelColor=1c1d20&color=ccff00" alt="版本">
+  <img src="https://img.shields.io/badge/版本-2.7.2-0a0a0b?labelColor=1c1d20&color=ccff00" alt="版本">
   <img src="https://img.shields.io/badge/许可-MIT-0a0a0b?labelColor=1c1d20&color=ccff00" alt="许可 MIT">
   <img src="https://img.shields.io/badge/宿主-DeepSeek%20Harness-0a0a0b?labelColor=1c1d20&color=ecece6" alt="宿主">
 </p>
@@ -63,7 +63,7 @@ flowchart LR
 
 ### 持续在线
 - **不催不停**：异常自动退避重试，连续失败如实报告。
-- **整理记忆有结果可查**：排队不等于完成；压缩成功后从摘要继续，忙碌或被其他消息抢先时安全暂停，等你发消息后再决定重试，不承诺信息无损。→ [上下文压力守卫](docs/features/context-pressure-guard.md)
+- **整理后接着做**：历史压缩成功后，助手从摘要和交接卡找回待办、相关文件和黑板线索；排队不等于完成，若请求被打断，不会在后台反复重试。→ [上下文压力守卫](docs/features/context-pressure-guard.md)
 - **听懂意图**：说「深度工作」「仔细研究一下」即进入对应模式；开启语义分类后无需关键词。
 - **离开屏幕也不误事**：需要审批、提问或长任务完成时发系统通知（正在看窗口时不打扰；对整个 profile 生效，可在设置页关闭）。
 
@@ -98,9 +98,9 @@ Weir 会话只显示**已启用**的技能与 MCP server，由右侧栏 **Capabi
 打开 DeepSeek Harness 桌面应用，进入**插件管理面板**：
 
 1. 点击**添加插件**按钮；
-2. 输入包名 `weir-harness@2.7.1`，点击**安装**。
+2. 输入包名 `weir-harness@2.7.2`，点击**安装**。
 
-安装器会从 npm registry 拉取，无需克隆仓库。习惯终端的话也可以直接执行 `dsh plugin --profile <profile> add weir-harness@2.7.1`；升级时安装 `weir-harness@latest`，profile 只会保留一个已安装版本。
+安装器会从 npm registry 拉取，无需克隆仓库。习惯终端的话也可以直接执行 `dsh plugin --profile <profile> add weir-harness@2.7.2`；升级时安装 `weir-harness@latest`，profile 只会保留一个已安装版本。
 
 安装成功后：
 
@@ -120,7 +120,7 @@ Weir 会话只显示**已启用**的技能与 MCP server，由右侧栏 **Capabi
    模型与推理等级仍集中在一个入口；Weir 的选择器和展开菜单随明暗主题切换，使用不透出下方内容的实色底面。
 2. **偏好与品味**：偏好学习与新会话自动代答默认均开启，在「偏好与品味」页面可独立开关，高级区可按需调整专用模型、热卡预算与宽限时长。
 3. **意图分类**：默认关键词档位开箱即用；希望「说人话」也被识别（不依赖固定关键词）时，切换为语义分类并选一个轻量模型。
-4. **自动续推与上下文压力**：默认开启；可调整连续续推上限、出错重试上限，以及上下文整理提醒的触发阈值。
+4. **自动续推与上下文压力**：默认开启，可调整续推、重试上限及整理阈值。长会话还可单独开启「遮蔽旧工具输出」（默认关闭）：助手按需回查原文，不用重跑工具，聊天中的原工具卡仍可展开。
 5. **系统通知**：长任务完成、需要审批时发系统通知；不想被打扰可整体关闭（对整个 profile 生效）。
 6. **编辑与只读 shell**：锚点编辑、编辑锁默认开启；只读 shell 的命令白名单可按需增删。
 多数改动即时生效；标有「需重启」的选项保存后重启生效，保存时弹窗会点名本次涉及的选项。→ [设置页](docs/features/settings-page.md)
