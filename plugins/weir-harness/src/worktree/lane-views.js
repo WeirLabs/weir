@@ -9,6 +9,7 @@ import { CHECKABLE, LANDABLE_FROM, TRANSIENT, isActive, nextFor } from './state.
 import { watchFacts } from './watches.js'
 import { hasExclude } from './exclude.js'
 import { renderBoard } from './prompts.js'
+import { pathKey } from './lane-core.js'
 
 /** @param {ReturnType<typeof import('./lane-core.js').createLaneCore>} core */
 export function createLaneViews(core) {
@@ -144,5 +145,50 @@ export function createLaneViews(core) {
     }
   }
 
-  return { actionsFor, view, diffOf, board, summaryOf }
+  /**
+   * Card evidence, unlike the panel view, never refreshes the ledger. Only
+   * probe owned lanes with a settled managed result; do not expose check logs
+   * or commands. A failed probe leaves the ledger state but no verification.
+   * @param {any} session @param {AbortSignal} [signal]
+   */
+  async function handoffEvidence(session, signal) {
+    if (!session?.id || signal?.aborted) return []
+    try {
+      const cwd = cwdOf(session)
+      const repo = await repoFor(cwd)
+      if (signal?.aborted) return []
+      const owned = () => repo.ledger.read().lanes.filter(lane => lane.ownerSession === session.id && isActive(lane))
+      const lanes = owned()
+      if (!lanes.length) return []
+      // repoFor caches discovery; a moved cwd must not select a stale ledger.
+      const location = await git.repoOf(cwd, { strict: true })
+      if (signal?.aborted || !location || pathKey(location.commonDir) !== pathKey(repo.commonDir)) return []
+      const snapshots = await Promise.all(lanes.map(async (lane) => {
+        const { id, ownerSession, state, scope, branch, landableTree, check } = lane
+        const row = { id, ownerSession, state, scope, branch, landableTree }
+        if (signal?.aborted || lane.boundChild || check?.enabled !== true || !Number.isFinite(check.finishedAt) || !check.tree ||
+          !(state === 'check-failed' || ((LANDABLE_FROM.includes(state) || state === 'awaiting-approval') && landableTree === check.tree))) return row
+        try {
+          const worktree = await git.repoOf(lane.path, { strict: true })
+          if (signal?.aborted || !worktree || pathKey(worktree.toplevel) !== pathKey(lane.path) || pathKey(worktree.commonDir) !== pathKey(repo.commonDir)) return row
+          const currentBranch = await git.currentBranch(lane.path)
+          const currentTree = await git.tree(lane.path)
+          if (signal?.aborted || currentBranch !== branch || currentTree !== check.tree) return row
+          // Disallow index refresh writes, user fsmonitor hooks and config that
+          // would hide untracked or submodule changes. Never use dirtyCounts(),
+          // whose unknown/error path deliberately reports clean for the panel.
+          const status = await git.raw(['git', '--no-optional-locks', '-c', 'core.fsmonitor=false', 'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none', '-z'], { cwd: lane.path, timeoutMs: 2000 })
+          if (signal?.aborted || status.code !== 0 || (status.stdout !== '' && !/^.{2} [^\0]+\0/su.test(status.stdout))) return row
+          if (await git.currentBranch(lane.path) !== currentBranch || await git.tree(lane.path) !== currentTree) return row
+          return { ...row, currentBranch, currentTree, dirty: status.stdout !== '', check: { enabled: true, tree: check.tree, finishedAt: check.finishedAt } }
+        } catch { return row }
+      }))
+      if (signal?.aborted || repoCached(session) !== repo) return []
+      // Compare against the authoritative record after all subprocess awaits.
+      // Do not reuse observations for a changed binding, check or incarnation.
+      const current = new Map(owned().map(lane => [lane.id, JSON.stringify(lane)]))
+      return snapshots.filter((row, i) => current.get(row.id) === JSON.stringify(lanes[i]))
+    } catch { return [] }
+  }
+  return { actionsFor, view, diffOf, board, summaryOf, handoffEvidence }
 }

@@ -33,7 +33,7 @@ const isSupervisionFact = (record, id) => record?.session === id && (
  * @param {() => object} deps.supervisionNow - overlay getter for supervision tuning
  * @param {(child: object, parent: object, stillCold: () => boolean, onProven?: () => void) => unknown} [deps.onColdTerminal]
  * @param {(childId: string, parent: object) => unknown} [deps.onChildSettled] - a member reached a terminal fact (worktree lane settlement)
- * @returns {{ coordinatorFor: (parent: object) => Promise<object>, noteSpawnFact: (fact: { session?: object | null, childId: string, lane?: string }) => void, dispose: () => void }}
+ * @returns {{ coordinatorFor: (parent: object) => Promise<object>, childStatusFor: (parent: any, childId: string) => string | undefined, noteSpawnFact: (fact: { session?: object | null, childId: string, lane?: string }) => void, dispose: () => void }}
  */
 export function mountSupervision({ ctx, audit, settings, supervisionNow, onChildSettled, onColdTerminal }) {
   // Supervised group coordinators, one per parent session.
@@ -364,7 +364,14 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
     endedRuns.clear()
   }
 
-  return { coordinatorFor, noteSpawnFact, dispose }
+  // Do not call coordinatorFor here: it can rehydrate, reconcile and audit.
+  function childStatusFor(parent, childId) {
+    const entry = coordinators.get(parent?.id)
+    if (!entry || entry.parent !== parent || ctx.get?.('agents')?.get(parent.id) !== parent) return undefined
+    const member = entry.coordinator.memberOf(childId)
+    return member?.id === childId ? member.status : undefined
+  }
+  return { coordinatorFor, childStatusFor, noteSpawnFact, dispose }
 }
 
 // Read only the child's own latest matched turn. The installed host persists

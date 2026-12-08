@@ -131,6 +131,7 @@ function apply(ctx, config = {}) {
     claimChildBinding: service.claimChildBinding,
     recoverChildBinding: service.recoverChildBinding,
     resolveArgPath: service.resolveArgPath,
+    handoffEvidence: service.handoffEvidence,
   })
 
   // The projection is registered unconditionally: it only folds existing

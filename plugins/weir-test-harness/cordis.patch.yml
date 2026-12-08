@@ -170,11 +170,6 @@
         # Exercise the semantic classifier headlessly; the sidecar route comes
         # from the settings row above (weirSettings overlay proof).
         classifier: 'llm'
-    # Worktree lanes: host state machine + lane tools + /worktree command.
-    # Provider (worktree) and consumer (delegate) sit at the same host level
-    # here, mirroring the preset where both share the delegation group.
-    - id: weir-it-worktree
-      name: 'weir-harness/worktree'
     # System notifications + a scripted user-questions answerer: notifications
     # mount for the notify-worktree scenario only, so no other run can spawn a
     # real platform notification command; the card answerer additionally serves
@@ -245,6 +240,9 @@
         compaction: true
         toolResultPruner: true
         weirCompactionCoordinator: true
+        weirSupervisionEvidence: true
+        weirWorktreeLanes: true
+        weirBlackboard: true
         weirModes: true
       config:
         - id: weir-it-compaction
@@ -259,6 +257,8 @@
           name: 'weir-harness/modes'
           config:
             presetId: weir
+        - id: weir-it-worktree
+          name: 'weir-harness/worktree'
         - id: weir-it-delegate
           name: 'weir-harness/delegate'
           config:
@@ -319,16 +319,8 @@
                 command: !!js process.execPath
                 args: !!js "[(process.env.WEIR_IT_ROOT ?? '/Users/young/.weir-it') + '/ws/' + (process.env.WEIR_IT_LSP_RENAME === '1' ? 'editlock-lsp-rename/' : (process.env.WEIR_IT_LSP_UNCERTAIN === '1' ? 'editlock-lsp-uncertain/' : '')) + 'mock-lsp-server.js']"
                 installHint: 'not-needed-in-tests'
-    # Mirror the preset realm structure for the session blackboard service:
-    # the provider row sits in its own isolated group exactly like the
-    # preset's delegation group. Mounted only for the blackboard scenario
-    # (slice 2) so every other scenario keeps today's tool surface.
-    - id: weir-it-blackboard
-      name: cordis:group
-      group: true
-      isolate:
-        weirBlackboard: true
-      config:
+        # The handoff reader and board provider share the same realm, as in
+        # the preset. Other scenarios keep the board surface disabled.
         - id: weir-it-blackboard-provider
           name: 'weir-harness/blackboard'
           disabled: !!js process.env.WEIR_IT_BLACKBOARD !== '1'
