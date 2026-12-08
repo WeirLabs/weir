@@ -43,7 +43,7 @@ test('host-only fold correlates committed calls and results without caching cont
   const result = settle(read, { content: [text('🪐ok'), text('!')], meta: { path: '/repo/actual.js', offset: 3, lines: [{ number: 3, text: 'secret-file' }], totalLines: 3 } })
 
   assert.equal(contextTrackerProjection.key, 'weirContextTracker')
-  assert.equal(contextTrackerProjection.stateVersion, 1)
+  assert.equal(contextTrackerProjection.stateVersion, 2)
   assert.equal(Object.hasOwn(contextTrackerProjection, 'wire'), false)
   const empty = init(header, 0)
   assert.strictEqual(apply(empty, user), empty)
@@ -56,7 +56,7 @@ test('host-only fold correlates committed calls and results without caching cont
   assert.deepEqual(finished.surfaceResults[result.seq], {
     seq: result.seq, originalSeq: result.seq, callId: '__proto__', toolName: 'read',
     targetPath: '/repo/actual.js', argsPreview: null, anchorPaths: ['/repo/actual.js'], anchorPathsComplete: true,
-    turn: 1, step: 1, isError: false, charCount: 4, supersededByEdit: false, masked: false,
+    turn: 1, step: 1, absoluteStep: 0, mutation: false, isError: false, charCount: 4, originalCharCount: 4, supersededByEdit: false, masked: false,
   })
   assert.equal(finished.surfaceResults[shellResult.seq].toolName, 'bash')
   assert.equal(finished.surfaceResults[shellResult.seq].isError, true)
@@ -141,7 +141,7 @@ test('pruned results retain their observation age and replacement targets follow
   const after = fold(events.slice(rewritten.seq - 1), before)
   assert.equal(after.surfaceResults[first.seq], undefined)
   assert.deepEqual(after.surfaceResults[rewritten.seq], {
-    ...before.surfaceResults[first.seq], seq: rewritten.seq, charCount: 5, masked: true,
+    ...before.surfaceResults[first.seq], seq: rewritten.seq, charCount: 5, masked: false,
   })
   assert.strictEqual(after.readPaths, before.readPaths)
 
@@ -224,4 +224,28 @@ test('checkpoint schema rejects malformed state rather than feeding it to the re
   assert.throws(() => stateSchema.parse({ ...initial, replacementPositions: [] }), /Invalid context tracker checkpoint/)
   assert.throws(() => stateSchema.parse({ ...initial, lastNativeCompactionEndSeq: '2' }), /Invalid context tracker checkpoint/)
   assert.throws(() => stateSchema.parse({ ...completed, surfaceResults: { [result.seq]: { ...completed.surfaceResults[result.seq], charCount: -1 } } }), /Invalid context tracker checkpoint/)
+})
+
+test('replay counts absolute steps across turns and distinguishes native trim from a Weir mask', () => {
+  const { add, call, settle, events } = log()
+  add('step/start', { turn: 1, step: 1 })
+  const first = settle(call('bash', { command: 'ls' }), { content: [text('recorded observation')] })
+  const mutation = settle(call('bash', { command: 'echo secret-command > saved' }))
+  add('step/end', { turn: 1, step: 1 })
+  add('step/start', { turn: 2, step: 1 })
+  const later = settle(call('glob', { pattern: '*.js' }, { turn: 2, step: 1 }))
+  add('step/end', { turn: 2, step: 1 })
+  const trimmed = prune(add, first, 'native trim')
+  const pointer = prune(add, trimmed, '[Weir masked observation] bash: recorded output')
+  const state = fold(events)
+  assert.equal(state.absoluteStep, 2)
+  assert.equal(state.surfaceResults[later.seq].absoluteStep, 2)
+  assert.equal(state.surfaceResults[mutation.seq].mutation, true)
+  assert.equal(state.surfaceResults[pointer.seq].mutation, false)
+  assert.equal(state.surfaceResults[pointer.seq].absoluteStep, 1)
+  assert.equal(state.surfaceResults[pointer.seq].originalSeq, first.seq)
+  assert.equal(state.surfaceResults[pointer.seq].originalCharCount, 20)
+  assert.equal(state.surfaceResults[pointer.seq].masked, true)
+  assert.doesNotMatch(JSON.stringify(state), /secret-command|recorded observation/)
+  assert.deepEqual(fold(JSON.parse(JSON.stringify(events))), state)
 })
