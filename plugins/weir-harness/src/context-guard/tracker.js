@@ -1,9 +1,12 @@
 import { isAbsolute, join } from 'node:path'
+import { checkBashCommand, DEFAULT_ROBASH } from '../delegate/robash-guard.js'
+import { checkPwshCommand, DEFAULT_ROBASH_PWSH } from '../delegate/robash-guard-pwsh.js'
+import { isObservationPointer } from './observation-masking.js'
 
 export const CONTEXT_TRACKER_KEY = 'weirContextTracker'
 export const CONTEXT_TRACKER_PATH_LIMIT = 32
 
-/** @typedef {{seq: number, toolName: string, targetPath: string | null, turn: number, step: number}} ToolIdentity */
+/** @typedef {{seq: number, toolName: string, targetPath: string | null, turn: number, step: number, absoluteStep: number, mutation: boolean}} ToolIdentity */
 /** @typedef {ToolIdentity & {cwd: string | null, rootTarget: string | null}} PendingCall */
 /**
  * `seq` is the current replacement target; `originalSeq` orders observations.
@@ -12,7 +15,7 @@ export const CONTEXT_TRACKER_PATH_LIMIT = 32
  * `argsPreview` is the grep/glob target only, never shell commands or patterns.
  * @typedef {ToolIdentity & {originalSeq: number, callId: string, argsPreview: string | null,
  *   anchorPaths: string[], anchorPathsComplete: boolean, isError: boolean, charCount: number,
- *   supersededByEdit: boolean, masked: boolean}} SurfaceResult
+ *   originalCharCount: number, supersededByEdit: boolean, masked: boolean}} SurfaceResult
  */
 /** @typedef {{id: string, turn: number | null, sourceCommandId: string | null, startSeq: number,
  * summary: {seq: number, start: number, end: number} | null, checkpointSeq: number | null}} NativeCompaction */
@@ -22,14 +25,14 @@ export const CONTEXT_TRACKER_PATH_LIMIT = 32
  * @typedef {{cwd: string | null, rootCwd: string | null, modifiedPaths: string[], readPaths: string[],
  *   lastNativeCompactionEndSeq: number, surfaceResults: Record<number, SurfaceResult>,
  *   pendingCalls: Record<string, PendingCall>, replacementPositions: Record<number, number>,
- *   native: NativeCompaction | null}} TrackerState
+ *   native: NativeCompaction | null, absoluteStep: number, stepPosition: {turn: number, step: number} | null}} TrackerState
  */
 
 /** @param {{cwd?: string}} header @param {number} _inheritedEventCount @returns {TrackerState} */
 function init(header, _inheritedEventCount) {
   const cwd = pathString(header?.cwd)
   return { cwd, rootCwd: cwd, modifiedPaths: [], readPaths: [], lastNativeCompactionEndSeq: -1,
-    surfaceResults: {}, pendingCalls: {}, replacementPositions: {}, native: null }
+    surfaceResults: {}, pendingCalls: {}, replacementPositions: {}, native: null, absoluteStep: 0, stepPosition: null }
 }
 
 const pathString = value => typeof value === 'string' && value.length > 0 && !value.includes('\0') ? value : null
@@ -55,6 +58,17 @@ function touch(paths, additions) {
 
 const observes = name => name === 'read' || name === 'grep'
 const writes = name => name === 'write' || name === 'hash_edit'
+
+function mayMutate(toolName, rawArgs) {
+  if (toolName !== 'bash' && toolName !== 'pwsh') return false
+  // A shell result can document a mutation even when its content is plain text.
+  // Classify conservatively once, retaining neither the command nor its reason.
+  try {
+    const command = JSON.parse(rawArgs)?.command
+    if (typeof command !== 'string' || !command.trim()) return true
+    return Boolean(toolName === 'bash' ? checkBashCommand(command, DEFAULT_ROBASH) : checkPwshCommand(command, DEFAULT_ROBASH_PWSH))
+  } catch { return true }
+}
 
 function observedPaths(toolName, targetPath, meta, cwd, isError) {
   if (isError || !observes(toolName)) return { anchorPaths: [], anchorPathsComplete: true }
@@ -116,7 +130,8 @@ function replaceSurface(state, event) {
   if (type === 'tool/result' && original) {
     // A committed tool/result replacement can change only the content of one
     // active result. Retain identity, age, failure, and edit supersession.
-    surfaceResults[seq] = { ...original, seq, masked: true, charCount: countText(data.message.content) }
+    surfaceResults[seq] = { ...original, seq, masked: original.masked || isObservationPointer(data.message.content),
+      charCount: countText(data.message.content) }
   }
   const { native } = state
   const summary = native?.summary
@@ -152,18 +167,21 @@ function apply(state, event) {
       return { ...state, native: null, lastNativeCompactionEndSeq: !Object.hasOwn(data, 'error') && native.checkpointSeq !== null
         ? seq : state.lastNativeCompactionEndSeq }
     case 'session/end-seed':
-      return native || Object.keys(state.pendingCalls).length ? { ...state, native: null, pendingCalls: {} } : state
+      return state.native || state.stepPosition || Object.keys(state.pendingCalls).length ? { ...state, native: null, stepPosition: null, pendingCalls: {} } : state
+    case 'step/start':
+      return { ...state, absoluteStep: state.absoluteStep + 1, stepPosition: { turn: data.turn, step: data.step } }
     case 'step/end':
-      return Object.keys(state.pendingCalls).length ? { ...state, pendingCalls: {} } : state
+      return state.stepPosition || Object.keys(state.pendingCalls).length ? { ...state, stepPosition: null, pendingCalls: {} } : state
     case 'working-directory/change':
       return data.cwd === state.cwd ? state : { ...state, cwd: data.cwd }
     case 'tool/call': {
       const toolName = data.name
-      const { cwd, rootCwd } = state
+      const { cwd, rootCwd, stepPosition } = state
       const args = data.arguments
       const call = { seq, cwd, toolName, targetPath: callTarget(toolName, args, toolName === 'hash_edit' ? rootCwd : cwd),
         rootTarget: toolName === 'write' && rootCwd !== cwd ? callTarget(toolName, args, rootCwd) : null,
-        turn: data.turn, step: data.step }
+        turn: data.turn, step: data.step, mutation: mayMutate(toolName, args),
+        absoluteStep: stepPosition?.turn === data.turn && stepPosition?.step === data.step ? state.absoluteStep : 0 }
       return { ...state, pendingCalls: { ...state.pendingCalls, [data.callId]: call } }
     }
     case 'tool/result': {
@@ -181,10 +199,12 @@ function apply(state, event) {
       const targetPath = knownPath(metaPath, call.cwd) ?? fallback
       const isError = Boolean(message.isError || data.error || shellFailed(toolName, message.content))
       const observation = observedPaths(toolName, targetPath, meta, call.cwd, isError)
+      const charCount = countText(message.content)
       const result = {
-        seq, originalSeq: seq, turn, step, callId, toolName, targetPath,
+        seq, originalSeq: seq, turn, step, callId, toolName, targetPath, absoluteStep: call.absoluteStep,
+        mutation: call.mutation || Array.isArray(meta?.diffs),
         argsPreview: toolName === 'grep' || toolName === 'glob' ? call.targetPath : null,
-        ...observation, isError, charCount: countText(message.content), supersededByEdit: false, masked: false,
+        ...observation, isError, charCount, originalCharCount: charCount, supersededByEdit: false, masked: false,
       }
       const surfaceResults = { ...state.surfaceResults, [seq]: result }
       // An explicit empty diff reports hash_edit's successful no-op. Stock
@@ -208,11 +228,11 @@ const pathsOf = value => Array.isArray(value) && value.every(path => pathString(
 const record = value => value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype
 const entriesOf = (value, valid) => record(value) && Object.entries(value).every(([key, entry]) => valid(entry, key))
 const toolIdentity = value => record(value) && seqOf(value.seq) && seqOf(value.turn) && seqOf(value.step) &&
-  typeof value.toolName === 'string' && stringOrNull(value.targetPath)
+  seqOf(value.absoluteStep) && typeof value.mutation === 'boolean' && typeof value.toolName === 'string' && stringOrNull(value.targetPath)
 const pendingCall = value => toolIdentity(value) && stringOrNull(value.cwd) && stringOrNull(value.rootTarget)
 const surfaceResult = (value, key) => toolIdentity(value) && String(value.seq) === key && seqOf(value.originalSeq) &&
   value.originalSeq <= value.seq && typeof value.callId === 'string' && stringOrNull(value.argsPreview) &&
-  pathsOf(value.anchorPaths) && seqOf(value.charCount) &&
+  pathsOf(value.anchorPaths) && seqOf(value.charCount) && seqOf(value.originalCharCount) &&
   ['anchorPathsComplete', 'isError', 'supersededByEdit', 'masked'].every(flag => typeof value[flag] === 'boolean')
 const compaction = value => value === null || (record(value) && typeof value.id === 'string' && seqOf(value.startSeq) &&
   (value.turn === null || seqOf(value.turn)) && stringOrNull(value.sourceCommandId) &&
@@ -224,6 +244,7 @@ const compaction = value => value === null || (record(value) && typeof value.id 
 function parseState(value) {
   if (!record(value) || !stringOrNull(value.cwd) || !stringOrNull(value.rootCwd) ||
     ![value.modifiedPaths, value.readPaths].every(paths => pathsOf(paths) && paths.length <= CONTEXT_TRACKER_PATH_LIMIT) ||
+    !seqOf(value.absoluteStep) || !(value.stepPosition === null || (record(value.stepPosition) && seqOf(value.stepPosition.turn) && seqOf(value.stepPosition.step))) ||
     !(value.lastNativeCompactionEndSeq === -1 || seqOf(value.lastNativeCompactionEndSeq)) ||
     !entriesOf(value.surfaceResults, surfaceResult) || !entriesOf(value.pendingCalls, pendingCall) ||
     !entriesOf(value.replacementPositions, (position, key) => seqOf(position) && seqOf(Number(key)) && position < Number(key)) ||
@@ -235,7 +256,7 @@ function parseState(value) {
 
 export const contextTrackerProjection = {
   key: CONTEXT_TRACKER_KEY,
-  stateVersion: 1,
+  stateVersion: 2,
   init,
   apply,
   stateSchema: { parse: parseState },
