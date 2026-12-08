@@ -261,7 +261,8 @@
           name: 'weir-harness/worktree'
         - id: weir-it-delegate
           name: 'weir-harness/delegate'
-          config:
+          disabled: !!js process.env.WEIR_IT_ZOMBIE_ABORT_CUT === '1'
+          config: &weir-it-delegate-config
             # Keep the supervision backoff fast enough for a headless run.
             supervision:
               initialBackoffMs: 50
@@ -271,6 +272,11 @@
             # keeps every category enabled. The `targets` scenario uses it to prove
             # that a disabled target is neither advertised nor spawnable.
             categories: !!js 'Object.fromEntries((process.env.WEIR_IT_DISABLED_CATEGORY ?? "").split(",").filter(Boolean).map((name) => [name, { disabled: true }]))'
+        # Replace (never register alongside) the delegate only for the abort seed.
+        - id: weir-it-zombie-abort-delegate
+          name: './src/zombie-abort-cut-probe.js'
+          disabled: !!js process.env.WEIR_IT_ZOMBIE_ABORT_CUT !== '1'
+          config: *weir-it-delegate-config
         - id: weir-it-todo-driver
           name: 'weir-harness/todo-driver'
         # Capability-store probe inside an isolated realm: proves the host
