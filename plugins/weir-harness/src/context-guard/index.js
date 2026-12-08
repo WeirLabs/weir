@@ -5,6 +5,8 @@ import { computePressure, createPressureState, PRESSURE_DEFAULTS, renderAdvisory
 import { MODEL_HANDOFF_LIMITS, renderHandoffCard } from './handoff.js'
 import { finishHandoffEvidence, readHandoffEvidence } from './handoff-evidence.js'
 import { contextTrackerProjection } from './tracker.js'
+import { OBSERVATION_MASKING_DEFAULTS } from './observation-masking.js'
+import { createObservationMasking, maskingPolicy } from './masking-runtime.js'
 import { classifyCompactionOutcome } from './compaction-outcome.js'
 import { unconfirmedRequest } from './recovery.js'
 import { userTextMessage } from '../shared/user-message.js'
@@ -13,6 +15,7 @@ import { createAudit, AUDIT_TYPES } from '../shared/audit.js'
 
 const name = 'weir-context-guard'
 const inject = ['tools', 'agents', 'tokenMeter', 'compaction', 'llm', 'sessionProjections']
+const DEFAULT_OPTIONS = { ...PRESSURE_DEFAULTS, ...OBSERVATION_MASKING_DEFAULTS }
 const COMPACT_CONTEXT_DESCRIPTION = `Request native history compaction after saving key state at a safe subtask boundary. This call ends the turn and only queues a request, not a completed summary. A confirmed summary resumes the task once. If maintenance is busy or another wake wins, the request is blocked without background retry; wait for genuine user input before requesting again.`
 
 async function apply(ctx, config = {}) {
@@ -39,6 +42,8 @@ async function apply(ctx, config = {}) {
   }
   ctx.on('agent/created', ({ agent }) => restore(agent))
   const live = (agent) => !disposed && ctx.agents.get(agent.id) === agent
+  const readOptions = () => overlayConfig(ctx, 'contextGuard', config, { defaults: DEFAULT_OPTIONS })
+  const observationMasking = createObservationMasking(ctx, tracker, audit, live, readOptions)
   const pending = (request) => request && ['requested', 'waiting-boundary', 'attempting'].includes(request.kind)
   function record(agent, request, kind, details = {}) {
     audit(agent.session, AUDIT_TYPES.compaction, { requestId: request.id, sources: [...request.sources], kind, ...details })
@@ -59,7 +64,7 @@ async function apply(ctx, config = {}) {
   }
   function fresh(agent) {
     const state = stateOf(agent)
-    const opts = overlayConfig(ctx, 'contextGuard', config, { defaults: PRESSURE_DEFAULTS })
+    const opts = readOptions()
     if (!Number.isFinite(opts.softThreshold) || !Number.isFinite(opts.hardThreshold) || !(0 < opts.softThreshold && opts.softThreshold < opts.hardThreshold && opts.hardThreshold < 1)) {
       settle(agent, state, 'cancelled', { reason: 'Invalid guard thresholds: require 0 < softThreshold < hardThreshold < 1.' })
       throw new Error('Context guard requires 0 < softThreshold < hardThreshold < 1')
@@ -97,27 +102,51 @@ async function apply(ctx, config = {}) {
     return state.request
   }
   async function evaluate(agent, boundary, signal) {
-    if (!live(agent)) return
+    if (!live(agent) || agent.session.currentBatchPublication) return
     const { state, opts, route } = fresh(agent)
     if (!opts.enabled || state.blocked || signal?.aborted) return
     const version = state.version, measurement = ++state.measurement
-    const generation = agent.session.surface?.replaceGeneration
-    const tokens = ctx.tokenMeter.measure(agent.session).totalTokens
+    const session = agent.session
+    const generation = session.surface?.replaceGeneration
+    let tokens = ctx.tokenMeter.measure(session).totalTokens
     let window = route.contextWindow
     if (!window && route.provider && route.model) {
       try { window = (await ctx.llm.resolveModelInfo(route.provider, route.model))?.context?.contextWindow }
       catch (error) { ctx.logger?.warn?.(`context-guard: context window unavailable: ${error}`); return }
     }
-    fresh(agent)
-    if (!live(agent) || version !== state.version || measurement !== state.measurement || generation !== agent.session.surface?.replaceGeneration || signal?.aborted) return
+    const evaluationCurrent = () => live(agent) && session === agent.session && version === state.version &&
+      measurement === state.measurement && !signal?.aborted
+    const currentOptions = fresh(agent).opts
+    if (!evaluationCurrent() || generation !== session.surface?.replaceGeneration) return
+    // Use a fresh reading after route resolution; an inbox append may not
+    // change replaceGeneration but must not fund a mask using stale pressure.
+    const policy = maskingPolicy(currentOptions)
+    let ownGeneration = generation
+    if (policy && !pending(state.request) && !state.manual) {
+      tokens = ctx.tokenMeter.measure(session).totalTokens
+      const policyKey = JSON.stringify(policy)
+      const epoch = state.inputEpoch
+      const canCommit = () => {
+        const opts = readOptions()
+        return evaluationCurrent() && opts.enabled && !state.blocked && state.inputEpoch === epoch &&
+          opts.softThreshold === currentOptions.softThreshold && opts.hardThreshold === currentOptions.hardThreshold &&
+          !pending(state.request) && !state.manual && JSON.stringify(maskingPolicy(opts)) === policyKey
+      }
+      const maskedGeneration = await observationMasking.mask(agent, policy, computePressure(tokens, window), signal, canCommit)
+      fresh(agent)
+      if (!evaluationCurrent() || (maskedGeneration ?? generation) !== session.surface?.replaceGeneration) return
+      ownGeneration = maskedGeneration ?? generation
+      if (maskedGeneration !== undefined) tokens = ctx.tokenMeter.measure(session).totalTokens
+    }
     const pressure = computePressure(tokens, window)
     const decision = state.pressure.evaluate(pressure, boundary)
     if (decision.kind === 'force') request(agent, 'hard', signal)
     // The awaited pre-step waterfall delivers advisories without append reentry.
-    if (decision.kind === 'advise' && !pending(state.request)) return renderAdvisory(pressure)
+    const advisory = decision.kind === 'advise' && !pending(state.request) ? renderAdvisory(pressure) : undefined
+    return { advisory, generation: ownGeneration }
   }
   async function evaluateBoundary(agent, signal) {
-    const advisory = await evaluate(agent, 'turn', signal)
+    const { advisory } = (await evaluate(agent, 'turn', signal)) ?? {}
     const state = stateOf(agent)
     if (pending(state.request) && state.request.kind === 'requested') state.request.kind = 'waiting-boundary'
     if (advisory && live(agent) && !signal?.aborted && !pending(state.request) && !state.blocked) {
@@ -265,7 +294,8 @@ async function apply(ctx, config = {}) {
     const applied = current?.kind === 'applied' && !current.delivered ? current : undefined
     const endSeq = nativeEndOf(agent)
     const generation = agent.session.surface?.replaceGeneration
-    const advisory = await evaluate(agent, 'step', signal)
+    const result = await evaluate(agent, 'step', signal)
+    const advisory = result?.advisory
     const decision = await next()
     if (!live(agent)) return decision
     const interrupted = () => {
@@ -277,7 +307,7 @@ async function apply(ctx, config = {}) {
     if (interrupted() || decision.kind !== 'enter') return decision
     fresh(agent)
     const cardCurrent = () => version === state.version && state.request === current && !state.manual &&
-      endSeq === nativeEndOf(agent) && generation === agent.session.surface?.replaceGeneration &&
+      endSeq === nativeEndOf(agent) && (result?.generation ?? generation) === agent.session.surface?.replaceGeneration &&
       endSeq > state.lastDeliveredCompactionSeq && (!applied || (applied.kind === 'applied' && !applied.delivered))
     let card
     if (!opts.enabled) state.lastDeliveredCompactionSeq = Math.max(state.lastDeliveredCompactionSeq, endSeq)

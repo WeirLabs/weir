@@ -7,6 +7,7 @@ import {
 } from '../src/context-guard/pressure.js'
 import { classifyCompactionOutcome } from '../src/context-guard/compaction-outcome.js'
 import { apply } from '../src/context-guard/index.js'
+import assert from 'node:assert/strict'
 
 describe('classifyCompactionOutcome', () => {
   // The live-bug wording: the current host throws this busy variant whose
@@ -114,12 +115,26 @@ describe('context-guard plugin', () => {
     const turnAbort = new AbortController(), maintenanceAbort = new AbortController()
     let definition, trackerState
     const projections = options.projections ?? {}
-    const events = []
+    const events = [], batches = [], reads = []
+    const contents = (message) => message.content.filter(block => block.type === 'text').map(block => block.text).join('')
+    const price = (message) => 4 + Math.ceil(contents(message).length / 4)
     const session = {
-      id: 's1', seq: 10, firstLiveSeq: 10, header: { cwd: '/workspace' }, surface: { replaceGeneration: 0 },
+      id: 's1', seq: 10, firstLiveSeq: 10, header: options.masking ? { id: 's1', createdAt: 1 } : { cwd: '/workspace' },
+      surface: { replaceGeneration: 0, contentGeneration: 0, nodes: [] },
       requestContext: () => ({ provider: 'mock', model: 'test', contextWindow: 100000 }),
       snapshotEvents: () => [],
-      append() { throw new Error('custom session append forbidden') },
+      deriveEventMessage: event => event.data.message,
+      get currentBatchPublication() { return publishing ? events.at(-1) : undefined },
+      append(batch) {
+        if (!options.masking || !Array.isArray(batch) || publishing) throw new Error('non-batch or reentrant append')
+        if (options.rejectBatch) throw new Error('fixture rejects complete batch')
+        batches.push(batch)
+        const committed = batch.map(([type, data, envelope]) => publish(type, data, envelope))
+        for (const [i, [type, data]] of batch.entries()) if (type === 'compaction/prune') {
+          tokens -= data.shadowedTokenCount - price(batch[i + 1][1].message)
+        }
+        return committed
+      },
     }
     const agent = {
       id: 's1', session, get status() { return phase === 'maintenance' ? 'idle' : phase },
@@ -135,8 +150,9 @@ describe('context-guard plugin', () => {
     const ctx = {
       reflect: { provide: (key, value) => { services[key] = value } },
       get: (key) => key === 'weirSettings' ? { get: () => settings } : services[key],
-      tools: { register: (tool) => registered.push(tool) }, agents: { get: (id) => agents.get(id) },
-      tokenMeter: { measure: () => ({ totalTokens: tokens }) }, llm: {},
+      tools: { register: (tool) => registered.push(tool), get: name => registered.find(tool => tool.name === name) },
+      agents: { get: (id) => agents.get(id) },
+      tokenMeter: { estimateMessage: price, measure: () => ({ totalTokens: tokens }) }, llm: {},
       sessionProjections: {
         async register(unit) {
           definition = unit
@@ -158,16 +174,30 @@ describe('context-guard plugin', () => {
       logger: { warn: (text) => warns.push(text) },
     }
     const mounted = apply(ctx, {})
-    const event = async (type, data = {}, envelope = {}) => {
-      await mounted
+    services.sessionQuery = options.masking && {
+      async observeSession(id, { signal, projectionMode }) {
+        assert.equal(id, session.id)
+        assert.equal(projectionMode, 'none')
+        const lease = { source: 'live', header: session.header, cursor: session.seq - 1,
+          events: Object.fromEntries(events.map(event => [event.seq, event])), [Symbol.dispose]() {} }
+        reads.push(lease.cursor)
+        return options.observe ? options.observe(lease, signal) : lease
+      },
+    }
+    function publish(type, data = {}, envelope = {}) {
       const committed = { type, data, seq: session.seq++, ...envelope }
       events.push(committed)
+      if (envelope.surfaceOp === 'append') session.surface.nodes.push(committed.seq)
+      if (envelope.surfaceOp?.op === 'replace' && type === 'tool/result') {
+        session.surface.nodes.splice(session.surface.nodes.indexOf(envelope.surfaceOp.startSeq), 1, committed.seq)
+        session.surface.replaceGeneration++; session.surface.contentGeneration++
+      }
       if (definition) trackerState = definition.apply(trackerState, committed)
       publishing = true
-      let result
-      try { result = handlers['session/event'](session, committed) } finally { publishing = false }
-      await result
+      try { handlers['session/event'](session, committed) } finally { publishing = false }
+      return committed
     }
+    const event = async (type, data = {}, envelope = {}) => { await mounted; return publish(type, data, envelope) }
     const stopping = () => handlers['agent/turn-stopping']?.({ agent, turn: 1, signal: turnAbort.signal })
     const idle = async () => {
       await mounted
@@ -180,6 +210,7 @@ describe('context-guard plugin', () => {
       return handlers['agent/pre-step']?.({ agent, turn: 2, step: 1, messages, signal: turnAbort.signal }, next)
     }
     return { ctx, handlers, services, settings, injected, followups, compactions, audits, warns, session, agent, agents, mounted, event, stopping, idle, preStep, turnAbort, maintenanceAbort,
+      batches, reads, events, registered, publish,
       trackerDefinition: () => definition,
       tokens: (value) => { tokens = value },
       request: async (args = {}) => {
@@ -569,5 +600,114 @@ describe('context-guard plugin', () => {
     h.settings.softThreshold = 0.5; h.settings.hardThreshold = 0.6
     await h.stopping(); await h.event('turn/end', { reason: { kind: 'completed' } }); await h.idle()
     expect(h.compactions).toHaveLength(1)
+  })
+
+  describe('native observation masking', () => {
+    const maskingOptions = { observationMaskingEnabled: true, maskMinReclaimTokens: 2000 }
+    async function prepare(h) {
+      const result = async (name, args, text, meta, extra = []) => {
+        const callId = `call-${h.session.seq}`
+        const position = { turn: 1, step: 1 }
+        const call = await h.event('tool/call', { ...position, name, callId, arguments: JSON.stringify(args) })
+        return h.event('tool/result', { ...position, message: { id: callId, role: 'tool', toolCallId: callId,
+          source: { kind: 'tool', callId }, content: [{ type: 'text', text }, ...extra] }, ...(meta && { meta }) },
+        { surfaceOp: 'append', sourceEventSeqs: [call.seq] })
+      }
+      await h.event('step/start', { turn: 1, step: 1 })
+      const old = await result('read', { file_path: '/repo/a.js' }, 'stale'.repeat(1600))
+      await result('hash_edit', { file_path: '/repo/a.js' }, 'mutation stays')
+      const anchor = await result('read', { file_path: '/repo/b.js' }, '3#ZQ| real anchor\n'.repeat(450))
+      const shell = await result('bash', { command: 'ls # secret-command' }, 'stdout\n'.repeat(1000), { cwd: '/repo' })
+      const failure = await result('bash', { command: 'ls missing' }, 'error\n'.repeat(1200) + '\n[exit code: 2]')
+      const rich = await result('web_fetch', {}, 'text with image\n'.repeat(1000), undefined, [{ type: 'image', attachment: { attachmentId: 'img' } }])
+      await h.event('step/end', { turn: 1, step: 1 })
+      for (let turn = 2; turn <= 7; turn++) {
+        await h.event('step/start', { turn, step: 1 }); await h.event('step/end', { turn, step: 1 })
+      }
+      return { old, shell, anchor, failure, rich }
+    }
+
+    it('checkNoSideEffects: default-off then live opt-in commits one priced batch and offers exact readback', async () => {
+      const h = harness(0.60, { masking: true })
+      const { old, shell, anchor, failure, rich } = await prepare(h)
+      const beforeEnable = h.session.seq
+      await h.preStep()
+      assert.deepEqual([h.batches.length, h.reads.length, h.audits.length], [0, 0, 0])
+      assert.equal(h.session.seq, beforeEnable)
+      h.tokens(74000)
+      const before = h.ctx.tokenMeter.measure(h.session).totalTokens
+      Object.assign(h.settings, maskingOptions)
+      const decision = await h.preStep()
+      assert.deepEqual(decision.messages, [], 'pressure advice sees the lower post-mask reading')
+      assert.equal(h.batches.length, 1)
+      assert.equal(h.session.seq, beforeEnable + 4)
+      const batch = h.batches[0]
+      assert.deepEqual(batch.map(([type]) => type), ['compaction/prune', 'tool/result', 'compaction/prune', 'tool/result'])
+      for (const [i, original] of [old, shell].entries()) {
+        const [, prune] = batch[i * 2], [, replacement, intent] = batch[i * 2 + 1]
+        assert.deepEqual(prune, { shadowedRange: { start: original.seq, end: original.seq }, shadowedSeqs: [original.seq],
+          shadowedTokenCount: h.ctx.tokenMeter.estimateMessage(original.data.message) })
+        assert.deepEqual(intent, { surfaceOp: { op: 'replace', startSeq: original.seq, endSeq: original.seq }, sourceEventSeqs: [original.seq] })
+        assert.deepEqual({ ...replacement, message: { ...replacement.message, content: original.data.message.content } }, original.data)
+        assert.match(replacement.message.content[0].text, new RegExp(`"seq":${original.seq}`))
+        assert.doesNotMatch(replacement.message.content[0].text, /secret-command/)
+      }
+      assert.ok([anchor, failure, rich].every(event => h.session.surface.nodes.includes(event.seq)))
+      assert.match(anchor.data.message.content[0].text, /3#ZQ\| real anchor/)
+      const reclaimed = before - h.ctx.tokenMeter.measure(h.session).totalTokens
+      assert.ok(reclaimed > 3000)
+      assert.deepEqual(h.audits, [{ maskedCount: 2, estimatedReclaimedTokens: reclaimed }])
+      await h.stopping()
+      assert.equal(h.batches.length, 1)
+      const reread = h.registered.find(tool => tool.name === 'reread_observation')
+      const exec = { agent: h.agent, signal: h.turnAbort.signal }
+      h.settings.observationMaskingEnabled = false // Active pointers still work.
+      assert.deepEqual(await reread.execute({ seq: shell.seq }, exec), { content: shell.data.message.content })
+      await assert.rejects(reread.execute({ seq: anchor.seq }, exec), /not a masked observation/i)
+      await assert.rejects(reread.execute({ seq: shell.seq }, { ...exec, agent: { ...h.agent } }), /owning session/i)
+    })
+
+    it('does not observe below the effective watermark and does not commit below the batch floor', async () => {
+      const h = harness(0.47, { masking: true })
+      await prepare(h)
+      Object.assign(h.settings, maskingOptions, { softThreshold: 0.60, maskTriggerThreshold: 0.90, maskMinReclaimTokens: 10000 })
+      await h.stopping()
+      assert.equal(h.reads.length, 0)
+      h.tokens(48000) // Exactly soft - 0.12, not the configured 0.90.
+      await h.stopping()
+      assert.equal(h.reads.length, 1)
+      assert.equal(h.batches.length, 0)
+      h.settings.maskMinReclaimTokens = 2000
+      await h.stopping()
+      assert.equal(h.batches.length, 1)
+      await h.stopping()
+      assert.equal(h.reads.length, 2, 'post-mask pressure crossed below the trigger')
+    })
+
+    for (const outcome of ['foreign observation', 'missing original', 'stale surface', 'abort', 'disabled', 'hidden reader',
+      'pending compaction', 'active native compaction', 'rejected append', 'publication reentry']) {
+      it(`fails closed: ${outcome}`, async () => {
+        const h = harness(0.60, { masking: true, rejectBatch: outcome === 'rejected append', async observe(lease) {
+          if (outcome === 'foreign observation') return { ...lease, header: { ...lease.header } }
+          if (outcome === 'missing original') lease.events = {}
+          if (outcome === 'stale surface') h.session.surface.contentGeneration++
+          if (outcome === 'abort') h.turnAbort.abort()
+          if (outcome === 'disabled') h.settings.observationMaskingEnabled = false
+          return lease
+        } })
+        await prepare(h)
+        Object.assign(h.settings, maskingOptions)
+        if (outcome === 'hidden reader') h.ctx.tools.get = () => undefined
+        if (outcome === 'pending compaction') await h.request()
+        if (outcome === 'active native compaction') await h.event('compaction/start', { compactionId: 'active', turn: 2 })
+        if (outcome === 'publication reentry') Object.defineProperty(h.session, 'currentBatchPublication', { value: h.events.at(-1) })
+        const revision = h.session.seq
+        await h.preStep()
+        assert.equal(h.session.seq, revision)
+        assert.equal(h.batches.length, 0)
+        assert.ok(!h.audits.some(record => 'maskedCount' in record))
+        if (['hidden reader', 'pending compaction', 'active native compaction', 'publication reentry'].includes(outcome)) assert.equal(h.reads.length, 0)
+      })
+    }
   })
 })
