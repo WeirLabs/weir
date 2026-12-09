@@ -6,6 +6,10 @@
 // @deepseek-ai imports). The service is a preset service, so the row sits in
 // the `delegation` group with `weirWorktreeLanes` isolated (S24 / S26 S-A).
 import { join } from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { emitWorktreeQuestionSettled, registerStatusProbe } from '../status/bridge.js'
+import { LEDGER_FILE, validateLedger } from './ledger.js'
+import { isActive } from './state.js'
 import { AUDIT_TYPES, createAudit } from '../shared/audit.js'
 import { userTextMessage } from '../shared/user-message.js'
 import { DOCTRINE_SECTION_ORDER } from '../core/doctrine.js'
@@ -87,6 +91,7 @@ function apply(ctx, config = {}) {
   const globalApprove = () => resolveApproveMode(undefined, settings?.get?.('worktree')?.autoApprove)
   /** GUI language last reported by the browser per session (decision-card copy). @type {Map<string, string>} */
   const locales = new Map()
+  const statusRepos = new WeakMap()
   /** Optional executors, captured when (and if) they mount. @type {{ shell?: any, sandboxPolicy?: any }} */
   const shellRef = {}
   ctx.inject?.(['shell'], (/** @type {any} */ scope) => {
@@ -171,8 +176,12 @@ function apply(ctx, config = {}) {
       // Worktree mode is a write guard, not whether an existing lane is visible.
       disposers.push(ctx.on?.('agent/created', async (/** @type {any} */ context) => {
         if (isDelegatedChild(context)) return
-        const cwd = context.agent?.session?.header?.cwd
-        if (cwd) await service.repoFor(cwd).catch(() => {}) // non-repo sessions still start normally
+        const session = context.agent?.session
+        const cwd = session?.header?.cwd
+        if (cwd) {
+          const repo = await service.repoFor(cwd).catch(() => null)
+          if (repo) statusRepos.set(session, repo)
+        }
       }))
     }
     const commands = ctx.get?.('commands')
@@ -298,7 +307,29 @@ function apply(ctx, config = {}) {
     return offEndpoints
   })
 
+  const offStatusProbe = registerStatusProbe('worktree', async ({ session, sessionId }) => {
+    const { enabled } = settingsNow()
+    const counts = { enabled, activeCount: 0, landableCount: 0, dirtyCount: 0 }
+    if (!enabled) return counts
+    const repo = statusRepos.get(session)
+    if (!repo) return counts
+    // Read the atomically published ledger without discovery, locks, Git,
+    // reconciliation, or the normal reader's corruption backup writes.
+    let text
+    try { text = await readFile(join(repo.rootPath, LEDGER_FILE), 'utf8') }
+    catch (error) { if (error?.code === 'ENOENT') return counts; throw error }
+    const ledger = JSON.parse(text)
+    if (validateLedger(ledger)) return null
+    for (const lane of ledger.lanes) {
+      if (lane.ownerSession !== sessionId) continue
+      if (isActive(lane)) counts.activeCount++
+      if (lane.state === 'landable') counts.landableCount++
+      if (lane.state === 'dirty') counts.dirtyCount++
+    }
+    return counts
+  })
   return () => {
+    offStatusProbe()
     offSettings?.()
     offProjection?.()
     offEndpoints()
@@ -325,16 +356,17 @@ export function createAsk(ctx) {
   return (agent, questions, signal) => {
     const userQuestions = ctx.get?.('userQuestions')
     if (!userQuestions?.ask) return Promise.reject(Object.assign(new Error('no user-questions service'), { code: 'NO_PROVIDER' }))
-    if (NOTIFY_CARD_IDS.has(questions?.[0]?.id)) {
-      // Pure notification: the event lives on the cordis bus only (never the
-      // session log), and a listener failure must never break the ask.
-      try {
-        ctx.emit('worktree/question', agent?.session, { question: questions[0].question })
-      } catch (/** @type {any} */ error) {
-        ctx.logger?.warn?.(`worktree: question notify emit failed: ${error?.message ?? error}`)
-      }
+    if (!NOTIFY_CARD_IDS.has(questions?.[0]?.id)) return userQuestions.ask({ questions, agent, ...(signal ? { signal } : {}) })
+    const payload = { question: questions[0].question }
+    try { ctx.emit('worktree/question', agent?.session, payload) }
+    catch (/** @type {any} */ error) { ctx.logger?.warn?.(`worktree: question notify emit failed: ${error?.message ?? error}`) }
+    const done = () => emitWorktreeQuestionSettled(agent?.session?.id, payload)
+    try {
+      return Promise.resolve(userQuestions.ask({ questions, agent, ...(signal ? { signal } : {}) })).finally(done)
+    } catch (error) {
+      done()
+      throw error
     }
-    return userQuestions.ask({ questions, agent, ...(signal ? { signal } : {}) })
   }
 }
 /**

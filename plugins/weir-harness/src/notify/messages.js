@@ -46,7 +46,7 @@ export function formatDuration(ms) {
  * @typedef {{ title: string, body: string, urgent: boolean }} Note
  *
  * @typedef {(
- *   { type: 'completed', durationMs?: number } |
+ *   { type: 'completed', durationMs?: number, subagentCount?: number } |
  *   { type: 'failed', detail?: string } |
  *   { type: 'stopped', detail?: string } |
  *   { type: 'approval', toolName?: string } |
@@ -70,7 +70,9 @@ export function compose(spec, label) {
   switch (spec.type) {
     case 'completed': {
       const took = spec.durationMs === undefined ? '' : ` in ${formatDuration(spec.durationMs)}`
-      return { title: 'Task finished', body: withSession(`finished${took}`), urgent: false }
+      const count = spec.subagentCount ?? 0
+      const collaborators = count > 0 ? ` (${count} subagent${count === 1 ? '' : 's'})` : ''
+      return { title: 'Task finished', body: withSession(`finished${took}${collaborators}`), urgent: false }
     }
     case 'failed': {
       const detail = clean(spec.detail, MAX_FRAGMENT)

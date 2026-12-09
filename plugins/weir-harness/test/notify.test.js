@@ -1,3 +1,7 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { clearStatusBridge, emitSupervisionSettled, registerStatusProbe } from '../src/status/bridge.js'
+import { createAsk } from '../src/worktree/index.js'
 import { describe, expect, it } from './helpers.js'
 import {
   attentionOfToolCall,
@@ -151,7 +155,9 @@ describe('platform commands', () => {
   it('Windows hands the text over through the environment with an encoded script', () => {
     const command = buildCommand('win32', note, { sound: false })
     expect(command.file).toBe('powershell.exe')
-    expect(command.env).toEqual({ DSH_NOTIFY_TITLE: note.title, DSH_NOTIFY_BODY: note.body, DSH_NOTIFY_SILENT: '1' })
+    expect(command.env).toEqual({ DSH_NOTIFY_TITLE: note.title, DSH_NOTIFY_BODY: note.body, DSH_NOTIFY_SILENT: '1',
+      DSH_NOTIFY_AUMID: 'DeepSeek.Harness.Weir', DSH_NOTIFY_DISPLAY_NAME: 'DeepSeek Harness',
+      DSH_NOTIFY_ICON_ICO: '', DSH_NOTIFY_ICON_PNG_URI: '', DSH_NOTIFY_ATTRIBUTION: 'DeepSeek Harness' })
     const encoded = command.args[command.args.indexOf('-EncodedCommand') + 1]
     const script = Buffer.from(encoded, 'base64').toString('utf16le')
     expect(script).toContain('$env:DSH_NOTIFY_TITLE')
@@ -460,10 +466,10 @@ describe('notify plugin wiring', () => {
     expect(warnings.some((message) => message.includes('boom'))).toBe(true)
   })
 
-  it('apply returns a disposer and registers the four listeners', () => {
+  it('apply returns a disposer and registers lifecycle listeners', () => {
     const handlers = {}
     const dispose = apply({ on: (name, handler) => { handlers[name] = handler }, get: () => undefined, logger: { warn: () => {} } }, {})
-    expect(Object.keys(handlers).sort()).toEqual(['agent/status', 'session/disposed', 'session/event', 'worktree/question'])
+    expect(Object.keys(handlers).sort()).toEqual(['agent/disposed', 'agent/status', 'session/disposed', 'session/event', 'subagent/start', 'worktree/question'])
     expect(typeof dispose).toBe('function')
     dispose()
   })
@@ -507,12 +513,12 @@ describe('apply routing by platform', () => {
     }
     return { ctx, paths, routes, handlers }
   }
-  const permissionPaths = ['/api/weir-notify/permissions/action', '/api/weir-notify/permissions/status']
+  const commonPaths = ['/api/weir-notify/permissions/action', '/api/weir-notify/permissions/status', '/api/weir-status/view', '/api/weir-status/sidebar']
 
-  it('Windows registers only the permission endpoints: there is no page leg to pull or ack', async () => {
+  it('Windows registers status and permission endpoints without a page leg', async () => {
     const { ctx, paths, routes } = routedCtx()
     const dispose = apply(ctx, {}, { platform: 'win32' })
-    expect([...paths].sort()).toEqual([...permissionPaths].sort())
+    expect([...paths].sort()).toEqual([...commonPaths].sort())
     expect(paths).not.toContain('/api/weir-notify/web/pull')
     expect(paths).not.toContain('/api/weir-notify/web/ack')
     // the injected platform reaches the endpoints, so the panel stays hidden there
@@ -524,7 +530,7 @@ describe('apply routing by platform', () => {
   it('macOS registers the page endpoints as well', () => {
     const { ctx, paths } = routedCtx()
     const dispose = apply(ctx, {}, { platform: 'darwin' })
-    const expected = [...permissionPaths, '/api/weir-notify/web/ack', '/api/weir-notify/web/pull']
+    const expected = [...commonPaths, '/api/weir-notify/web/ack', '/api/weir-notify/web/pull']
     expect([...paths].sort()).toEqual(expected.sort())
     dispose()
   })
@@ -532,7 +538,7 @@ describe('apply routing by platform', () => {
   it('the disposer tolerates the absent channel and shuts the listeners down', () => {
     const { ctx, handlers } = routedCtx()
     const dispose = apply(ctx, {}, { platform: 'win32' })
-    expect(Object.keys(handlers).sort()).toEqual(['agent/status', 'session/disposed', 'session/event', 'worktree/question'])
+    expect(Object.keys(handlers).sort()).toEqual(['agent/disposed', 'agent/status', 'session/disposed', 'session/event', 'subagent/start', 'worktree/question'])
     dispose()
     expect(Object.keys(handlers)).toHaveLength(0)
   })
@@ -640,4 +646,265 @@ describe('notify routing through the web channel', () => {
     handlers['session/event']({ id: 'a', header: {} }, { type: 'approval/asked', data: { toolName: 'bash' }, time: Date.now() })
     expect(systemSent).toHaveLength(1)
   })
+})
+
+test('Windows custom identity sends data only and falls back through the same guarded Toast XML', () => {
+  const note = { title: '"<&', body: '$(whoami)', urgent: true }
+  const command = buildCommand('win32', note, { sound: false, branding: {
+    aumid: 'DeepSeek.Test', displayName: 'Title & brand',
+    icoPath: '\\\\?\\C:\\cache\\icon.ico', pngPath: 'C:\\cache space\\logo.png',
+  } })
+  const script = Buffer.from(command.args.at(-1), 'base64').toString('utf16le')
+  assert.equal(command.env.DSH_NOTIFY_AUMID, 'DeepSeek.Test')
+  assert.equal(command.env.DSH_NOTIFY_DISPLAY_NAME, 'Title & brand')
+  assert.equal(command.env.DSH_NOTIFY_ATTRIBUTION, 'Title & brand')
+  assert.equal(command.env.DSH_NOTIFY_ICON_ICO, 'C:\\cache\\icon.ico')
+  assert.equal(command.env.DSH_NOTIFY_ICON_PNG_URI, 'file:///C:/cache%20space/logo.png')
+  for (const key of ['TITLE', 'BODY', 'ICON_PNG_URI', 'ATTRIBUTION']) {
+    assert.ok(script.includes(`::Escape($env:DSH_NOTIFY_${key})`))
+  }
+  for (const text of [note.body, note.title, command.env.DSH_NOTIFY_DISPLAY_NAME, command.env.DSH_NOTIFY_ICON_ICO]) assert.ok(!script.includes(text))
+  assert.ok(script.includes('HKCU:\\Software\\Classes\\AppUserModelId\\$customAppId'))
+  assert.match(script, /if \(\$env:DSH_NOTIFY_ICON_ICO\) \{\s+Set-ItemProperty -LiteralPath \$key -Name IconUri/)
+  assert.match(script, /-Name DisplayName -Value \$env:DSH_NOTIFY_DISPLAY_NAME/)
+  assert.match(script, /-Name IconBackgroundColor -Value '0'/)
+  assert.match(script, /appLogoOverride/)
+  assert.ok(!script.includes('hint-crop'))
+  assert.match(script, /placement='attribution'/)
+  assert.match(script, /try \{ \$setting = \$notifier\.Setting \} catch \{[^}]+0x80070490[^}]+\{ throw \}/)
+  assert.match(script, /'DisabledForUser', 'DisabledForApplication', 'DisabledByGroupPolicy', 'DisabledByManifest'/)
+  assert.match(script, /if \(\$disabled -contains "\$setting"\) \{[^}]+exit 3[^}]+\}\s+\$notifier\.Show\(\$toast\)/)
+  assert.match(script, /Show-Toast \$customAppId\s+\} catch \{[^}]+Show-Toast '\{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7\}\\WindowsPowerShell\\v1.0\\powershell.exe'/)
+})
+
+test('Windows resolves branding once and warns once for a successful fallback', () => {
+  const calls = [], warnings = []
+  let resolved = 0
+  const notifier = createNotifier({ platform: 'win32', env: {}, logger: { warn: message => warnings.push(message) },
+    resolveBranding: () => { resolved++; return { aumid: 'DeepSeek.Test', displayName: 'Test', icoPath: 'C:\\test.ico' } },
+    execFile: (_file, _args, options, callback) => {
+      calls.push(options.env.DSH_NOTIFY_ICON_ICO)
+      callback(null, '', 'Custom toast identity failed; using PowerShell: cannot register\n')
+    },
+  })
+  for (let i = 0; i < 2; i++) assert.equal(notifier.send({ title: 'T', body: 'B', urgent: false }, { sound: true }), true)
+  assert.equal(resolved, 1)
+  assert.deepEqual(calls, ['C:\\test.ico', 'C:\\test.ico'])
+  assert.equal(warnings.length, 1)
+})
+
+function orchestration(t, { preset = 'weir', config = {} } = {}) {
+  let time = 1_000_000, next = 1, jobListener
+  const timers = new Map(), handlers = new Map(), agents = new Map(), jobs = [], notes = []
+  const root = { id: 'root', status: 'idle', session: { id: 'root', header: { cwd: '/work/协作', agentPreset: preset } } }
+  agents.set(root.id, root)
+  const ctx = {
+    on(name, run) { handlers.set(name, run); return () => handlers.delete(name) },
+    get(key) {
+      if (key === 'agentPresets') return { presetForSession: session => session.header.agentPreset }
+      if (key === 'sessions') return { get: id => agents.get(id)?.session }
+      if (key === 'agents') return { get: id => agents.get(id), list: () => [...agents.values()] }
+      if (key === 'jobs') return { list: () => jobs, events: { subscribe(filter, listener) {
+        assert.deepEqual(filter, { owners: 'all' })
+        jobListener = listener
+        return () => { jobListener = undefined }
+      } } }
+    },
+  }
+  const dispose = wire(ctx, config, {
+    notifier: { send(note) { notes.push(note); return true } }, now: () => time,
+    setTimer(fn, ms) { const id = next++; timers.set(id, { fn, ms, at: time + ms }); return id },
+    clearTimer: id => timers.delete(id),
+  })
+  t.after(() => { dispose(); clearStatusBridge() })
+  const emit = (type, data, session = root.session) => handlers.get('session/event')(session, { type, data, time })
+  const status = (agent, value) => { agent.status = value; handlers.get('agent/status')({ agent, status: value }) }
+  return { ctx, agents, handlers, jobs, notes, root, timers, emit, status, dispose, state: () => dispose.getNotifyState(root.id),
+    advance(ms) {
+      const end = time + ms
+      while (timers.size) {
+        const [id, timer] = [...timers.entries()].sort((a, b) => a[1].at - b[1].at)[0]
+        if (timer.at > end) break
+        time = timer.at
+        timers.delete(id)
+        timer.fn()
+      }
+      time = end
+    },
+    add(id, status = 'running') {
+      const child = { id, status, session: { id, header: { parentSession: root.id, origin: 'subagent' } } }
+      agents.set(id, child)
+      return child
+    },
+    start() { emit('turn/start') }, end() { emit('turn/end', { reason: { kind: 'completed' } }) },
+    startJob(id, childId) {
+      const job = { id, childId, owner: root.id, status: 'running', kind: 'subagent' }
+      jobs.push(job)
+      jobListener({ type: 'registered', job })
+      return job
+    },
+    settleJob(job) { job.status = 'completed'; jobListener?.({ type: 'settled', job }) },
+  }
+}
+
+test('Weir keeps a cross-turn episode, deduplicates collaborators and retracts the fallback on wake', t => {
+  const h = orchestration(t, { preset: 'weir-creative' })
+  h.emit('user/message', { source: { kind: 'user' } })
+  h.start()
+  const job = h.startJob('job')
+  const kid = h.add('kid')
+  h.handlers.get('subagent/start')({ id: kid.id, parentSessionId: 'root' })
+  job.childId = kid.id
+  const shortForeground = h.add('foreground')
+  h.handlers.get('subagent/start')({ id: shortForeground.id, parentSessionId: 'root' })
+  h.agents.delete(shortForeground.id)
+  h.advance(20_000)
+  h.end()
+  assert.equal(h.timers.size, 0)
+  assert.equal(h.state().awaitingChildren, true)
+  h.advance(70_000)
+  h.settleJob(job)
+  h.status(kid, 'idle')
+  assert.equal([...h.timers.values()][0].ms, DEFAULTS.childSettleMs)
+  h.state().subagentIds.clear()
+  assert.equal(h.state().subagentIds.size, 2)
+  h.status(h.root, 'running')
+  assert.equal(h.timers.size, 0)
+  assert.equal(h.state().awaitingChildren, false)
+  h.emit('user/message', { source: { kind: 'subagent-settled' } })
+  h.start()
+  h.advance(5_000)
+  h.end()
+  h.status(h.root, 'idle')
+  h.advance(DEFAULTS.settleMs)
+  assert.deepEqual(h.notes.map(note => note.body), ['协作 — finished in 1m 35s (2 subagents)'])
+  assert.equal(h.state().startedAt, null)
+})
+
+test('Weir fallback converges once after settlement with no wake, against total episode duration', t => {
+  const h = orchestration(t, { config: { childSettleMs: 2500 } })
+  h.start()
+  const kid = h.add('kid')
+  h.end()
+  h.advance(15_000)
+  h.agents.delete(kid.id)
+  h.handlers.get('agent/disposed')({ agent: kid })
+  assert.equal(h.timers.size, 1)
+  h.advance(2499)
+  assert.equal(h.notes.length, 0)
+  h.advance(1)
+  h.handlers.get('agent/disposed')({ agent: kid })
+  h.advance(10_000)
+  assert.deepEqual(h.notes.map(note => note.body), ['协作 — finished in 18s (1 subagent)'])
+})
+
+test('a supervised retry gap blocks completion until coordinator settlement', t => {
+  const h = orchestration(t, { config: { minTurnSeconds: 0 } })
+  const kid = h.add('kid', 'idle')
+  const member = { id: kid.id, status: 'running', retries: 1 }
+  registerStatusProbe('delegate', () => ({ children: [member], groups: [] }))
+  h.start()
+  h.end()
+  h.status(kid, 'idle')
+  h.advance(100_000)
+  assert.equal(h.notes.length + h.timers.size, 0)
+  member.status = 'blocked'
+  emitSupervisionSettled('root', kid.id)
+  h.advance(DEFAULTS.childSettleMs)
+  assert.match(h.notes[0].body, /1 subagent/)
+})
+
+test('bash daemons and idle residents do not block or inflate collaborator count', t => {
+  const h = orchestration(t)
+  h.jobs.push({ kind: 'bash', status: 'running', id: 'daemon' })
+  h.add('resident', 'idle')
+  h.start()
+  h.advance(20_000)
+  h.end()
+  h.advance(DEFAULTS.settleMs)
+  assert.deepEqual(h.notes.map(note => note.body), ['协作 — finished in 20s'])
+})
+
+test('non-Weir completion ignores live children and preserves single-turn timing', t => {
+  const h = orchestration(t, { preset: 'standard' })
+  h.emit('user/message', { source: { kind: 'user' } })
+  h.advance(30_000)
+  h.start()
+  h.startJob('active')
+  h.add('kid')
+  h.advance(20_000)
+  h.end()
+  h.advance(DEFAULTS.settleMs)
+  assert.deepEqual(h.notes.map(note => note.body), ['协作 — finished in 20s'])
+  assert.equal(h.state(), null)
+})
+
+test('attention bypasses an active job and exact answers clear only their own pending prompt', async t => {
+  const h = orchestration(t)
+  h.start()
+  const kid = h.add('kid')
+  h.startJob('active')
+  h.emit('approval/asked', { id: 'a', toolName: 'bash' }, kid.session)
+  h.emit('tool/call', { name: 'exit_plan_mode', callId: 'b', arguments: '{}' })
+  assert.equal(h.state().waitingUser, true)
+  h.emit('approval/decided', { id: 'a' }, kid.session)
+  assert.equal(h.state().waitingUser, true)
+  h.emit('tool/result', { callId: 'b' })
+  assert.equal(h.state().waitingUser, false)
+  let answer
+  const ask = createAsk({ get: () => ({ ask: () => new Promise(resolve => { answer = resolve }) }),
+    emit: (key, ...args) => h.handlers.get(key)(...args) })
+  const waiting = ask(h.root, [{ id: 'merge', question: 'Merge?' }])
+  assert.equal(h.state().waitingUser, true)
+  answer({ answers: [] })
+  await waiting
+  assert.equal(h.state().waitingUser, false)
+  h.emit('turn/end', { reason: { kind: 'error', error: { message: '503' } } })
+  assert.deepEqual(h.notes.map(note => note.title), ['Approval needed', 'Plan ready for review', 'Question for you', 'Task failed'])
+  assert.equal(h.state().lastOutcome, 'failed')
+})
+
+for (const clear of ['abort', 'session/disposed']) {
+  test(`Weir ${clear} clears episode and fallback timer`, t => {
+    const h = orchestration(t, { config: { minTurnSeconds: 0 } })
+    h.start()
+    const job = h.startJob('j', 'j-child')
+    h.end()
+    h.settleJob(job)
+    assert.equal(h.timers.size, 1)
+    if (clear === 'abort') h.emit('turn/end', { reason: { kind: 'aborted', reason: { kind: 'user' } } })
+    else h.handlers.get(clear)(h.root.session)
+    h.advance(100_000)
+    assert.equal(h.state(), null)
+    assert.equal(h.timers.size + h.notes.length, 0)
+  })
+}
+
+test('a short Weir turn keeps its start time if a follow-up supersedes the quiet window', t => {
+  const h = orchestration(t)
+  h.start()
+  h.advance(5_000)
+  h.end()
+  h.status(h.root, 'running')
+  h.start()
+  h.advance(10_000)
+  h.end()
+  h.status(h.root, 'idle')
+  h.advance(DEFAULTS.settleMs)
+  assert.deepEqual(h.notes.map(note => note.body), ['协作 — finished in 15s'])
+})
+
+test('a new child job invalidates the old fallback quiet window', t => {
+  const h = orchestration(t, { config: { minTurnSeconds: 0 } })
+  h.start()
+  const first = h.startJob('first', 'first-child')
+  h.end()
+  h.settleJob(first)
+  h.advance(1_500)
+  const second = h.startJob('second', 'second-child')
+  h.settleJob(second)
+  h.advance(500)
+  assert.equal(h.notes.length, 0)
+  h.advance(1_500)
+  assert.deepEqual(h.notes.map(note => note.body), ['协作 — finished in 4s (2 subagents)'])
 })

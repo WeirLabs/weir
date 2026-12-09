@@ -4,6 +4,7 @@
 // supervision-mount); apply() only constructs and wires them. The terminal-
 // evidence cold readers live in src/shared/terminal-evidence.js (shared with
 // the worktree plugin).
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { CURATED_AGENTS } from './agents.js'
 import { DEFAULT_CATEGORIES } from './categories.js'
 import { createSettingsOverlay } from './settings-overlay.js'
@@ -22,6 +23,7 @@ import { isDelegatedChild } from '../shared/child-scope.js'
 import { createChildComposition, validReceipt } from './child-composition.js'
 import { createChildReplayStore } from './child-replay-store.js'
 import { userTextMessage } from '../shared/user-message.js'
+import { registerStatusProbe } from '../status/bridge.js'
 import {
   DELEGATE_TARGETS_SECTION_NAME,
   DELEGATE_TARGETS_SECTION_ORDER_OFFSET,
@@ -118,6 +120,15 @@ function apply(ctx, config = {}) {
 
   // Apply the reserved composition before initial delivery; on cold resume,
   // restore restrictions from the separate host-owned spawn receipt.
+  // JobView has no child id. Carry the exact job handle through the async
+  // starter rather than trying to match labels (which need not be unique).
+  const jobScope = new AsyncLocalStorage()
+  const jobs = ctx.get('jobs')
+  const delegateJobs = jobs && {
+    start: spec => jobs.start({ ...spec, run: handle => jobScope.run(handle.id, () => spec.run(handle)) }),
+    wait: (...args) => jobs.wait(...args),
+    remove: (...args) => jobs.remove(...args),
+  }
   const composition = createChildComposition({
     ctx,
     audit,
@@ -134,7 +145,7 @@ function apply(ctx, config = {}) {
     restrictableNames: () => ctx.tools.view?.(undefined)?.restrictableNames,
     // Feed the supervision catalog cross-check the same durable fact without a
     // file re-read (spawn-fact lane decides orphan resurrection).
-    onSpawn: mount.noteSpawnFact,
+    onSpawn: fact => mount.noteSpawnFact({ ...fact, jobId: jobScope.getStore() }),
     readTasteSlice: (childId) => tasteBroker()?.loadChildSlice(childId),
   })
 
@@ -150,7 +161,7 @@ function apply(ctx, config = {}) {
     preflightLoadSkills,
       subagents: ctx.subagents,
       agents: ctx.get('agents'),
-      jobs: ctx.get('jobs'),
+      jobs: delegateJobs,
       coordinatorFor,
       lanes,
       tasteBroker,
@@ -201,7 +212,9 @@ function apply(ctx, config = {}) {
     }
   }
 
+  const offStatusProbe = registerStatusProbe('delegate', mount.statusFor)
   return () => {
+    offStatusProbe()
     offModeGuard()
     mount.dispose()
     composition.dispose()

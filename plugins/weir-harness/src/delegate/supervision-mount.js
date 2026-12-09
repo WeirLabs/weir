@@ -11,6 +11,7 @@ import { AUDIT_TYPES } from '../shared/audit.js'
 import { userTextMessage } from '../shared/user-message.js'
 import { contentText } from '../shared/content-text.js'
 import { SPAWN_FACT_RECORD_TYPE } from './child-composition.js'
+import { emitSupervisionSettled } from '../status/bridge.js'
 
 /** DSH's catalog includes transitive descendants and diagnostic rows. */
 export async function listDirectChildren(subagents, parentId) {
@@ -33,7 +34,7 @@ const isSupervisionFact = (record, id) => record?.session === id && (
  * @param {() => object} deps.supervisionNow - overlay getter for supervision tuning
  * @param {(child: object, parent: object, stillCold: () => boolean, onProven?: () => void) => unknown} [deps.onColdTerminal]
  * @param {(childId: string, parent: object) => unknown} [deps.onChildSettled] - a member reached a terminal fact (worktree lane settlement)
- * @returns {{ coordinatorFor: (parent: object) => Promise<object>, childStatusFor: (parent: any, childId: string) => string | undefined, noteSpawnFact: (fact: { session?: object | null, childId: string, lane?: string }) => void, dispose: () => void }}
+ * @returns {{ coordinatorFor: (parent: object) => Promise<object>, childStatusFor: (parent: any, childId: string) => string | undefined, statusFor: (target: import('../status/bridge.js').StatusTarget) => import('../status/bridge.js').DelegateStatus | null, noteSpawnFact: (fact: { session?: object | null, childId: string, lane?: string, jobId?: string }) => void, dispose: () => void }}
  */
 export function mountSupervision({ ctx, audit, settings, supervisionNow, onChildSettled, onColdTerminal }) {
   // Supervised group coordinators, one per parent session.
@@ -45,7 +46,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
   // child as mode 'continuable' (see untrackedCatalogEntries). Live spawns
   // register through noteSpawnFact; a restart rebuild fills the same map from
   // the rehydrated state.
-  /** @type {Map<string, Map<string, { childId: string, lane?: string }>>} */
+  /** @type {Map<string, Map<string, import('../status/bridge.js').Spawn>>} */
   const spawnFacts = new Map()
   function spawnFactsFor(parentId) {
     let facts = spawnFacts.get(parentId)
@@ -60,7 +61,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
     const parentId = fact?.session?.id
     if (typeof parentId !== 'string' || parentId.length === 0) return
     if (typeof fact.childId !== 'string' || fact.childId.length === 0) return
-    spawnFactsFor(parentId).set(fact.childId, { childId: fact.childId, lane: typeof fact.lane === 'string' ? fact.lane : undefined })
+    spawnFactsFor(parentId).set(fact.childId, { childId: fact.childId, lane: fact.lane, jobId: fact.jobId })
   }
   // STATUS/turn-end is a bookkeeping fact, never proof the driver stopped.
   // This gate exists even when Edit Lock is disabled in the composition.
@@ -175,6 +176,10 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
         },
         onFact: (fact) => {
           audit(parent.session, `${AUDIT_TYPES.supervision}/${fact.kind}`, fact)
+          if (fact.kind === 'settle' || fact.kind === 'terminate') {
+            // Read after the coordinator commits its state (including recovery).
+            queueMicrotask(() => { if (isCurrent()) emitSupervisionSettled(parent.id, fact.childId) })
+          }
           // A settled or terminated member frees its worktree lane (the host
           // checks the lane) — TERMINAL outcomes only (resumable-lane-workers
           // D1), with terminality defined by the shared isTerminalStatus
@@ -371,7 +376,16 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
     const member = entry.coordinator.memberOf(childId)
     return member?.id === childId ? member.status : undefined
   }
-  return { coordinatorFor, childStatusFor, noteSpawnFact, dispose }
+  function statusFor({ agent }) {
+    if (!isRoot(agent) || ctx.get?.('agents')?.get?.(agent.id) !== agent) return null
+    const entry = coordinators.get(agent.id)
+    if (entry && entry.parent !== agent) return null
+    const spawns = spawnFacts.get(agent.id)
+    if (!entry && !spawns) return null
+    const { children, groups } = entry?.coordinator.snapshot() ?? { children: [], groups: [] }
+    return { children, groups, spawns: [...(spawns?.values() ?? [])].map(fact => ({ ...fact })) }
+  }
+  return { coordinatorFor, childStatusFor, statusFor, noteSpawnFact, dispose }
 }
 
 // Read only the child's own latest matched turn. The installed host persists

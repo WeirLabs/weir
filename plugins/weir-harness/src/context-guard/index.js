@@ -12,6 +12,7 @@ import { unconfirmedRequest } from './recovery.js'
 import { userTextMessage } from '../shared/user-message.js'
 import { isGenuineUserMessage, overlayConfig } from '../shared/runtime-messages.js'
 import { createAudit, AUDIT_TYPES } from '../shared/audit.js'
+import { registerStatusProbe } from '../status/bridge.js'
 
 const name = 'weir-context-guard'
 const inject = ['tools', 'agents', 'tokenMeter', 'compaction', 'llm', 'sessionProjections']
@@ -76,6 +77,7 @@ async function apply(ctx, config = {}) {
       state.key = key
       state.version++
       state.pressure = createPressureState(opts)
+      state.ratio = undefined
     }
     return { state, opts, route }
   }
@@ -139,6 +141,7 @@ async function apply(ctx, config = {}) {
       if (maskedGeneration !== undefined) tokens = ctx.tokenMeter.measure(session).totalTokens
     }
     const pressure = computePressure(tokens, window)
+    state.ratio = pressure
     const decision = state.pressure.evaluate(pressure, boundary)
     if (decision.kind === 'force') request(agent, 'hard', signal)
     // The awaited pre-step waterfall delivers advisories without append reentry.
@@ -388,8 +391,21 @@ async function apply(ctx, config = {}) {
       return { queued: true, requestId: accepted.id, text: `Compaction request ${accepted.id} queued, not completed. The turn will end. If maintenance is busy or another wake wins, it will be blocked without background retry.${echoed.length ? `\nAccepted model handoff:\n${echoed.join('\n')}` : ''}` }
     },
   })
+  const offStatusProbe = registerStatusProbe('contextGuard', ({ agent }) => {
+    if (!agent || !live(agent)) return null
+    const state = states.get(agent)
+    const { enabled, softThreshold, hardThreshold } = readOptions()
+    const ratio = enabled ? state?.ratio ?? null : null
+    return {
+      ratio,
+      level: ratio === null ? 'unknown' : ratio >= hardThreshold ? 'hard' : ratio >= softThreshold ? 'soft' : 'normal',
+      compactionState: state?.blocked ? 'blocked' : pending(state?.request) ||
+        (state?.request?.kind === 'applied' && !state.request.delivered) ? 'pending' : 'idle',
+    }
+  })
   return () => {
     disposed = true
+    offStatusProbe()
     for (const [agent, state] of states) settle(agent, state, 'cancelled', { reason: 'Coordinator disposed.' })
     states.clear()
   }

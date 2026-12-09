@@ -25,6 +25,10 @@ import { feedBlackboardRemoteBridge } from './remote.js'
 import { DOCTRINE_SECTION_ORDER } from '../core/doctrine.js'
 import { AUDIT_TYPES } from '../shared/audit.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
+import { constants } from 'node:fs'
+import { open } from 'node:fs/promises'
+import { trusted, decodeRecord } from './storage.js'
+import { registerStatusProbe } from '../status/bridge.js'
 
 const name = 'weir-blackboard'
 const inject = ['tools', 'systemPrompt']
@@ -502,7 +506,22 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
     }
     const offCreated = ctx.on('agent/created', ensureRoot)
     if (runtime) for (const agent of ctx.get?.('agents')?.list?.() ?? []) void ensureRoot({ agent })
+    const offStatusProbe = registerStatusProbe('blackboard', async ({ agent, session, sessionId }) => {
+      if (!session || isDelegatedChild({ agent: agent ?? { session } })) return null
+      if (!runtime) return { entryCount: (await kernelInstance.entriesOf(sessionId)).length }
+      if (runtime.members.get(sessionId)?.agent !== agent || !agent) return null
+      // Durable kernel reads are writer transactions. Read the existing
+      // sidecar directly without ensure, migration, or a writer claim.
+      const { file } = await runtime.storage.locate(sessionId, session.header?.cwd)
+      if (!await trusted(file, 'file', true)) return { entryCount: 0 }
+      const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+      try {
+        if (!(await handle.stat()).isFile()) return null
+        return { entryCount: decodeRecord(await handle.readFile('utf8'), sessionId).entries.length }
+      } finally { await handle.close() }
+    })
     return () => {
+      offStatusProbe()
       // Fence pending calls before removing the only disposal observer.
       const closed = lifecycle?.close()
       offCreated?.(); offTerminate?.(); offDisposed?.(); offRelease(); offBridge(); disposeRetrievalSection?.(); disposeRetrievalVariable?.(); disposeWorkerSection?.(); disposeWorkerVariable?.(); disposeForkProvenance()

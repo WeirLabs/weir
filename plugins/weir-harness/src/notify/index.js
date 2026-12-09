@@ -9,8 +9,11 @@
 // command (./notifier.js); a delivery failure can never reach a turn.
 // Plain ESM, ctx-only.
 import { basename } from 'node:path'
-import { overlayConfig } from '../shared/runtime-messages.js'
-import { attentionOfToolCall, classifyTurnEnd, createCoalescer, DEFAULTS, isChildSession } from './policy.js'
+import { isGenuineUserMessage, overlayConfig } from '../shared/runtime-messages.js'
+import { childIdForJob, collectChildren, isWeirPreset, presetOf, rootIdOf } from '../status/aggregator.js'
+import { onSupervisionSettled, onWorktreeQuestionSettled } from '../status/bridge.js'
+import { wireStatusEndpoints } from '../status/endpoint.js'
+import { attentionOfToolCall, classifyTurnEnd, createCoalescer, DEFAULTS, isChildSession, isUserAbort } from './policy.js'
 import { compose } from './messages.js'
 import { createNotifier } from './notifier.js'
 import { RENOTIFY, tagFor } from './tags.js'
@@ -41,8 +44,8 @@ const MAX_ANCESTORS = 8
  * permission granted, Blink never fails the constructor and never fires
  * `error`. The page could therefore only answer `shown`/`pending`, both
  * terminal, which would suppress the fallback forever. So Windows goes
- * straight to the platform command, whose AUMID points at an OS-registered
- * shortcut. The cost: Windows attributes the toast to "Windows PowerShell".
+ * straight to the platform command, which uses a branded Windows AUMID
+ * with the OS-registered PowerShell identity as a fallback.
  */
 export const PAGE_DELIVERY_PLATFORMS = Object.freeze(['darwin', 'linux'])
 
@@ -68,7 +71,7 @@ export function usesPageDelivery(platform) {
 function resolveOptions(ctx, config) {
   const merged = /** @type {Record<string, any>} */ (overlayConfig(ctx, 'notify', config, { defaults: DEFAULTS }))
   for (const key of SWITCHES) if (typeof merged[key] !== 'boolean') merged[key] = /** @type {Record<string, any>} */ (DEFAULTS)[key]
-  for (const key of ['minTurnSeconds', 'settleMs', 'coalesceMs']) {
+  for (const key of ['minTurnSeconds', 'settleMs', 'childSettleMs', 'coalesceMs']) {
     const value = merged[key]
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) merged[key] = /** @type {Record<string, any>} */ (DEFAULTS)[key]
   }
@@ -88,7 +91,7 @@ function resolveOptions(ctx, config) {
  * @param {() => number} [deps.now]
  * @param {(fn: () => void, ms: number) => unknown} [deps.setTimer]
  * @param {(handle: any) => void} [deps.clearTimer]
- * @returns {() => void} disposer
+ * @returns {(() => void) & { getNotifyState: (id: string) => import('../status/aggregator.js').NotifyState | null }}
  */
 export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer, clearTimer }) {
   const startTimer =
@@ -105,6 +108,25 @@ export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer,
   const turnStart = new Map()
   /** @type {Map<string, unknown>} sessionId → pending settle timer */
   const pending = new Map()
+  const episodes = new Map()
+  const lastOutcomes = new Map()
+  // Each prompt is owned by its originating session and correlation id, not
+  // a single boolean that a different child's answer could clear.
+  const prompts = new Map()
+  const liveSession = id => ctx.get?.('sessions')?.get?.(id) ?? ctx.get?.('agents')?.get?.(id)?.session
+  const weirRoot = session => !!session && isWeirPreset(presetOf(ctx, session)) &&
+    (!isChildSession(session) || (session.header?.delegationDepth === 0 && session.header.origin !== 'subagent'))
+
+  function getNotifyState(id) {
+    const episode = episodes.get(id)
+    const waitingUser = !!prompts.get(id)?.size
+    const lastOutcome = lastOutcomes.get(id) ?? null
+    if (!episode && !waitingUser && !lastOutcome) return null
+    return {
+      startedAt: episode?.startedAt ?? null, awaitingChildren: episode?.awaitingChildren ?? false,
+      subagentIds: new Set([...episode?.subagentIds ?? [], ...episode?.pendingJobs ?? []]), waitingUser, lastOutcome, settling: pending.has(id),
+    }
+  }
   // The coalescing window is read once: it is a code-level knob, not a setting.
   const coalescer = createCoalescer(resolveOptions(ctx, config).coalesceMs, now)
 
@@ -124,6 +146,7 @@ export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer,
    * @returns {any}
    */
   function rootOf(session) {
+    if (weirRoot(session)) return session
     const sessions = ctx.get?.('sessions')
     let current = session
     for (let hop = 0; hop < MAX_ANCESTORS && isChildSession(current); hop++) {
@@ -147,12 +170,12 @@ export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer,
     return typeof cwd === 'string' && cwd.length > 0 ? basename(cwd) : ''
   }
 
-  /** @param {any} session @param {import('./messages.js').NoteSpec} spec */
-  function deliver(session, spec) {
+  /** @param {any} session @param {import('./messages.js').NoteSpec} spec @param {boolean} [uniqueEpisode] */
+  function deliver(session, spec, uniqueEpisode = false) {
     const options = resolveOptions(ctx, config)
     if (!options.enabled) return
     const root = rootOf(session)
-    if (!coalescer.accept(`${root?.id ?? session?.id}:${spec.type}`)) return
+    if (!uniqueEpisode && !coalescer.accept(`${root?.id ?? session?.id}:${spec.type}`)) return
     try {
       const note = compose(spec, labelOf(root))
       if (channel) {
@@ -166,6 +189,102 @@ export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer,
     }
   }
 
+  function ensureEpisode(session, at) {
+    let episode = episodes.get(session.id)
+    if (!episode) {
+      episode = { startedAt: at, awaitingChildren: false, subagentIds: new Set(), pendingJobs: new Set() }
+      episodes.set(session.id, episode)
+    }
+    return episode
+  }
+
+  function clearSession(id) {
+    cancelPending(id)
+    episodes.delete(id)
+    lastOutcomes.delete(id)
+    prompts.delete(id)
+  }
+
+  function resumeEpisode(id) {
+    cancelPending(id)
+    const episode = episodes.get(id)
+    if (episode) episode.awaitingChildren = false
+  }
+
+  function prompt(session, kind, id, opening) {
+    const root = rootOf(session)
+    if (!weirRoot(root)) return
+    const key = id && typeof id === 'object' ? id : `${session.id}:${kind}:${id ?? ''}`
+    if (opening) {
+      if (!prompts.has(root.id)) prompts.set(root.id, new Map())
+      prompts.get(root.id).set(key, session.id)
+    } else {
+      prompts.get(root.id)?.delete(key)
+      if (!prompts.get(root.id)?.size) prompts.delete(root.id)
+      checkChildSettlement(root.id)
+    }
+  }
+
+  function clearPrompts(session, kind) {
+    const id = rootOf(session)?.id
+    const open = prompts.get(id)
+    if (!open) return
+    for (const [key, owner] of open) if (owner === session.id && (!kind || typeof key === 'string' && key.startsWith(`${session.id}:${kind}:`))) open.delete(key)
+    if (!open.size) prompts.delete(id)
+  }
+
+  function readActive(id, episode) {
+    let active = 0
+    for (const child of collectChildren(ctx, id)) {
+      if (child.active) active++
+      if (child.childId) {
+        if (child.active || (child.jobId && episode.pendingJobs.has(child.jobId))) episode.subagentIds.add(child.childId)
+        if (child.jobId) episode.pendingJobs.delete(child.jobId)
+      } else if (child.jobId) episode.pendingJobs.add(child.jobId)
+    }
+    return active
+  }
+
+  function finishEpisode(session, episode, endedAt, fallback) {
+    const options = resolveOptions(ctx, config)
+    if (!options.enabled || !options.onComplete) {
+      episodes.delete(session.id)
+      return
+    }
+    pending.set(session.id, startTimer(() => {
+      pending.delete(session.id)
+      if (episodes.get(session.id) !== episode || ctx.get?.('agents')?.get?.(session.id)?.status === 'running') return
+      if (readActive(session.id, episode) || prompts.get(session.id)?.size) {
+        episode.awaitingChildren = true
+        return
+      }
+      episodes.delete(session.id)
+      const current = resolveOptions(ctx, config)
+      const durationMs = Math.max(0, (fallback ? now() : endedAt) - episode.startedAt)
+      if (!current.onComplete || durationMs < current.minTurnSeconds * 1000) return
+      deliver(session, { type: 'completed', durationMs, subagentCount: episode.subagentIds.size + episode.pendingJobs.size }, true)
+    }, fallback ? options.childSettleMs : options.settleMs))
+  }
+
+  function checkChildSettlement(id) {
+    const episode = episodes.get(id)
+    if (!episode?.awaitingChildren || pending.has(id) || prompts.get(id)?.size) return
+    const session = liveSession(id)
+    if (!session || ctx.get?.('agents')?.get?.(id)?.status === 'running' || readActive(id, episode)) return
+    finishEpisode(session, episode, now(), true)
+  }
+
+  function childStatus(agent, status) {
+    const session = agent?.session
+    if (!session) return
+    const id = rootIdOf(ctx, session)
+    const episode = episodes.get(id)
+    if (!episode) return
+    if (status === 'running') {
+      episode.subagentIds.add(agent.id)
+      if (episode.awaitingChildren) cancelPending(id)
+    } else if (status === 'idle') checkChildSettlement(id)
+  }
   /** Hold a finished turn briefly: the agent running again retracts it. @param {any} session @param {import('./messages.js').NoteSpec} spec */
   function settle(session, spec) {
     cancelPending(session.id)
@@ -183,7 +302,24 @@ export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer,
   function onTurnEnd(session, event) {
     const started = turnStart.get(session.id)
     turnStart.delete(session.id)
-    const outcome = classifyTurnEnd(event.data?.reason)
+    const reason = event.data?.reason
+    const outcome = classifyTurnEnd(reason)
+    if (weirRoot(session)) {
+      if (isUserAbort(reason)) { clearSession(session.id); return }
+      if (outcome.kind === 'none') return
+      cancelPending(session.id)
+      lastOutcomes.set(session.id, outcome.kind)
+      const episode = ensureEpisode(session, started ?? event.time ?? now())
+      episode.awaitingChildren = false
+      const options = resolveOptions(ctx, config)
+      if (outcome.kind === 'completed') {
+        if (readActive(session.id, episode) || prompts.get(session.id)?.size) episode.awaitingChildren = true
+        else finishEpisode(session, episode, event.time ?? now(), false)
+      } else if (options.onAttention) {
+        deliver(session, { type: outcome.kind, detail: outcome.detail })
+      }
+      return
+    }
     if (outcome.kind === 'none' || isChildSession(session)) return
     const options = resolveOptions(ctx, config)
     if (!options.enabled) return
@@ -202,22 +338,46 @@ export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer,
     try {
       if (typeof event?.time === 'number' && now() - event.time > STALE_EVENT_MS) return
       switch (event?.type) {
+        case 'user/message':
+          if (isGenuineUserMessage(event) && weirRoot(session)) {
+            ensureEpisode(session, event.time ?? now())
+            resumeEpisode(session.id)
+            lastOutcomes.delete(session.id)
+            clearPrompts(session)
+          }
+          return
         case 'turn/start':
           turnStart.set(session.id, event.time ?? now())
-          cancelPending(session.id)
+          resumeEpisode(session.id)
+          if (weirRoot(session)) {
+            ensureEpisode(session, event.time ?? now())
+            lastOutcomes.delete(session.id)
+          }
           return
         case 'turn/end':
+          clearPrompts(session, 'tool')
+          clearPrompts(session, 'approval')
           onTurnEnd(session, event)
+          if (isChildSession(session)) checkChildSettlement(rootIdOf(ctx, session))
           return
         case 'approval/asked': {
+          prompt(session, 'approval', event.data?.id, true)
           if (!resolveOptions(ctx, config).onAttention) return
           deliver(session, { type: 'approval', ...(typeof event.data?.toolName === 'string' ? { toolName: event.data.toolName } : {}) })
           return
         }
+        case 'approval/decided':
+          prompt(session, 'approval', event.data?.id, false)
+          return
+        case 'tool/result':
+          prompt(session, 'tool', event.data?.callId ?? event.data?.message?.toolCallId, false)
+          return
         case 'tool/call': {
           const attention = attentionOfToolCall(String(event.data?.name ?? ''), String(event.data?.arguments ?? ''))
           // A delegated child cannot open a human interaction; only the top-level session asks.
-          if (!attention || isChildSession(session) || !resolveOptions(ctx, config).onAttention) return
+          if (!attention || isChildSession(session) && !weirRoot(session)) return
+          prompt(session, 'tool', event.data?.callId, true)
+          if (!resolveOptions(ctx, config).onAttention) return
           deliver(session, attention.kind === 'plan' ? { type: 'plan' } : { type: 'question', ...(attention.question === undefined ? {} : { question: attention.question }) })
           return
         }
@@ -231,11 +391,46 @@ export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer,
   // Auto-continuation (a woken job, a todo steer, a goal round) starts the
   // agent again right after a turn ended: the held "finished" note is stale.
   const offStatus = ctx.on('agent/status', (/** @type {any} */ payload) => {
-    if (payload?.status === 'running' && payload.agent?.id) cancelPending(payload.agent.id)
+    const { agent, status } = payload ?? {}
+    if (!agent?.id) return
+    if (status === 'running') resumeEpisode(agent.id)
+    if (isChildSession(agent.session) && rootIdOf(ctx, agent.session) !== agent.id) childStatus(agent, status)
+    else if (status === 'idle') checkChildSettlement(agent.id)
+  })
+  const offAgentDisposed = ctx.on('agent/disposed', ({ agent }) => {
+    if (!agent?.session) return
+    clearPrompts(agent.session)
+    if (isChildSession(agent.session)) childStatus(agent, 'idle')
+  })
+  const offSubagentStart = ctx.on('subagent/start', ({ id, parentSessionId }) => {
+    const parent = liveSession(parentSessionId)
+    const rootId = parent ? rootIdOf(ctx, parent) : parentSessionId
+    episodes.get(rootId)?.subagentIds.add(id)
+  })
+  const offJobs = ctx.get?.('jobs')?.events?.subscribe?.({ owners: 'all' }, event => {
+    const job = event.job
+    if (job?.kind !== 'subagent' || !job.owner) return
+    const episode = episodes.get(job.owner)
+    if (!episode) return
+    if (event.type === 'registered') {
+      episode.pendingJobs.add(job.id)
+      if (episode.awaitingChildren) cancelPending(job.owner)
+    }
+    if (event.type === 'settled') {
+      const childId = childIdForJob(ctx, job.owner, job)
+      if (childId) { episode.pendingJobs.delete(job.id); episode.subagentIds.add(childId) }
+      checkChildSettlement(job.owner)
+    }
+  })
+  const offSupervision = onSupervisionSettled((id, childId) => {
+    const episode = episodes.get(id)
+    if (episode?.awaitingChildren) episode.subagentIds.add(childId)
+    checkChildSettlement(id)
   })
   const offDisposed = ctx.on('session/disposed', (/** @type {any} */ session) => {
     if (!session?.id) return
-    cancelPending(session.id)
+    clearPrompts(session)
+    clearSession(session.id)
     turnStart.delete(session.id)
   })
 
@@ -246,6 +441,7 @@ export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer,
   // deliberately silent — it follows the approval the user just answered).
   const offWorktreeQuestion = ctx.on('worktree/question', (/** @type {any} */ session, /** @type {any} */ payload) => {
     try {
+      prompt(session, 'worktree', payload, true)
       if (!resolveOptions(ctx, config).onAttention) return
       deliver(session, { type: 'question', ...(typeof payload?.question === 'string' && payload.question.trim() ? { question: payload.question.trim() } : {}) })
     } catch (/** @type {any} */ error) {
@@ -255,13 +451,20 @@ export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer,
     }
   })
 
-  return () => {
-    for (const off of [offEvent, offStatus, offDisposed, offWorktreeQuestion]) if (typeof off === 'function') off()
+  const offWorktreeSettled = onWorktreeQuestionSettled((id, payload) => {
+    const session = liveSession(id)
+    if (session) prompt(session, 'worktree', payload, false)
+  })
+  return Object.assign(() => {
+    for (const off of [offEvent, offStatus, offDisposed, offWorktreeQuestion, offWorktreeSettled, offAgentDisposed, offSubagentStart, offJobs, offSupervision]) if (typeof off === 'function') off()
     for (const handle of pending.values()) stopTimer(handle)
     pending.clear()
     turnStart.clear()
+    episodes.clear()
+    lastOutcomes.clear()
+    prompts.clear()
     coalescer.clear()
-  }
+  }, { getNotifyState })
 }
 
 /**
@@ -278,6 +481,7 @@ function apply(ctx, config = {}, { platform = process.platform } = {}) {
     ? createWebChannel({ fallback: (note, options) => notifier.send(note, options), logger: ctx.logger })
     : undefined
   const offWire = wire(ctx, config, { notifier, channel })
+  const offStatusEndpoints = wireStatusEndpoints(ctx, { notifyState: offWire.getNotifyState })
   // Page endpoints (pull/ack) and the macOS permission panel's endpoints. They
   // register from this row, whose `./notify` subpath already exists, so no new
   // package subpath is needed (S19); services come through ctx.inject (S20).
@@ -295,6 +499,7 @@ function apply(ctx, config = {}, { platform = process.platform } = {}) {
   return () => {
     offWire()
     offEndpoints()
+    offStatusEndpoints()
     channel?.close()
   }
 }
