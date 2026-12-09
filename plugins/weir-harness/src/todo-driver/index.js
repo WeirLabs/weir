@@ -7,6 +7,7 @@ import { createContinuationState, DEFAULTS, isProviderError, renderContinuation 
 import { AUDIT_TYPES, createAudit } from '../shared/audit.js'
 import { userTextMessage } from '../shared/user-message.js'
 import { injectOrWarn, isGenuineUserMessage, overlayConfig } from '../shared/runtime-messages.js'
+import { registerStatusProbe } from '../status/bridge.js'
 
 const name = 'weir-todo-driver'
 const inject = ['tools', 'agents']
@@ -21,6 +22,7 @@ function apply(ctx, config = {}) {
   const states = new Map()
   /** Per-session pending delayed-continuation timer handles. */
   const timers = new Map()
+  const retryDeadlines = new Map()
   /** Sessions whose current/last turn errored on a provider failure. */
   const providerErrorPending = new Map()
 
@@ -65,6 +67,7 @@ function apply(ctx, config = {}) {
     if (handle !== undefined) {
       clearTimeout(handle)
       timers.delete(sessionId)
+      retryDeadlines.delete(sessionId)
     }
   }
 
@@ -88,6 +91,7 @@ function apply(ctx, config = {}) {
     cancelTimer(session.id)
     const setTimer = ctx.setTimeout ?? globalThis.setTimeout
     timers.set(session.id, setTimer(fire, Math.max(0, delayMs)))
+    retryDeadlines.set(session.id, Date.now() + Math.max(0, delayMs))
   }
 
   // The sanctioned continuation boundary: steer and the turn runs on.
@@ -180,10 +184,28 @@ function apply(ctx, config = {}) {
     },
   })
 
+  const offStatusProbe = registerStatusProbe('todoDriver', ({ agent, sessionId }) => {
+    if (!agent || ctx.agents.get(sessionId) !== agent) return null
+    const state = states.get(sessionId)
+    const retryAt = retryDeadlines.get(sessionId) ?? null
+    return {
+      enabled: opts.enabled, armed: state?.armed ?? true, consecutive: state?.consecutive ?? 0,
+      maxConsecutive: opts.maxConsecutive, retrying: retryAt !== null, retryAt,
+      pausedReason: state?.stopReason ?? null,
+    }
+  })
+  const offDisposed = ctx.on('agent/disposed', ({ agent }) => {
+    cancelTimer(agent.id)
+    states.delete(agent.id)
+    providerErrorPending.delete(agent.id)
+  })
   // Dispose: drop all pending timers.
   return () => {
+    offStatusProbe()
+    if (typeof offDisposed === 'function') offDisposed()
     for (const handle of timers.values()) clearTimeout(handle)
     timers.clear()
+    retryDeadlines.clear()
     states.clear()
     providerErrorPending.clear()
   }

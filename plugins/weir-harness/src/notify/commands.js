@@ -5,6 +5,8 @@
 // argv (macOS, Linux) or environment (Windows), and each script reads it as
 // DATA.
 
+import { stripVerbatimPrefix, toFileUri, WINDOWS_AUMID, WINDOWS_DISPLAY_NAME } from './windows-branding.js'
+
 /** The name notification centers show where the platform lets us pick one. */
 export const APP_NAME = 'DeepSeek Harness'
 
@@ -58,30 +60,51 @@ function linux(note, sound) {
  * PowerShell source of the Windows toast; reads title/body from the environment
  * and reports an OS-level block through stderr plus a non-zero exit.
  */
-const WINDOWS_SCRIPT = [
-  "$ErrorActionPreference = 'Stop'",
-  '[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null',
-  '[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null',
-  '$title = [System.Security.SecurityElement]::Escape($env:DSH_NOTIFY_TITLE)',
-  '$body = [System.Security.SecurityElement]::Escape($env:DSH_NOTIFY_BODY)',
-  "$audio = if ($env:DSH_NOTIFY_SILENT -eq '1') { '<audio silent=\"true\"/>' } else { '' }",
-  '$xml = New-Object Windows.Data.Xml.Dom.XmlDocument',
-  '$xml.LoadXml("<toast><visual><binding template=\'ToastGeneric\'><text>$title</text><text>$body</text></binding></visual>$audio</toast>")',
-  '$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)',
-  "$appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'",
-  // `Show()` has no synchronous failure return, and the asynchronous
-  // `ToastNotification.Failed` event cannot be awaited by a process that exits
-  // right after firing, so `ToastNotifier.Setting` is the synchronous proxy: a
-  // non-`Enabled` value (disabled for the app, the user, by group policy or by
-  // manifest) becomes a non-zero exit whose stderr reaches the warn-once path
-  // instead of vanishing into silence. Explicit variables, not a chained
-  // expression: PowerShell 5.1 chaining behaviour must not be relied on.
-  '$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId)',
-  '$setting = $notifier.Setting',
-  'if ("$setting" -ne \'Enabled\') { [Console]::Error.WriteLine("Windows toast notifications are unavailable: $setting"); exit 3 }',
-  '$notifier.Show($toast)',
-].join('\n')
+export const WINDOWS_SCRIPT = String.raw`
+$ErrorActionPreference = 'Stop'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+$title = [System.Security.SecurityElement]::Escape($env:DSH_NOTIFY_TITLE)
+$body = [System.Security.SecurityElement]::Escape($env:DSH_NOTIFY_BODY)
+$attribution = [System.Security.SecurityElement]::Escape($env:DSH_NOTIFY_ATTRIBUTION)
+$pngUri = [System.Security.SecurityElement]::Escape($env:DSH_NOTIFY_ICON_PNG_URI)
+$image = if ($pngUri) { '<image placement="appLogoOverride" src="' + $pngUri + '"/>' } else { '' }
+$audio = if ($env:DSH_NOTIFY_SILENT -eq '1') { '<audio silent="true"/>' } else { '' }
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+$xml.LoadXml("<toast><visual><binding template='ToastGeneric'>$image<text>$title</text><text>$body</text><text placement='attribution'>$attribution</text></binding></visual>$audio</toast>")
+$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
 
+function Show-Toast($appId) {
+  $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId)
+  $setting = $null
+  try { $setting = $notifier.Setting } catch {
+    # A new AUMID has no settings entry until its first toast (ERROR_NOT_FOUND).
+    if (($_.Exception.GetBaseException().HResult -ne 0x80070490) -and ($_.Exception.HResult -ne 0x80070490)) { throw }
+  }
+  $disabled = @('DisabledForUser', 'DisabledForApplication', 'DisabledByGroupPolicy', 'DisabledByManifest')
+  if ($disabled -contains "$setting") {
+    [Console]::Error.WriteLine("Windows toast notifications are unavailable: $setting")
+    exit 3
+  }
+  $notifier.Show($toast)
+}
+
+try {
+  $customAppId = $env:DSH_NOTIFY_AUMID
+  $key = "HKCU:\Software\Classes\AppUserModelId\$customAppId"
+  if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
+  Set-ItemProperty -LiteralPath $key -Name DisplayName -Value $env:DSH_NOTIFY_DISPLAY_NAME
+  Set-ItemProperty -LiteralPath $key -Name IconBackgroundColor -Value '0'
+  if ($env:DSH_NOTIFY_ICON_ICO) {
+    Set-ItemProperty -LiteralPath $key -Name IconUri -Value $env:DSH_NOTIFY_ICON_ICO
+  }
+  Show-Toast $customAppId
+} catch {
+  $message = $_.Exception.Message -replace '[\r\n]+', ' '
+  [Console]::Error.WriteLine("Custom toast identity failed; using PowerShell: $message")
+  Show-Toast '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+}
+`
 /**
  * Windows: a WinRT toast through PowerShell. The script is passed as
  * `-EncodedCommand` (base64 UTF-16LE) so no quoting layer touches it; the
@@ -89,9 +112,10 @@ const WINDOWS_SCRIPT = [
  *
  * @param {{ title: string, body: string }} note
  * @param {boolean} sound
+ * @param {Partial<import('./windows-branding.js').WindowsBranding>} [branding]
  * @returns {Command}
  */
-function win32(note, sound) {
+function win32(note, sound, branding) {
   const encoded = Buffer.from(WINDOWS_SCRIPT, 'utf16le').toString('base64')
   return {
     file: 'powershell.exe',
@@ -100,6 +124,11 @@ function win32(note, sound) {
       DSH_NOTIFY_TITLE: note.title,
       DSH_NOTIFY_BODY: note.body,
       DSH_NOTIFY_SILENT: sound ? '0' : '1',
+      DSH_NOTIFY_AUMID: branding?.aumid || WINDOWS_AUMID,
+      DSH_NOTIFY_DISPLAY_NAME: branding?.displayName || WINDOWS_DISPLAY_NAME,
+      DSH_NOTIFY_ICON_ICO: branding?.icoPath ? stripVerbatimPrefix(branding.icoPath) : '',
+      DSH_NOTIFY_ICON_PNG_URI: branding?.pngPath ? toFileUri(branding.pngPath) : '',
+      DSH_NOTIFY_ATTRIBUTION: branding?.displayName || WINDOWS_DISPLAY_NAME,
     },
   }
 }
@@ -110,17 +139,17 @@ function win32(note, sound) {
  *
  * @param {string} platform - a `process.platform` value
  * @param {{ title: string, body: string, urgent: boolean }} note
- * @param {{ sound: boolean }} options
+ * @param {{ sound: boolean, branding?: Partial<import('./windows-branding.js').WindowsBranding> }} options
  * @returns {Command | undefined}
  */
-export function buildCommand(platform, note, { sound }) {
+export function buildCommand(platform, note, { sound, branding }) {
   switch (platform) {
     case 'darwin':
       return darwin(note, sound)
     case 'linux':
       return linux(note, sound)
     case 'win32':
-      return win32(note, sound)
+      return win32(note, sound, branding)
     default:
       return undefined
   }

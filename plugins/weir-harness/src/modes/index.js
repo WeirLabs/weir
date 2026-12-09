@@ -9,6 +9,7 @@ import { createModeSkills, registerModePrompt } from './prompt.js'
 import { modeProjection } from './projection.js'
 import { feedModesBridge } from './remote.js'
 import { createModeRuntime } from './runtime.js'
+import { registerStatusProbe } from '../status/bridge.js'
 
 export const name = 'weir-modes'
 export const inject = ['agents', 'commands', 'llm', 'sessionProjections', 'systemPrompt']
@@ -55,4 +56,9 @@ export async function apply(ctx, { presetId = 'weir' } = {}) {
   ctx.effect(() => feedModesBridge(presetId, {
     service, storeFor, skills, runtime, capabilityNames: capabilities.names,
   }), 'weir modes remote bridge')
+  ctx.effect(() => registerStatusProbe('modes', ({ agent, session }) => {
+    if (!session || (agent && registry()?.serviceFor?.(agent, 'weirModes') !== service)) return null
+    const active = projection.stateOf(session).active
+    return active ? { id: active.id, label: active.name ?? active.id } : null
+  }), 'weir modes status bridge')
 }

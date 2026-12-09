@@ -8,7 +8,7 @@
 /**
  * Module defaults; the weirSettings `notify` section and the row config
  * layer over them (module defaults ← row config ← settings service).
- * `settleMs` and `coalesceMs` are code-level tuning knobs, not settings keys.
+ * Settle and coalesce windows are code-level tuning knobs, not settings keys.
  */
 export const DEFAULTS = Object.freeze({
   /** Master switch. */
@@ -25,6 +25,8 @@ export const DEFAULTS = Object.freeze({
   foreground: 'skip',
   /** A finished turn is held this long; the agent running again cancels it. */
   settleMs: 1500,
+  /** Quiet window after the last child settles without waking the root. */
+  childSettleMs: 2000,
   /** Same session + same kind inside this window collapses into one notification. */
   coalesceMs: 3000,
 })
@@ -70,6 +72,11 @@ export function classifyTurnEnd(reason) {
     default:
       return { kind: 'none' }
   }
+}
+
+/** @param {any} reason */
+export function isUserAbort(reason) {
+  return reason?.kind === 'aborted' && reason.reason?.kind === 'user'
 }
 
 /**
