@@ -1,4 +1,5 @@
 import { isDelegatedChild } from '../shared/child-scope.js'
+import { userTextMessage } from '../shared/user-message.js'
 import { TASTE_SECTION_NAME, TASTE_SECTION_ORDER, TASTE_VARIABLE_NAME } from './injection/prompt.js'
 import { createTasteTools, createRememberCommand } from './injection/tools.js'
 import { applyTasteAutoAnswerHook } from './auto-answer/hook.js'
@@ -23,9 +24,23 @@ export function apply(ctx) {
       (tool.name === 'taste_remember' ? Boolean(broker()) : broker()?.config().tasteLearningEnabled === true) })
   }
   ctx.get?.('commands')?.register(createRememberCommand(broker))
+  ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
+    const decision = await next()
+    const session = agent?.session
+    if (!session || isDelegatedChild({ agent }) || session.header?.origin === 'subagent' ||
+        decision.kind !== 'enter' || signal?.aborted) return decision
+    const taste = broker()
+    const delta = taste?.peekSessionTasteDelta?.(session)
+    if (!delta) return decision
+    const message = userTextMessage(delta.text, 'weir-taste-delta')
+    taste.commitSessionTasteDelta(session, delta.nextDelivered)
+    return { ...decision, messages: [...decision.messages, message] }
+  })
   ctx.on('session/event', (session, event) => {
     if ((session?.header?.delegationDepth ?? 0) < 1 && session?.header?.origin !== 'subagent') {
-      broker()?.observeSessionEvent?.(session, event)
+      const taste = broker()
+      if (event.type === 'compaction/end' && !Object.hasOwn(event.data ?? {}, 'error')) taste?.resetSessionBaseline?.(session)
+      taste?.observeSessionEvent?.(session, event)
     }
   })
   ctx.on('agent/created', async ({ agent, source }) => {

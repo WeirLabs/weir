@@ -92,19 +92,23 @@ test('installed profile registry and Typert dispatch the workspace owner contrac
   assert.equal((await ok('listEntries', { ownerId: y.ownerId }))[0].entryId, y.entryId)
   assert.deepEqual((await ok('listEntries', { ownerId: null })).map(row => row.entryId), [global.entryId])
   const render = () => broker.renderTier1({ agent: { session } })
-  assert.match(render(), /A-specific/)
+  const frozenCard = render()
+  assert.match(frozenCard, /A-specific/)
   const args = { ownerId: y.ownerId, workspaceId: one.id }
   const preview = await ok('previewWorkspaceBinding', args)
   assert.equal(preview.displacedOwner.ownerId, x.ownerId)
   assert.equal((await rpc('bindWorkspace', args)).error.code, 'BINDING_CONFIRMATION_REQUIRED')
   await ok('bindWorkspace', { ...args, confirmation: preview.confirmation })
-  assert.match(render(), /B-specific/)
-  assert.doesNotMatch(render(), /A-specific/)
+  assert.equal(render(), frozenCard)
+  const rebound = broker.peekSessionTasteDelta(session)
+  assert.match(rebound.text, /Added or updated preferences:\n- .*B-specific/)
+  assert.match(rebound.text, /No longer active in this session:\n- A-specific/)
+  broker.commitSessionTasteDelta(session, rebound.nextDelivered)
   assert.equal((await ok('getEntry', { entryId: y.entryId })).revision, 1)
   await registry.delete(one.id)
-  assert.doesNotMatch(render(), /B-specific/)
+  assert.match(broker.peekSessionTasteDelta(session).text, /No longer active in this session:\n- B-specific/)
   assert.notEqual((await registry.create(a, 'Same')).id, one.id)
-  assert.doesNotMatch(render(), /B-specific/)
+  assert.match(broker.peekSessionTasteDelta(session).text, /No longer active in this session:\n- B-specific/)
 
   // Real storage domain changes can make an imported owner match later, even
   // if there is no session to trigger a runtime lookup.

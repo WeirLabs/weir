@@ -63,21 +63,41 @@ for (const late of [false, true]) {
     let broker = f.open()
     f.seedV3(broker, a)
     await broker.createEntry({ entry: { ...legacyTuple, prefer: globalRule, tier: 'hot' } })
+    let frozenTier1 = ''
     if (late) {
       await broker.reconcileWorkspaces({ session: a })
-      assert.ok(render(broker, a).includes(legacyTuple.prefer), 'headless exact-path handoff should still work')
+      frozenTier1 = render(broker, a)
+      assert.ok(frozenTier1.includes(legacyTuple.prefer), 'headless exact-path handoff should still work')
       f.setPublished(true)
     }
-    const assertGlobalOnly = () => {
-      for (const session of [a, b]) {
+    const freshA = { id: a.id, header: { ...a.header } }
+    const assertGlobalOnly = sessions => {
+      for (const session of sessions) {
         const prompt = render(broker, session)
         assert.ok(prompt.includes(globalRule), `${session.id} should see the global preference`)
         assert.ok(!prompt.includes(legacyTuple.prefer), `${session.id} should not see the pending v3 preference`)
       }
     }
-    assertGlobalOnly()
+    if (late) {
+      // The frozen Tier 1 card is never rewritten mid-session; the retraction travels as a session delta.
+      assert.equal(render(broker, a), frozenTier1, 'publishing must not rewrite the frozen Tier 1 card')
+      const delta = broker.peekSessionTasteDelta(a)
+      assert.ok(delta, 'losing the clone binding must produce a session delta')
+      assert.ok(delta.text.includes(legacyTuple.prefer), 'the removed preference must be retracted by the delta')
+      broker.commitSessionTasteDelta(a, delta.nextDelivered)
+      assert.equal(broker.peekSessionTasteDelta(a), null, 'a committed session delta must not repeat')
+      assertGlobalOnly([b, freshA])
+    } else {
+      assertGlobalOnly([a, b])
+    }
     await broker.reconcileWorkspaces()
-    assertGlobalOnly()
+    if (late) {
+      assert.equal(render(broker, a), frozenTier1, 'reconciling must not rewrite the frozen Tier 1 card')
+      assert.equal(broker.peekSessionTasteDelta(a), null, 'a committed session delta must stay clean')
+      assertGlobalOnly([b, freshA])
+    } else {
+      assertGlobalOnly([a, b])
+    }
     const { owners, workspaces } = await broker.listWorkspaces()
     assert.deepEqual(workspaces.map(w => w.ownerId), [null, null])
     assert.equal(owners.find(owner => owner.ownerId === legacyOwner).workspaceId, null)

@@ -8,7 +8,7 @@
 
 整套能力由四层协同构成：
 1. **统一存储与 Sync-ready 契约**（`weirTasteBroker` + `weirTasteRemote`）：严格区分可同步数据表与设备本地运行态表，所有可同步内容均携带 UUID、revision、tombstone ；工作区条目另有可携带的 `ownerId`，不是路径、仓库远端或本机注册 ID。
-2. **上游注入与按需召回**：Tier 1 核心品味卡（`{{weir_taste_card}}`）按 `storeVersion` 缓存以维持 Prompt Cache 稳定，受条目数与 token 预算约束；委派子代理按类别/代理注入 `<User_Taste_Slice>` 切片；Tier 2 提供 `taste_recall` 按需召回与 `taste_remember` / `/remember` 显式记住。
+2. **上游注入与按需召回**：Tier 1 核心品味卡（`{{weir_taste_card}}`）在根会话内冻结，受条目数与 token 预算约束；会话中途的生效变化走消息尾部增量提醒，避免因偏好变动重写系统提示词前缀。委派子代理按类别/代理注入 `<User_Taste_Slice>` 切片；Tier 2 提供 `taste_recall` 按需召回，另有 `taste_remember` / `/remember` 用于显式记住。
 3. **零成本触发与静默捕捉**：用确定性触发器扫描用户打断纠偏、显式偏好声明、多轮讨论定案、宽限卡推翻与实质性问答，在空闲防抖后调用无状态反事实 sidecar 提取偏好，经反噪音闸门与抑制指纹过滤后落库。
 4. **轻量自动代答与宽限卡**：在安全基线放行的低风险、可逆提问上，由软推理评估器生成建议答案，并在回合层渲染 Host 权威的 **3–10 秒动态阅读宽限卡**（支持立即应用、停下改为无限时长人工决定、无人值守到期自动应用，以及事后认可/转正与事后纠正）。
 
@@ -16,10 +16,13 @@
 
 - **上游核心品味卡与子代理切片**：
   - 根会话系统提示词自动注入 `weir:taste`（`{{weir_taste_card}}`，order 620），按 `hot > auto`、`workspace > global`、`active > trial`、权重（`reinforcements + appliedCount`）排序并受条目数与 token 预算封顶；`warm` 条目不占热卡槽位。
+  - 第一次组装后，品味卡在本次根会话运行中逐字节保持不变；管理页编辑、其他会话写入、后台捕捉、同步导入和工作区改绑等若改变了当前热层，会在下一次获准的模型步骤末尾追加一条 `<system-reminder>`。提醒只列新增、更新和不再生效的偏好；仅修改 `warm` 条目或其他工作区的条目不会触发提醒。
+  - 原生上下文压缩成功后，下一次系统提示词组装会以最新的完整品味卡重新建立基线并冻结，不重发已纳入新基线的变更。压缩失败不重置；冷恢复创建新的 `Session` 对象，首次组装时也会建立新基线。
   - 委派给子代理时，根品味卡自动抑制，改为按目标类别/代理注入裁剪后的 `<User_Taste_Slice>`（例如 `visual`/`artistry` 聚焦 `ui`/`general`，`finder`/`scholar` 聚焦 `communication`/`workflow` 且收紧上限），冷恢复（cold-resume）时从 SQLite `child_taste_slices` 原样重放。
 - **按需召回与显式记住**：
   - 模型可调用只读并发安全的 `taste_recall({ query, category?, scope?, limit? })` 检索工作区可见的 `active`/`trial` 偏好。
   - 用户明确要求记住偏好时，根会话可调用 `taste_remember` 工具或直接执行 `/remember <preference>`（也支持直接传四元组 JSON），命中同指纹条目时更新而非重复创建；子代理禁止调用 `taste_remember` / `/remember`。
+  - 同一会话的 `taste_remember` 调用与结果已在模型历史中，因此不会再为该工具刚保存的同一条修订发提醒；尚未送达的其他变化不受影响。`/remember` 不记录命令输入（`recordInput: false`），若改变了 Tier 1，仍由下一步骤的增量提醒送达。
 - **自然捕捉与轻量提醒**：
   - 确定性触发器识别 5 类信号：`user_interrupt_correction`（用户打断后纠偏）、`explicit_preference`（显式偏好语句）、`debate_settlement`（多轮推回后定案）、`grace_card_override`（宽限卡改选/事后纠正）、实质性 `question_answer`（过滤程序性/寒暄问答）。
   - 高置信度或强信号条目直接进入 `trial` 生效并推送轻量通知（侧边栏徽章 + 一键认可/编辑/撤回）；普通信号先进入 `candidate`，跨会话 `reinforcements >= 2` 自动转入 `trial`。
@@ -82,14 +85,15 @@
 ## 设计细节
 
 - **服务与 RPC 架构**：
-  - Host 侧由 `weirTasteBroker`（`src/taste/broker.js`）持有 SQLite 连接、核心品味卡缓存、捕捉调度器（`TasteCaptureScheduler`）、通知流（`TasteNotificationFeed`）与宽限卡协调器（`GraceCardCoordinator`）。
+  - Host 侧由 `weirTasteBroker`（`src/taste/broker.js`）持有 SQLite 连接、根会话的 Tier 1 基线、捕捉调度器（`TasteCaptureScheduler`）、通知流（`TasteNotificationFeed`）与宽限卡协调器（`GraceCardCoordinator`）。
   - 浏览器侧通过 `weirTasteRemote`（`src/taste/remote.js`，命名空间 `weirTaste`）暴露 JSON RPC 方法（含支持取消信号的长轮询 `waitForCase`），由 4 个专用客户端 chunk（`client.taste-model.js`、`client.taste-page.js`、`client.taste-card.js`、`client.taste-toggle.js`）及共享设计系统 `client.weir-ui.js` 消费。
 - **Sync-ready SQLite v4 与数据分层**（`src/taste/store/schema.js`）：
   - **可同步权威表**：`taste_entries`、`taste_revisions`、`taste_suppressions` 保留 UUID、`origin_device_id`、`revision`、`created_at`/`updated_at`/`deleted_at`（tombstone 软删）。条目、修订与抑制通过 `owner_id` 引用 `taste_owners`；可携带组只存 ID、显示名与可选 Git 提示，**严禁包含任何本机绝对路径**（`assertNoLocalPaths` 在导出与同步导入时强制拦截）。
   - **派生索引与设备本地表**：`taste_fts`（FTS5 `unicode61` 全文索引）、`workspace_bindings`（可携带组 ↔ 本机工作区注册 ID 与精确规范路径，一对一）、`taste_evidence`（会话摘录与 seq 区间）、`session_auto_answer`（会话级开关）、`capture_cursors`（每会话捕捉水位线）、`auto_answer_cases`（代答记录与宽限卡状态机）、`child_taste_slices`（子代理切片冷恢复表）、`taste_doc_suggestions`（仓库文档晋升建议）。
 - **反事实四元组与 Prompt Cache 稳定**：
   - 每条偏好包含 `when` / `prefer` / `over` / `because`、`exceptions`、`categories`、`scope`（`global` / `workspace`）、`tier`（`hot` / `auto` / `warm`）、`status`（`candidate` / `trial` / `active` / `disabled` / `rejected`）与 `user_locked`。
-  - `renderTasteCard`（`src/taste/injection/prompt.js`）按 `storeVersion` 缓存渲染文本，未发生写入时逐字节不变，保护宿主 Prompt Cache；文本中对 `<`、`>`、`{{` 做转义以防模板/标签注入。
+  - `selectTasteCardSnapshot`（`src/taste/injection/prompt.js`）返回正文与按 `entryId` 索引的渲染行；正文和尾部提醒都转义条目文字中的 `<`、`>`、`{{`，不翻译偏好原文。
+  - Broker 用 `WeakMap` 按 `Session` 对象身份保存冻结正文和已送达快照。`agent/pre-step` 先等待下游允许进入步骤，再比较有效 owner、`storeVersion`、学习开关及预算；这些值无变化则跳过渲染，渲染行无变化则静默更新快照。有效变化通过 `userTextMessage(..., 'weir-taste-delta')` 追加到步骤末尾，宿主记录为原生 `user/message`；拒绝或已取消的步骤不消耗待发变化。仅无 `error` 字段的根会话 `compaction/end` 清除冻结和送达基线。
   - `overview().hotCard` 复用 Tier 1 的同一套选择和截断，返回实际装载条数、其中手动置顶数、条目上限与估算 token 占用。无有效绑定时徽标计数与核心卡只使用全局条目；管理列表单独按 profile 读取；关闭学习后装载为零。没有有效预算快照时不渲染容量条，客户端不代填默认值。
   - 子代理切片由 `renderChildTasteSlice`（`src/taste/injection/slice.js`）按目标类别/代理过滤并写入 `child_taste_slices`，审计事件 `weir/delegate/spawn` 仅记录不透明的 `tasteSliceId`，冷恢复时按 ID 回填，绝不将偏好正文写入 `.weir/audit.jsonl`。
 - **捕捉流水线与反噪音防线**（`src/taste/capture/`）：
@@ -110,7 +114,7 @@
 
 运行时只读**全局 + 当前会话的有效 owner**。先核对根会话的工作区成员关系，再匹配规范化后的精确目录（不会向上查找 Git 根）；未绑定或没有有效工作区时，只读全局，`taste_recall` 若限定 `scope: 'workspace'` 则返回空列表。没有 `workspaceRegistry` 的 headless 会话也按精确目录解析：读取不会创建 owner 或本机关联；首次成功保存工作区偏好时，关联与条目在同一事务中建立，条目不会降为全局。该目录以后登记为工作区时可接续原关联。
 
-`runtime-visibility.js` 为核心品味卡、召回、新子代理切片、捕捉候选与抑制、代答检索和引用提供同一只读视图，按 ID 读取也不能越过归属或显示已删除条目。状态、类别、层级和预算仍由各调用方筛选：捕捉可以印证可见的 `candidate`，实时注入和代答只使用 `active` / `trial`，历史代答仍可显示未删除且归属可见的已停用引用。核心品味卡同步生成，按 owner、`storeVersion` 和预算缓存。新子代理切片以实际父会话为准：即使 `cwd` 的别名已指向另一工作区，也优先采用父会话仍有效的工作区成员关系；目标类别或代理只决定条目分类与预算，不改变归属。已有的子代理切片不重新筛选，冷恢复按保存时的文本原样重放。
+`runtime-visibility.js` 为核心品味卡、召回、新子代理切片、捕捉候选与抑制、代答检索和引用提供同一只读视图，按 ID 读取也不能越过归属或显示已删除条目。状态、类别、层级和预算仍由各调用方筛选：捕捉可以印证可见的 `candidate`，实时注入和代答只使用 `active` / `trial`，历史代答仍可显示未删除且归属可见的已停用引用。新子代理切片以实际父会话为准：即使 `cwd` 的别名已指向另一工作区，也优先采用父会话仍有效的工作区成员关系；目标类别或代理只决定条目分类与预算，不改变归属。已有的子代理切片不重新筛选，冷恢复按保存时的文本原样重放。
 
 绑定变化影响后续读取，但读取范围不授予写入权限。捕捉在串行写事务内复核目标及 owner；推理期间归属改变时不把旧结果写入新旧任一组。自动代答在推理后以及宽限卡应用前重新核对有效 owner 和实时引用；若失效，未应用的自动建议中断并让原生提问接管。管理查询及显式选择的编辑目标独立于会话的可见范围。
 
@@ -128,7 +132,7 @@
 
 ## 边界与失败语义
 
-- **学习开关关闭（`tasteLearningEnabled = false`）**：核心品味卡渲染为空、子代理切片为空、捕捉调度器立即取消且不发起 sidecar 调用；已存数据保留且管理页仍可读写。
+- **学习开关关闭（`tasteLearningEnabled = false`）**：新的 Tier 1 基线为空，已冻结的品味卡不会被就地清空；下一次获准的步骤会收到停用提醒，指示模型不再应用此前偏好。重新开启时，尾部提醒恢复当前选中的偏好。关闭期间新子代理切片为空，`taste_recall` 停用，捕捉调度器立即取消且不发起 sidecar 调用；已存数据保留且管理页仍可读写。
 - **代答关闭或评估失败**：会话开关为关、安全基线命中、sidecar 超时/不可用/输出非法/截断，或评估器返回 `ask_user` 时，Hook 不拦截，原生 `ask_user_question` 流程保持完全不变。
 - **重启与中断恢复**：打开数据库时，未结算的 `grace_countdown`/`held` 记录自动恢复为 `interrupted` 并记一条 `recover` 审计，绝不会在重启后自动变成已应用答案；运行中会话中止时宽限卡标记 `cancelled`。
 - **路径与体积保护**：任何可同步表、Markdown 导出、JSON 备份或 JSONL 同步包若检出本机绝对路径，立即以 `LOCAL_PATH_FORBIDDEN` 拒绝；导出与同步导入超过 32 MiB 以 `EXPORT_TOO_LARGE` / `INVALID_SYNC_OPS` 拒绝。
@@ -138,7 +142,7 @@
 
 - **单元测试**（`plugins/weir-harness/test/taste/`，Host 与客户端测试）：
   - 存储与契约：`store.test.js`（FTS5、tombstone、revision 回滚）、`store-owner-migration.test.js`（真实 v1/v2/v3 SQLite 升级、失败回滚与重开）、`sync-owner.test.js`（已发行 v1 行、独立旧库互导、只含抑制的增量）、`sync-export.test.js`（Markdown/JSON 备份/JSONL 同步确定性合并、路径拦截、0700/0600 原子写）、`migration.test.js`（旧版 `decision.db` 只读探测与导入）。
-  - 注入与工具：`injection.test.js`（核心品味卡排序/预算/缓存、子代理切片、`taste_recall` / `taste_remember` / `/remember`）。
+  - 注入与工具：`injection.test.js`（热层排序/预算、逐会话冻结、增量格式与投递、拒绝/取消、工具去重与命令投递、压缩重建基线、子代理切片、显式召回与保存）。
   - 捕捉流水线：`capture-triggers.test.js`（5 类触发器、代码剥离、程序性过滤）、`capture-extractor.test.js`（反事实退化门、抑制指纹、`user_locked` 待审建议、`suggest_repo_doc`）。
   - 自动代答与宽限卡：`auto-answer-safety.test.js`（安全基线命中与非误拦矩阵）、`auto-answer-evaluator.test.js`（FTS 召回、严格答案校验）、`auto-answer-grace.test.js`（动态时长、立即应用/held/到期/取消/事后纠正）。
   - Broker 与客户端：`broker-remote.test.js`、`client-taste-model.test.js`、`client-taste-page.test.js`、`client-taste-card.test.js`、`client-taste-toggle.test.js`。
@@ -150,5 +154,6 @@
   ```
 
 - **Headless 集成测试**（`plugins/weir-test-harness/`）：`taste-injection`、`taste-capture`、`taste-auto-answer` 三个端到端场景。
+  - `taste-injection` 核对首次启动中每个根会话模型步骤的系统提示词摘要、原始日志仅有一条初始 `system/message`、同会话工具保存不产生重复提醒、无自定义 Weir 会话事件，以及冷恢复时的新热卡。
 - **隔离 Desktop GUI 验收**（`plugins/weir-test-harness/spikes/taste/`）：`phase1-gui.mjs` 至 `phase3-gui.mjs` 分别运行设置与偏好生命周期、试运行与待确认、真实会话宽限卡与代答历史。`uiux-visual.mjs` 在中英、明暗、360／768／1440 CSS px、100%／200% 的组合下验证生效列表和同步对话框，用真实 SQLite 预置溢出列表，不使用模拟 DOM。视觉测试在车道 `.weir/taste-panel-uiux-desktop/desktop-*/` 保留 `checks.json`、带绝对路径的 `screenshots.json`、运行时错误与进程清理记录；三期流程则分别写到 `.weir/taste-phase{1,2,3}-desktop/desktop-*/`。窄屏验证收起宿主侧栏后的面板；200% 由 Chromium 视觉视口缩放测试，不等同于 OS 辅助功能缩放。
 - **可迁移工作区 Desktop 验收**：在隔离车道将 `git archive 2bcbc458` 解包到 `.weir/` 下的独立目录，写入 `git rev-parse 2bcbc458` 的完整结果到该目录的 `.taste-archive-commit`。从车道根使用安装版捆绑 Node 24 运行 `node plugins/weir-test-harness/spikes/taste/portable-workspaces.mjs --legacy /绝对路径/旧版归档 --product /绝对路径/当前车道`。装置用真实 v3 Desktop 导出文件并关闭数据库，再通过两个独立 v4 profile 验证迁移、待关联、关联一次、重启和实际模型请求。所有写操作经过 Desktop 界面；SQLite 仅供读取证据。`.weir/taste-portable-desktop/run-*/` 保存 `outcome.json`、请求、SQLite 身份/修订快照、截图和进程清理记录。CDP 驱动系统下拉控件的 DOM 选择和 change 事件，Tab、Enter、Esc 与文件选择使用键盘/CDP；不验证 macOS 下拉菜单自身的绘制。

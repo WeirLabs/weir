@@ -8,7 +8,7 @@ import { exportSyncOps, importSyncOps } from './store/sync.js'
 import { TasteWorkspaces } from './workspaces.js'
 import { createRuntimeTasteView } from './runtime-visibility.js'
 import { inspectLegacyDecisionDb, importLegacyDecisionDb } from './migration/legacy-decision.js'
-import { renderTasteCard, summarizeTasteCard, DEFAULT_HOT_MAX_ENTRIES, DEFAULT_HOT_MAX_TOKENS } from './injection/prompt.js'
+import { selectTasteCardSnapshot, renderTasteDelta, summarizeTasteCard, DEFAULT_HOT_MAX_ENTRIES, DEFAULT_HOT_MAX_TOKENS } from './injection/prompt.js'
 import { renderChildTasteSlice } from './injection/slice.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
 import { TasteCaptureScheduler } from './capture/scheduler.js'
@@ -32,8 +32,7 @@ export class TasteBroker {
   #autoAnswerStore = null
   #graceCoordinator = null
   #lifetime = new AbortController()
-  #cache = new Map()
-  #cacheVersion = -1
+  #sessionBaselines = new WeakMap()
   #closed = false
   #closing
   #storePath
@@ -88,7 +87,7 @@ export class TasteBroker {
   get graceCoordinator() { this.entries; return this.#graceCoordinator }
   close() {
     this.#closed = true
-    this.#cache.clear()
+    this.#sessionBaselines = new WeakMap()
     this.notifications.close()
     this.#lifetime.abort()
     return this.#closing ??= Promise.all([this.#graceCoordinator?.close(), this.scheduler.close()]).then(() => this.#database?.close())
@@ -250,11 +249,17 @@ export class TasteBroker {
   acceptSuggestion({ entryId, suggestionId }) { return this.#entryMutation('accept', this.entries.acceptPendingSuggestion(entryId, suggestionId)) }
   dismissSuggestion({ entryId, suggestionId }) { return this.#entryMutation('dismiss', this.entries.dismissPendingSuggestion(entryId, suggestionId)) }
 
-  async remember(input, session) {
+  async remember(input, session, { acknowledgeInSession = false } = {}) {
     const scope = canonicalEnum(input.scope ?? 'global', TASTE_SCOPES, 'scope')
     const target = scope === 'workspace' ? this.workspaces.targetForSession(session) : null
     if (scope === 'workspace' && !target) throw new TasteContractError('WORKSPACE_NOT_FOUND', 'This session has no effective workspace.')
     const entry = await this.entries.remember(editableOf(input), { resolveOwner: db => this.workspaces.saveTarget(db, target) })
+    const state = acknowledgeInSession && this.#sessionBaselines.get(session)
+    if (state) {
+      const selected = this.#selectTier1(this.#tier1Inputs(session)).linesById.get(entry.entryId)
+      // Only acknowledge the saved revision, not a concurrent edit or a change to another entry.
+      if (selected?.entry.revision === entry.revision) state.delivered.linesById.set(entry.entryId, selected)
+    }
     this.#audit('remember', { action: 'remember', entryId: entry.entryId, ownerId: entry.ownerId, revision: entry.revision }, session)
     return entry
   }
@@ -273,21 +278,49 @@ export class TasteBroker {
     return entries
   }
 
-  renderTier1(context) {
-    const { tasteLearningEnabled, tasteHotMaxEntries, tasteHotMaxTokens } = this.config()
-    if (!tasteLearningEnabled || isDelegatedChild(context)) return ''
-    const store = this.entries
-    const ownerId = this.workspaceFor(this.workspaces.targetForSession(context?.agent?.session))?.ownerId ?? null
-    const version = store.storeVersion()
-    if (version !== this.#cacheVersion) { this.#cache.clear(); this.#cacheVersion = version }
-    const key = JSON.stringify([ownerId, version, tasteHotMaxEntries, tasteHotMaxTokens])
-    if (!this.#cache.has(key)) {
-      const entries = createRuntimeTasteView(store, ownerId).list({ statuses: LIVE_STATUSES })
-      if (this.#cache.size >= 128) this.#cache.delete(this.#cache.keys().next().value)
-      this.#cache.set(key, renderTasteCard({ entries, hotMaxEntries: tasteHotMaxEntries, hotMaxTokens: tasteHotMaxTokens }))
-    }
-    return this.#cache.get(key)
+  #tier1Inputs(session) {
+    const { tasteLearningEnabled: enabled, tasteHotMaxEntries: hotMaxEntries, tasteHotMaxTokens: hotMaxTokens } = this.config()
+    // Do not open the store just to render an empty card when learning is off.
+    const ownerId = enabled ? this.workspaceFor(this.workspaces.targetForSession(session))?.ownerId ?? null : null
+    const storeVersion = enabled ? this.entries.storeVersion() : null
+    return { ownerId, storeVersion, enabled, hotMaxEntries, hotMaxTokens }
   }
+
+  #selectTier1(inputs) {
+    const entries = inputs.enabled ? createRuntimeTasteView(this.entries, inputs.ownerId).list({ statuses: LIVE_STATUSES }) : []
+    const { linesById, text } = selectTasteCardSnapshot({ entries, ...inputs })
+    return { ...inputs, linesById, text }
+  }
+
+  renderTier1(context) {
+    const session = context?.agent?.session
+    if (isDelegatedChild(context) || session?.header?.origin === 'subagent') return ''
+    const state = this.#sessionBaselines.get(session)
+    if (state) return state.frozenText
+    const { text, ...delivered } = this.#selectTier1(this.#tier1Inputs(session))
+    if (session) this.#sessionBaselines.set(session, { frozenText: text, delivered })
+    return text
+  }
+
+  peekSessionTasteDelta(session) {
+    const state = this.#sessionBaselines.get(session)
+    if (!state) return null
+    const inputs = this.#tier1Inputs(session)
+    if (Object.keys(inputs).every(key => inputs[key] === state.delivered[key])) return null
+    const { linesById } = this.#selectTier1(inputs)
+    const nextDelivered = { ...inputs, linesById }
+    const text = renderTasteDelta(state.delivered, nextDelivered, { maxChars: inputs.hotMaxTokens * 4 })
+    if (text) return { text, nextDelivered }
+    state.delivered = nextDelivered
+    return null
+  }
+
+  commitSessionTasteDelta(session, nextDelivered) {
+    const state = this.#sessionBaselines.get(session)
+    if (state) state.delivered = nextDelivered
+  }
+
+  resetSessionBaseline(session) { this.#sessionBaselines.delete(session) }
 
   async renderChildSlice({ workspaceKey, session, targetKind, targetName, maxEntries, maxChars }) {
     const { tasteLearningEnabled, tasteHotMaxEntries, tasteHotMaxTokens } = this.config()
