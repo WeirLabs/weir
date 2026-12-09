@@ -46,7 +46,7 @@ export function createTasteTools(getBroker) {
       async execute(args, exec) {
         const session = rememberSession(exec.agent)
         exec.signal?.throwIfAborted()
-        const entry = await requireBroker().remember(args, session)
+        const entry = await requireBroker().remember(args, session, { acknowledgeInSession: true })
         return { entryId: entry.entryId }
       },
     },
