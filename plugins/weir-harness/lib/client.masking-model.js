@@ -49,24 +49,92 @@ window.__ModuleLoader__.load({
       return chars.length > 120 ? `…${chars.slice(-119).join("")}` : label;
     }
 
-    function resolveBatchForNode(projection, nodeData) {
-      const { seq, time, text, callId } = nodeData ?? {};
-      if (!isSeq(seq)) return { kind: "hidden" };
-      const batch = projection?.batches?.find(batch => batch.items.some(item => item.seq === seq));
-      if (batch && seq !== batch.firstItemSeq) return { kind: "hidden" };
-      const rereadSet = new Set(projection?.rereadSeqs ?? []);
-      if (batch) return { kind: "batch", batch, rereadSet };
+    /** @param {({ kind: "masking", key: string } | { kind: "barrier" | "ignored" })[]} entries */
+    function partitionMaskingRuns(entries) {
+      const runs = new Map();
+      let run = [];
+      for (const entry of entries) {
+        if (entry.kind === "barrier") run = [];
+        if (entry.kind === "masking") {
+          run.push(entry.key);
+          runs.set(entry.key, run);
+        }
+      }
+      return runs;
+    }
+
+    function fallbackItem({ seq, text, callId }) {
       const parsed = parseObservationPointer(text);
-      if (!parsed) return { kind: "hidden" };
+      if (!parsed) return null;
       const pointerCharCount = Array.from(text).length;
       const shadowedTokens = Math.ceil(parsed.originalCharCount / 4);
       const reclaimedTokens = Math.max(0, shadowedTokens - Math.ceil(pointerCharCount / 4));
-      return { kind: "batch", rereadSet, batch: {
-        id: String(seq), startSeq: seq, firstItemSeq: seq, endSeq: seq, time: Number.isFinite(time) ? time : null,
-        absoluteStep: null, totalShadowedTokens: shadowedTokens, totalReclaimedTokens: reclaimedTokens,
-        totalOriginalChars: parsed.originalCharCount,
-        items: [{ ...parsed, seq, callId, pruneSeq: null, pointerCharCount, shadowedTokens, reclaimedTokens, supersededByEdit: false }],
-      } };
+      return { ...parsed, seq, callId, pruneSeq: null, pointerCharCount, shadowedTokens, reclaimedTokens, supersededByEdit: false };
+    }
+
+    function resolveMaskingNode(projection, nodeData, runNodes = nodeData ? [nodeData] : []) {
+      if (!isSeq(nodeData?.seq)) return { kind: "hidden" };
+      const projectedBySeq = new Map();
+      const runSeqs = new Set(runNodes.map(entry => entry?.seq));
+      for (const batch of projection?.batches ?? []) {
+        for (const item of batch.items) {
+          if (runSeqs.has(item.seq)) projectedBySeq.set(item.seq, batch);
+        }
+      }
+      const firstMemberById = new Map();
+      const seen = new Set();
+      const batches = [];
+      let leaderSeq, lastFallback;
+      for (const entry of runNodes) {
+        const seq = entry?.seq;
+        if (!isSeq(seq)) {
+          lastFallback = undefined;
+          continue;
+        }
+        const projected = projectedBySeq.get(seq);
+        if (projected) {
+          lastFallback = undefined;
+          if (seen.has(projected.id)) continue;
+          if (!firstMemberById.has(projected.id)) firstMemberById.set(projected.id, seq);
+          // A paged run can stand in for a missing head, but isolated
+          // followers must stay hidden before the flow has attached.
+          if (seq !== projected.firstItemSeq && (runNodes.length === 1 || runSeqs.has(projected.firstItemSeq))) continue;
+          seen.add(projected.id);
+          leaderSeq ??= firstMemberById.get(projected.id);
+          batches.push(projected);
+          continue;
+        }
+        const item = fallbackItem(entry);
+        if (!item) {
+          lastFallback = undefined;
+          continue;
+        }
+        // An atomic pass alternates prune and replacement events.
+        if (!lastFallback || seq <= lastFallback.endSeq || seq - lastFallback.endSeq > 2) {
+          lastFallback = {
+            id: String(seq), startSeq: seq, firstItemSeq: seq, endSeq: seq, time: Number.isFinite(entry.time) ? entry.time : null,
+            absoluteStep: null, totalShadowedTokens: 0, totalReclaimedTokens: 0, totalOriginalChars: 0, items: [],
+          };
+          leaderSeq ??= seq;
+          batches.push(lastFallback);
+        }
+        lastFallback.items.push(item);
+        lastFallback.endSeq = seq;
+        lastFallback.totalShadowedTokens += item.shadowedTokens;
+        lastFallback.totalReclaimedTokens += item.reclaimedTokens;
+        lastFallback.totalOriginalChars += item.originalCharCount;
+      }
+      if (nodeData.seq !== leaderSeq) return { kind: "hidden" };
+      const rereadSet = new Set(projection?.rereadSeqs ?? []);
+      if (batches.length === 1) return { kind: "batch", batch: batches[0], rereadSet };
+      return batches.reduce((group, batch) => {
+        group.totalMaskedCount += batch.items.length;
+        group.totalShadowedTokens += batch.totalShadowedTokens;
+        group.totalReclaimedTokens += batch.totalReclaimedTokens;
+        group.totalOriginalChars += batch.totalOriginalChars;
+        return group;
+      }, { kind: "group", batches, rereadSet, totalMaskedCount: 0,
+        totalShadowedTokens: 0, totalReclaimedTokens: 0, totalOriginalChars: 0 });
     }
 
     function resolveRereadToolModel(projection, { phase, block } = {}) {
@@ -95,6 +163,8 @@ window.__ModuleLoader__.load({
       title: "Observation masking",
       maskedOne: "1 output masked",
       maskedMany: "{count} outputs masked",
+      passesMany: "{count} passes",
+      passLabel: "Pass {index}",
       reclaimed: "~{tokens} tokens reclaimed",
       originalChars: "{count} original chars",
       restoredChars: "{count} chars restored",
@@ -108,6 +178,8 @@ window.__ModuleLoader__.load({
       title: "工具输出遮蔽",
       maskedOne: "已遮蔽 1 项输出",
       maskedMany: "已遮蔽 {count} 项输出",
+      passesMany: "{count} 次遮蔽",
+      passLabel: "第 {index} 次",
       reclaimed: "估算回收 {tokens} token",
       originalChars: "原文 {count} 字符",
       restoredChars: "已恢复 {count} 字符",
@@ -119,7 +191,7 @@ window.__ModuleLoader__.load({
     };
     return {
       MASK_PREFIX, CONTEXT_TRACKER_PROJECTION_KEY, isObservationPointerContent, parseObservationPointer,
-      formatTokenCount, formatCharCount, displayPath, resolveBatchForNode, resolveRereadToolModel,
+      formatTokenCount, formatCharCount, displayPath, partitionMaskingRuns, resolveMaskingNode, resolveRereadToolModel,
       dictionaries: { en, zh },
     };
   },

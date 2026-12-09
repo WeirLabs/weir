@@ -152,7 +152,11 @@ describe('weir settings client half', () => {
     const { exports: tasteModelChunk } = await loadClientChunk('lib/client.taste-model.js')
     const { exports: modeModelChunk } = await loadClientChunk('lib/client.mode-model.js')
     const { exports: maskingModelChunk } = await loadClientChunk('lib/client.masking-model.js')
-    const maskingViewChunk = { WeirMaskingTimelineRow: () => null, WeirRereadObservationToolView: () => null }
+    const maskingViewChunk = {
+      WeirMaskingTimelineRow: () => null,
+      WeirRereadObservationToolView: () => null,
+      createMaskingRunCoordinator: modelProps => ({ ...modelProps, dispose() { this.disposed = true } }),
+    }
     globalThis.window = entryWindow
     const tastePageChunk = { TastePage: (props) => ({ __tastePage: props }) }
     const chunkModules = {
@@ -1675,17 +1679,31 @@ describe('weir settings client half', () => {
     expect(node).toEqual({ key: 'mask-81', id: '81', kind: 'weir-observation-masking', target: 'chat', location: { kind: 'session' },
       visibility: 'visible', anchorSeq: 81, data: { seq: 81, time: 123, text, callId: 'original' } })
     for (const inject of base.slotInjects) inject.fn()
-    const renderer = key => base.slotRegistrations.find(item => item.definition.key === key).component
-    const row = renderer(def.kind)
-    const reader = renderer('reread_observation')
+    const maskingSlot = base.slotRegistrations.find(item => item.definition.key === def.kind)
+    const row = maskingSlot.component
+    const reader = base.slotRegistrations.find(item => item.definition.key === 'reread_observation').component
+    const firstSession = maskingSlot.definition.inject('first-session')
+    expect(firstSession).toEqual({ sessionId: 'first-session' })
     expect(asyncCalls.filter(spec => spec.includes('masking-'))).toHaveLength(0)
     reactStub.begin()
-    expect(row({ node })).toBe(null)
+    expect(row({ node, ...firstSession })).toBe(null)
     await flush()
     reactStub.begin()
-    const arrived = row({ node })
+    const arrived = row({ node, ...firstSession })
     expect(arrived.__type.name).toBe('WeirMaskingTimelineRow')
     expect(arrived.model.isObservationPointerContent(content)).toBe(true)
+    expect(arrived.runCoordinator.model).toBe(arrived.model)
+    reactStub.begin()
+    const sameSession = row({ node: { ...node, key: 'mask-83' }, ...firstSession })
+    expect(sameSession.runCoordinator).toBe(arrived.runCoordinator)
+    reactStub.begin()
+    const otherSession = row({ node, ...maskingSlot.definition.inject('second-session') })
+    expect(otherSession.runCoordinator).not.toBe(arrived.runCoordinator)
+    reactStub.begin()
+    expect(row({ node }).runCoordinator).toBe(null)
+    base.effectCleanups.get('ui-weir-settings: masking run coordinators')()
+    expect(arrived.runCoordinator.disposed).toBe(true)
+    expect(otherSession.runCoordinator.disposed).toBe(true)
     reactStub.reset()
     reactStub.begin()
     expect(reader({ phase: 'start' })).toBe(null)

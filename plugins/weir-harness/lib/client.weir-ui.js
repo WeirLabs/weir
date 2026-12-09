@@ -605,6 +605,9 @@ button.weir-masking-head:hover { background: var(--dsw-alias-interactive-bg-hove
 button.weir-masking-path { padding: 0; border: 0; border-radius: var(--dsw-radius-xs); background: transparent; font-size: inherit; line-height: inherit; color: var(--dsw-alias-link); text-align: start; cursor: pointer; }
 button.weir-masking-path:hover { text-decoration: underline; }
 .weir-masking-output { max-height: 240px; overflow: auto; margin: 2px 0 4px 22px; padding: 6px 8px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-layer-1); font-family: var(--dsw-font-mono); font-size: inherit; line-height: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.weir-masking-group { display: flex; flex-direction: column; gap: 2px; max-height: 360px; overflow-y: auto; margin: 2px 0 4px 22px; padding-inline-start: 8px; border-inline-start: 0.5px solid var(--dsw-alias-border-l2); }
+.weir-masking-group > *, .weir-masking-subrow > * { flex: 0 0 auto; }
+.weir-masking-subrow { display: flex; flex-direction: column; min-width: 0; }
 `;
 
     function WeirStyles() {
