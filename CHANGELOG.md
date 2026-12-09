@@ -14,6 +14,7 @@
 ### Changed
 
 - [会话编排状态面板](docs/features/session-status.md)：收敛会话状态入口为输入框下方状态栏（`conversation.composer.dock`）的单一常驻状态气泡与锚定浮层，移除重复的会话顶栏状态胶囊与 `statusBarDock` 设置项及「Weir → 会话状态」设置分组。
+- [遮蔽旧工具输出](docs/features/context-pressure-guard.md)：时间线上视觉连续的遮蔽记录（含回合过程折叠后相邻的多批遮蔽，以及缺少投影明细时的连续降级项）自动收纳为单行可展开分组，折叠时汇总遮蔽批次、输出总数与估算回收量，展开后按批次逐项查看；展开回合过程露出中间步骤时自动拆回各自时间线位置，再次折叠即重新收纳。
 
 ### Fixed
 
