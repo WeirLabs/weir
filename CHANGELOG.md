@@ -7,9 +7,17 @@
 
 ## [Unreleased]
 
+### Added
+
+- [遮蔽旧工具输出](docs/features/context-pressure-guard.md)：新增零自定义事件、冷读安全的用户侧可见性——在对话时间线按批次展示可展开的遮蔽披露行（折叠显示遮蔽项数与估算回收 token，展开列出工具名、可点击文件路径、`#seq`、原字符数、回收量及取代/回读状态），在[会话状态浮层](docs/features/session-status.md)上下文区域展示实时与历史冷会话的累计遮蔽指标，并为 `reread_observation` 提供专用紧凑回读工具卡片。
+
 ### Changed
 
 - [会话编排状态面板](docs/features/session-status.md)：收敛会话状态入口为输入框下方状态栏（`conversation.composer.dock`）的单一常驻状态气泡与锚定浮层，移除重复的会话顶栏状态胶囊与 `statusBarDock` 设置项及「Weir → 会话状态」设置分组。
+
+### Fixed
+
+- [偏好与品味](docs/features/preferences-and-taste.md)：按根会话实例冻结系统提示词中的 Tier 1 核心品味卡前缀（`{{weir_taste_card}}`），会话期间的新增/修改/移除或学习开关切换改为通过 `agent/pre-step` 尾部 `<system-reminder>` 增量下发（同会话 `taste_remember` 自动去重，`/remember` 与外部写入照常送达），并在确认完成原生压缩后重定基线，避免中途写入品味破坏供应商 Prompt Cache。
 
 ## [2.7.3] - 2026-12-09
 
