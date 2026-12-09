@@ -35,6 +35,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { makeRunView } from './src/run-view.js'
 import { SCENARIOS, byId } from './src/scenarios/index.js'
+import { DELIVERY_LOG as ORCHESTRATION_DELIVERY_LOG } from './src/scenarios/notify-orchestration.js'
 import { defaultItRoot } from './src/it-root.js'
 import { resolveDshLauncher } from './src/launcher.js'
 import { LOCK_NAME, acquireRunLock, releaseRunLock } from './src/run-lock.js'
@@ -300,10 +301,15 @@ function recordRun(run) {
   try {
     const dir = join(RECORD_DIR, run.scenario)
     mkdirSync(join(dir, 'ws'), { recursive: true })
+    const orchestration = run.scenario === 'notify-orchestration'
     if (existsSync(run.trace)) {
       if (run.scenario === 'capability-remote-dual-preset') {
         const requests = readFileSync(run.trace, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => Array.isArray(row.emitted))
         writeFileSync(join(dir, 'trace.jsonl'), requests.map(row => JSON.stringify(row)).join('\n') + '\n')
+      } else if (orchestration) {
+        const records = readFileSync(run.trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+        const replay = records.filter(row => Array.isArray(row.emitted) || row.kind === 'agent-created' || row.kind?.startsWith('notify-orchestration-'))
+        writeFileSync(join(dir, 'trace.jsonl'), replay.map(row => JSON.stringify(row)).join('\n') + '\n')
       } else copyFileSync(run.trace, join(dir, 'trace.jsonl'))
     }
     if (run.trace2 && existsSync(run.trace2)) copyFileSync(run.trace2, join(dir, 'trace2.jsonl'))
@@ -313,6 +319,7 @@ function recordRun(run) {
     // contender writer-held failure (task 5.5).
     for (const file of run.scenario === 'capability-remote-dual-preset'
       ? ['capability-dual-preset.json']
+      : orchestration ? []
       : ['blackboard-orphan-owner.json', 'blackboard-orphan-observed.json', 'fixture.txt', 'probe.ts', 'probe-other.ts', 'locked.txt', 'capstore-host.json', 'capstore-realm.json', 'apply-transaction.json', 'cold-session-seed.json', 'cold-session-open.json', 'cold-session-held-error.txt', 'lifecycle-report.json', 'lifecycle-catalog.json', 'capability-fork-report.json', 'mcp-gateway-report.json', 'mcp-management-report.json', 'capability-remote-log.json', 'mcp-calls.jsonl', 'mcp-server-log.jsonl', 'preset-defaults-report.json', 'preset-boot2-outcome.json', 'docs/spikes.md', ...['off', 'leak', 'host', 'office', 'migration'].map(mode => `skill-composition-${mode}.json`)]) {
       const source = join(WS, file)
       if (existsSync(source)) {
@@ -323,7 +330,7 @@ function recordRun(run) {
         } else copyFileSync(source, join(dir, 'ws', file))
       }
     }
-    // Worktree scenario facts the assertion reads back on replay (only that
+    // Scenario-specific facts the assertion reads back on replay (only that
     // scenario owns these paths; other scenarios' fixtures stay byte-identical).
     // git never tracks a path inside a `.git` directory, so the exclude file
     // is stored flattened as `git-info-exclude`.
@@ -333,6 +340,8 @@ function recordRun(run) {
         ? [[join('.weir', 'worktrees', 'lanes.json'), join('.weir', 'worktrees', 'lanes.json')]]
         : run.scenario === 'notify-worktree'
           ? [[join('.weir', 'worktrees', 'lanes.json'), join('.weir', 'worktrees', 'lanes.json')], ['notify-delivery.log', 'notify-delivery.log']]
+        : orchestration
+          ? [[ORCHESTRATION_DELIVERY_LOG, ORCHESTRATION_DELIVERY_LOG]]
         : run.scenario === 'worktree-auto-approve'
           ? [[join('.weir', 'worktrees', 'lanes.json'), join('.weir', 'worktrees', 'lanes.json')]]
         : run.scenario === 'zombie-lane' || run.scenario === 'lane-resumable'
@@ -345,13 +354,13 @@ function recordRun(run) {
       copyFileSync(source, join(dir, 'ws', stored))
     }
     const auditLog = join(WS, '.weir', 'audit.jsonl')
-    if (run.scenario !== 'capability-remote-dual-preset' && existsSync(auditLog)) {
+    if (!orchestration && run.scenario !== 'capability-remote-dual-preset' && existsSync(auditLog)) {
       mkdirSync(join(dir, 'ws', '.weir'), { recursive: true })
       copyFileSync(auditLog, join(dir, 'ws', '.weir', 'audit.jsonl'))
     }
     writeFileSync(
       join(dir, 'run.json'),
-      JSON.stringify({ scenario: run.scenario, home: run.scenario === 'capability-remote-dual-preset' ? null : HOME, code: run.code, stdout: run.stdout, stderr: run.stderr, sessionId: run.sessionId ?? null }, null, 2) + '\n',
+      JSON.stringify({ scenario: run.scenario, home: orchestration || run.scenario === 'capability-remote-dual-preset' ? null : HOME, code: run.code, stdout: run.stdout, stderr: run.stderr, sessionId: run.sessionId ?? null }, null, 2) + '\n',
     )
   } catch (error) {
     console.log(`[record:${run.scenario}] ${String(error?.message ?? error)}`)

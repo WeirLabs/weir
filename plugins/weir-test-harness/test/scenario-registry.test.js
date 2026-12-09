@@ -32,7 +32,7 @@ EXPECTED_ORDER.push('preset-defaults')
 EXPECTED_ORDER.push('capability-presets-surface')
 EXPECTED_ORDER.push('resume-incarnation')
 EXPECTED_ORDER.push('worktree-watch')
-EXPECTED_ORDER.push('notify-worktree')
+EXPECTED_ORDER.push('notify-worktree', 'notify-orchestration')
 EXPECTED_ORDER.push('worktree-auto-approve')
 EXPECTED_ORDER.push('child-prompt')
 EXPECTED_ORDER.push('capability-remote')
@@ -183,7 +183,7 @@ describe('scenario registry', () => {
 
   // Scenarios whose preconditions need driver-side work: rehydrate boots twice
   // with one session id; worktree initializes a git repository in the workspace.
-  const RUN_OVERRIDE = ['blackboard-persistence', 'rehydrate', 'worktree', 'cold-session', 'lifecycle-inheritance', 'mcp-gateway', 'mcp-defer-loading', 'mcp-management', 'preset-defaults', 'capability-presets-surface', 'resume-incarnation', 'worktree-watch', 'notify-worktree', 'worktree-auto-approve', 'capability-remote', 'zombie-lane', 'lane-resumable']
+  const RUN_OVERRIDE = ['blackboard-persistence', 'rehydrate', 'worktree', 'cold-session', 'lifecycle-inheritance', 'mcp-gateway', 'mcp-defer-loading', 'mcp-management', 'preset-defaults', 'capability-presets-surface', 'resume-incarnation', 'worktree-watch', 'notify-worktree', 'notify-orchestration', 'worktree-auto-approve', 'capability-remote', 'zombie-lane', 'lane-resumable']
   RUN_OVERRIDE.push('preset-delegation-surface', 'grouped', 'escalate', 'robash')
   RUN_OVERRIDE.push('planned-compaction-handoff', 'native-auto-handoff')
   RUN_OVERRIDE.push('observation-masking')

@@ -19,6 +19,7 @@ import { installBlackboardForkProbe } from './blackboard-fork-probe.js'
 import { installPlannedCompactionProbe } from './scenarios/planned-compaction-probe.mjs'
 import { installJobsAwareTodoProbe } from './scenarios/jobs-aware-todo-probe.mjs'
 import { installHandoffProbe } from './scenarios/context-handoff-probe.mjs'
+import { installNotifyOrchestrationProbe } from './notify-orchestration-probe.js'
 
 const name = 'weir-it-event-tap'
 const inject = ['fs', 'agents', 'tools']
@@ -55,6 +56,7 @@ function apply(ctx) {
   installBlackboardColdProbe(ctx, tap)
   installBlackboardForkProbe(ctx, tap)
   installWriteAbortProbe(ctx, tap)
+  installNotifyOrchestrationProbe(ctx, tap)
   // Cordis audit channel (cold-safe; session logs stay clean).
   for (const type of AUDIT_SUBSCRIPTIONS) {
     ctx.on(`weir/${type}`, (record) => {

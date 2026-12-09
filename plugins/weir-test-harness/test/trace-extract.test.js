@@ -121,6 +121,7 @@ const PRE_MIGRATION_KEYS = [
   'coldProbeSeen',
   // notify-worktree scenario observation (merge result reached the parent)
   'notifyMergeSeen',
+  'notifyOrchestrationWakeSeen',
   // child-prompt scenario observations (delegated child's first request is
   // free of orchestrator-facing prompt sections and tools)
   'isChildRequest',
