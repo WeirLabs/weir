@@ -141,6 +141,14 @@ describe('weir settings client half', () => {
     const blackboardModelChunk = { marker: 'blackboard-model', dictionaries: { en: { 'blackboard.sentinel': 'board en' }, zh: { 'blackboard.sentinel': 'board zh' } } }
     const blackboardPanelChunk = { BlackboardPanel: (props) => ({ __blackboardPanel: props }) }
     const weirUiChunk = { WeirStyles: () => null }
+    const statusViewChunk = {
+      createStatusReader: options => options,
+      createSidebarReader: options => options,
+      WeirStatusPill: () => null,
+      WeirStatusDockBar: () => null,
+      WeirSidebarRowTrailing: () => null,
+      WeirSidebarRowHover: () => null,
+    }
     const entryWindow = globalThis.window
     const { exports: tasteModelChunk } = await loadClientChunk('lib/client.taste-model.js')
     const { exports: modeModelChunk } = await loadClientChunk('lib/client.mode-model.js')
@@ -171,6 +179,8 @@ describe('weir settings client half', () => {
       './client.hash-edit-model.js': hashEditModelChunk,
       './client.worktree-view.js': worktreeViewChunk,
       './client.worktree-model.js': worktreeModelChunk,
+      './client.status-view.js': statusViewChunk,
+      './client.status-model.js': { dictionaries: markerDict('status') },
       './client.file-lease-tool-view.js': fileLeaseToolViewChunk,
       './client.file-lease-tool-model.js': fileLeaseToolModelChunk,
       './client.weir-ui.js': weirUiChunk,
@@ -217,6 +227,7 @@ describe('weir settings client half', () => {
       hashEditModelChunk,
       worktreeViewChunk,
       worktreeModelChunk,
+      statusViewChunk,
       fileLeaseToolViewChunk,
       fileLeaseToolModelChunk,
       presetChunk,
@@ -419,6 +430,7 @@ describe('weir settings client half', () => {
       'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview',
       'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main',
       'conversation.input.left', 'settings.section',
+      'conversation.session.header.utilities', 'conversation.input.dock', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
       'settings.section', 'settings.weir.item',
       // the model-routing page: its own section + item slot registrations
       'settings.section', 'settings.weir-routing.item',
@@ -873,6 +885,75 @@ describe('weir settings client half', () => {
     expect(styles.size).toBe(0)
   })
 
+  it('loads the four status surfaces once and binds read-only host channels', async (t) => {
+    const { surface, reactStub, asyncCalls, statusViewChunk } = await loadEntry()
+    const { ctx, slotInjects, slotRegistrations, localeRegistrations } = makeCtx()
+    const actions = []
+    const http = []
+    let list = { byId: { root: { running: false } }, projectionsBySession: {} }
+    let onList
+    const services = {
+      sessions: { refreshProjections: id => actions.push(['projections', id]), list: {
+        getSnapshot: () => list,
+        subscribe: fn => { onList = fn; return () => { onList = undefined } },
+      } },
+      uiWorkspace: { openSession: id => actions.push(['session', id]) },
+      sidebarRight: { openTab: id => actions.push(['tab', id]) },
+    }
+    const originalGet = ctx.get
+    ctx.get = name => services[name] ?? originalGet(name)
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+      http.push([url, options.method, JSON.parse(options.body)])
+      return { json: async () => ({ ok: true, value: url.endsWith('/sidebar') ? { sessions: { root: { phase: 'idle' } } } : { sessionId: 'root' } }) }
+    })
+    surface.apply(ctx)
+    expect(asyncCalls.some(name => name.startsWith('./client.status-'))).toBe(false)
+    for (const slot of slotInjects) slot.fn()
+    const settled = []
+    for (const [name, id, order, key] of [
+      ['conversation.session.header.utilities', 'weir-status-pill', 0, 'WeirStatusPill'],
+      ['conversation.input.dock', 'weir-status-dock', 15, 'WeirStatusDockBar'],
+      ['sidebar.session.row.trailing', 'weir-status-row-trailing', 20, 'WeirSidebarRowTrailing'],
+      ['sidebar.session.row.hover', 'weir-status-row-hover', 20, 'WeirSidebarRowHover'],
+    ]) {
+      const { definition, component } = slotRegistrations.find(row => row.definition.id === id)
+      expect(definition.name).toBe(name)
+      expect(definition.order).toBe(order)
+      expect(definition.locale).toBe('settings.weir.status')
+      const props = definition.inject?.('root') ?? { sessionId: 'root' }
+      reactStub.reset(); reactStub.begin(); component(props)
+      await flush()
+      reactStub.begin()
+      const result = component(props)
+      expect(result.__type).toBe(statusViewChunk[key])
+      settled.push(result)
+    }
+    expect(asyncCalls.filter(name => name.startsWith('./client.status-'))).toEqual(['./client.status-view.js', './client.status-model.js'])
+    expect(localeRegistrations.filter(({ ns }) => ns === 'settings.weir.status')).toHaveLength(1)
+    const [pill, dock, trailing, hover] = settled
+    expect(pill.reader).toBe(dock.reader)
+    expect(trailing.sidebar).toBe(hover.sidebar)
+    expect(await pill.reader.fetchView('root')).toEqual({ sessionId: 'root' })
+    expect(await trailing.sidebar.fetchSidebar(['root'])).toEqual({ root: { phase: 'idle' } })
+    expect(http).toEqual([['api/weir-status/view', 'POST', { sessionId: 'root' }], ['api/weir-status/sidebar', 'POST', { sessionIds: ['root'] }]])
+    pill.openSession('worker')
+    dock.openWorktrees()
+    pill.openBlackboard()
+    trailing.sidebar.refreshProjections('root')
+    expect(actions).toEqual([['session', 'worker'], ['tab', 'weir-worktrees'], ['tab', 'weir-blackboard'], ['projections', 'root']])
+    let refreshed = 0
+    const off = pill.reader.subscribeSession('root', () => { refreshed++ })
+    onList()
+    expect(refreshed).toBe(0)
+    list = { ...list, byId: { root: { running: true } } }
+    onList()
+    list = { ...list, projectionsBySession: { root: { values: { todos: [] } } } }
+    onList()
+    expect(refreshed).toBe(2)
+    off()
+    expect(onList).toBeUndefined()
+  })
+
   it('injects the composer-bar switch verbs, drives /lsp via commands, and reads the projection', async () => {
     const { surface } = await loadEntry()
     expect(surface.inject).toContain('remote.commands')
@@ -883,6 +964,7 @@ describe('weir settings client half', () => {
       ...Array(7).fill('tool.call.toolview'), 'conversation.input.right', 'conversation.session.header.utilities',
       ...Array(7).fill('tool.call.toolview'), 'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main',
       'conversation.input.left', 'settings.section',
+      'conversation.session.header.utilities', 'conversation.input.dock', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
     ])
     slotInjects[0].fn()
     const { definition } = slotRegistrations[0]
@@ -2088,6 +2170,7 @@ describe('weir settings client half', () => {
     'groupRoutingAgents',
     'groupRoutingCategories',
     'groupRoutingSupervision',
+    'groupStatus',
     'groupTodo',
     'groupWorktree',
     'guardEnabled',
@@ -2276,6 +2359,9 @@ describe('weir settings client half', () => {
     'save',
     'saveFailed',
     'saving',
+    'statusBarDock',
+    'statusBarDockHint',
+    'statusHint',
     'supervisionInitialBackoffMs',
     'supervisionInitialBackoffMsHint',
     'supervisionMaxBackoffMs',

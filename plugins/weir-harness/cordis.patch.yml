@@ -69,6 +69,7 @@
         notifyMinTurnSeconds: 15
         notifySound: true
         notifyForeground: skip
+        statusBarDock: true
         # Session blackboard: write-token TTL (minutes); expiry releases the
         # key and notifies its subscribers. Volatile — edits apply live.
         blackboardWriteTokenTtlMinutes: 60

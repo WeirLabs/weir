@@ -178,3 +178,11 @@ test('design system: taste scrolling stacks obey S50 flex-column + non-shrinking
   assert.match(css, /\.weir-ui-segmented-option\[aria-checked="true"\]/)
   assert.match(css, /\.weir-taste-sync-dialog \{/)
 })
+
+test('design system: status popover and child list keep non-shrinking flex stacks', () => {
+  const css = readFileSync(new URL('client.weir-ui.js', LIB), 'utf8')
+  assert.match(css, /\.weir-status-popover:popover-open[^}]*display: flex; flex-direction: column/)
+  assert.match(css, /\.weir-status-popover > \* \{ flex: 0 0 auto/)
+  assert.match(css, /\.weir-status-child-list \{[^}]*display: flex; flex-direction: column;[^}]*overflow-y: auto/)
+  assert.match(css, /\.weir-status-child-list > \* \{ flex: 0 0 auto/)
+})
