@@ -49,23 +49,19 @@ function mountReader(t, state, read = async response => response) {
   const env = browser()
   const calls = []
   let response = state, refreshSession
-  const settings = new Set()
   const reader = view.createStatusReader({
     model, document: env.document,
-    settingsBus: { subscribe(callback) { settings.add(callback); return () => settings.delete(callback) } },
     subscribeSession(_id, refresh) { refreshSession = refresh; return () => { refreshSession = undefined } },
     async fetchView(sessionId, signal) { calls.push({ sessionId, signal }); return { ...await read(response), sessionId } },
   })
   const unsubscribe = reader.acquire('root').subscribe(() => {})
   t.after(unsubscribe)
-  const render = (surface, navigation = {}) => {
-    hooks = { id: surface }
-    const wrapper = view[surface === 'pill' ? 'WeirStatusPill' : 'WeirStatusDockBar']({ sessionId: 'root', model, reader, t: translate, ui, ...navigation })
-    return wrapper.type(wrapper.props)
+  const render = (navigation = {}) => {
+    hooks = { id: 'dock' }
+    return view.WeirStatusDockBar({ sessionId: 'root', model, reader, t: translate, ui, ...navigation })
   }
-  return { ...env, reader, calls, render, settings, unsubscribe,
+  return { ...env, reader, calls, render, unsubscribe,
     setResponse(next) { response = next },
-    notifySave() { for (const refresh of settings) refresh() },
     notifySession() { refreshSession() },
   }
 }
@@ -86,60 +82,42 @@ function collect(node, predicate) {
   return [...(predicate(node) ? [node] : []), ...collect(node.props?.children, predicate)]
 }
 
-test('non-Weir suppresses pill, dock, popover and both sidebar views', async t => {
+test('non-Weir suppresses dock badge, popover and both sidebar views', async t => {
   const env = mountReader(t, { isWeir: false, phase: 'running' })
   await flush()
-  assert.equal(env.render('pill'), null)
-  assert.equal(env.render('dock'), null)
+  assert.equal(env.render(), null)
   hooks = { layout: [] }
-  assert.equal(view.WeirStatusPopover({ anchor: env.trigger('pill'), snapshot: { isWeir: false } }), null)
+  assert.equal(view.WeirStatusPopover({ anchor: env.trigger('dock'), snapshot: { isWeir: false } }), null)
   const props = { sessionId: 'root', model, t: translate, sidebar: { getSnapshot: () => ({ isWeir: false, phase: 'waiting_children', retrying: true }) } }
   assert.equal(view.WeirSidebarRowTrailing(props), null)
   assert.equal(view.WeirSidebarRowHover(props), null)
 })
 
-test('pill opens a clamped body portal; Escape, outside click and re-click restore focus', async t => {
+test('dock badge opens a clamped body portal above itself; Escape, outside click and re-click restore focus', async t => {
   const env = mountReader(t, waiting)
   await flush()
-  const trigger = env.trigger('pill')
-  const triggerClick = () => button(env.render('pill')).props.onClick({ currentTarget: trigger })
+  const trigger = env.trigger('dock')
+  const triggerClick = () => button(env.render()).props.onClick({ currentTarget: trigger })
   for (const dismiss of [
     () => env.document.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Escape' })),
     () => env.document.dispatchEvent(new Event('click')),
     triggerClick,
   ]) {
     triggerClick()
-    const open = env.render('pill')
+    const open = env.render()
     assert.equal(button(open).props['aria-expanded'], true)
-    assert.equal(button(env.render('dock')).props['aria-expanded'], false)
     const { portal, cleanup } = mountPopover(popover(open), env.panel)
     assert.equal(portal.target, env.document.body)
     assert.equal(portal.content.props.role, 'dialog')
-    assert.deepEqual(env.panel.style, { width: '274px', left: '12px', top: '95px', maxHeight: '317px' })
+    assert.deepEqual(env.panel.style, { width: '274px', left: '12px', top: '156px', maxHeight: '308px' })
     assert.deepEqual([...env.observed], [trigger, env.panel])
     dismiss()
-    assert.equal(button(env.render('pill')).props['aria-expanded'], false)
+    assert.equal(button(env.render()).props['aria-expanded'], false)
     cleanup()
     assert.equal(env.observed.size, 0)
   }
   assert.equal(trigger.focusCalls, 3)
   assert.equal(env.panel.focusCalls, 3)
-})
-
-test('dock opens the shared popover above itself and can be closed from the pill', async t => {
-  const env = mountReader(t, waiting)
-  await flush()
-  const trigger = env.trigger('dock')
-  button(env.render('dock')).props.onClick({ currentTarget: trigger })
-  const open = env.render('dock')
-  assert.equal(button(open).props['aria-expanded'], true)
-  assert.equal(popover(env.render('pill')), false)
-  const { cleanup } = mountPopover(popover(open), env.panel)
-  assert.equal(env.panel.style.top, '156px')
-  button(env.render('pill')).props.onClick({ currentTarget: env.trigger('pill') })
-  assert.equal(popover(env.render('dock')), false)
-  assert.equal(trigger.focusCalls, 1)
-  cleanup()
 })
 
 test('popover renders focused hierarchy, telemetry metrics, and navigable shortcuts without idle noise', async t => {
@@ -151,9 +129,9 @@ test('popover renders focused hierarchy, telemetry metrics, and navigable shortc
   const opened = []
   const navigation = { openSession: id => opened.push(id), openWorktrees: () => opened.push('worktrees'), openBlackboard: () => opened.push('blackboard') }
   for (const [index, expected] of ['worker', 'worktrees', 'blackboard'].entries()) {
-    const trigger = env.trigger('pill')
-    button(env.render('pill')).props.onClick({ currentTarget: trigger })
-    const { portal, cleanup } = mountPopover(popover(env.render('pill', navigation)), env.panel)
+    const trigger = env.trigger('dock')
+    button(env.render()).props.onClick({ currentTarget: trigger })
+    const { portal, cleanup } = mountPopover(popover(env.render(navigation)), env.panel)
     const details = portal.content.props.children
     const rendered = details.type(details.props)
     const actions = collect(rendered, node => typeof node.props?.onClick === 'function')
@@ -164,7 +142,7 @@ test('popover renders focused hierarchy, telemetry metrics, and navigable shortc
     }
     actions[index].props.onClick()
     assert.equal(opened.at(-1), expected)
-    assert.equal(popover(env.render('pill')), false)
+    assert.equal(popover(env.render()), false)
     assert.equal(trigger.focusCalls, 1)
     cleanup()
   }
@@ -176,7 +154,7 @@ test('idle dock and popover omit zero-count and clear-gate noise', async t => {
     telemetry: { mode: { label: 'Default' }, context: { ratio: 0.22, level: 'normal' }, todos: { completed: 4, total: 4 }, todoDriver: { enabled: true, armed: true } },
   })
   await flush()
-  const dockCopy = JSON.stringify(env.render('dock'))
+  const dockCopy = JSON.stringify(env.render())
   assert.ok(dockCopy.includes('Ready'))
   assert.ok(!dockCopy.includes('Default'))
   assert.ok(!dockCopy.includes('Context 22%'))
@@ -184,55 +162,13 @@ test('idle dock and popover omit zero-count and clear-gate noise', async t => {
   assert.ok(!dockCopy.includes('Notifications active'))
   assert.ok(!dockCopy.includes('—'))
   const trigger = env.trigger('dock')
-  button(env.render('dock')).props.onClick({ currentTarget: trigger })
-  const { portal, cleanup } = mountPopover(popover(env.render('dock')), env.panel)
+  button(env.render()).props.onClick({ currentTarget: trigger })
+  const { portal, cleanup } = mountPopover(popover(env.render()), env.panel)
   const details = portal.content.props.children
   const popoverCopy = JSON.stringify(details.type(details.props))
   assert.ok(!popoverCopy.includes('Notifications active'))
   assert.ok(!popoverCopy.includes('Auto-continue ready'))
   cleanup()
-})
-test('settings save refreshes an idle dock immediately while the header remains usable', async t => {
-  const idle = { isWeir: true, phase: 'idle' }
-  const env = mountReader(t, idle)
-  const unsubscribeDock = env.reader.acquire('root').subscribe(() => {})
-  t.after(unsubscribeDock)
-  await flush()
-  assert.equal(env.calls.length, 1)
-  assert.equal(env.settings.size, 1)
-  assert.ok(button(env.render('dock')))
-  env.setResponse({ ...idle, settings: { statusBarDock: false } })
-  env.notifySave()
-  await flush()
-  assert.equal(env.calls.length, 2)
-  assert.equal(env.render('dock'), null)
-  assert.ok(button(env.render('pill')))
-  env.setResponse(idle)
-  env.notifySave()
-  await flush()
-  assert.ok(button(env.render('dock')))
-  unsubscribeDock()
-  env.unsubscribe()
-  assert.equal(env.settings.size, 0)
-  assert.equal(env.reader.get('root'), undefined)
-})
-
-test('a settings save supersedes a slow pre-save read', async t => {
-  let resolveOld
-  const old = new Promise(resolve => { resolveOld = resolve })
-  const idle = { isWeir: true, phase: 'idle' }
-  const original = { ...idle, settings: { statusBarDock: true } }
-  const env = mountReader(t, original, async response => response === original ? old : response)
-  await flush()
-  env.setResponse({ ...idle, settings: { statusBarDock: false } })
-  env.notifySave()
-  await flush()
-  assert.equal(env.calls[0].signal.aborted, true)
-  assert.equal(env.render('dock'), null)
-  assert.ok(button(env.render('pill')))
-  resolveOld(original)
-  await flush()
-  assert.equal(env.render('dock'), null)
 })
 
 test('session reader polls active or open views but pauses hidden and resumes immediately', async t => {
@@ -250,7 +186,7 @@ test('session reader polls active or open views but pauses hidden and resumes im
   await flush()
   assert.equal(env.calls.length, 3)
   env.setHidden(true)
-  env.notifySave()
+  env.notifySession()
   t.mock.timers.tick(10000)
   await flush()
   assert.equal(env.calls.length, 3)
@@ -258,7 +194,7 @@ test('session reader polls active or open views but pauses hidden and resumes im
   env.setHidden(false)
   await flush()
   assert.equal(env.calls.length, 4)
-  button(env.render('pill')).props.onClick({ currentTarget: env.trigger('pill') })
+  button(env.render()).props.onClick({ currentTarget: env.trigger('dock') })
   await flush()
   t.mock.timers.tick(2000)
   await flush()
@@ -328,23 +264,23 @@ test('badge and popover timers tick smoothly every 1s between 2s host polls with
   const env = mountReader(t, active)
   await flush()
   assert.equal(env.calls.length, 1)
-  assert.ok(JSON.stringify(env.render('dock')).includes('2m 5s'))
+  assert.ok(JSON.stringify(env.render()).includes('2m 5s'))
 
   t.mock.timers.tick(1000)
   await flush()
   assert.equal(env.calls.length, 1)
-  assert.ok(JSON.stringify(env.render('dock')).includes('2m 6s'))
+  assert.ok(JSON.stringify(env.render()).includes('2m 6s'))
 
   // Simulate slight RTT lag on the 2s host response: elapsed must never jump backwards.
   env.setResponse({ ...active, episode: { startedAt: 1000, elapsedMs: 125950 } })
   t.mock.timers.tick(1000)
   await flush()
   assert.equal(env.calls.length, 2)
-  assert.ok(JSON.stringify(env.render('dock')).includes('2m 7s'))
+  assert.ok(JSON.stringify(env.render()).includes('2m 7s'))
 
   env.setHidden(true)
   t.mock.timers.tick(5000)
   await flush()
   assert.equal(env.calls.length, 2)
-  assert.ok(JSON.stringify(env.render('dock')).includes('2m 7s'))
+  assert.ok(JSON.stringify(env.render()).includes('2m 7s'))
 })

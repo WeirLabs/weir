@@ -4,7 +4,7 @@ import { readStatusDetail, readStatusProbe } from './bridge.js'
  * @typedef {{ get?: (key: string) => any }} Host
  * @typedef {{ childId?: string, jobId?: string, label?: string, group?: string, retries?: number, summary?: string, lane: string, status: string, active: boolean }} ChildStatus
  * @typedef {{ startedAt: number | null, awaitingChildren: boolean, waitingUser: boolean, lastOutcome: string | null, subagentIds: ReadonlySet<string>, settling?: boolean }} NotifyState
- * @typedef {{ notifyState?: (id: string) => NotifyState | null, settingsNow?: () => { statusBarDock?: boolean } }} SnapshotOptions
+ * @typedef {{ notifyState?: (id: string) => NotifyState | null }} SnapshotOptions
  */
 
 /** @param {unknown} presetId */
@@ -152,8 +152,6 @@ function episodeOf(state, at) {
 /** @param {Host} ctx @param {string} sessionId @param {SnapshotOptions} [options] */
 export async function snapshotSession(ctx, sessionId, options = {}) {
   const updatedAt = Date.now()
-  const settings = { statusBarDock: (optional(() => options.settingsNow?.()?.statusBarDock)
-    ?? optional(() => ctx.get?.('weirSettings')?.get?.('status')?.dockBar)) !== false }
   const session = optional(() => ctx.get?.('sessions')?.get?.(sessionId))
   if (session) {
     const { isWeir, presetId, phase, rootStatus, activeChildrenCount, blockedChildrenCount, children, target, state, todoDriver, context } = readLive(ctx, session, sessionId, options)
@@ -163,7 +161,7 @@ export async function snapshotSession(ctx, sessionId, options = {}) {
       ? await Promise.all([readStatusDetail('worktree', target), readStatusDetail('blackboard', target)]) : [null, null]
     return { sessionId, isWeir, presetId, live: true, phase, rootStatus, activeChildrenCount, blockedChildrenCount, children,
       episode: episodeOf(state, updatedAt), notifyGate: { awaitingChildren: state?.awaitingChildren ?? false, settling: state?.settling ?? false, waitingUser: state?.waitingUser ?? false },
-      telemetry: { mode, todos, todoDriver, context, worktree, blackboard }, settings, updatedAt }
+      telemetry: { mode, todos, todoDriver, context, worktree, blackboard }, updatedAt }
   }
 
   /** @type {any} */
@@ -188,7 +186,7 @@ export async function snapshotSession(ctx, sessionId, options = {}) {
   return { sessionId, isWeir: isWeirPreset(presetId), presetId, live: false, phase: 'idle', rootStatus: 'cold',
     activeChildrenCount: 0, blockedChildrenCount: 0, children: [], episode: null,
     notifyGate: { awaitingChildren: false, settling: false, waitingUser: false },
-    telemetry: { mode, todos, todoDriver: null, context: null, worktree: null, blackboard: null }, settings, updatedAt }
+    telemetry: { mode, todos, todoDriver: null, context: null, worktree: null, blackboard: null }, updatedAt }
 }
 
 /** @param {Host} ctx @param {readonly string[]} sessionIds @param {Pick<SnapshotOptions, 'notifyState'>} [options] */

@@ -163,8 +163,7 @@ window.__ModuleLoader__.load({
 				// confirms its platform (self-gating), so it stays unconditional
 				// here even as a custom node in the tree.
 				{ kind: "custom", slot: "notifyPermissions" }
-			] },
-			{ id: "status", fields: [{ field: "statusBarDock", kind: "boolean" }] }
+			] }
 		];
 		// Form fields: every node that names a flat settings key (custom
 		// panels without a field render only), in GROUPS declaration order
@@ -240,8 +239,7 @@ window.__ModuleLoader__.load({
 			notifyOnAttention: true,
 			notifyMinTurnSeconds: 15,
 			notifySound: true,
-			notifyForeground: "skip",
-			statusBarDock: true
+			notifyForeground: "skip"
 		});
 		// The boolean subset of FIELD_DEFAULTS, derived (never a second
 		// literal): the Switch's `checked` display and the `when` conditions
@@ -1028,7 +1026,6 @@ window.__ModuleLoader__.load({
 						"data-group": groupLayout.id,
 						children: [
 							react_jsx_runtime.jsx("div", { style: cardTitleStyle, children: t(`group${groupLayout.id.charAt(0).toUpperCase()}${groupLayout.id.slice(1)}`) }),
-							...(groupLayout.id === "status" ? [react_jsx_runtime.jsx("div", { style: hintStyle, children: t("statusHint") })] : []),
 							...rows
 						],
 						key
@@ -1184,8 +1181,6 @@ window.__ModuleLoader__.load({
 				groupRobash: "Read-only shell",
 				groupLsp: "LSP",
 				groupNotify: "Notifications",
-				groupStatus: "Session status",
-				statusHint: "Choose how Weir displays orchestration progress in the conversation.",
 				groupRoutingCategories: "Task categories",
 				groupRoutingAgents: "Curated agents",
 				groupRoutingSupervision: "Supervision and retries",
@@ -1284,8 +1279,6 @@ window.__ModuleLoader__.load({
 				notifyForegroundHint: "Whether to notify while the window is in the foreground: don't notify (default) or always notify.",
 				notifyForegroundOptionSkip: "Don't notify",
 				notifyForegroundOptionAlways: "Always notify",
-				statusBarDock: "Show the status badge below the composer",
-				statusBarDockHint: "Applies immediately. The header status pill remains available when the badge is hidden.",
 			},
 			zh: {
 				description: "Weir 预设的一站式配置：意图分类、自动续推、上下文压力、文件编辑、Worktree 车道、只读命令行、LSP 与系统通知；模型路由为独立页面。",
@@ -1347,8 +1340,6 @@ window.__ModuleLoader__.load({
 				groupRobash: "只读命令行",
 				groupLsp: "LSP 语义工具",
 				groupNotify: "系统通知",
-				groupStatus: "会话状态",
-				statusHint: "选择 Weir 在对话中显示编排进度的方式。",
 				groupRoutingCategories: "任务类别",
 				groupRoutingAgents: "精选代理",
 				groupRoutingSupervision: "监督与重试",
@@ -1447,8 +1438,6 @@ window.__ModuleLoader__.load({
 				notifyForegroundHint: "你正看着窗口时是否仍通知：不通知（默认）或始终通知。",
 				notifyForegroundOptionSkip: "不通知",
 				notifyForegroundOptionAlways: "始终通知",
-				statusBarDock: "在输入框下方显示状态气泡",
-				statusBarDockHint: "保存后立即生效。隐藏状态气泡后，仍可通过顶栏查看会话状态。",
 			},
 		};
 

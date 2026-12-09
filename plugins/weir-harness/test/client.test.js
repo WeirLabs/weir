@@ -144,7 +144,6 @@ describe('weir settings client half', () => {
     const statusViewChunk = {
       createStatusReader: options => options,
       createSidebarReader: options => options,
-      WeirStatusPill: () => null,
       WeirStatusDockBar: () => null,
       WeirSidebarRowTrailing: () => null,
       WeirSidebarRowHover: () => null,
@@ -430,7 +429,7 @@ describe('weir settings client half', () => {
       'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview',
       'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main',
       'conversation.input.left', 'settings.section',
-      'conversation.session.header.utilities', 'conversation.composer.dock', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
+      'conversation.composer.dock', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
       'settings.section', 'settings.weir.item',
       // the model-routing page: its own section + item slot registrations
       'settings.section', 'settings.weir-routing.item',
@@ -885,7 +884,7 @@ describe('weir settings client half', () => {
     expect(styles.size).toBe(0)
   })
 
-  it('loads the four status surfaces once and binds read-only host channels', async (t) => {
+  it('loads the three status surfaces once and binds read-only host channels', async (t) => {
     const { surface, reactStub, asyncCalls, statusViewChunk } = await loadEntry()
     const { ctx, slotInjects, slotRegistrations, localeRegistrations } = makeCtx()
     const actions = []
@@ -911,7 +910,6 @@ describe('weir settings client half', () => {
     for (const slot of slotInjects) slot.fn()
     const settled = []
     for (const [name, id, order, key] of [
-      ['conversation.session.header.utilities', 'weir-status-pill', 0, 'WeirStatusPill'],
       ['conversation.composer.dock', 'weir-status-dock', 35, 'WeirStatusDockBar'],
       ['sidebar.session.row.trailing', 'weir-status-row-trailing', 20, 'WeirSidebarRowTrailing'],
       ['sidebar.session.row.hover', 'weir-status-row-hover', 20, 'WeirSidebarRowHover'],
@@ -930,19 +928,18 @@ describe('weir settings client half', () => {
     }
     expect(asyncCalls.filter(name => name.startsWith('./client.status-'))).toEqual(['./client.status-view.js', './client.status-model.js'])
     expect(localeRegistrations.filter(({ ns }) => ns === 'settings.weir.status')).toHaveLength(1)
-    const [pill, dock, trailing, hover] = settled
-    expect(pill.reader).toBe(dock.reader)
+    const [dock, trailing, hover] = settled
     expect(trailing.sidebar).toBe(hover.sidebar)
-    expect(await pill.reader.fetchView('root')).toEqual({ sessionId: 'root' })
+    expect(await dock.reader.fetchView('root')).toEqual({ sessionId: 'root' })
     expect(await trailing.sidebar.fetchSidebar(['root'])).toEqual({ root: { phase: 'idle' } })
     expect(http).toEqual([['api/weir-status/view', 'POST', { sessionId: 'root' }], ['api/weir-status/sidebar', 'POST', { sessionIds: ['root'] }]])
-    pill.openSession('worker')
+    dock.openSession('worker')
     dock.openWorktrees()
-    pill.openBlackboard()
+    dock.openBlackboard()
     trailing.sidebar.refreshProjections('root')
     expect(actions).toEqual([['session', 'worker'], ['tab', 'weir-worktrees'], ['tab', 'weir-blackboard'], ['projections', 'root']])
     let refreshed = 0
-    const off = pill.reader.subscribeSession('root', () => { refreshed++ })
+    const off = dock.reader.subscribeSession('root', () => { refreshed++ })
     onList()
     expect(refreshed).toBe(0)
     list = { ...list, byId: { root: { running: true } } }
@@ -964,7 +961,7 @@ describe('weir settings client half', () => {
       ...Array(7).fill('tool.call.toolview'), 'conversation.input.right', 'conversation.session.header.utilities',
       ...Array(7).fill('tool.call.toolview'), 'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main',
       'conversation.input.left', 'settings.section',
-      'conversation.session.header.utilities', 'conversation.composer.dock', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
+      'conversation.composer.dock', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
     ])
     slotInjects[0].fn()
     const { definition } = slotRegistrations[0]
@@ -2170,7 +2167,6 @@ describe('weir settings client half', () => {
     'groupRoutingAgents',
     'groupRoutingCategories',
     'groupRoutingSupervision',
-    'groupStatus',
     'groupTodo',
     'groupWorktree',
     'guardEnabled',
@@ -2359,9 +2355,6 @@ describe('weir settings client half', () => {
     'save',
     'saveFailed',
     'saving',
-    'statusBarDock',
-    'statusBarDockHint',
-    'statusHint',
     'supervisionInitialBackoffMs',
     'supervisionInitialBackoffMsHint',
     'supervisionMaxBackoffMs',

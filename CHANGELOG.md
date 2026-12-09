@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- [会话编排状态面板](docs/features/session-status.md)：收敛会话状态入口为输入框下方状态栏（`conversation.composer.dock`）的单一常驻状态气泡与锚定浮层，移除重复的会话顶栏状态胶囊与 `statusBarDock` 设置项及「Weir → 会话状态」设置分组。
+
 ## [2.7.3] - 2026-12-09
 
 ### Added

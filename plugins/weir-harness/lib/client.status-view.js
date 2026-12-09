@@ -7,14 +7,14 @@ window.__ModuleLoader__.load({
     const { createPortal } = require("react-dom");
     const empty = { snapshot: null, popover: null, receivedAt: 0, now: 0 };
 
-    // The two conversation slots share one read, timer and popover per session.
+    // The composer status badge owns one reader, timer and popover per session.
     // Native status/projection changes also wake an otherwise idle reader.
-    function createStatusReader({ model, fetchView, settingsBus, subscribeSession, document }) {
+    function createStatusReader({ model, fetchView, subscribeSession, document }) {
       const sessions = new Map();
       function session(id) {
         let state = empty, timer, tickTimer, request, refreshPending = false, queued = false;
         const listeners = new Set();
-        let offSettings, offSession;
+        let offSession;
         const publish = (next) => {
           state = next;
           for (const listener of listeners) listener();
@@ -67,7 +67,7 @@ window.__ModuleLoader__.load({
             const now = Date.now();
             const receivedAt = now - Math.floor(Math.max(0, now - startedAt) / 2);
             const snapshot = stabilizeSnapshot(state, raw);
-            if (!snapshot.isWeir || (state.popover?.surface === "dock" && snapshot.settings?.statusBarDock === false)) close(false);
+            if (!snapshot.isWeir) close(false);
             publish({ ...state, snapshot, receivedAt, now });
             scheduleTick();
           } catch { /* Keep the last observation; never block the conversation. */ }
@@ -98,8 +98,6 @@ window.__ModuleLoader__.load({
             // acquire() is called by the subscribing component after commit.
             listeners.add(listener);
             if (listeners.size === 1) {
-              // A read begun before the save may still carry the old setting.
-              offSettings = settingsBus?.subscribe(() => { pause(); refresh(); });
               offSession = subscribeSession?.(id, refresh);
               document.addEventListener("visibilitychange", onVisibility);
               refresh();
@@ -108,17 +106,16 @@ window.__ModuleLoader__.load({
               listeners.delete(listener);
               if (listeners.size) return;
               pause();
-              offSettings?.();
               offSession?.();
               document.removeEventListener("visibilitychange", onVisibility);
               state = empty;
               if (sessions.get(id) === store) sessions.delete(id);
             };
           },
-          toggle(anchor, owner, surface) {
+          toggle(anchor, owner) {
             if (!state.snapshot?.isWeir) return;
             if (state.popover) { close(); return; }
-            publish({ ...state, popover: { anchor, owner, surface } });
+            publish({ ...state, popover: { anchor, owner } });
             scheduleTick();
             refresh();
           },
@@ -367,12 +364,12 @@ window.__ModuleLoader__.load({
       const flip = wantedHeight > bottomEdge - below && above - topEdge > bottomEdge - below;
       const maxHeight = Math.min(440, flip ? above - topEdge : bottomEdge - below);
       panel.style.maxHeight = `${maxHeight}px`;
-      const preferredLeft = surface === "dock" && Number.isFinite(rect.left) ? rect.left : rect.right - panelWidth;
+      const preferredLeft = Number.isFinite(rect.left) ? rect.left : rect.right - panelWidth;
       panel.style.left = `${clamp(preferredLeft, leftEdge, leftEdge + width - panelWidth)}px`;
       panel.style.top = `${flip ? above - Math.min(wantedHeight, maxHeight) : below}px`;
     }
 
-    function WeirStatusPopover({ anchor, surface, id, close, ...props }) {
+    function WeirStatusPopover({ anchor, id, close, ...props }) {
       const panel = useRef(null);
       const document = anchor?.ownerDocument;
       useLayoutEffect(() => {
@@ -380,7 +377,7 @@ window.__ModuleLoader__.load({
         const window = document?.defaultView;
         if (!node || !window) return;
         node.showPopover?.();
-        const place = event => { if (event?.target !== node) placePopover(anchor, node, window, surface); };
+        const place = event => { if (event?.target !== node) placePopover(anchor, node, window); };
         place();
         node.focus({ preventScroll: true });
         const observer = window.ResizeObserver ? new window.ResizeObserver(() => place()) : null;
@@ -413,7 +410,7 @@ window.__ModuleLoader__.load({
           observer?.disconnect();
           node.hidePopover?.();
         };
-      }, [anchor, surface, close, document, props.snapshot?.sessionId]);
+      }, [anchor, close, document, props.snapshot?.sessionId]);
       if (!props.snapshot?.isWeir || !document?.body) return null;
       return createPortal(jsx("div", {
         ref: panel, id, role: "dialog", tabIndex: -1, "aria-label": props.t("title"),
@@ -423,9 +420,7 @@ window.__ModuleLoader__.load({
       }), document.body);
     }
 
-    function StatusTrigger({ sessionId, reader, model, ui, t, surface, ...navigation }) {
-      // Resolve the shared store during subscription as well as render: both
-      // slots may render before either has committed its first subscription.
+    function WeirStatusDockBar({ sessionId, reader, model, ui, t, ...navigation }) {
       const store = useMemo(() => ({
         subscribe: listener => reader.acquire(sessionId).subscribe(listener),
         getSnapshot: () => reader.get(sessionId)?.getSnapshot() ?? empty,
@@ -438,37 +433,30 @@ window.__ModuleLoader__.load({
         const current = reader.get(sessionId);
         if (current?.getSnapshot().popover?.owner === id) current.close(false);
       }, [reader, sessionId, id]);
-      if (!snapshot?.isWeir || (surface === "dock" && snapshot.settings?.statusBarDock === false)) return null;
+      if (!snapshot?.isWeir) return null;
       const liveSnapshot = model.projectLiveElapsed ? model.projectLiveElapsed(snapshot, Math.max(0, now - receivedAt)) : snapshot;
       const phase = model.phasePresentation(liveSnapshot.phase);
-      const isDock = surface === "dock";
-      const summary = isDock ? model.dockSummary(liveSnapshot, t).join(" · ") : "";
+      const summary = model.dockSummary(liveSnapshot, t).join(" · ");
       const gateTone = model.notifyGateTone(liveSnapshot.notifyGate);
-      const activeCount = liveSnapshot.activeChildrenCount ?? 0;
       const button = jsxs("button", {
         type: "button",
-        className: isDock ? "weir-status-dock" : "weir-status-pill",
+        className: "weir-status-dock",
         "data-tone": phase.tone,
         "data-weir-status-trigger": sessionId,
-        "data-weir-status-surface": surface,
+        "data-weir-status-surface": "dock",
         "aria-haspopup": "dialog",
         "aria-expanded": ownsPopover,
         "aria-controls": ownsPopover ? id : undefined,
-        title: isDock && gateTone ? t(model.notifyGateSummary(liveSnapshot.notifyGate)) : t("title"),
-        onClick: event => reader.get(sessionId)?.toggle(event.currentTarget, id, surface),
-        children: isDock ? [
+        title: gateTone ? t(model.notifyGateSummary(liveSnapshot.notifyGate)) : t("title"),
+        onClick: event => reader.get(sessionId)?.toggle(event.currentTarget, id),
+        children: [
           phaseLabel(liveSnapshot.phase, model, t),
           summary ? jsx("span", { className: "weir-status-dock-summary weir-ui-truncate", children: `· ${summary}` }) : null,
-        ] : [
-          phaseLabel(liveSnapshot.phase, model, t),
-          activeCount > 0 ? jsx("span", { className: "weir-status-pill-count", children: String(activeCount) }) : null,
         ],
       });
-      const portal = ownsPopover && jsx(WeirStatusPopover, { ...navigation, anchor: popover.anchor, surface: popover.surface, id, close: active.close, snapshot: liveSnapshot, model, ui, t });
-      return jsxs("span", { className: isDock ? "weir-status-dock-shell" : "weir-status-pill-shell", children: [button, portal] });
+      const portal = ownsPopover && jsx(WeirStatusPopover, { ...navigation, anchor: popover.anchor, id, close: active.close, snapshot: liveSnapshot, model, ui, t });
+      return jsxs("span", { className: "weir-status-dock-shell", children: [button, portal] });
     }
-    const WeirStatusPill = props => jsx(StatusTrigger, { ...props, surface: "pill" });
-    const WeirStatusDockBar = props => jsx(StatusTrigger, { ...props, surface: "dock" });
 
     function useSidebar(reader, sessionId) {
       const store = useMemo(() => ({
@@ -496,6 +484,6 @@ window.__ModuleLoader__.load({
         snapshot.elapsedMs > 0 ? model.formatDuration(snapshot.elapsedMs, t) : null,
       ] }) : null;
     }
-    return { createStatusReader, createSidebarReader, WeirStatusPill, WeirStatusPopover, WeirStatusDockBar, WeirSidebarRowTrailing, WeirSidebarRowHover };
+    return { createStatusReader, createSidebarReader, WeirStatusPopover, WeirStatusDockBar, WeirSidebarRowTrailing, WeirSidebarRowHover };
   },
 });

@@ -98,7 +98,6 @@ test('live telemetry is detached and sidebar skips detail probes and cold lookup
   const todo = [{ status: 'pending' }, { status: 'completed' }]
   f.services.sessionProjections = { stateOf: () => todo }
   f.services.sessionQuery = { observeSession: () => assert.fail('sidebar must not observe cold history') }
-  f.services.weirSettings = { get: () => ({ dockBar: false }) }
   registerStatusProbe('modes', () => ({ id: 'review', label: 'Review' }))
   let detailReads = 0
   registerStatusProbe('worktree', async () => { detailReads++; return { enabled: true, activeCount: 4, landableCount: 2, dirtyCount: 1 } })
@@ -112,7 +111,6 @@ test('live telemetry is detached and sidebar skips detail probes and cold lookup
   assert.deepEqual(batch.cold, { isWeir: false, phase: 'idle', activeChildrenCount: 0, blockedChildrenCount: 0, retrying: false, elapsedMs: 0 })
   assert.equal(detailReads, 0)
   const snapshot = await snapshotSession(f.ctx, 'root', f.options)
-  assert.equal(snapshot.settings.statusBarDock, false)
   assert.equal(snapshot.notifyGate.awaitingChildren, true)
   assert.deepEqual(snapshot.telemetry.todos, { total: 2, completed: 1 })
   assert.equal(snapshot.telemetry.mode.label, 'Review')
@@ -146,6 +144,5 @@ test('non-Weir and missing optional services degrade without touching child lane
   assert.equal(snapshot.presetId, 'standard')
   assert.equal(snapshot.isWeir, false)
   assert.deepEqual(snapshot.children, [])
-  assert.equal(snapshot.settings.statusBarDock, true)
   assert.deepEqual(collectChildren({ get() { throw Error('unavailable') } }, 'root'), [])
 })

@@ -505,7 +505,7 @@ window.__ModuleLoader__.load({
   .weir-mode-editor { padding: 12px; }
   .weir-mode-pill { max-width: min(132px, 100%); }
 }
-/* Session status: ambient composer badge, compact header pill, and focused popover. */
+/* Session status: ambient composer badge and focused popover. */
 .weir-status-dock-shell { display: inline-flex; min-width: 0; font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px); line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px)); }
 .weir-status-dock { box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 1px 8px; border: 0; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-tertiary); font: inherit; font-variant-numeric: tabular-nums; line-height: inherit; white-space: nowrap; cursor: pointer; transition: background .12s ease, color .12s ease; }
 .weir-status-dock[data-tone="activity"] { color: var(--dsw-alias-label-secondary); }
@@ -513,12 +513,6 @@ window.__ModuleLoader__.load({
 .weir-status-dock[data-tone="error"] { color: var(--dsw-alias-state-error-primary); }
 .weir-status-dock[aria-expanded="true"] { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); }
 .weir-status-dock-summary { min-width: 0; color: var(--dsw-alias-label-tertiary); font-variant-numeric: tabular-nums; }
-.weir-status-pill-shell { display: inline-flex; align-items: center; min-width: 0; }
-.weir-status-pill { box-sizing: border-box; min-width: 0; min-height: 24px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: var(--dsw-font-xxxs-11-font-size); line-height: var(--dsw-font-xxxs-11-line-height); font-weight: 600; cursor: pointer; transition: background .12s ease, border-color .12s ease, color .12s ease; }
-.weir-status-pill[data-tone="activity"] { color: var(--dsw-alias-state-business-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 35%, transparent); }
-.weir-status-pill[data-tone="attention"] { color: var(--dsw-alias-state-warn-label); border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 40%, transparent); }
-.weir-status-pill[data-tone="error"] { color: var(--dsw-alias-state-error-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 40%, transparent); }
-.weir-status-pill-count { flex: none; padding: 0 4px; border-radius: var(--dsw-radius-xs); background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-primary); font-variant-numeric: tabular-nums; }
 .weir-status-phase { flex: none; display: inline-flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
 .weir-status-dot { flex: none; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--dsw-alias-label-tertiary); }
 .weir-status-dot[data-size="lg"] { width: 8px; height: 8px; }
@@ -580,10 +574,10 @@ window.__ModuleLoader__.load({
 .weir-status-shortcut-right { flex: none; display: inline-flex; align-items: center; gap: 4px; }
 .weir-status-shortcut-count { color: var(--dsw-alias-label-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
 .weir-status-shortcut-arrow { display: inline-flex; align-items: center; color: var(--dsw-alias-label-tertiary); }
-.weir-status-dock:focus-visible, .weir-status-pill:focus-visible, .weir-status-child[data-interactive="true"]:focus-visible, .weir-status-shortcut:not([data-static="true"]):focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
+.weir-status-dock:focus-visible, .weir-status-child[data-interactive="true"]:focus-visible, .weir-status-shortcut:not([data-static="true"]):focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
 @media (hover: hover) {
   .weir-status-dock:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); }
-  .weir-status-pill:hover, .weir-status-child[data-interactive="true"]:hover, .weir-status-shortcut:not([data-static="true"]):hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+  .weir-status-child[data-interactive="true"]:hover, .weir-status-shortcut:not([data-static="true"]):hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 }
 `;
 

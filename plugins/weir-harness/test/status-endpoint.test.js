@@ -14,7 +14,6 @@ function fixture(t) {
         assert.equal(id, 'cold')
         return { header: { agentPreset: 'weir-creative' }, [Symbol.dispose]: () => { disposals++ } }
       } }
-      if (key === 'weirSettings') return { get: section => section === 'status' ? { dockBar: false } : undefined }
     },
     logger: { warn() {} },
     inject(keys, run) {
@@ -49,7 +48,6 @@ test('notify mounts view for live, cold and non-Weir sessions; teardown removes 
     assert.equal(value.isWeir, isWeir)
     assert.equal(value.live, live)
     assert.equal(value.phase, sessionId === 'live' ? 'waiting_user' : 'idle')
-    assert.equal(value.settings.statusBarDock, false)
   }
   assert.equal(f.reads(), 1)
   assert.equal(f.disposals(), 1)
