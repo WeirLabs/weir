@@ -1284,8 +1284,8 @@ window.__ModuleLoader__.load({
 				notifyForegroundHint: "Whether to notify while the window is in the foreground: don't notify (default) or always notify.",
 				notifyForegroundOptionSkip: "Don't notify",
 				notifyForegroundOptionAlways: "Always notify",
-				statusBarDock: "Show the status bar above the composer",
-				statusBarDockHint: "Applies immediately. The header status pill remains available when the bar is hidden.",
+				statusBarDock: "Show the status badge below the composer",
+				statusBarDockHint: "Applies immediately. The header status pill remains available when the badge is hidden.",
 			},
 			zh: {
 				description: "Weir 预设的一站式配置：意图分类、自动续推、上下文压力、文件编辑、Worktree 车道、只读命令行、LSP 与系统通知；模型路由为独立页面。",
@@ -1447,8 +1447,8 @@ window.__ModuleLoader__.load({
 				notifyForegroundHint: "你正看着窗口时是否仍通知：不通知（默认）或始终通知。",
 				notifyForegroundOptionSkip: "不通知",
 				notifyForegroundOptionAlways: "始终通知",
-				statusBarDock: "在输入框上方显示状态条",
-				statusBarDockHint: "保存后立即生效。隐藏状态条后，仍可通过顶栏查看会话状态。",
+				statusBarDock: "在输入框下方显示状态气泡",
+				statusBarDockHint: "保存后立即生效。隐藏状态气泡后，仍可通过顶栏查看会话状态。",
 			},
 		};
 

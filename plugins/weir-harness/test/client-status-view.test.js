@@ -37,7 +37,7 @@ function browser() {
     document, observed,
     trigger: (surface) => ({
       ownerDocument: document, isConnected: true, focusCalls: 0,
-      getBoundingClientRect: () => ({ top: surface === 'dock' ? 342 : 65, bottom: surface === 'dock' ? 370 : 89, right: 285 }),
+      getBoundingClientRect: () => ({ top: surface === 'dock' ? 342 : 65, bottom: surface === 'dock' ? 370 : 89, left: 12, right: 285 }),
       focus() { this.focusCalls++ },
     }),
     panel: { focusCalls: 0, scrollHeight: 180, style: {}, focus() { this.focusCalls++ }, contains: () => false },
@@ -142,7 +142,7 @@ test('dock opens the shared popover above itself and can be closed from the pill
   cleanup()
 })
 
-test('popover renders host telemetry and only identified children can navigate', async t => {
+test('popover renders focused hierarchy, telemetry metrics, and navigable shortcuts without idle noise', async t => {
   const child = { childId: 'worker', jobId: 'job', label: 'Worker', status: 'retrying', lane: 'continuable', retries: 2, summary: 'Working through checks' }
   const env = mountReader(t, { ...waiting, children: [child, child, { jobId: 'job', lane: 'one-shot' }, { jobId: 'starting', status: 'running', lane: 'one-shot' }],
     telemetry: { mode: { label: 'Plan' }, todos: { completed: 2, total: 3 }, todoDriver: { enabled: true, retrying: true }, context: { ratio: 0.81, level: 'soft' }, worktree: { activeCount: 2 }, blackboard: { entryCount: 3 } },
@@ -159,7 +159,9 @@ test('popover renders host telemetry and only identified children can navigate',
     const actions = collect(rendered, node => typeof node.props?.onClick === 'function')
     assert.equal(actions.length, 3)
     const copy = JSON.stringify(rendered)
-    for (const text of ['Mode: Plan', 'Elapsed: 2m 5s', 'Todos: 2/3', 'Auto-continue: Retrying', 'Elevated · 81%', 'Retries: 2', child.summary, 'Worktrees: 2', 'Blackboard: 3', 'starting']) assert.ok(copy.includes(text), text)
+    for (const text of ['Waiting for subagents', '2m 5s', 'Completion notice waits for subagents', 'Plan', '2/3', 'Auto-continue retrying', '81%', 'Elevated', 'Retry 2', child.summary, 'Worktrees', 'Blackboard', 'starting']) {
+      assert.ok(copy.includes(text), text)
+    }
     actions[index].props.onClick()
     assert.equal(opened.at(-1), expected)
     assert.equal(popover(env.render('pill')), false)
@@ -168,6 +170,28 @@ test('popover renders host telemetry and only identified children can navigate',
   }
 })
 
+test('idle dock and popover omit zero-count and clear-gate noise', async t => {
+  const env = mountReader(t, {
+    isWeir: true, phase: 'idle', activeChildrenCount: 0, notifyGate: {},
+    telemetry: { mode: { label: 'Default' }, context: { ratio: 0.22, level: 'normal' }, todos: { completed: 4, total: 4 }, todoDriver: { enabled: true, armed: true } },
+  })
+  await flush()
+  const dockCopy = JSON.stringify(env.render('dock'))
+  assert.ok(dockCopy.includes('Ready'))
+  assert.ok(!dockCopy.includes('Default'))
+  assert.ok(!dockCopy.includes('Context 22%'))
+  assert.ok(!dockCopy.includes('0 active'))
+  assert.ok(!dockCopy.includes('Notifications active'))
+  assert.ok(!dockCopy.includes('—'))
+  const trigger = env.trigger('dock')
+  button(env.render('dock')).props.onClick({ currentTarget: trigger })
+  const { portal, cleanup } = mountPopover(popover(env.render('dock')), env.panel)
+  const details = portal.content.props.children
+  const popoverCopy = JSON.stringify(details.type(details.props))
+  assert.ok(!popoverCopy.includes('Notifications active'))
+  assert.ok(!popoverCopy.includes('Auto-continue ready'))
+  cleanup()
+})
 test('settings save refreshes an idle dock immediately while the header remains usable', async t => {
   const idle = { isWeir: true, phase: 'idle' }
   const env = mountReader(t, idle)
@@ -261,7 +285,7 @@ test('sidebar batches mounted rows, dedupes hover seats and throttles native pro
   hooks = {}
   const props = { sidebar, sessionId: 'wait', model, t: translate }
   assert.equal(view.WeirSidebarRowTrailing(props).props.title, 'Retrying')
-  assert.deepEqual(view.WeirSidebarRowHover(props).props.children.slice(1), ['Retrying', 'Active: 1', '15s'])
+  assert.deepEqual(view.WeirSidebarRowHover(props).props.children.slice(1), ['Retrying', '1 active', '15s'])
   assert.equal(view.WeirSidebarRowTrailing({ ...props, sessionId: 'review' }).props.title, 'Needs review')
   assert.equal(view.WeirSidebarRowTrailing({ ...props, sessionId: 'other' }), null)
   t.mock.timers.tick(2000)
@@ -296,4 +320,31 @@ test('sidebar splits above the endpoint cap and backs off a failed initial batch
   await flush()
   assert.deepEqual(calls.map(ids => ids.length), [100, 100, 1])
   assert.deepEqual(calls[2], ['id-100'])
+})
+
+test('badge and popover timers tick smoothly every 1s between 2s host polls without extra fetches or backward jumps', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 })
+  const active = { isWeir: true, phase: 'waiting_children', activeChildrenCount: 1, episode: { startedAt: 1000, elapsedMs: 125000 }, notifyGate: { awaitingChildren: true } }
+  const env = mountReader(t, active)
+  await flush()
+  assert.equal(env.calls.length, 1)
+  assert.ok(JSON.stringify(env.render('dock')).includes('2m 5s'))
+
+  t.mock.timers.tick(1000)
+  await flush()
+  assert.equal(env.calls.length, 1)
+  assert.ok(JSON.stringify(env.render('dock')).includes('2m 6s'))
+
+  // Simulate slight RTT lag on the 2s host response: elapsed must never jump backwards.
+  env.setResponse({ ...active, episode: { startedAt: 1000, elapsedMs: 125950 } })
+  t.mock.timers.tick(1000)
+  await flush()
+  assert.equal(env.calls.length, 2)
+  assert.ok(JSON.stringify(env.render('dock')).includes('2m 7s'))
+
+  env.setHidden(true)
+  t.mock.timers.tick(5000)
+  await flush()
+  assert.equal(env.calls.length, 2)
+  assert.ok(JSON.stringify(env.render('dock')).includes('2m 7s'))
 })

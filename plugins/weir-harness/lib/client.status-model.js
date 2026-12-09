@@ -11,15 +11,15 @@ window.__ModuleLoader__.load({
       error_stopped: "Stopped",
       idle: "Ready",
       retrying: "Retrying",
-      elapsed: "Elapsed: {duration}",
-      mode: "Mode: {mode}",
-      gateChildren: "Completion notice waiting for subagents",
+      gateChildren: "Completion notice waits for subagents",
+      gateChildrenShort: "Notify when done",
       gateUser: "Waiting for your response",
       gateSettling: "Confirming completion",
-      gateClear: "Completion notice not held",
+      gateClear: "Notifications active",
       children: "Subagents",
-      noChildren: "No subagents to show",
-      active: "Active: {count}",
+      noChildren: "No active subagents",
+      active: "{count} active",
+      totalChildren: "{count} total",
       blocked: "Blocked",
       stopping: "Stopping",
       completed: "Completed",
@@ -31,20 +31,22 @@ window.__ModuleLoader__.load({
       oneShot: "One-shot",
       continuable: "Continuable",
       group: "Supervised",
-      worktreeLane: "Worktree lane",
-      retries: "Retries: {count}",
-      todos: "Todos: {done}/{total}",
-      todoDriver: "Auto-continue: {state}",
-      driverOff: "Off",
-      driverArmed: "Armed",
-      driverPaused: "Paused",
-      context: "Context: {level}",
+      worktreeLane: "Worktree",
+      retries: "Retry {count}",
+      modeLabel: "Mode",
+      contextLabel: "Context",
+      todosLabel: "Tasks",
+      worktreesLabel: "Worktrees",
+      blackboardLabel: "Blackboard",
+      contextShort: "Context {percent}%",
+      driverOff: "Auto-continue off",
+      driverArmed: "Auto-continue ready",
+      driverPaused: "Auto-continue paused",
+      driverRetrying: "Auto-continue retrying",
       normal: "Normal",
       soft: "Elevated",
       hard: "High",
       unknown: "Unknown",
-      worktrees: "Worktrees: {count}",
-      blackboard: "Blackboard: {count}",
       unavailable: "—",
       hours: "{n}h",
       minutes: "{n}m",
@@ -59,15 +61,15 @@ window.__ModuleLoader__.load({
       error_stopped: "已停止",
       idle: "就绪",
       retrying: "重试中",
-      elapsed: "已用时：{duration}",
-      mode: "模式：{mode}",
-      gateChildren: "完成通知等待子代理结算",
-      gateUser: "等待你的回应",
+      gateChildren: "子代理全部完成后发送通知",
+      gateChildrenShort: "完成后通知",
+      gateUser: "等待你的确认或回复",
       gateSettling: "正在确认已完成",
-      gateClear: "完成通知未被阻塞",
+      gateClear: "通知已就绪",
       children: "子代理",
-      noChildren: "暂无子代理",
-      active: "活跃：{count}",
+      noChildren: "当前无子代理任务",
+      active: "{count} 个运行中",
+      totalChildren: "共 {count} 项",
       blocked: "已阻塞",
       stopping: "正在停止",
       completed: "已完成",
@@ -80,22 +82,24 @@ window.__ModuleLoader__.load({
       continuable: "可续聊",
       group: "受监督",
       worktreeLane: "Worktree 车道",
-      retries: "重试：{count} 次",
-      todos: "待办：{done}/{total}",
-      todoDriver: "自动续推：{state}",
-      driverOff: "关闭",
-      driverArmed: "已就绪",
-      driverPaused: "已暂停",
-      context: "上下文：{level}",
+      retries: "重试 {count} 次",
+      modeLabel: "模式",
+      contextLabel: "上下文",
+      todosLabel: "待办",
+      worktreesLabel: "Worktree",
+      blackboardLabel: "黑板",
+      contextShort: "上下文 {percent}%",
+      driverOff: "续推已关",
+      driverArmed: "续推就绪",
+      driverPaused: "续推暂停",
+      driverRetrying: "续推重试中",
       normal: "正常",
       soft: "偏高",
-      hard: "高",
+      hard: "过高",
       unknown: "未知",
-      worktrees: "Worktree：{count}",
-      blackboard: "黑板：{count}",
       unavailable: "—",
       hours: "{n} 小时",
-      minutes: "{n} 分钟",
+      minutes: "{n} 分",
       seconds: "{n} 秒",
     };
     const phases = {
@@ -107,18 +111,81 @@ window.__ModuleLoader__.load({
       idle: { label: "idle", tone: "neutral" },
     };
     const phasePresentation = (phase) => Object.hasOwn(phases, phase) ? phases[phase] : phases.idle;
+    const childTones = {
+      running: "activity",
+      stopping: "activity",
+      retrying: "attention",
+      blocked: "attention",
+      failed: "error",
+      completed: "success",
+    };
+    const childTone = (status) => Object.hasOwn(childTones, status) ? childTones[status] : "neutral";
+    const childRank = (status) => status === "blocked" || status === "failed" ? 0
+      : status === "running" || status === "retrying" || status === "stopping" ? 1 : 2;
     const POLL_MS = 2000;
+    const TICK_MS = 1000;
+    const isActiveChildStatus = (status) => status === "running" || status === "retrying" || status === "stopping";
     const shouldPoll = ({ snapshot, popoverOpen, hidden }) => Boolean(!hidden && snapshot?.isWeir && (popoverOpen || snapshot.phase !== "idle"));
+    const shouldTick = ({ snapshot, popoverOpen, hidden }) => Boolean(
+      !hidden && snapshot?.isWeir && (
+        (snapshot.phase !== "idle" && Number.isFinite(snapshot.episode?.elapsedMs)) ||
+        (popoverOpen && Array.isArray(snapshot.children) && snapshot.children.some(child => isActiveChildStatus(child?.status) && Number.isFinite(child?.elapsedMs)))
+      ),
+    );
+    function nextTickDelayMs(snapshot, deltaMs = 0) {
+      const base = snapshot?.phase !== "idle" && Number.isFinite(snapshot?.episode?.elapsedMs)
+        ? snapshot.episode.elapsedMs + Math.max(0, deltaMs)
+        : null;
+      if (base === null) return TICK_MS;
+      const remainder = TICK_MS - (Math.floor(base) % TICK_MS);
+      return remainder < 50 ? TICK_MS : remainder;
+    }
+    function projectLiveElapsed(snapshot, deltaMs = 0) {
+      if (!snapshot?.isWeir || !Number.isFinite(deltaMs) || deltaMs <= 0) return snapshot;
+      const tickEpisode = snapshot.phase !== "idle" && Number.isFinite(snapshot.episode?.elapsedMs);
+      const hasTickingChild = Array.isArray(snapshot.children) && snapshot.children.some(child => isActiveChildStatus(child?.status) && Number.isFinite(child?.elapsedMs));
+      if (!tickEpisode && !hasTickingChild) return snapshot;
+      return {
+        ...snapshot,
+        ...(tickEpisode ? { episode: { ...snapshot.episode, elapsedMs: snapshot.episode.elapsedMs + deltaMs } } : {}),
+        ...(hasTickingChild ? {
+          children: snapshot.children.map(child => (isActiveChildStatus(child?.status) && Number.isFinite(child?.elapsedMs)
+            ? { ...child, elapsedMs: child.elapsedMs + deltaMs } : child)),
+        } : {}),
+      };
+    }
     const notifyGateSummary = (gate) => gate?.waitingUser ? "gateUser"
       : gate?.awaitingChildren ? "gateChildren" : gate?.settling ? "gateSettling" : "gateClear";
+    const notifyGateTone = (gate) => gate?.waitingUser ? "attention"
+      : gate?.awaitingChildren || gate?.settling ? "activity" : null;
     const text = (key, values = {}) => (en[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => String(values[name] ?? ""));
 
     function formatDuration(ms, t = text) {
       if (!Number.isFinite(ms) || ms < 0) return t("unavailable");
-      const seconds = Math.floor(ms / 1000);
-      const hours = Math.floor(seconds / 3600), minutes = Math.floor(seconds / 60) % 60;
-      return [hours > 0 && t("hours", { n: hours }), (hours > 0 || minutes > 0) && t("minutes", { n: minutes }),
-        t("seconds", { n: seconds % 60 })].filter(Boolean).join(" ");
+      const total = Math.floor(ms / 1000);
+      const hours = Math.floor(total / 3600);
+      const minutes = Math.floor(total / 60) % 60;
+      const seconds = total % 60;
+      if (hours > 0) return [t("hours", { n: hours }), minutes > 0 && t("minutes", { n: minutes })].filter(Boolean).join(" ");
+      if (minutes > 0) return [t("minutes", { n: minutes }), seconds > 0 && t("seconds", { n: seconds })].filter(Boolean).join(" ");
+      return t("seconds", { n: seconds });
+    }
+
+    function dockSummary(snapshot, t = text) {
+      if (!snapshot?.isWeir) return [];
+      const parts = [];
+      const active = snapshot.activeChildrenCount ?? 0;
+      if (active > 0) parts.push(t("active", { count: active }));
+      if (snapshot.phase !== "idle" && Number.isFinite(snapshot.episode?.elapsedMs) && snapshot.episode.elapsedMs > 0) {
+        parts.push(formatDuration(snapshot.episode.elapsedMs, t));
+      }
+      if (parts.length === 0) {
+        const gate = snapshot.notifyGate;
+        if (gate?.waitingUser) parts.push(t("gateUser"));
+        else if (gate?.awaitingChildren) parts.push(t("gateChildrenShort"));
+        else if (gate?.settling) parts.push(t("gateSettling"));
+      }
+      return parts;
     }
 
     function childSummary(child, t = text) {
@@ -128,7 +195,9 @@ window.__ModuleLoader__.load({
         : child.lane === "group" || child.lane === "continuable" ? child.lane : "oneShot";
       return {
         label: child.label || child.childId || child.jobId || t("childUnnamed"),
-        state: t(state), lane: t(lane),
+        state: t(state),
+        tone: childTone(child.status),
+        lane: t(lane),
         retries: child.retries > 0 ? t("retries", { count: child.retries }) : null,
         elapsed: Number.isFinite(child.elapsedMs) ? formatDuration(child.elapsedMs, t) : null,
         summary: typeof child.summary === "string" ? child.summary : null,
@@ -136,7 +205,8 @@ window.__ModuleLoader__.load({
     }
 
     // The host already deduplicates by child/job identity. Keep a single row
-    // even if a job-only record and its resolved child arrive together.
+    // even if a job-only record and its resolved child arrive together, and
+    // float urgent/active rows above settled ones without losing sibling order.
     function groupChildren(children) {
       const rows = Array.isArray(children) ? children.filter(child => child?.childId || child?.jobId) : [];
       const identifiedJobs = new Set(rows.filter(child => child.childId && child.jobId).map(child => child.jobId));
@@ -150,10 +220,19 @@ window.__ModuleLoader__.load({
         if (!groups.has(group)) groups.set(group, []);
         groups.get(group).push({ key, child });
       }
-      return [...groups];
+      const ordered = [...groups].map(([group, items]) => {
+        items.sort((a, b) => childRank(a.child.status) - childRank(b.child.status));
+        const rank = items.reduce((best, item) => Math.min(best, childRank(item.child.status)), 2);
+        return { group, items, rank };
+      });
+      ordered.sort((a, b) => a.rank - b.rank);
+      return ordered.map(({ group, items }) => [group, items]);
     }
 
-    return { en, zh, dictionaries: { en, zh }, phases, phasePresentation, POLL_MS, shouldPoll,
-      formatDuration, notifyGateSummary, childSummary, groupChildren };
+    return {
+      en, zh, dictionaries: { en, zh }, phases, phasePresentation, childTone,
+      POLL_MS, TICK_MS, shouldPoll, shouldTick, nextTickDelayMs, projectLiveElapsed,
+      formatDuration, notifyGateSummary, notifyGateTone, dockSummary, childSummary, groupChildren,
+    };
   },
 });

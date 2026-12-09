@@ -430,7 +430,7 @@ describe('weir settings client half', () => {
       'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview',
       'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main',
       'conversation.input.left', 'settings.section',
-      'conversation.session.header.utilities', 'conversation.input.dock', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
+      'conversation.session.header.utilities', 'conversation.composer.dock', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
       'settings.section', 'settings.weir.item',
       // the model-routing page: its own section + item slot registrations
       'settings.section', 'settings.weir-routing.item',
@@ -912,7 +912,7 @@ describe('weir settings client half', () => {
     const settled = []
     for (const [name, id, order, key] of [
       ['conversation.session.header.utilities', 'weir-status-pill', 0, 'WeirStatusPill'],
-      ['conversation.input.dock', 'weir-status-dock', 15, 'WeirStatusDockBar'],
+      ['conversation.composer.dock', 'weir-status-dock', 35, 'WeirStatusDockBar'],
       ['sidebar.session.row.trailing', 'weir-status-row-trailing', 20, 'WeirSidebarRowTrailing'],
       ['sidebar.session.row.hover', 'weir-status-row-hover', 20, 'WeirSidebarRowHover'],
     ]) {
@@ -964,7 +964,7 @@ describe('weir settings client half', () => {
       ...Array(7).fill('tool.call.toolview'), 'conversation.input.right', 'conversation.session.header.utilities',
       ...Array(7).fill('tool.call.toolview'), 'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main',
       'conversation.input.left', 'settings.section',
-      'conversation.session.header.utilities', 'conversation.input.dock', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
+      'conversation.session.header.utilities', 'conversation.composer.dock', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
     ])
     slotInjects[0].fn()
     const { definition } = slotRegistrations[0]
