@@ -130,10 +130,23 @@ test('cold observation disposes on success and read failure, never activates', a
   assert.equal(cold.live, false)
   assert.equal(cold.rootStatus, 'cold')
   assert.deepEqual(cold.telemetry.todos, { total: 1, completed: 1 })
+  assert.equal(cold.telemetry.context, null)
   assert.equal(disposals, 1)
   Object.defineProperty(lease, 'projections', { get() { throw Error('bad projection') } })
   assert.equal((await snapshotSession(f.ctx, 'cold')).rootStatus, 'cold')
   assert.equal(disposals, 2)
+})
+
+test('cold Weir sessions surface masking history without claiming live pressure or enablement', async () => {
+  const f = fixture()
+  const summary = { batchCount: 2, maskedCount: 5, activeMaskedCount: 3, totalShadowedTokens: 19000, totalReclaimedTokens: 18400 }
+  const values = { agentPreset: 'weir', weirContextTracker: { batches: [], rereadSeqs: [], summary } }
+  f.services.sessionQuery = { observeSession: async () => ({ projections: { values } }) }
+  assert.deepEqual((await snapshotSession(f.ctx, 'cold')).telemetry.context, {
+    ratio: null, level: 'unknown', compactionState: 'idle', masking: { enabled: false, ...summary },
+  })
+  values.agentPreset = 'standard'
+  assert.equal((await snapshotSession(f.ctx, 'cold')).telemetry.context, null)
 })
 
 test('non-Weir and missing optional services degrade without touching child lanes', async () => {

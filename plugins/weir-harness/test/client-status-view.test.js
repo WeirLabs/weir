@@ -123,7 +123,7 @@ test('dock badge opens a clamped body portal above itself; Escape, outside click
 test('popover renders focused hierarchy, telemetry metrics, and navigable shortcuts without idle noise', async t => {
   const child = { childId: 'worker', jobId: 'job', label: 'Worker', status: 'retrying', lane: 'continuable', retries: 2, summary: 'Working through checks' }
   const env = mountReader(t, { ...waiting, children: [child, child, { jobId: 'job', lane: 'one-shot' }, { jobId: 'starting', status: 'running', lane: 'one-shot' }],
-    telemetry: { mode: { label: 'Plan' }, todos: { completed: 2, total: 3 }, todoDriver: { enabled: true, retrying: true }, context: { ratio: 0.81, level: 'soft' }, worktree: { activeCount: 2 }, blackboard: { entryCount: 3 } },
+    telemetry: { mode: { label: 'Plan' }, todos: { completed: 2, total: 3 }, todoDriver: { enabled: true, retrying: true }, context: { ratio: 0.81, level: 'soft', masking: { enabled: true, maskedCount: 5, totalReclaimedTokens: 18400 } }, worktree: { activeCount: 2 }, blackboard: { entryCount: 3 } },
   })
   await flush()
   const opened = []
@@ -140,6 +140,8 @@ test('popover renders focused hierarchy, telemetry metrics, and navigable shortc
     for (const text of ['Waiting for subagents', '2m 5s', 'Completion notice waits for subagents', 'Plan', '2/3', 'Auto-continue retrying', '81%', 'Elevated', 'Retry 2', child.summary, 'Worktrees', 'Blackboard', 'starting']) {
       assert.ok(copy.includes(text), text)
     }
+    const [contextMetric] = collect(rendered, node => node.key === 'context')
+    assert.match(JSON.stringify(contextMetric), /5 masked · ~18\.4k tokens reclaimed/)
     actions[index].props.onClick()
     assert.equal(opened.at(-1), expected)
     assert.equal(popover(env.render()), false)
@@ -151,7 +153,7 @@ test('popover renders focused hierarchy, telemetry metrics, and navigable shortc
 test('idle dock and popover omit zero-count and clear-gate noise', async t => {
   const env = mountReader(t, {
     isWeir: true, phase: 'idle', activeChildrenCount: 0, notifyGate: {},
-    telemetry: { mode: { label: 'Default' }, context: { ratio: 0.22, level: 'normal' }, todos: { completed: 4, total: 4 }, todoDriver: { enabled: true, armed: true } },
+    telemetry: { mode: { label: 'Default' }, context: { ratio: 0.22, level: 'normal', masking: { enabled: false, maskedCount: 0 } }, todos: { completed: 4, total: 4 }, todoDriver: { enabled: true, armed: true } },
   })
   await flush()
   const dockCopy = JSON.stringify(env.render())
@@ -168,6 +170,7 @@ test('idle dock and popover omit zero-count and clear-gate noise', async t => {
   const popoverCopy = JSON.stringify(details.type(details.props))
   assert.ok(!popoverCopy.includes('Notifications active'))
   assert.ok(!popoverCopy.includes('Auto-continue ready'))
+  assert.doesNotMatch(popoverCopy, /Masking on|tokens reclaimed/)
   cleanup()
 })
 

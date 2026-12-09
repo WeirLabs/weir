@@ -151,6 +151,8 @@ describe('weir settings client half', () => {
     const entryWindow = globalThis.window
     const { exports: tasteModelChunk } = await loadClientChunk('lib/client.taste-model.js')
     const { exports: modeModelChunk } = await loadClientChunk('lib/client.mode-model.js')
+    const { exports: maskingModelChunk } = await loadClientChunk('lib/client.masking-model.js')
+    const maskingViewChunk = { WeirMaskingTimelineRow: () => null, WeirRereadObservationToolView: () => null }
     globalThis.window = entryWindow
     const tastePageChunk = { TastePage: (props) => ({ __tastePage: props }) }
     const chunkModules = {
@@ -180,6 +182,8 @@ describe('weir settings client half', () => {
       './client.worktree-model.js': worktreeModelChunk,
       './client.status-view.js': statusViewChunk,
       './client.status-model.js': { dictionaries: markerDict('status') },
+      './client.masking-model.js': maskingModelChunk,
+      './client.masking-view.js': maskingViewChunk,
       './client.file-lease-tool-view.js': fileLeaseToolViewChunk,
       './client.file-lease-tool-model.js': fileLeaseToolModelChunk,
       './client.weir-ui.js': weirUiChunk,
@@ -429,13 +433,14 @@ describe('weir settings client half', () => {
       'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview',
       'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main',
       'conversation.input.left', 'settings.section',
+      'conversation.chat.node', 'tool.call.toolview',
       'conversation.composer.dock', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
       'settings.section', 'settings.weir.item',
       // the model-routing page: its own section + item slot registrations
       'settings.section', 'settings.weir-routing.item',
       'settings.section', 'settings.weir-taste.item',
     ])
-    expect(conversationDefinitions).toHaveLength(1)
+    expect(conversationDefinitions).toHaveLength(2)
     const tasteDefinition = conversationDefinitions.find(def => def.kind === 'weir-taste-card')
     const askCall = { type: 'tool/call', seq: 50, data: { name: 'ask_user_question', callId: 'call-t', arguments: JSON.stringify({ questions: [{ id: 'q', question: 'Choose' }] }) } }
     expect(tasteDefinition.match(askCall)).toEqual({ id: 'call-t', role: 'start' })
@@ -484,7 +489,7 @@ describe('weir settings client half', () => {
     expect(marker.definition.inject('s1')).toEqual({ sessionId: 's1' })
     const pill = slotRegistrations.find((registration) => registration.definition.id === 'weir-worktree-pill')
     expect(pill.definition.name).toBe('conversation.session.header.utilities')
-    const laneToolViews = slotRegistrations.filter((registration) => registration.definition.name === 'tool.call.toolview' && registration.definition.key !== 'hash_edit')
+    const laneToolViews = slotRegistrations.filter(({ definition }) => definition.name === 'tool.call.toolview' && definition.key.startsWith('worktree_'))
     expect(laneToolViews.map((registration) => registration.definition.key).sort()).toEqual([
       'worktree_abandon', 'worktree_check', 'worktree_cleanup', 'worktree_land', 'worktree_open', 'worktree_scope', 'worktree_watch',
     ])
@@ -960,7 +965,7 @@ describe('weir settings client half', () => {
       'conversation.input.right', 'tool.call.toolview', 'conversation.input.right', 'sidebar.session.row.leading', 'conversation.session.header.utilities',
       ...Array(7).fill('tool.call.toolview'), 'conversation.input.right', 'conversation.session.header.utilities',
       ...Array(7).fill('tool.call.toolview'), 'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main',
-      'conversation.input.left', 'settings.section',
+      'conversation.input.left', 'settings.section', 'conversation.chat.node', 'tool.call.toolview',
       'conversation.composer.dock', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
     ])
     slotInjects[0].fn()
@@ -1650,6 +1655,45 @@ describe('weir settings client half', () => {
     expect(cleared).toEqual([42])
     expect(listeners.has('visibilitychange')).toBe(false)
     expect(live).toEqual([])
+  })
+
+  it('anchors native masking replacements at their commit sequence and shares lazy chunks with the reread card', async () => {
+    const { surface, asyncCalls, reactStub } = await loadEntry()
+    const base = makeCtx()
+    surface.apply(base.ctx)
+    const def = base.conversationDefinitions.find(def => def.kind === 'weir-observation-masking')
+    const text = '[Weir masked observation] bash: 9000 characters, 8 steps ago. Read the recorded output with reread_observation({"seq":37}).'
+    const content = [{ type: 'text', text }]
+    const event = { type: 'tool/result', seq: 81, time: 123, surfaceOp: { op: 'replace', startSeq: 37, endSeq: 37 },
+      data: { turn: 1, step: 1, message: { toolCallId: 'original', content } } }
+    expect(def.match(event)).toEqual({ id: '81', role: 'start' })
+    expect(def.match({ ...event, surfaceOp: 'append' })).toBe(null)
+    expect(def.match({ ...event, type: 'compaction/prune' })).toBe(null)
+    expect(def.match({ ...event, data: { message: { content: [{ type: 'text', text: 'native trim' }] } } })).toBe(null)
+    const start = { event, location: { kind: 'step', turn: { turn: 1 }, step: { step: 1 } } }
+    const node = def.buildViewNode({ key: 'mask-81', id: '81', state: def.start(null, start), start })
+    expect(node).toEqual({ key: 'mask-81', id: '81', kind: 'weir-observation-masking', target: 'chat', location: { kind: 'session' },
+      visibility: 'visible', anchorSeq: 81, data: { seq: 81, time: 123, text, callId: 'original' } })
+    for (const inject of base.slotInjects) inject.fn()
+    const renderer = key => base.slotRegistrations.find(item => item.definition.key === key).component
+    const row = renderer(def.kind)
+    const reader = renderer('reread_observation')
+    expect(asyncCalls.filter(spec => spec.includes('masking-'))).toHaveLength(0)
+    reactStub.begin()
+    expect(row({ node })).toBe(null)
+    await flush()
+    reactStub.begin()
+    const arrived = row({ node })
+    expect(arrived.__type.name).toBe('WeirMaskingTimelineRow')
+    expect(arrived.model.isObservationPointerContent(content)).toBe(true)
+    reactStub.reset()
+    reactStub.begin()
+    expect(reader({ phase: 'start' })).toBe(null)
+    await flush()
+    reactStub.begin()
+    expect(reader({ phase: 'start' }).__type.name).toBe('WeirRereadObservationToolView')
+    expect(asyncCalls.filter(spec => spec.includes('masking-'))).toEqual(['./client.masking-view.js', './client.masking-model.js'])
+    expect(base.localeRegistrations.filter(item => item.ns === 'settings.weir.masking')).toHaveLength(1)
   })
 
   it('build binds the entry to every chunk digest', () => {

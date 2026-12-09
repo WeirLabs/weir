@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { computePressure, createPressureState, PRESSURE_DEFAULTS, renderAdvisory } from './pressure.js'
 import { MODEL_HANDOFF_LIMITS, renderHandoffCard } from './handoff.js'
 import { finishHandoffEvidence, readHandoffEvidence } from './handoff-evidence.js'
-import { contextTrackerProjection } from './tracker.js'
+import { contextTrackerProjection, summarizeMasking } from './tracker.js'
 import { OBSERVATION_MASKING_DEFAULTS } from './observation-masking.js'
 import { createObservationMasking, maskingPolicy } from './masking-runtime.js'
 import { classifyCompactionOutcome } from './compaction-outcome.js'
@@ -394,13 +394,15 @@ async function apply(ctx, config = {}) {
   const offStatusProbe = registerStatusProbe('contextGuard', ({ agent }) => {
     if (!agent || !live(agent)) return null
     const state = states.get(agent)
-    const { enabled, softThreshold, hardThreshold } = readOptions()
+    const opts = readOptions()
+    const { enabled, softThreshold, hardThreshold } = opts
     const ratio = enabled ? state?.ratio ?? null : null
     return {
       ratio,
       level: ratio === null ? 'unknown' : ratio >= hardThreshold ? 'hard' : ratio >= softThreshold ? 'soft' : 'normal',
       compactionState: state?.blocked ? 'blocked' : pending(state?.request) ||
         (state?.request?.kind === 'applied' && !state.request.delivered) ? 'pending' : 'idle',
+      masking: { enabled: Boolean(enabled && maskingPolicy(opts)), ...summarizeMasking(tracker.stateOf(agent.session)) },
     }
   })
   return () => {

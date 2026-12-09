@@ -172,6 +172,8 @@ export async function snapshotSession(ctx, sessionId, options = {}) {
   let todos = null
   /** @type {ReturnType<typeof modeBadge>} */
   let mode = null
+  /** @type {{ ratio: null, level: 'unknown', compactionState: 'idle', masking: { enabled: false, batchCount: number, maskedCount: number, activeMaskedCount: number, totalShadowedTokens: number, totalReclaimedTokens: number } } | null} */
+  let context = null
   try {
     observation = await ctx.get?.('sessionQuery')?.observeSession?.(sessionId)
     const values = observation?.projections?.values
@@ -180,13 +182,15 @@ export async function snapshotSession(ctx, sessionId, options = {}) {
     if (isWeirPreset(presetId)) {
       todos = todoProgress(values?.todos, () => observation?.events)
       mode = modeBadge(values?.['weirMode']?.active)
+      const summary = values?.weirContextTracker?.summary
+      if (summary?.maskedCount > 0) context = { ratio: null, level: 'unknown', compactionState: 'idle', masking: { enabled: false, ...summary } }
     }
   } catch { /* A missing or unreadable session stays cold. */ }
   finally { optional(() => observation?.[Symbol.dispose]?.()) }
   return { sessionId, isWeir: isWeirPreset(presetId), presetId, live: false, phase: 'idle', rootStatus: 'cold',
     activeChildrenCount: 0, blockedChildrenCount: 0, children: [], episode: null,
     notifyGate: { awaitingChildren: false, settling: false, waitingUser: false },
-    telemetry: { mode, todos, todoDriver: null, context: null, worktree: null, blackboard: null }, updatedAt }
+    telemetry: { mode, todos, todoDriver: null, context, worktree: null, blackboard: null }, updatedAt }
 }
 
 /** @param {Host} ctx @param {readonly string[]} sessionIds @param {Pick<SnapshotOptions, 'notifyState'>} [options] */

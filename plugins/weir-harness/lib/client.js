@@ -1,4 +1,4 @@
-// Weir client chunks: {"client.blackboard-model.js":"1407a5d19f93533aa16d6ea7ac58409713bb3fbd09fdabfb0eeb99d0f48e5405","client.blackboard-panel.js":"d8c37dd5d748d1eb0fd9d94718d06b367800b391a5850616cf4e1f87bc79823b","client.capability-badge.js":"9d7d0564dc10378e44b1c90095055a9dc0ff787073029dad68d98d0f3c250e7b","client.capability-manager.js":"63580416383103caf8d2fe863e2a3f86e0c2d79b5baccf8242421afa85bdf98d","client.capability-model.js":"6bc91433669cfe62b2018a2cfd241a72470d4edaa8bb5830edcc309fca2b695e","client.capability-presets.js":"11898f8b4d1827e77184a02cee989d10a74e07f07960a0f5f3c4482ad4b01852","client.chain-editor.js":"2092a503922c43353cb155961ab50945d1f981ed8dea057c2d16a67a3e932268","client.chain-model.js":"2e885922cf8c2972725c6eef8bf20c7d1202d961edfb8ad41574dac062d74371","client.disabled-categories-editor.js":"e41783d740be5f444e03572fc42e8e5336ff459a2a7d0e3415cfbd5fc7b2a2e9","client.file-lease-badge.js":"b48b77c28d55fa7f5072201c1f50372ab957609c835122db23edca740ee36533","client.file-lease-tool-model.js":"f72d87b049454ec489b4dffac1f32dabc273947b8a4c55fe07c91ddf320bd899","client.file-lease-tool-view.js":"04364925aff70be05cc21276e81974e778f1e73ae9a426231b5187266d18198f","client.hash-edit-model.js":"71727d47a6ef32ebd2abfb063fa93499a5e607d6716e3ec8983ae056c4fb317f","client.hash-edit-view.js":"a005c1c5bd3c918ffb5014d7f626ce3de4bc28136a40ccddafe7abbee6a472b5","client.lsp-model.js":"30943ed1ed11c1f2770a724da855ea2417c11566c2778c79e17cfc2de499cd80","client.lsp-panel.js":"269fa95270d7b37f740db031e9357faa4ff79871014ea174a925319b7cd05ac1","client.lsp-toggle.js":"ff0b09643a5dda934093821ddbb5c3978709e5fe01cf0a65c1beeea05eaec907","client.mcp-manager.js":"570572c1cdc6d2dff81846a80a1ff5e69e11ee53d186b1f789d2bc51fd57d03b","client.mode-model.js":"20c403d03494ccbfd50f15aecd2248b4a128cdaa6279429921dbe3ba42768f4b","client.mode-studio.js":"bc8ff5ab4c6cea6572bcb9932705522308fe17e932db68d316fc7768c667f54a","client.mode-switcher.js":"db05b981619a222223784962754a75ae496d3ca76ad2569bb9076b7f428e2170","client.model-picker.js":"243bbf5895d814e32b1bb6c9cf7237957de06e2cf3ae6e8f888009721f2bae18","client.notify-permissions.js":"c2fdfbc57de06ac943bcc5cd554ba3c2fd61c8715b5ade9646900bdf55f06b85","client.notify-web.js":"0943f67d5526ff0fb7cb4f69580e0a9ea54ed06465c513afc51a5a7fb1c55ccf","client.robash-editor.js":"4304e1b27b62563ddef083fc049c1b919cb531364c3c4104d1f99321d13bb7a8","client.robash-model.js":"f4395338a773e8bb48e4f96aeb737cd634edcca0b90af992a7dbbe47be42e451","client.settings-page.js":"95885c7550b80dd68e7f1fcaa0151cc3b76878fcc9511c9e35c2645cc93e8a2e","client.status-model.js":"1bed77af7c1649a34dd2f3455d4dbad87d5b4b881c38582221e472a480b1b74a","client.status-view.js":"6eead967126bdc63865daa3d2a484d4af89c9289b56ab18008a6804d136b90c0","client.taste-card.js":"31054d5f97c411b7ba278af90c77b6a72f7a91ceb49d8a743d6b05e67acc7a3d","client.taste-model.js":"27c296f4d7b53ac52408821a6f4e20f7a78ca22d572415ada7cfc7bd082e3ee4","client.taste-page.js":"cb3ecfbc69c251ba50dc85476139813fca6552bac91a51fba7c724804cee70aa","client.taste-toggle.js":"4ca655974c17432b330a15968fbe6d454c99b11b6c46350eed530cd7ab6cfed2","client.weir-ui.js":"f57aca6a599c891fa97948479cbfae38036f79d0f2c4ae0f409e1022f56bbbce","client.worktree-model.js":"a2a417c86740647d0e2c786f0f62dcfe1405c580d223f47ecd9c56437baca067","client.worktree-view.js":"218eb6e6fe32b4d07c2d7579526767df22992ac773b99303f322914536982c68"}
+// Weir client chunks: {"client.blackboard-model.js":"1407a5d19f93533aa16d6ea7ac58409713bb3fbd09fdabfb0eeb99d0f48e5405","client.blackboard-panel.js":"d8c37dd5d748d1eb0fd9d94718d06b367800b391a5850616cf4e1f87bc79823b","client.capability-badge.js":"9d7d0564dc10378e44b1c90095055a9dc0ff787073029dad68d98d0f3c250e7b","client.capability-manager.js":"63580416383103caf8d2fe863e2a3f86e0c2d79b5baccf8242421afa85bdf98d","client.capability-model.js":"6bc91433669cfe62b2018a2cfd241a72470d4edaa8bb5830edcc309fca2b695e","client.capability-presets.js":"11898f8b4d1827e77184a02cee989d10a74e07f07960a0f5f3c4482ad4b01852","client.chain-editor.js":"2092a503922c43353cb155961ab50945d1f981ed8dea057c2d16a67a3e932268","client.chain-model.js":"2e885922cf8c2972725c6eef8bf20c7d1202d961edfb8ad41574dac062d74371","client.disabled-categories-editor.js":"e41783d740be5f444e03572fc42e8e5336ff459a2a7d0e3415cfbd5fc7b2a2e9","client.file-lease-badge.js":"b48b77c28d55fa7f5072201c1f50372ab957609c835122db23edca740ee36533","client.file-lease-tool-model.js":"f72d87b049454ec489b4dffac1f32dabc273947b8a4c55fe07c91ddf320bd899","client.file-lease-tool-view.js":"04364925aff70be05cc21276e81974e778f1e73ae9a426231b5187266d18198f","client.hash-edit-model.js":"71727d47a6ef32ebd2abfb063fa93499a5e607d6716e3ec8983ae056c4fb317f","client.hash-edit-view.js":"a005c1c5bd3c918ffb5014d7f626ce3de4bc28136a40ccddafe7abbee6a472b5","client.lsp-model.js":"30943ed1ed11c1f2770a724da855ea2417c11566c2778c79e17cfc2de499cd80","client.lsp-panel.js":"269fa95270d7b37f740db031e9357faa4ff79871014ea174a925319b7cd05ac1","client.lsp-toggle.js":"ff0b09643a5dda934093821ddbb5c3978709e5fe01cf0a65c1beeea05eaec907","client.masking-model.js":"46f4d152524e5b86d894e1d1610bdc97422ff2e3b1145da46510a7225b643635","client.masking-view.js":"af7e25c717c4cfcf8cb61e9a3b6becc2fc278f17a1ebe1adaaa05f1d0f21f203","client.mcp-manager.js":"570572c1cdc6d2dff81846a80a1ff5e69e11ee53d186b1f789d2bc51fd57d03b","client.mode-model.js":"20c403d03494ccbfd50f15aecd2248b4a128cdaa6279429921dbe3ba42768f4b","client.mode-studio.js":"bc8ff5ab4c6cea6572bcb9932705522308fe17e932db68d316fc7768c667f54a","client.mode-switcher.js":"db05b981619a222223784962754a75ae496d3ca76ad2569bb9076b7f428e2170","client.model-picker.js":"243bbf5895d814e32b1bb6c9cf7237957de06e2cf3ae6e8f888009721f2bae18","client.notify-permissions.js":"c2fdfbc57de06ac943bcc5cd554ba3c2fd61c8715b5ade9646900bdf55f06b85","client.notify-web.js":"0943f67d5526ff0fb7cb4f69580e0a9ea54ed06465c513afc51a5a7fb1c55ccf","client.robash-editor.js":"4304e1b27b62563ddef083fc049c1b919cb531364c3c4104d1f99321d13bb7a8","client.robash-model.js":"f4395338a773e8bb48e4f96aeb737cd634edcca0b90af992a7dbbe47be42e451","client.settings-page.js":"95885c7550b80dd68e7f1fcaa0151cc3b76878fcc9511c9e35c2645cc93e8a2e","client.status-model.js":"9ef2734317adba685d307c743b34205a4c4dcd773c07f33df88bd3b320b93284","client.status-view.js":"d16d74f0c5cb012a7e45f5c5cc528c68bfbf45a0ce2130f13071ade7eab73e38","client.taste-card.js":"31054d5f97c411b7ba278af90c77b6a72f7a91ceb49d8a743d6b05e67acc7a3d","client.taste-model.js":"27c296f4d7b53ac52408821a6f4e20f7a78ca22d572415ada7cfc7bd082e3ee4","client.taste-page.js":"cb3ecfbc69c251ba50dc85476139813fca6552bac91a51fba7c724804cee70aa","client.taste-toggle.js":"4ca655974c17432b330a15968fbe6d454c99b11b6c46350eed530cd7ab6cfed2","client.weir-ui.js":"c239614f3831c53f1b84c4f4e2e8c9a663cf6d16e16d14f97dcc6c7c9d7dbef9","client.worktree-model.js":"a2a417c86740647d0e2c786f0f62dcfe1405c580d223f47ecd9c56437baca067","client.worktree-view.js":"218eb6e6fe32b4d07c2d7579526767df22992ac773b99303f322914536982c68"}
 window.__ModuleLoader__.load({
 	id: "weir-harness",
 	factory: (require) => {
@@ -1745,6 +1745,65 @@ window.__ModuleLoader__.load({
 			ctx.effect(() => ctx.slots.inject("settings.section", () => ctx.slots.register({
 				name: "settings.section", id: MODES_SECTION_ID, order: 43, label: () => t("modesTitle"), locale: NS,
 			}, ModeStudioWrapper)), "ui-weir-settings: mode studio");
+
+			const maskingKind = "weir-observation-masking";
+			// Matching runs synchronously on historical and live events, before any
+			// slot can load the model chunk. Keep this prefix paired with that model.
+			const maskingPrefix = "[Weir masked observation] ";
+			const maskingConversationDefinition = {
+				kind: maskingKind, target: "chat",
+				match(event) {
+					if (event.type !== "tool/result" || event.surfaceOp?.op !== "replace") return null;
+					const content = event.data?.message?.content;
+					return Array.isArray(content) && content.length === 1 && content[0]?.type === "text" &&
+						typeof content[0].text === "string" && content[0].text.startsWith(maskingPrefix)
+						? { id: String(event.seq), role: "start" } : null;
+				},
+				start(_context, { event }) {
+					const { message } = event.data;
+					return { seq: event.seq, time: event.time, text: message.content[0].text, callId: message.toolCallId };
+				},
+				buildViewNode(context) {
+					const { state } = context;
+					// Replacement payloads retain the old tool's turn/step. A session
+					// row at the commit seq stays outside that turn's process fold.
+					return state ? { key: context.key, id: context.id, kind: maskingKind, target: "chat",
+						anchorSeq: state.seq, location: { kind: "session" }, visibility: "visible", data: state } : null;
+				},
+			};
+			const maskingNs = "settings.weir.masking";
+			const maskingT = ctx.locale.bind(maskingNs);
+			const loadMasking = lazyChunks(() => Promise.all([
+				require.async("./client.masking-view.js"), require.async("./client.masking-model.js"), loadSharedUi(),
+			]).then(chunks => {
+				if (live) registerChunkDictionaries(maskingNs, chunks[1].dictionaries);
+				return chunks;
+			}));
+			function MaskingTimelineWrapper(props) {
+				const arrival = useChunkArrival(loadMasking);
+				if (!arrival?.chunks) return null;
+				const [view, model, ui] = arrival.chunks;
+				return react_jsx_runtime.jsx(view.WeirMaskingTimelineRow, { ...props, t: maskingT, model, ui });
+			}
+			function RereadObservationWrapper(props) {
+				const arrival = useChunkArrival(loadMasking);
+				if (!arrival?.chunks) {
+					const text = props.block?.content?.filter(part => part?.type === "text").map(part => part.text).join("\n");
+					return text ? react_jsx_runtime.jsxs("details", { className: "weir-masking-row", children: [
+						react_jsx_runtime.jsx("summary", { children: "reread_observation" }),
+						react_jsx_runtime.jsx("pre", { className: "weir-masking-output", children: text }),
+					] }) : null;
+				}
+				const [view, model, ui] = arrival.chunks;
+				return react_jsx_runtime.jsx(view.WeirRereadObservationToolView, { ...props, t: maskingT, model, ui });
+			}
+			ctx.effect(() => ctx.uiConversation.events.register(maskingConversationDefinition), "ui-weir-settings: masking conversation definition");
+			ctx.effect(() => ctx.slots.inject("conversation.chat.node", () => ctx.slots.register({
+				name: "conversation.chat.node", key: maskingKind,
+			}, MaskingTimelineWrapper)), "ui-weir-settings: masking timeline");
+			ctx.effect(() => ctx.slots.inject("tool.call.toolview", () => ctx.slots.register({
+				name: "tool.call.toolview", key: "reread_observation",
+			}, RereadObservationWrapper)), "ui-weir-settings: observation reread toolview");
 
 			const statusNs = "settings.weir.status";
 			const statusT = ctx.locale.bind(statusNs);

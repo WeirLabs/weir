@@ -186,3 +186,12 @@ test('design system: status popover and child list keep non-shrinking flex stack
   assert.match(css, /\.weir-status-child-list \{[^}]*display: flex; flex-direction: column;[^}]*overflow-y: auto/)
   assert.match(css, /\.weir-status-child-list > \* \{ flex: 0 0 auto/)
 })
+
+test('design system: masking details scroll in a non-shrinking flex column', () => {
+  const css = readFileSync(new URL('client.weir-ui.js', LIB), 'utf8')
+  assert.match(css, /\.weir-masking-list \{[^}]*display: flex; flex-direction: column;[^}]*overflow-y: auto/)
+  assert.match(css, /\.weir-masking-list > \* \{ flex: 0 0 auto/)
+  eachFile((name, source) => {
+    if (name !== 'client.weir-ui.js') assert.doesNotMatch(source, /\.weir-masking-[\w-]+\s*\{/)
+  })
+})

@@ -17,7 +17,7 @@ Weir 是以 Orchestrator 为中心的编排式多 Agent 预设：主 Agent 派�
   - 点击气泡向上展开锚定浮层（portal 到 `document.body`，随 `visualViewport` 边界自动夹取），按三块呈现：
     1. **编排总览**：当前阶段、编排周期总耗时、当前模式、完成通知闸门状态（如“完成通知等待子代理结算”）；
     2. **子代理协作清单**：按组/独立项去重列出四条委派车道上的子代理，展示角色、委派形态（一次性 / 可续聊 / 受监督 / Worktree 车道）、状态、重试次数与摘要；点击条目直接打开该子代理会话；
-    3. **运行工况简条**：Todo 进度、自动续推驱动状态、上下文压力水位与比例、Worktree 活跃车道计数（点击跳转右侧 Worktree 面板）与黑板条目计数（点击跳转右侧黑板面板）。
+    3. **运行工况简条**：Todo 进度、自动续推驱动状态、上下文压力水位与比例、旧工具输出累计遮蔽条数与估算回收 token、Worktree 活跃车道计数（点击跳转右侧 Worktree 面板）与黑板条目计数（点击跳转右侧黑板面板）。开启遮蔽但尚未触发时显示「遮蔽已开启」；未开启且无历史时不显示该行。
   - 支持按 `Esc`、点击外部或再次点击触发器关闭，关闭后焦点自动归还触发器。
 - **左侧会话列表运行态同步**：
   - 未聚焦的 Weir 会话处于 `waiting_children` 时，共享批量读取器节流调用宿主 `sessions.refreshProjections(sessionId)` 保持原生 `subagentCatalog` 投影更新，从而让 DSH 侧边栏持续呈现原生 Loading 图标；
@@ -37,6 +37,7 @@ Weir 是以 Orchestrator 为中心的编排式多 Agent 预设：主 Agent 派�
   - 显式排除常驻 `kind === 'bash'` 后台任务与进入 `idle` 驻留态的 `continuable` 子代理；受监督成员处于供应商错误退避间隙（底层 Agent 瞬时 `idle` 但监督态仍为 `running`）时仍归类为 `retrying` 活跃态；
   - 读取黑板条目计数时绕过会抢占写锁或创建规范侧车的事务路径，采用纯只读观测；
   - 对未加载的冷会话经 `sessionQuery.observeSession` 读取静态投影并在 `finally` 中释放，绝不激活冷会话。
+  - 遮蔽指标来自 `weirContextTracker`：活会话用 `contextGuard` 探针读取当前开关与累计指标；冷会话只读投影摘要，有历史时显示累计指标，不推断压力或开关状态。
 - **只读 HTTP 视图端点（`src/status/endpoint.js`）**：挂在既有 `weir-notify` profile 行下（复用 `./notify` subpath，避免触发 S19 重启要求），注册 `POST /api/weir-status/view`（单会话完整快照）与 `POST /api/weir-status/sidebar`（最多 100 个会话的轻量批量快照，跳过详情探针与冷读）。
 - **客户端分块与设计系统契约**：
   - `lib/client.status-model.js`：纯状态映射、耗时格式化与秒级推进投影、子代理去重分组、轮询策略与中英双语字典（命名空间 `settings.weir.status`），零 DOM 依赖；

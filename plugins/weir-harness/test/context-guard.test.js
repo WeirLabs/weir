@@ -8,6 +8,7 @@ import {
 import { classifyCompactionOutcome } from '../src/context-guard/compaction-outcome.js'
 import { apply } from '../src/context-guard/index.js'
 import assert from 'node:assert/strict'
+import { readStatusProbe } from '../src/status/bridge.js'
 
 describe('classifyCompactionOutcome', () => {
   // The live-bug wording: the current host throws this busy variant whose
@@ -403,7 +404,7 @@ describe('context-guard plugin', () => {
     expect(text.length <= 6000).toBe(true)
     expect(listCalls).toEqual([h.session])
     expect(h.trackerDefinition().key).toBe('weirContextTracker')
-    expect(h.trackerDefinition().wire).toBeUndefined()
+    expect(typeof h.trackerDefinition().wire.view).toBe('function')
   })
 
   it('omits todos when DSH has no current projection, even after an earlier todo write', async () => {
@@ -633,6 +634,8 @@ describe('context-guard plugin', () => {
       const beforeEnable = h.session.seq
       await h.preStep()
       assert.deepEqual([h.batches.length, h.reads.length, h.audits.length], [0, 0, 0])
+      const status = () => readStatusProbe('contextGuard', { agent: h.agent })
+      assert.deepEqual(status().masking, { enabled: false, batchCount: 0, maskedCount: 0, activeMaskedCount: 0, totalShadowedTokens: 0, totalReclaimedTokens: 0 })
       assert.equal(h.session.seq, beforeEnable)
       h.tokens(74000)
       const before = h.ctx.tokenMeter.measure(h.session).totalTokens
@@ -657,11 +660,14 @@ describe('context-guard plugin', () => {
       const reclaimed = before - h.ctx.tokenMeter.measure(h.session).totalTokens
       assert.ok(reclaimed > 3000)
       assert.deepEqual(h.audits, [{ maskedCount: 2, estimatedReclaimedTokens: reclaimed }])
+      const summary = status().masking
+      assert.deepEqual(summary, { enabled: true, batchCount: 1, maskedCount: 2, activeMaskedCount: 2, totalShadowedTokens: 3758, totalReclaimedTokens: 3692 })
       await h.stopping()
       assert.equal(h.batches.length, 1)
       const reread = h.registered.find(tool => tool.name === 'reread_observation')
       const exec = { agent: h.agent, signal: h.turnAbort.signal }
       h.settings.observationMaskingEnabled = false // Active pointers still work.
+      assert.deepEqual(status().masking, { ...summary, enabled: false })
       assert.deepEqual(await reread.execute({ seq: shell.seq }, exec), { content: shell.data.message.content })
       await assert.rejects(reread.execute({ seq: anchor.seq }, exec), /not a masked observation/i)
       await assert.rejects(reread.execute({ seq: shell.seq }, { ...exec, agent: { ...h.agent } }), /owning session/i)
