@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [2.7.4] - 2026-12-10
+
 ### Added
 
 - [遮蔽旧工具输出](docs/features/context-pressure-guard.md)：新增零自定义事件、冷读安全的用户侧可见性——在对话时间线按批次展示可展开的遮蔽披露行（折叠显示遮蔽项数与估算回收 token，展开列出工具名、可点击文件路径、`#seq`、原字符数、回收量及取代/回读状态），在[会话状态浮层](docs/features/session-status.md)上下文区域展示实时与历史冷会话的累计遮蔽指标，并为 `reread_observation` 提供专用紧凑回读工具卡片。
