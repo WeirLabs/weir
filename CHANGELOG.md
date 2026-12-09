@@ -7,6 +7,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- [会话编排状态面板](docs/features/session-status.md)：Weir 预设会话在顶栏右侧提供紧凑状态胶囊与锚定浮层，集中查看六态编排阶段、周期耗时、去重后的子代理协作清单（点击直达子会话）及 Todo/上下文/Worktree/黑板运行工况；输入框上方默认常驻单行状态条，可在「Weir → 会话状态」即时开关（`statusBarDock`）；未聚焦会话等待子代理期间自动刷新原生子代理投影并在退避空窗期于侧栏行尾与悬停卡展示状态提示。
+
+### Changed
+
+- [系统通知](docs/features/notify.md)：Weir 预设会话的完成通知改为按完整编排周期（Episode）判定，等待全部活跃子代理（后台任务、运行中可续聊子代理与受监督退避重试成员）结算归零后再按总耗时发出唯一一条含协作子代理计数的通知，不再在等待子代理期间提前误报，也不阻塞审批/提问/失败提醒；非 Weir 会话保持原行为不变。Windows 端升级为每用户 HKCU AUMID（`DeepSeek.Harness.Weir`）与运行时探测的 DeepSeek Harness 官方图标（含 `appLogoOverride` 与归属行），异常时自动降级回 PowerShell 身份不丢通知。
+
 ## [2.7.2] - 2026-12-08
 
 ### Added

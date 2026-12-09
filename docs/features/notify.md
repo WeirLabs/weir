@@ -4,7 +4,7 @@
 
 ## 概述
 
-助手常在后台跑很久，中途又会停下来等你：审批一次危险操作、回答一个问题、评审一份计划。人不在屏幕前，这些停顿就是白白浪费的时间。本特性监听会话状态变化，在**需要你**或**有结果**的时刻发出一条系统通知。macOS / Linux 上通知由 DSH 页面以网页通知弹出，来源是 **DeepSeek Harness**（带它的图标，授权在「系统设置 → 通知 → DeepSeek Harness」）；**Windows 例外**——页面腿在那里既弹不出也无法报告失败（取证见「投递路由」），因此直接由宿主调用系统命令，来源显示为 **Windows PowerShell**。页面不可用时同样退回各平台自带命令（macOS 通知中心、Linux 桌面通知、Windows toast）。
+助手常在后台跑很久，中途又会停下来等你：审批一次危险操作、回答一个问题、评审一份计划。人不在屏幕前，这些停顿就是白白浪费的时间。本特性监听会话状态变化，在**需要你**或**有结果**的时刻发出一条系统通知。macOS / Linux 上通知由 DSH 页面以网页通知弹出，来源是 **DeepSeek Harness**（带它的图标，授权在「系统设置 → 通知 → DeepSeek Harness」）；**Windows 例外**——页面腿在那里既弹不出也无法报告失败（取证见「投递路由」），因此直接由宿主调用 PowerShell WinRT Toast 命令，并优先通过当前用户注册表 AUMID（`DeepSeek.Harness.Weir`）与安装目录解析出的官方图标以 **DeepSeek Harness** 品牌呈现（失败时自动降级回 Windows PowerShell 身份）。页面不可用时同样退回各平台自带命令（macOS 通知中心、Linux 桌面通知、Windows toast）。
 
 它挂在 **profile 层**（与设置行 `weir-settings` 同级），因此覆盖该 profile 下的**所有**会话，不限于 Weir 预设。它只是观察者：不写会话日志、不续推、不影响任何回合。
 
@@ -16,11 +16,14 @@
   - Worktree 车道的合并批准与放弃确认卡片（`worktree/question` 事件）：「Question for you — <会话> — <卡片问题>」。收尾三选一卡片**不通知**——它总是紧跟在你刚答复的合并批准、或你亲手输入的 `/worktree land` 之后。
   - 计划待评审（`exit_plan_mode`）：「Plan ready for review」。
   - 一轮任务失败、被 hook 中止、被阻塞或触达输出上限：「Task failed / Task stopped」。
-- **有结果**：一轮任务正常结束且耗时不少于最短时长（默认 15 秒）：「Task finished — <会话> — finished in 2m 10s」。
+- **有结果**：
+  - **非 Weir 预设会话**：一轮任务正常结束且耗时不少于最短时长（默认 15 秒）：「Task finished — <会话> — finished in 2m 10s」。
+  - **Weir 预设会话（`weir` / `weir-creative`）**：以整个**编排周期（Episode）**为边界——主回合结束后若仍有活跃子代理（后台 `kind === 'subagent'` 任务、运行中的 `continuable` 子代理、或受监督协调器中仍为 `running`/退避重试态的成员），完成通知自动挂起，直到主代理空闲且全部活跃子代理结算归零并经过静默确认窗口后，按整轮编排总耗时发出恰好一条通知；若本周期有子代理协作，正文附带参与子代理计数（如 `finished in 2m 10s (3 subagents)`）。常驻 `kind === 'bash'` 后台任务与已空闲驻留的 `continuable` 子代理不阻塞完成通知。
+  - 若最后一个子代理结算后主代理因达到唤醒上限等原因未被唤醒，静默兜底窗口（`childSettleMs`，默认 3000ms）期满后仍会按周期总耗时发出完成通知，不静默丢失。
 - **不通知**：你自己按下停止；委派出去的子代理（它们的结果经后台任务通知回到父会话，只有顶层会话报告）；低于最短时长的快速回合。
 - 子代理触发的审批归到其顶层会话名下通知。
 - 通知标题用会话标题，无标题时退回工作区目录名。
-- **来源署名**：macOS / Linux 上是 **DeepSeek Harness**（网页通知，带 DSH 图标）；**Windows 上是「Windows PowerShell」**——系统 toast 借用的是操作系统自带的 PowerShell 快捷方式身份，这是已知取舍，不是缺陷（见「投递路由」）。
+- **来源署名**：macOS / Linux 上是 **DeepSeek Harness**（网页通知，带 DSH 图标）；Windows 上优先通过每用户 HKCU AUMID（`DeepSeek.Harness.Weir`）+ 安装目录官方图标（`.ico` + Toast `appLogoOverride` `.png` + 归属行）以 **DeepSeek Harness** 呈现，自定义身份异常时自动降级回「Windows PowerShell」并单次告警。
 - 设置页新增「系统通知」组，改动即刻生效、无需重启。
 - **窗口在前台时默认不通知**：你正看着 DSH 窗口时不打扰；设置项「窗口在前台时」可改成「始终通知」。窗口在后台、被遮挡或失去焦点时正常通知。
 - **连续通知不再互相吞掉**：同一会话的同类通知合并为一条并重新提醒；不同会话、不同类型互不覆盖（见下文「投递路由」的 tag 策略表）。
@@ -39,7 +42,7 @@
 | `notifySound` | `true` | 在支持的平台播放提示音（macOS `Glass`、Linux `message-new-instant` 提示、Windows 系统默认音） |
 | `notifyForeground` | `skip` | DSH 窗口在前台（可见且有焦点）时是否通知：`skip` 不通知（默认）、`always` 始终通知。即时生效 |
 
-代码级调参（模块行 `config`，不进设置页）：`settleMs`（默认 `1500`，见下）、`coalesceMs`（默认 `3000`）。非法设置值回退到默认值，不抛错。
+代码级调参（模块行 `config`，不进设置页）：`settleMs`（默认 `1500`，主回合结束后的静默确认窗）、`childSettleMs`（默认 `3000`，Weir 会话最后一个子代理结算后主代理未被唤醒时的兜底确认窗）、`coalesceMs`（默认 `3000`）。非法设置值回退到默认值，不抛错。
 
 ## 设计细节
 
@@ -49,13 +52,16 @@
   - `agent/status`：转为 `running` 时撤销已暂存的完成通知。
   - `session/disposed`：清理该会话的定时器与计时。
   - `worktree/question`：Worktree 车道的决策卡片不经过工具层（车道服务直接调用 `userQuestions` 服务，见 [git-worktree.md](git-worktree.md)），不会产生白名单内的 `tool/call` 事件；worktree 模块在弹出**合并批准**与**放弃确认**卡片前 side-emit 此 cordis 事件（载荷为会话与卡片问题文本），本模块按 question 类型投递。卡片 id 白名单在 worktree 侧（新 id 默认不通知）；本监听器与 `session/event` 监听器同一纪律：整体 try/catch，异常只记 `warn`。
-- **结算窗口（settle）**：回合结束的通知先暂存 `settleMs`；窗口内 agent 重新进入 running 或新回合开始（后台任务唤醒、todo 续推）就撤销——只在真正「停下来」时才打扰你。需要你处理的类型（审批/提问/计划）不等待，立即发出。
+- **结算窗口与 Weir 编排周期（Episode）**：
+  - 非 Weir 会话沿用单回合 `settleMs`（1500ms）暂存逻辑：窗口内重新运行即撤销。
+  - Weir 预设会话（经 `agentPresets.presetForSession` / `session.header.agentPreset` 识别）与 [session-status.md](session-status.md) 共享 `src/status/aggregator.js` 的活跃子代理判定：从真实用户输入开启 `episode`，记录周期起点 `startedAt` 与去重后的参与子代理集合；主回合正常结束时若仍有活跃子代理或待响应交互提示，标记 `awaitingChildren` 并暂不发通知；监听子代理 `agent/status`、`turn/end`、`jobs` 结算与监督结算钩子（`onSupervisionSettled`），待全部活跃子工作归零后，若主代理被唤醒则等主代理最终汇总回合结束走 `settleMs`，若主代理未被唤醒则走 `childSettleMs`（3000ms）兜底发出。用户主动中止（`aborted: user`）清空当前周期并静默。
+  - 需要人工处理的通知（审批、提问、计划评审、Worktree 决策卡及主回合失败/中止）不受活跃子代理门控，始终即时送达。
 - **合并（coalesce）**：同一顶层会话、同一类型在 `coalesceMs` 内只发一条（并行工具调用同时请求审批时不刷屏）。
 - **重放保护**：事件时间早于 60 秒的视为历史重放（会话恢复），不通知。
 - **投递**：判定在宿主、弹出在页面（Windows 例外，见下文「投递路由」）。宿主是 Node 模式子进程，没有 Electron `Notification`，所以**兜底路径**调用各平台自带命令（`src/notify/commands.js`，纯函数构造，`notifier.js` 注入 `execFile` 执行）：
   - macOS：`osascript`，标题/正文以 argv 传入脚本的 `item N of argv`，**从不拼进脚本源码**。
   - Linux：`notify-send`（libnotify），`--` 终止选项解析。
-  - Windows：PowerShell WinRT toast，脚本经 `-EncodedCommand` 传入，文本走环境变量；弹出前先读 `ToastNotifier.Setting`，非 `Enabled` 即向 stderr 写明原因并以非零码退出（见「边界与失败语义」）。
+  - Windows：PowerShell 5.1 WinRT `ToastGeneric`，脚本经 `-EncodedCommand` 传入，文本与品牌元信息均走环境变量；`src/notify/windows-branding.js` 在运行时探测已安装 DSH 资源目录中的官方图标，无外部依赖封装 22 字节 PNG-in-ICO 并缓存至 `%LOCALAPPDATA%\DeepSeekHarness\weir-notify\`（自动剥离 `\\?\` 前缀）；脚本幂等写入 `HKCU:\Software\Classes\AppUserModelId\DeepSeek.Harness.Weir`（`DisplayName = DeepSeek Harness`、`IconUri`、`IconBackgroundColor = 0`，不需管理员权限、不写开始菜单快捷方式），XML 附加 `<image placement="appLogoOverride">` 与 `<text placement="attribution">`。弹出前检查 `ToastNotifier.Setting`（容忍首次未就绪的 `0x80070490`），明确禁用时写 stderr 并 `exit 3`；自定义 AUMID 异常时同脚本内自动降级回 PowerShell AUMID（仍保留 `appLogoOverride`），宿主按原因单次告警。
   - 其他平台：启动时告警一次，之后静默。
 - **文本纪律**：模板文字为英文；会话标题、问题、失败信息等实例内容原样透传（跟随会话语言），清洗控制字符与换行并截断（正文至多 160 字符）。
 - **模块划分**：`policy.js`（分类/去重，纯）、`messages.js`（文案，纯）、`commands.js`（平台命令，纯）、`notifier.js`（投递）、`index.js`（事件接线与平台路由：`PAGE_DELIVERY_PLATFORMS` / `usesPageDelivery` 决定是否建页面通道；`wire()` 可注入 notifier/时钟/定时器，`apply()` 带平台测试缝）。`policy.js`、`messages.js` 在 `jsconfig.json` 的纯模块清单内受 tsc 检查；`commands.js` 用到 `Buffer`，与 `notifier.js` 一样不入清单。
@@ -129,7 +135,7 @@
 - 提问通知在 `ask_user_question` 的 `tool/call` 落盘时发出——即使该提问是限时的、之后被超时放行，通知也已发出（它在提问时刻本就该打扰你）。
 - Worktree 卡片通知在卡片弹出前现场发出——即使卡片之后被取消、超时被关闭或用户不作答，通知也已发出（它在提问时刻本就该打扰你）。该事件是纯 cordis 信号、不经 `session/event` 源，因此不受 60 秒重放保护约束，也永远不会在会话恢复时被重放。
 - DSH 的 goal 特性已从 Weir 预设排除（见 [preset-packaging.md](preset-packaging.md)），不存在 goal 轮转唤醒源；所有完成/受阻通知只走上述 `turn/end` 路径。
-- **实机验证状态**：macOS 路径已在本机实际调用 `osascript` 成功退出。**Linux 未经实机验证**（只有命令构造与注入 `execFile` 的单元测试）。**Windows 已按文档契约改为命令投递（页面腿已摘除），但同样未经实机验证**——能否弹出最终取决于目标机器的通知开关，验收方法是把 `.weir/weir-notify-windows-diagnose.ps1` 拷到 Windows 上运行：第 4 节打印 PowerShell 发送方的 `ToastNotifier.Setting`（唯一的决定性一行），第 5 节发送与 Weir 完全同字节的载荷。
+- **实机验证状态**：macOS 路径已在本机实际调用 `osascript` 与真实 headless 集成场景（`notify-orchestration`、`notify-worktree`）验证通过。**Linux 未经实机验证**（只有命令构造与注入 `execFile` 的单元测试）。**Windows 品牌化 Toast 与降级脚本已完成命令/二进制封装单元测试，但尚未在真实 Windows 宿主上实机验收**——验收方法是把 `.weir/weir-notify-windows-diagnose.ps1` 拷到 Windows 上运行：第 2 节检查 HKCU AUMID 与缓存图标，第 4 节分别探测自定义 AUMID 与 PowerShell 兜底方的 `ToastNotifier.Setting`（容错 `0x80070490`），第 5 节发送与生产 `WINDOWS_SCRIPT` 一致的完整载荷。
 - 权限面板的边界：专注模式/勿扰数据在受保护目录（`~/Library/DoNotDisturb/DB/` 读取被系统拒绝），无法检测，面板只做提示；端点或命令失败时面板显示错误并给出手动路径（系统设置 → 通知 → DeepSeek Harness），不影响设置页其余内容与通知本身；面板渲染异常被错误边界限制在面板内。
 - 页面通道失败的边界：长轮询请求失败时页面按 1/2/5/10/20 秒退避重试、不会热循环；ack 失败不会卡住轮询（宿主 4 秒后兜底）；通道的任何故障只记警告、不影响会话回合、日志或续推，宿主不向会话日志追加事件。
 - **实机状态**：「以 DSH 名义弹出」已由探针在真实 DSH 里实测通过（弹出且来源为 DeepSeek Harness；系统偏好里 `com.deepseek.dsh` 的 `auth=7`）。**投递通道（长轮询、前台抑制、tag 先关后开）与权限面板的新版视觉呈现尚未在真实页面上验证**——本会话没有浏览器控制，仅有单测。
@@ -146,4 +152,5 @@
 - 设置：`test/client-settings-page.test.js` 与 `test/settings-fields.test.js` 钉住 `FIELDS` ↔ patch 行 ↔ 设置页字段集对拍。
 - 权限面板：`test/notify-permissions.test.js`（判定矩阵、探测输出解析、固定白名单命令、端点形状/拒绝/幂等 disposer、非 macOS 不执行命令）；`test/client-notify-permissions.test.js`（非 macOS 与探测失败不渲染、打开即检测、三态下的单一主动作、动作负载、轮询间隔/授权后停止/关闭停止/3 分钟上限、错误态含手动路径、错误边界、两份字典与 chunk 源码的键对拍）；`test/client.test.js`、`test/client-settings-page.test.js` 同步 chunk 清单与行数。
 - 投递路由：`test/notify-web-channel.test.js`（同文件含 `tagFor` 用例：同会话同类型相同、不同会话/类型不同、特殊字符安全；通道用例：无页面直接兜底、多拉取者互斥、终态与兜底结果矩阵、确认超时、迟到 ack、`pending` 只告警一次且不兜底、`shown` 不告警、取走后断开、dispose）、`test/notify.test.js` 的路由用例（`usesPageDelivery` 平台表、`apply` 按平台注册端点（win32 只有两个权限端点、darwin 四个）、经通道发出带 tag/renotify/foreground、子会话归属顶层、前台设置即时生效与非法值回退）、`test/client-notify-web.test.js`（前台抑制与始终通知、tag 先关后开、权限请求、六种结果码、退避与上限、ack 失败不卡轮询、stop 关闭并中止）、`test/client.test.js`（入口 apply 启动与 dispose 停止、chunk 加载失败无害）。
-- 集成测试：`plugins/weir-test-harness` 的 `notify-worktree` 场景（真实 `worktree_land` 在真实 landable 车道上弹出合并批准卡片（`user-questions` 存根自动批准）→ ask 漏斗 side-emit `worktree/question` → 真实挂载的 notify 模块沿投递路径落到平台命令——PATH 上的 stub `osascript`/`notify-send` 落盘供断言；收尾卡片不 emit；win32 的 `powershell.exe` 无法被 PATH-stub，仅断言 emit 缝）。桌面冒烟（重启后触发一次审批/提问/长任务）登记为人工验收项。
+- Windows 品牌化：`plugins/weir-harness/test/notify-windows-branding.test.js`（22 字节 PNG-in-ICO 二进制头、超过 256px 拒绝、`\\?\` 剥离与 `file:///` 编码、安装目录图标探测与缺失降级）及 `test/notify.test.js`（HKCU AUMID 注册脚本、XML `appLogoOverride`/归属行、转义安全、首次 `0x80070490` 容错、自定义 AUMID 失败自动降级与单次告警、Weir 编排周期通知与无唤醒兜底全矩阵）。
+- 集成测试：`plugins/weir-test-harness` 的 `notify-orchestration`（真实后台委派跨越 `settleMs` 期间零提前通知 + 真实聚合器观测 `waiting_children` + 子代理结算唤醒主代理汇总后恰好送达 1 条含编排总耗时与 `1 subagent` 的完成通知）与 `notify-worktree`（真实 `worktree_land` 合并批准卡片触发 `worktree/question` 投递；收尾卡片保持静默；win32 跳过 PATH-stub 断言）。桌面冒烟（重启后触发一次审批/提问/长任务）与 Windows 品牌化 Toast 实机弹窗登记为人工验收项。

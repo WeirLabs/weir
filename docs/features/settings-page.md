@@ -4,7 +4,7 @@
 
 ## 概述
 
-前三个设置分区共享 `weir-settings` 命名空间，每页只保存本页的草稿：「Weir」主页面有 8 个分组；「Weir 模型路由」有 3 个分组；「偏好与品味」分为基本设置和默认折叠的高级设置。`src/settings/sections.js` 的 `FIELDS` 声明了全部 64 个键，其中 51 个属于设置页，13 个仅在配置文件中提供。服务端 schema 与 section 映射由 `FIELDS` 派生；客户端 `GROUPS` 定义页面、分组、显隐和层级，不改变设置的生效语义。
+前三个设置分区共享 `weir-settings` 命名空间，每页只保存本页的草稿：「Weir」主页面有 9 个分组（含「会话状态」组）；「Weir 模型路由」有 3 个分组；「偏好与品味」分为基本设置和默认折叠的高级设置。`src/settings/sections.js` 的 `FIELDS` 声明了全部 65 个键，其中 52 个属于设置页，13 个仅在配置文件中提供。服务端 schema 与 section 映射由 `FIELDS` 派生；客户端 `GROUPS` 定义页面、分组、显隐和层级，不改变设置的生效语义。
 
 第四个分区是「自定义模式」／`Weir Modes`（`weir-modes`，order `43`），不计入上述键和分组。Mode Studio 按层显示模式、编辑个人（Profile）及项目（Project）定义，保存、复制和删除均经 `weirModes` 通道直接落到 `.md` 文件。详情见 [自定义模式](custom-modes.md)。
 
@@ -74,7 +74,7 @@
 
 ## 测试
 
-- 单元测试 `plugins/weir-harness/test/client-settings-page.test.js`：覆盖条件 DSL、布局校验、三页字段划分（主页面 8 组、路由页 3 组、偏好与品味页 2 组）、分组级折叠（默认折叠、展开挂载、折叠状态下的暂存项仍可保存、折叠标题的无障碍属性）、开关显隐、层级缩进、特殊编辑器（含 `tasteChainEditor`）、重启标记、产品默认值与草稿优先级、`SettingsValueField.onEdit`、本地表单壳与吸底保存栏、失败/只读/卸载语义、保存流程与 locale 完整性。`FIELD_DEFAULTS` 与服务端逐值一致；`RESTART_FIELDS` ↔ `RESTART_KEYS`，组标题恰 13 条且 zh/en 键集恒等，无配置面孤儿文案。
+- 单元测试 `plugins/weir-harness/test/client-settings-page.test.js`：覆盖条件 DSL、布局校验、三页字段划分（主页面 9 组、路由页 3 组、偏好与品味页 2 组）、分组级折叠（默认折叠、展开挂载、折叠状态下的暂存项仍可保存、折叠标题的无障碍属性）、开关显隐、层级缩进、特殊编辑器（含 `tasteChainEditor`）、重启标记、产品默认值与草稿优先级、`SettingsValueField.onEdit`、本地表单壳与吸底保存栏、失败/只读/卸载语义、保存流程与 locale 完整性。`FIELD_DEFAULTS` 与服务端逐值一致；`RESTART_FIELDS` ↔ `RESTART_KEYS`，组标题恰 14 条且 zh/en 键集恒等，无配置面孤儿文案。
 - 单元测试 `plugins/weir-harness/test/client.test.js`：组合断言覆盖四个设置分区的顺序；前三页仍使用独立表单控制器和嵌套 item 槽，不再注册 `plugins.item`。`test/client-mode-studio.test.js` 覆盖独立的模式编辑器及其文件操作。
 - 单元测试 `plugins/weir-harness/test/settings-env-admin.test.js`：env 端点契约（注入 platform 的应答形状、无 connection 时警告且不注册、`wireEnvAdmin` 接线与幂等 dispose）。
 - `settings-fields.test.js` 核对 `RESTART_KEYS`、`CONFIG_FACE_ONLY_KEYS`、页面字段及 `FIELD_DEFAULTS`，并逐值比对各模块、客户端与预设配置。`settings.test.js` 验证阈值与 `tasteGraceMinMs <= tasteGraceMaxMs` / `tasteSidecarChain` 交叉约束；`context-guard.test.js` 验证同进程修改和旧测量失效；客户端保存用例覆盖仅改即时键无提醒、混合保存仅列重启键。

@@ -29,7 +29,8 @@
 | 集成测试装置 | [integration-test-harness.md](integration-test-harness.md) | `plugins/weir-test-harness`（开发专用） |
 | Edit Lock 编辑锁 | [edit-lock.md](edit-lock.md) · [协议](edit-lock-protocol.md) | `weir-harness/file-lease` + 本机仲裁守护进程（回合级租约，恒开，无设置） |
 | Worktree 车道 | [git-worktree.md](git-worktree.md) | `weir-harness/worktree` + `delegate` 的 `worktree` 参数（设置 `worktree*`） |
-| 系统通知 | [notify.md](notify.md) | `weir-harness/notify`（profile 级，设置 `notify*`） |
+| 系统通知 | [notify.md](notify.md) | `weir-harness/notify`（profile 级，设置 `notify*`；Weir 编排感知完成通知 + Windows 品牌化投递） |
+| 会话编排状态面板 | [session-status.md](session-status.md) | `weir-harness/notify` 复用端点（`src/status/`）+ `lib/client.status-*.js`（设置 `statusBarDock`） |
 | 会话能力管理器 | [session-capability-manager.md](session-capability-manager.md) | `weir-harness/capabilities`（实施中，已落地持久化存储层） |
 | MCP server 管理 | [mcp-server-management.md](mcp-server-management.md) | `weir-harness/capabilities` + `lib/client.mcp-manager.js`（两种 transport、秘密安全、AI 确认与完整管理 UX） |
 | 工具使用观测 | [tool-usage-observability.md](tool-usage-observability.md) | `weir-harness/capabilities/tool-usage-observability` + `shared/audit`（本地请求工具面与调用结果事实） |
