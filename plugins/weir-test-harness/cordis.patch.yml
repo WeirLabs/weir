@@ -51,9 +51,17 @@
       disabled: !!js "Boolean(process.env.WEIR_IT_SKILL_COMPOSITION || process.env.WEIR_IT_CUSTOM_SKILL_PATHS)"
     - id: weir-it-agent-presets
       name: '@deepseek-ai/dsh-agent-preset-registry'
-      disabled: !!js "!(process.env.WEIR_IT_SKILL_COMPOSITION || process.env.WEIR_IT_COLD_SESSION || process.env.WEIR_IT_CAPABILITY_REMOTE || process.env.WEIR_IT_CAPABILITY_DUAL || process.env.WEIR_IT_MCP_MANAGEMENT || process.env.WEIR_IT_CUSTOM_SKILL_PATHS)"
+      disabled: !!js "!(process.env.WEIR_IT_SKILL_COMPOSITION || process.env.WEIR_IT_COLD_SESSION || process.env.WEIR_IT_CAPABILITY_REMOTE || process.env.WEIR_IT_CAPABILITY_DUAL || process.env.WEIR_IT_MCP_MANAGEMENT || process.env.WEIR_IT_CUSTOM_SKILL_PATHS || process.env.WEIR_IT_NOTIFY_ORCHESTRATION === '1')"
       config:
-        default: weir-it-selection
+        default: !!js "process.env.WEIR_IT_NOTIFY_ORCHESTRATION === '1' ? 'weir' : 'weir-it-selection'"
+    # Headless normally has no preset. Select a real Weir identity for the
+    # orchestration gate while retaining the integration profile's tool mounts.
+    - id: weir-it-notify-preset
+      name: '@deepseek-ai/dsh-agent-preset'
+      disabled: !!js process.env.WEIR_IT_NOTIFY_ORCHESTRATION !== '1'
+      config:
+        id: weir
+        plugins: []
     - id: weir-it-skill-composition-probe
       name: 'weir-test-harness/skill-composition-probe'
     # Apply-transaction probe (task 4.7): drives the group-4 Apply engine,
@@ -135,6 +143,7 @@
         tasteGraceMaxMs: !!js Number(process.env.WEIR_IT_TASTE_GRACE_MAX_MS ?? 10000)
         tasteAutoAnswerDefault: !!js process.env.WEIR_IT_TASTE_AUTO_ANSWER_DEFAULT !== '0'
         tasteStorePath: !!js process.env.WEIR_IT_TASTE_STORE_PATH || ''
+        notifyMinTurnSeconds: !!js "process.env.WEIR_IT_NOTIFY_ORCHESTRATION === '1' ? 0 : 15"
     # The taste surface is opt-in; the rest of the integration matrix is unchanged.
     - id: weir-taste-broker
       name: 'weir-harness/taste-broker'
@@ -170,14 +179,10 @@
         # Exercise the semantic classifier headlessly; the sidecar route comes
         # from the settings row above (weirSettings overlay proof).
         classifier: 'llm'
-    # System notifications + a scripted user-questions answerer: notifications
-    # mount for the notify-worktree scenario only, so no other run can spawn a
-    # real platform notification command; the card answerer additionally serves
-    # the zombie-lane scenario (its abandon decision cards need a headless
-    # answerer, including the disputed force-reclaim card).
+    # Only notification scenarios mount the real notification delivery path.
     - id: weir-it-notify
       name: 'weir-harness/notify'
-      disabled: !!js process.env.WEIR_IT_NOTIFY_WORKTREE !== '1'
+      disabled: !!js "process.env.WEIR_IT_NOTIFY_WORKTREE !== '1' && process.env.WEIR_IT_NOTIFY_ORCHESTRATION !== '1'"
     - id: weir-it-worktree-approve-probe
       name: 'weir-test-harness/worktree-approve-probe'
       # Scripted /worktree approve driver (worktree auto-approve scenarios):

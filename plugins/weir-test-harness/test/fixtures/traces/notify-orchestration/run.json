@@ -1,0 +1,8 @@
+{
+  "scenario": "notify-orchestration",
+  "home": null,
+  "code": 0,
+  "stdout": "Summary: the delegated work completed successfully.\n",
+  "stderr": "",
+  "sessionId": null
+}

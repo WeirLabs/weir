@@ -52,6 +52,7 @@ import capabilityLifecycleRetainedRevision from './capability-lifecycle-retained
 import scopedPresetTreeCanary from './scoped-preset-tree-canary.js'
 import worktreeWatch from './worktree-watch.js'
 import notifyWorktree from './notify-worktree.js'
+import notifyOrchestration from './notify-orchestration.js'
 import worktreeAutoApprove from './worktree-auto-approve.js'
 import childPrompt from './child-prompt.js'
 import laneResumable from './lane-resumable.js'
@@ -95,7 +96,7 @@ SCENARIOS.push(presetDefaults)
 SCENARIOS.push(capabilityPresetsSurface)
 SCENARIOS.push(resumeIncarnation)
 SCENARIOS.push(worktreeWatch)
-SCENARIOS.push(notifyWorktree)
+SCENARIOS.push(notifyWorktree, notifyOrchestration)
 SCENARIOS.push(worktreeAutoApprove)
 SCENARIOS.push(childPrompt)
 SCENARIOS.push(capabilityRemote)
