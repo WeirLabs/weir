@@ -35,6 +35,8 @@ window.__ModuleLoader__.load({
       retries: "Retry {count}",
       modeLabel: "Mode",
       contextLabel: "Context",
+      maskingOn: "Masking on",
+      maskingHistory: "{count} masked · ~{tokens} tokens reclaimed",
       todosLabel: "Tasks",
       worktreesLabel: "Worktrees",
       blackboardLabel: "Blackboard",
@@ -85,6 +87,8 @@ window.__ModuleLoader__.load({
       retries: "重试 {count} 次",
       modeLabel: "模式",
       contextLabel: "上下文",
+      maskingOn: "遮蔽已开启",
+      maskingHistory: "已遮蔽 {count} 项 · 估算回收 {tokens} token",
       todosLabel: "待办",
       worktreesLabel: "Worktree",
       blackboardLabel: "黑板",
@@ -171,6 +175,16 @@ window.__ModuleLoader__.load({
       return t("seconds", { n: seconds });
     }
 
+    const compactTokens = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+    function maskingSummary(masking, t = text) {
+      const count = masking?.maskedCount;
+      if (Number.isSafeInteger(count) && count > 0) {
+        const tokens = compactTokens.format(masking.totalReclaimedTokens).toLowerCase();
+        return t("maskingHistory", { count, tokens });
+      }
+      return masking?.enabled === true ? t("maskingOn") : null;
+    }
+
     function dockSummary(snapshot, t = text) {
       if (!snapshot?.isWeir) return [];
       const parts = [];
@@ -232,7 +246,7 @@ window.__ModuleLoader__.load({
     return {
       en, zh, dictionaries: { en, zh }, phases, phasePresentation, childTone,
       POLL_MS, TICK_MS, shouldPoll, shouldTick, nextTickDelayMs, projectLiveElapsed,
-      formatDuration, notifyGateSummary, notifyGateTone, dockSummary, childSummary, groupChildren,
+      formatDuration, notifyGateSummary, notifyGateTone, dockSummary, maskingSummary, childSummary, groupChildren,
     };
   },
 });

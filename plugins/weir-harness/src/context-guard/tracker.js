@@ -1,13 +1,15 @@
 import { isAbsolute, join } from 'node:path'
 import { checkBashCommand, DEFAULT_ROBASH } from '../delegate/robash-guard.js'
 import { checkPwshCommand, DEFAULT_ROBASH_PWSH } from '../delegate/robash-guard-pwsh.js'
-import { isObservationPointer } from './observation-masking.js'
+import { isObservationPointer, OBSERVATION_READ_TOOL } from './observation-masking.js'
 
 export const CONTEXT_TRACKER_KEY = 'weirContextTracker'
 export const CONTEXT_TRACKER_PATH_LIMIT = 32
+const MASKING_BATCH_LIMIT = 128
+const REREAD_SEQ_LIMIT = 256
 
 /** @typedef {{seq: number, toolName: string, targetPath: string | null, turn: number, step: number, absoluteStep: number, mutation: boolean}} ToolIdentity */
-/** @typedef {ToolIdentity & {cwd: string | null, rootTarget: string | null}} PendingCall */
+/** @typedef {ToolIdentity & {cwd: string | null, rootTarget: string | null, rereadTargetSeq: number | null}} PendingCall */
 /**
  * `seq` is the current replacement target; `originalSeq` orders observations.
  * `anchorPaths` lists successful observations still valid after tracked edits.
@@ -19,20 +21,31 @@ export const CONTEXT_TRACKER_PATH_LIMIT = 32
  */
 /** @typedef {{id: string, turn: number | null, sourceCommandId: string | null, startSeq: number,
  * summary: {seq: number, start: number, end: number} | null, checkpointSeq: number | null}} NativeCompaction */
+/** @typedef {{seq: number, targetSeq: number, shadowedTokens: number}} PendingPrune */
+/** @typedef {{seq: number, pruneSeq: number | null, originalSeq: number, callId: string, toolName: string,
+ *   targetPath: string | null, originalCharCount: number, pointerCharCount: number, shadowedTokens: number,
+ *   reclaimedTokens: number, supersededByEdit: boolean}} MaskingItem */
+/** @typedef {{id: string, startSeq: number, firstItemSeq: number, endSeq: number, time: number | null,
+ *   absoluteStep: number, items: MaskingItem[], totalShadowedTokens: number, totalReclaimedTokens: number,
+ *   totalOriginalChars: number}} MaskingBatch */
+/** @typedef {{batchCount: number, maskedCount: number, totalShadowedTokens: number, totalReclaimedTokens: number}} MaskingTotals */
 /**
  * Paths are newest first, independent of surface lifetime. Results are keyed
  * by current surface seq. Consumers must treat the whole state as read-only.
  * @typedef {{cwd: string | null, rootCwd: string | null, modifiedPaths: string[], readPaths: string[],
  *   lastNativeCompactionEndSeq: number, surfaceResults: Record<number, SurfaceResult>,
  *   pendingCalls: Record<string, PendingCall>, replacementPositions: Record<number, number>,
- *   native: NativeCompaction | null, absoluteStep: number, stepPosition: {turn: number, step: number} | null}} TrackerState
+ *   native: NativeCompaction | null, absoluteStep: number, stepPosition: {turn: number, step: number} | null,
+ *   pendingPrune: PendingPrune | null, maskingBatches: MaskingBatch[], rereadSeqs: number[], maskingTotals: MaskingTotals}} TrackerState
  */
 
 /** @param {{cwd?: string}} header @param {number} _inheritedEventCount @returns {TrackerState} */
 function init(header, _inheritedEventCount) {
   const cwd = pathString(header?.cwd)
   return { cwd, rootCwd: cwd, modifiedPaths: [], readPaths: [], lastNativeCompactionEndSeq: -1,
-    surfaceResults: {}, pendingCalls: {}, replacementPositions: {}, native: null, absoluteStep: 0, stepPosition: null }
+    surfaceResults: {}, pendingCalls: {}, replacementPositions: {}, native: null, absoluteStep: 0, stepPosition: null,
+    pendingPrune: null, maskingBatches: [], rereadSeqs: [],
+    maskingTotals: { batchCount: 0, maskedCount: 0, totalShadowedTokens: 0, totalReclaimedTokens: 0 } }
 }
 
 const pathString = value => typeof value === 'string' && value.length > 0 && !value.includes('\0') ? value : null
@@ -105,8 +118,35 @@ function shellFailed(toolName, content) {
   return block?.type === 'text' && /(?:^|\n)\[exit code: -?[1-9]\d*\]\s*$/.test(block.text)
 }
 
-/** @param {TrackerState} state */
-function replaceSurface(state, event) {
+/** @param {TrackerState} state @param {SurfaceResult} original @param {PendingPrune | null} prune */
+function recordMask(state, event, original, prune, pointerCharCount) {
+  const { seq, time } = event
+  const { originalSeq, callId, toolName, targetPath, originalCharCount, supersededByEdit } = original
+  const shadowedTokens = prune?.shadowedTokens ?? Math.ceil(originalCharCount / 4)
+  const reclaimedTokens = Math.max(0, shadowedTokens - Math.ceil(pointerCharCount / 4))
+  const item = { seq, pruneSeq: prune?.seq ?? null, originalSeq, callId, toolName, targetPath,
+    originalCharCount, pointerCharCount, shadowedTokens, reclaimedTokens, supersededByEdit }
+  const startSeq = prune?.seq ?? seq
+  const previous = state.maskingBatches.at(-1)
+  const last = previous && startSeq === previous.endSeq + 1 ? previous : null
+  const batch = {
+    ...(last ?? { id: String(seq), startSeq, firstItemSeq: seq, time: Number.isFinite(time) ? time : null, absoluteStep: state.absoluteStep }),
+    endSeq: seq, items: [...(last?.items ?? []), item],
+    totalShadowedTokens: (last?.totalShadowedTokens ?? 0) + shadowedTokens,
+    totalReclaimedTokens: (last?.totalReclaimedTokens ?? 0) + reclaimedTokens,
+    totalOriginalChars: (last?.totalOriginalChars ?? 0) + originalCharCount,
+  }
+  const maskingBatches = [...state.maskingBatches.slice(last ? 0 : -(MASKING_BATCH_LIMIT - 1), last ? -1 : undefined), batch]
+  // Lifetime counters outlive the bounded item history.
+  const totals = state.maskingTotals
+  return { maskingBatches, maskingTotals: {
+    batchCount: totals.batchCount + (last ? 0 : 1), maskedCount: totals.maskedCount + 1,
+    totalShadowedTokens: totals.totalShadowedTokens + shadowedTokens, totalReclaimedTokens: totals.totalReclaimedTokens + reclaimedTokens,
+  } }
+}
+
+/** @param {TrackerState} state @param {PendingPrune | null} prune */
+function replaceSurface(state, event, prune) {
   const { seq, type, data, sourceEventSeqs, surfaceOp } = event
   const { startSeq, endSeq } = surfaceOp
   const positions = state.replacementPositions
@@ -127,11 +167,14 @@ function replaceSurface(state, event) {
       delete surfaceResults[source]
     }
   }
+  let masking = {}
   if (type === 'tool/result' && original) {
     // A committed tool/result replacement can change only the content of one
     // active result. Retain identity, age, failure, and edit supersession.
-    surfaceResults[seq] = { ...original, seq, masked: original.masked || isObservationPointer(data.message.content),
-      charCount: countText(data.message.content) }
+    const pointer = isObservationPointer(data.message.content)
+    const charCount = countText(data.message.content)
+    surfaceResults[seq] = { ...original, seq, masked: original.masked || pointer, charCount }
+    if (pointer) masking = recordMask(state, event, original, prune?.seq === seq - 1 && prune.targetSeq === startSeq ? prune : null, charCount)
   }
   const { native } = state
   const summary = native?.summary
@@ -141,17 +184,32 @@ function replaceSurface(state, event) {
     summary.start === startSeq && summary.end === endSeq &&
     sourceEventSeqs.includes(native.startSeq) && sourceEventSeqs.includes(summary.seq)
   const checkpointRemoved = native?.checkpointSeq != null && !Object.hasOwn(replacementPositions, native.checkpointSeq)
-  return { ...state, replacementPositions, surfaceResults,
+  return { ...state, ...masking, replacementPositions, surfaceResults,
     native: confirms || checkpointRemoved ? { ...native, checkpointSeq: confirms ? seq : null } : native }
 }
 
 const surfaceTypes = new Set(['user/message', 'assistant/message', 'system/message', 'developer/message', 'tool/result'])
+
+/** @returns {number | null} */
+function rereadTarget(rawArgs) {
+  try {
+    const seq = JSON.parse(rawArgs)?.seq
+    return seqOf(seq) ? seq : null
+  } catch { return null }
+}
 /** @param {TrackerState} state */
 function apply(state, event) {
   const { type, seq, data, surfaceOp } = event
-  if (surfaceTypes.has(type) && surfaceOp?.op === 'replace') return replaceSurface(state, event)
+  const prune = state.pendingPrune
+  if (prune) state = { ...state, pendingPrune: null }
+  if (surfaceTypes.has(type) && surfaceOp?.op === 'replace') return replaceSurface(state, event, prune)
   const { native } = state
   switch (type) {
+    case 'compaction/prune': {
+      const { shadowedSeqs, shadowedTokenCount } = data
+      if (shadowedSeqs?.length !== 1 || !seqOf(shadowedSeqs[0]) || !seqOf(shadowedTokenCount)) return state
+      return { ...state, pendingPrune: { seq, targetSeq: shadowedSeqs[0], shadowedTokens: shadowedTokenCount } }
+    }
     case 'compaction/start':
       return { ...state, native: { id: data.compactionId, turn: data.turn, sourceCommandId: data.sourceCommandId ?? null,
         startSeq: seq, summary: null, checkpointSeq: null } }
@@ -180,6 +238,7 @@ function apply(state, event) {
       const args = data.arguments
       const call = { seq, cwd, toolName, targetPath: callTarget(toolName, args, toolName === 'hash_edit' ? rootCwd : cwd),
         rootTarget: toolName === 'write' && rootCwd !== cwd ? callTarget(toolName, args, rootCwd) : null,
+        rereadTargetSeq: toolName === OBSERVATION_READ_TOOL ? rereadTarget(args) : null,
         turn: data.turn, step: data.step, mutation: mayMutate(toolName, args),
         absoluteStep: stepPosition?.turn === data.turn && stepPosition?.step === data.step ? state.absoluteStep : 0 }
       return { ...state, pendingCalls: { ...state.pendingCalls, [data.callId]: call } }
@@ -212,8 +271,11 @@ function apply(state, event) {
       const modified = targetPath && !isError && writes(toolName) && !(toolName === 'hash_edit' && meta?.diffs?.length === 0)
       if (modified) supersede(surfaceResults, targetPath)
       const { anchorPaths } = observation
+      const reread = call.rereadTargetSeq
+      const rereadSeqs = toolName === OBSERVATION_READ_TOOL && !isError && reread !== null && !state.rereadSeqs.includes(reread)
+        ? [...state.rereadSeqs, reread].slice(-REREAD_SEQ_LIMIT) : state.rereadSeqs
       return {
-        ...state, pendingCalls, surfaceResults,
+        ...state, pendingCalls, surfaceResults, rereadSeqs,
         readPaths: anchorPaths.length ? touch(state.readPaths, anchorPaths) : state.readPaths,
         modifiedPaths: modified ? touch(state.modifiedPaths, [targetPath]) : state.modifiedPaths,
       }
@@ -229,7 +291,8 @@ const record = value => value !== null && typeof value === 'object' && Object.ge
 const entriesOf = (value, valid) => record(value) && Object.entries(value).every(([key, entry]) => valid(entry, key))
 const toolIdentity = value => record(value) && seqOf(value.seq) && seqOf(value.turn) && seqOf(value.step) &&
   seqOf(value.absoluteStep) && typeof value.mutation === 'boolean' && typeof value.toolName === 'string' && stringOrNull(value.targetPath)
-const pendingCall = value => toolIdentity(value) && stringOrNull(value.cwd) && stringOrNull(value.rootTarget)
+const nullableSeq = value => value === null || seqOf(value)
+const pendingCall = value => toolIdentity(value) && stringOrNull(value.cwd) && stringOrNull(value.rootTarget) && nullableSeq(value.rereadTargetSeq)
 const surfaceResult = (value, key) => toolIdentity(value) && String(value.seq) === key && seqOf(value.originalSeq) &&
   value.originalSeq <= value.seq && typeof value.callId === 'string' && stringOrNull(value.argsPreview) &&
   pathsOf(value.anchorPaths) && seqOf(value.charCount) && seqOf(value.originalCharCount) &&
@@ -240,6 +303,55 @@ const compaction = value => value === null || (record(value) && typeof value.id 
     seqOf(value.summary.seq) && seqOf(value.summary.start) && seqOf(value.summary.end) &&
     (value.checkpointSeq === null || seqOf(value.checkpointSeq))))
 
+const exact = (value, keys) => record(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key))
+const pruneCheckpoint = value => value === null || (record(value) && seqOf(value.seq) && seqOf(value.targetSeq) && seqOf(value.shadowedTokens))
+const itemCounts = ['originalCharCount', 'pointerCharCount', 'shadowedTokens', 'reclaimedTokens']
+const itemKeys = ['seq', 'pruneSeq', 'originalSeq', 'callId', 'toolName', 'targetPath', 'supersededByEdit', ...itemCounts]
+const maskingItem = value => exact(value, itemKeys) && seqOf(value.seq) && seqOf(value.originalSeq) && nullableSeq(value.pruneSeq) &&
+  typeof value.callId === 'string' && typeof value.toolName === 'string' && (value.targetPath === null || pathString(value.targetPath) !== null) &&
+  typeof value.supersededByEdit === 'boolean' && itemCounts.every(key => seqOf(value[key]))
+const batchCounts = ['totalShadowedTokens', 'totalReclaimedTokens', 'totalOriginalChars']
+const batchKeys = ['id', 'startSeq', 'firstItemSeq', 'endSeq', 'time', 'absoluteStep', 'items', ...batchCounts]
+const maskingBatch = value => exact(value, batchKeys) && value.id === String(value.firstItemSeq) &&
+  [value.startSeq, value.firstItemSeq, value.endSeq, value.absoluteStep].every(seqOf) && (value.time === null || Number.isFinite(value.time)) &&
+  batchCounts.every(key => seqOf(value[key])) && Array.isArray(value.items) && value.items.every(maskingItem) &&
+  value.firstItemSeq === value.items[0]?.seq && value.endSeq === value.items.at(-1)?.seq &&
+  value.startSeq === (value.items[0].pruneSeq ?? value.firstItemSeq)
+const maskingBatches = value => Array.isArray(value) && value.length <= MASKING_BATCH_LIMIT && value.every(maskingBatch)
+const rereadSeqs = value => Array.isArray(value) && value.length <= REREAD_SEQ_LIMIT && value.every(seqOf) && new Set(value).size === value.length
+const totalsKeys = ['batchCount', 'maskedCount', 'totalShadowedTokens', 'totalReclaimedTokens']
+const summaryKeys = [...totalsKeys, 'activeMaskedCount']
+
+/** @param {Pick<TrackerState, 'maskingTotals' | 'surfaceResults'>} state */
+export function summarizeMasking(state) {
+  const totals = state.maskingTotals
+  const activeMaskedCount = totals.maskedCount ? Object.values(state.surfaceResults).filter(result => result.masked).length : 0
+  return { ...totals, activeMaskedCount }
+}
+
+// DSH publishes on view reference changes. Host-only tracker updates should not
+// resend the whole history; use batch identity as the weak cache key.
+/** @type {WeakMap<MaskingBatch[], {batches: MaskingBatch[], rereadSeqs: number[], summary: ReturnType<typeof summarizeMasking>}>} */
+const views = new WeakMap()
+/** @param {TrackerState} state */
+export function contextTrackerView(state) {
+  const { maskingBatches: batches, rereadSeqs } = state
+  const summary = summarizeMasking(state)
+  const previous = views.get(batches)
+  if (previous?.rereadSeqs === rereadSeqs && previous.summary.activeMaskedCount === summary.activeMaskedCount) return previous
+  const view = { batches, rereadSeqs, summary }
+  views.set(batches, view)
+  return view
+}
+
+function parseView(value) {
+  if (!exact(value, ['batches', 'rereadSeqs', 'summary']) || !maskingBatches(value.batches) || !rereadSeqs(value.rereadSeqs) ||
+    !exact(value.summary, summaryKeys) || !summaryKeys.every(key => seqOf(value.summary[key]))) {
+    throw new Error('Invalid context tracker view.')
+  }
+  return value
+}
+
 /** @returns {TrackerState} */
 function parseState(value) {
   if (!record(value) || !stringOrNull(value.cwd) || !stringOrNull(value.rootCwd) ||
@@ -248,7 +360,8 @@ function parseState(value) {
     !(value.lastNativeCompactionEndSeq === -1 || seqOf(value.lastNativeCompactionEndSeq)) ||
     !entriesOf(value.surfaceResults, surfaceResult) || !entriesOf(value.pendingCalls, pendingCall) ||
     !entriesOf(value.replacementPositions, (position, key) => seqOf(position) && seqOf(Number(key)) && position < Number(key)) ||
-    !compaction(value.native)) {
+    !compaction(value.native) || !pruneCheckpoint(value.pendingPrune) || !maskingBatches(value.maskingBatches) || !rereadSeqs(value.rereadSeqs) ||
+    !exact(value.maskingTotals, totalsKeys) || !totalsKeys.every(key => seqOf(value.maskingTotals[key]))) {
     throw new Error('Invalid context tracker checkpoint.')
   }
   return value
@@ -256,8 +369,9 @@ function parseState(value) {
 
 export const contextTrackerProjection = {
   key: CONTEXT_TRACKER_KEY,
-  stateVersion: 2,
+  stateVersion: 3,
   init,
   apply,
   stateSchema: { parse: parseState },
+  wire: { viewSchema: { parse: parseView }, view: contextTrackerView },
 }

@@ -105,3 +105,14 @@ test('local 1s clock ticks active episodes and running children without moving i
   assert.equal(projected.children[0].elapsedMs, 5200)
   assert.equal(projected.children[1].elapsedMs, 9000)
 })
+
+test('masking summary shows readiness or lifetime savings without disabled zero-count noise', () => {
+  const zh = (key, values = {}) => model.zh[key].replace(/\{(\w+)\}/g, (_, name) => values[name])
+  assert.equal(model.maskingSummary(undefined), null)
+  assert.equal(model.maskingSummary({ enabled: false, maskedCount: 0 }), null)
+  assert.equal(model.maskingSummary({ enabled: true, maskedCount: 0 }), 'Masking on')
+  assert.equal(model.maskingSummary({ enabled: true, maskedCount: 0 }, zh), '遮蔽已开启')
+  const history = { enabled: false, maskedCount: 5, totalReclaimedTokens: 18400 }
+  assert.equal(model.maskingSummary(history), '5 masked · ~18.4k tokens reclaimed')
+  assert.equal(model.maskingSummary(history, zh), '已遮蔽 5 项 · 估算回收 18.4k token')
+})

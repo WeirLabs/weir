@@ -251,6 +251,7 @@ window.__ModuleLoader__.load({
       const elapsed = Number.isFinite(snapshot.episode?.elapsedMs) && snapshot.episode.elapsedMs > 0
         ? model.formatDuration(snapshot.episode.elapsedMs, t) : null;
       const ctxInfo = contextMetric(context, t);
+      const masking = model.maskingSummary(context?.masking, t);
       const todoSub = driverNote(todoDriver, t);
       const todoValue = Number.isFinite(todos?.completed) && Number.isFinite(todos?.total)
         ? `${todos.completed}/${todos.total}` : t("unavailable");
@@ -332,6 +333,7 @@ window.__ModuleLoader__.load({
               jsx("span", { className: "weir-status-metric-label", children: t("contextLabel") }),
               jsx("span", { className: "weir-status-metric-value", "data-tone": ctxInfo.tone, children: ctxInfo.value }),
               ctxInfo.sub ? jsx("span", { className: "weir-status-metric-sub", "data-tone": ctxInfo.tone, children: ctxInfo.sub }) : null,
+              masking ? jsx("span", { className: "weir-status-metric-sub", children: masking }) : null,
             ] }, "context"),
             jsxs("div", { className: "weir-status-metric", children: [
               jsx("span", { className: "weir-status-metric-label", children: t("todosLabel") }),

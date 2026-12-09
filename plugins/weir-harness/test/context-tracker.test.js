@@ -34,7 +34,7 @@ function fold(events, state = init(header, 0)) {
   return state
 }
 
-test('host-only fold correlates committed calls and results without caching content or arguments', () => {
+test('the tracker correlates committed calls and results without caching content or arguments', () => {
   const { add, call, settle, events } = log()
   const user = add('user/message', { id: 'user-0', role: 'user', source: { kind: 'user' }, content: [text('secret-user')] }, { surfaceOp: 'append' })
   const read = call('read', { file_path: 'old-name.js', offset: 3 }, { callId: '__proto__' })
@@ -43,8 +43,8 @@ test('host-only fold correlates committed calls and results without caching cont
   const result = settle(read, { content: [text('🪐ok'), text('!')], meta: { path: '/repo/actual.js', offset: 3, lines: [{ number: 3, text: 'secret-file' }], totalLines: 3 } })
 
   assert.equal(contextTrackerProjection.key, 'weirContextTracker')
-  assert.equal(contextTrackerProjection.stateVersion, 2)
-  assert.equal(Object.hasOwn(contextTrackerProjection, 'wire'), false)
+  assert.equal(contextTrackerProjection.stateVersion, 3)
+  assert.deepEqual(Object.keys(contextTrackerProjection.wire.view(init(header, 0))), ['batches', 'rereadSeqs', 'summary'])
   const empty = init(header, 0)
   assert.strictEqual(apply(empty, user), empty)
   const pending = fold(events.slice(0, 3))
@@ -137,7 +137,7 @@ test('pruned results retain their observation age and replacement targets follow
   const tail = settle(call('read', { file_path: 'c.js' }))
   const rewritten = prune(add, first, 'short')
   const before = fold(events.slice(0, rewritten.seq - 1))
-  assert.strictEqual(apply(before, events[rewritten.seq - 1]), before, 'prune price alone does not edit the surface')
+  assert.strictEqual(apply(before, events[rewritten.seq - 1]).surfaceResults, before.surfaceResults, 'prune price alone does not edit the surface')
   const after = fold(events.slice(rewritten.seq - 1), before)
   assert.equal(after.surfaceResults[first.seq], undefined)
   assert.deepEqual(after.surfaceResults[rewritten.seq], {
@@ -248,4 +248,85 @@ test('replay counts absolute steps across turns and distinguishes native trim fr
   assert.equal(state.surfaceResults[pointer.seq].masked, true)
   assert.doesNotMatch(JSON.stringify(state), /secret-command|recorded observation/)
   assert.deepEqual(fold(JSON.parse(JSON.stringify(events))), state)
+})
+
+const mask = '[Weir masked observation] '
+
+test('native masking pairs coalesce only while contiguous and use the matched prune price', () => {
+  const { add, call, settle, events } = log()
+  const a = settle(call('read', { file_path: 'a.js' }), { content: [text('a'.repeat(160))] })
+  const b = settle(call('bash', { command: 'ls' }), { content: [text('b'.repeat(240))] })
+  const c = settle(call('glob', { path: '.' }), { content: [text('c'.repeat(320))] })
+  settle(call('write', { file_path: 'a.js', content: 'secret-write' }))
+  add('step/start', { turn: 1, step: 1 })
+  const head = prune(add, a, mask + 'read')
+  const tail = prune(add, b, mask + 'bash')
+  add('step/end', { turn: 1, step: 1 })
+  // An immediately preceding prune for another target must not price this item.
+  add('compaction/prune', { shadowedSeqs: [tail.seq], shadowedTokenCount: 999 })
+  const last = add('tool/result', { ...c.data, message: { ...c.data.message, content: [text(mask + 'glob')] } }, {
+    surfaceOp: { op: 'replace', startSeq: c.seq, endSeq: c.seq }, sourceEventSeqs: [c.seq],
+  })
+  const view = contextTrackerProjection.wire.view(fold(events))
+  assert.deepEqual(view.batches.map(batch => [batch.id, batch.startSeq, batch.firstItemSeq, batch.endSeq, batch.time, batch.absoluteStep]), [
+    [String(head.seq), head.seq - 1, head.seq, tail.seq, head.time, 1],
+    [String(last.seq), last.seq, last.seq, last.seq, last.time, 1],
+  ])
+  assert.deepEqual(view.batches[0].items[0], { seq: head.seq, pruneSeq: head.seq - 1, originalSeq: a.seq,
+    callId: a.data.message.toolCallId, toolName: 'read', targetPath: '/repo/a.js', originalCharCount: 160,
+    pointerCharCount: 30, shadowedTokens: 20, reclaimedTokens: 12, supersededByEdit: true })
+  assert.equal(view.batches[0].totalOriginalChars, 400)
+  assert.equal(view.batches[1].items[0].pruneSeq, null)
+  assert.equal(view.batches[1].items[0].shadowedTokens, 80)
+  assert.deepEqual(view.summary, { batchCount: 2, maskedCount: 3, activeMaskedCount: 3, totalShadowedTokens: 120, totalReclaimedTokens: 96 })
+
+  // The masking history survives later native compaction of the live surface.
+  add('step/start', { turn: 1, step: 2 })
+  user(add, 'checkpoint', undefined, { surfaceOp: { op: 'replace', startSeq: head.seq, endSeq: tail.seq }, sourceEventSeqs: [head.seq, tail.seq] })
+  assert.deepEqual(contextTrackerProjection.wire.view(fold(events)).summary, { ...view.summary, activeMaskedCount: 1 })
+})
+
+test('successful rereads are unique and replay through checkpoints without exposing tracker internals', () => {
+  const { add, call, settle, events } = log()
+  const result = settle(call('read', { file_path: 'a.js' }), { content: [text('secret-original')] })
+  prune(add, result, mask + 'read')
+  settle(call('reread_observation', { seq: result.seq + 10 }), { isError: true })
+  settle(call('reread_observation', { seq: result.seq + 20 }), { error: { code: 'ERR' } })
+  settle(call('reread_observation', { seq: '1' }))
+  settle(call('reread_observation', { seq: result.seq }), { content: [text('secret-restored')] })
+  settle(call('reread_observation', { seq: result.seq }))
+  const { view, viewSchema } = contextTrackerProjection.wire
+  const state = fold(events)
+  const wire = view(state)
+  assert.deepEqual(wire.rereadSeqs, [result.seq])
+  assert.deepEqual(viewSchema.parse(JSON.parse(JSON.stringify(wire))), wire)
+  assert.doesNotMatch(JSON.stringify(wire), /secret-|surfaceResults|pendingCalls|pendingPrune|replacementPositions|readPaths|modifiedPaths|anchorPaths/)
+  assert.throws(() => viewSchema.parse({ ...wire, readPaths: ['/repo/a.js'] }), /Invalid context tracker view/)
+  assert.throws(() => viewSchema.parse({ ...wire, rereadSeqs: [result.seq, result.seq] }), /Invalid context tracker view/)
+  const bad = structuredClone(wire)
+  bad.batches[0].items[0].reclaimedTokens = -1
+  assert.throws(() => viewSchema.parse(bad), /Invalid context tracker view/)
+  for (let cut = 0; cut <= events.length; cut++) {
+    const checkpoint = stateSchema.parse(JSON.parse(JSON.stringify(fold(events.slice(0, cut)))))
+    assert.deepEqual(view(fold(events.slice(cut), checkpoint)), wire, `checkpoint at ${cut}`)
+  }
+})
+
+test('bounded detail history preserves lifetime totals; non-masking events retain the wire reference', () => {
+  const { add, call, settle, events } = log()
+  for (let i = 0; i < 129; i++) {
+    const result = settle(call('bash', { command: 'ls' }), { content: [text('x'.repeat(100))] })
+    prune(add, result, mask + 'bash')
+  }
+  for (let seq = 0; seq <= 256; seq++) settle(call('reread_observation', { seq }))
+  const last = add('step/end', { turn: 1, step: 1 })
+  const state = fold(events.slice(0, -1))
+  const { view, viewSchema } = contextTrackerProjection.wire
+  const wire = viewSchema.parse(view(state))
+  assert.equal(wire.batches.length, 128)
+  assert.equal(wire.batches[0].firstItemSeq, events[7].seq)
+  assert.equal(wire.rereadSeqs.length, 256)
+  assert.deepEqual([wire.rereadSeqs[0], wire.rereadSeqs.at(-1)], [1, 256])
+  assert.deepEqual(wire.summary, { batchCount: 129, maskedCount: 129, activeMaskedCount: 129, totalShadowedTokens: 2580, totalReclaimedTokens: 1548 })
+  assert.equal(view(apply(state, last)), wire)
 })
