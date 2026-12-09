@@ -83,6 +83,7 @@ const FIELDS = [
   { key: 'notifyMinTurnSeconds', section: 'notify', field: 'minTurnSeconds', type: 'number', description: 'A finished turn is only reported when it ran at least this many seconds (0 reports every turn)' },
   { key: 'notifySound', section: 'notify', field: 'sound', type: 'boolean', description: 'Play the platform notification sound where supported' },
   { key: 'notifyForeground', section: 'notify', field: 'foreground', type: { union: ['skip', 'always'] }, description: 'DeepSeek Harness window in the foreground: skip stays quiet (default), always notifies anyway' },
+  { key: 'statusBarDock', section: 'status', field: 'dockBar', type: 'boolean', description: 'Show the Weir session status bar above the composer (live)' },
   { key: 'blackboardWriteTokenTtlMinutes', section: 'blackboard', field: 'writeTokenTtlMinutes', type: 'number', description: 'Session blackboard write-token TTL (minutes): an acquired write authority expires after this long, the key is released, and its subscribers are notified (default 60)', page: false },
 ]
 
@@ -156,6 +157,7 @@ export const FIELD_DEFAULTS = Object.freeze({
   notifyMinTurnSeconds: 15,
   notifySound: true,
   notifyForeground: 'skip',
+  statusBarDock: true,
   blackboardWriteTokenTtlMinutes: 60,
 })
 

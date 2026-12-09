@@ -504,6 +504,38 @@ window.__ModuleLoader__.load({
   .weir-mode-editor { padding: 12px; }
   .weir-mode-pill { max-width: min(132px, 100%); }
 }
+/* Session status: the dock and pill share the same dialog and read model. */
+.weir-status-pill.weir-ui-button, .weir-status-dock.weir-ui-button { justify-content: flex-start; min-width: 0; color: var(--dsw-alias-label-secondary); font-size: var(--dsw-font-xxs-12-font-size); line-height: var(--dsw-font-xxs-12-line-height); }
+.weir-status-pill.weir-ui-button { min-height: 24px; padding: 0 7px; background: transparent; }
+.weir-status-dock-shell { display: block; min-width: 0; width: 100%; }
+.weir-status-dock.weir-ui-button { width: 100%; min-height: 32px; gap: 8px; background: var(--dsw-alias-card-fill); }
+.weir-status-dock-meta, .weir-status-phase { display: inline-flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+.weir-status-dock-meta { color: var(--dsw-alias-label-secondary); }
+.weir-status-dock-meta > :not(:last-child) { flex: none; }
+.weir-status-dot { flex: none; display: inline-block; width: 6px; height: 6px; border-radius: var(--dsw-radius-xs); }
+.weir-status-row-trailing { display: inline-flex; align-items: center; }
+.weir-status-popover { position: fixed; inset: auto; z-index: 1200; margin: 0; padding: 12px; overflow-y: auto; overscroll-behavior: contain; font-size: var(--dsw-font-xxs-12-font-size); line-height: var(--dsw-font-xxs-12-line-height); }
+.weir-status-popover:popover-open, .weir-status-popover:not([popover]) { display: flex; flex-direction: column; gap: 10px; }
+.weir-status-popover > * { flex: 0 0 auto; min-width: 0; }
+.weir-status-popover::backdrop { background: transparent; pointer-events: none; }
+.weir-status-overview { display: flex; flex-direction: column; gap: 4px; }
+.weir-status-overview > strong { font-size: var(--dsw-font-s-14-font-size); line-height: var(--dsw-font-s-14-line-height); }
+.weir-status-meta, .weir-status-child-meta, .weir-status-telemetry { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; overflow-wrap: anywhere; }
+.weir-status-muted, .weir-status-child-meta, .weir-status-group, .weir-status-telemetry { color: var(--dsw-alias-label-secondary); }
+.weir-status-section-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.weir-status-children, .weir-status-telemetry { border-top: 0.5px solid var(--dsw-alias-border-l2); padding-top: 8px; }
+.weir-status-child-list { display: flex; flex-direction: column; gap: 4px; max-height: 160px; overflow-y: auto; overscroll-behavior: contain; }
+.weir-status-child-list > * { flex: 0 0 auto; }
+.weir-status-group { padding: 3px 6px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.weir-status-child, .weir-status-child.weir-ui-record-row { box-sizing: border-box; display: flex; flex-direction: column; gap: 2px; min-height: 0; min-width: 0; padding: 6px 8px; border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-layer-1); font: inherit; }
+.weir-status-child.weir-ui-record-row > span { margin-top: 0; }
+.weir-status-child.weir-ui-record-row > .weir-status-child-meta { display: flex; }
+.weir-status-child > .weir-ui-truncate { max-width: 100%; }
+.weir-status-child .weir-ui-badge { min-height: 16px; }
+.weir-status-link.weir-ui-button { min-height: 24px; padding: 0 5px; font-size: inherit; line-height: inherit; }
+@media (hover: hover) {
+  .weir-status-pill.weir-ui-button:hover, .weir-status-dock.weir-ui-button:hover, .weir-status-child.weir-ui-record-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
+}
 `;
 
     function WeirStyles() {

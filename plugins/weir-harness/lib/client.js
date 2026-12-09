@@ -1,4 +1,4 @@
-// Weir client chunks: {"client.blackboard-model.js":"1407a5d19f93533aa16d6ea7ac58409713bb3fbd09fdabfb0eeb99d0f48e5405","client.blackboard-panel.js":"d8c37dd5d748d1eb0fd9d94718d06b367800b391a5850616cf4e1f87bc79823b","client.capability-badge.js":"9d7d0564dc10378e44b1c90095055a9dc0ff787073029dad68d98d0f3c250e7b","client.capability-manager.js":"63580416383103caf8d2fe863e2a3f86e0c2d79b5baccf8242421afa85bdf98d","client.capability-model.js":"6bc91433669cfe62b2018a2cfd241a72470d4edaa8bb5830edcc309fca2b695e","client.capability-presets.js":"11898f8b4d1827e77184a02cee989d10a74e07f07960a0f5f3c4482ad4b01852","client.chain-editor.js":"2092a503922c43353cb155961ab50945d1f981ed8dea057c2d16a67a3e932268","client.chain-model.js":"2e885922cf8c2972725c6eef8bf20c7d1202d961edfb8ad41574dac062d74371","client.disabled-categories-editor.js":"e41783d740be5f444e03572fc42e8e5336ff459a2a7d0e3415cfbd5fc7b2a2e9","client.file-lease-badge.js":"b48b77c28d55fa7f5072201c1f50372ab957609c835122db23edca740ee36533","client.file-lease-tool-model.js":"f72d87b049454ec489b4dffac1f32dabc273947b8a4c55fe07c91ddf320bd899","client.file-lease-tool-view.js":"04364925aff70be05cc21276e81974e778f1e73ae9a426231b5187266d18198f","client.hash-edit-model.js":"71727d47a6ef32ebd2abfb063fa93499a5e607d6716e3ec8983ae056c4fb317f","client.hash-edit-view.js":"a005c1c5bd3c918ffb5014d7f626ce3de4bc28136a40ccddafe7abbee6a472b5","client.lsp-model.js":"30943ed1ed11c1f2770a724da855ea2417c11566c2778c79e17cfc2de499cd80","client.lsp-panel.js":"269fa95270d7b37f740db031e9357faa4ff79871014ea174a925319b7cd05ac1","client.lsp-toggle.js":"ff0b09643a5dda934093821ddbb5c3978709e5fe01cf0a65c1beeea05eaec907","client.mcp-manager.js":"570572c1cdc6d2dff81846a80a1ff5e69e11ee53d186b1f789d2bc51fd57d03b","client.mode-model.js":"20c403d03494ccbfd50f15aecd2248b4a128cdaa6279429921dbe3ba42768f4b","client.mode-studio.js":"bc8ff5ab4c6cea6572bcb9932705522308fe17e932db68d316fc7768c667f54a","client.mode-switcher.js":"db05b981619a222223784962754a75ae496d3ca76ad2569bb9076b7f428e2170","client.model-picker.js":"243bbf5895d814e32b1bb6c9cf7237957de06e2cf3ae6e8f888009721f2bae18","client.notify-permissions.js":"c2fdfbc57de06ac943bcc5cd554ba3c2fd61c8715b5ade9646900bdf55f06b85","client.notify-web.js":"0943f67d5526ff0fb7cb4f69580e0a9ea54ed06465c513afc51a5a7fb1c55ccf","client.robash-editor.js":"4304e1b27b62563ddef083fc049c1b919cb531364c3c4104d1f99321d13bb7a8","client.robash-model.js":"f4395338a773e8bb48e4f96aeb737cd634edcca0b90af992a7dbbe47be42e451","client.settings-page.js":"95885c7550b80dd68e7f1fcaa0151cc3b76878fcc9511c9e35c2645cc93e8a2e","client.taste-card.js":"31054d5f97c411b7ba278af90c77b6a72f7a91ceb49d8a743d6b05e67acc7a3d","client.taste-model.js":"27c296f4d7b53ac52408821a6f4e20f7a78ca22d572415ada7cfc7bd082e3ee4","client.taste-page.js":"cb3ecfbc69c251ba50dc85476139813fca6552bac91a51fba7c724804cee70aa","client.taste-toggle.js":"4ca655974c17432b330a15968fbe6d454c99b11b6c46350eed530cd7ab6cfed2","client.weir-ui.js":"1a33abca384768b775889b95dbafa5947231e69d8359f462c2a488de6c5f1b75","client.worktree-model.js":"a2a417c86740647d0e2c786f0f62dcfe1405c580d223f47ecd9c56437baca067","client.worktree-view.js":"218eb6e6fe32b4d07c2d7579526767df22992ac773b99303f322914536982c68"}
+// Weir client chunks: {"client.blackboard-model.js":"1407a5d19f93533aa16d6ea7ac58409713bb3fbd09fdabfb0eeb99d0f48e5405","client.blackboard-panel.js":"d8c37dd5d748d1eb0fd9d94718d06b367800b391a5850616cf4e1f87bc79823b","client.capability-badge.js":"9d7d0564dc10378e44b1c90095055a9dc0ff787073029dad68d98d0f3c250e7b","client.capability-manager.js":"63580416383103caf8d2fe863e2a3f86e0c2d79b5baccf8242421afa85bdf98d","client.capability-model.js":"6bc91433669cfe62b2018a2cfd241a72470d4edaa8bb5830edcc309fca2b695e","client.capability-presets.js":"11898f8b4d1827e77184a02cee989d10a74e07f07960a0f5f3c4482ad4b01852","client.chain-editor.js":"2092a503922c43353cb155961ab50945d1f981ed8dea057c2d16a67a3e932268","client.chain-model.js":"2e885922cf8c2972725c6eef8bf20c7d1202d961edfb8ad41574dac062d74371","client.disabled-categories-editor.js":"e41783d740be5f444e03572fc42e8e5336ff459a2a7d0e3415cfbd5fc7b2a2e9","client.file-lease-badge.js":"b48b77c28d55fa7f5072201c1f50372ab957609c835122db23edca740ee36533","client.file-lease-tool-model.js":"f72d87b049454ec489b4dffac1f32dabc273947b8a4c55fe07c91ddf320bd899","client.file-lease-tool-view.js":"04364925aff70be05cc21276e81974e778f1e73ae9a426231b5187266d18198f","client.hash-edit-model.js":"71727d47a6ef32ebd2abfb063fa93499a5e607d6716e3ec8983ae056c4fb317f","client.hash-edit-view.js":"a005c1c5bd3c918ffb5014d7f626ce3de4bc28136a40ccddafe7abbee6a472b5","client.lsp-model.js":"30943ed1ed11c1f2770a724da855ea2417c11566c2778c79e17cfc2de499cd80","client.lsp-panel.js":"269fa95270d7b37f740db031e9357faa4ff79871014ea174a925319b7cd05ac1","client.lsp-toggle.js":"ff0b09643a5dda934093821ddbb5c3978709e5fe01cf0a65c1beeea05eaec907","client.mcp-manager.js":"570572c1cdc6d2dff81846a80a1ff5e69e11ee53d186b1f789d2bc51fd57d03b","client.mode-model.js":"20c403d03494ccbfd50f15aecd2248b4a128cdaa6279429921dbe3ba42768f4b","client.mode-studio.js":"bc8ff5ab4c6cea6572bcb9932705522308fe17e932db68d316fc7768c667f54a","client.mode-switcher.js":"db05b981619a222223784962754a75ae496d3ca76ad2569bb9076b7f428e2170","client.model-picker.js":"243bbf5895d814e32b1bb6c9cf7237957de06e2cf3ae6e8f888009721f2bae18","client.notify-permissions.js":"c2fdfbc57de06ac943bcc5cd554ba3c2fd61c8715b5ade9646900bdf55f06b85","client.notify-web.js":"0943f67d5526ff0fb7cb4f69580e0a9ea54ed06465c513afc51a5a7fb1c55ccf","client.robash-editor.js":"4304e1b27b62563ddef083fc049c1b919cb531364c3c4104d1f99321d13bb7a8","client.robash-model.js":"f4395338a773e8bb48e4f96aeb737cd634edcca0b90af992a7dbbe47be42e451","client.settings-page.js":"a43a6656c06d70f4c449e38579c93f2f46724d22b21706c622ff013a4dedbd5a","client.status-model.js":"c6c99ad9d1e84209daf3053be30e03796845d7a69ab0d50dd28515ea2011d69b","client.status-view.js":"2efafdcc58435f0b05017eb07017d09f6cd6c34168ee6b7d4ac5785c3620e5ad","client.taste-card.js":"31054d5f97c411b7ba278af90c77b6a72f7a91ceb49d8a743d6b05e67acc7a3d","client.taste-model.js":"27c296f4d7b53ac52408821a6f4e20f7a78ca22d572415ada7cfc7bd082e3ee4","client.taste-page.js":"cb3ecfbc69c251ba50dc85476139813fca6552bac91a51fba7c724804cee70aa","client.taste-toggle.js":"4ca655974c17432b330a15968fbe6d454c99b11b6c46350eed530cd7ab6cfed2","client.weir-ui.js":"4409f25e0a9f3c424493527050e826ed708858bd6f93c55e8f6d8540d475a360","client.worktree-model.js":"a2a417c86740647d0e2c786f0f62dcfe1405c580d223f47ecd9c56437baca067","client.worktree-view.js":"218eb6e6fe32b4d07c2d7579526767df22992ac773b99303f322914536982c68"}
 window.__ModuleLoader__.load({
 	id: "weir-harness",
 	factory: (require) => {
@@ -1745,6 +1745,65 @@ window.__ModuleLoader__.load({
 			ctx.effect(() => ctx.slots.inject("settings.section", () => ctx.slots.register({
 				name: "settings.section", id: MODES_SECTION_ID, order: 43, label: () => t("modesTitle"), locale: NS,
 			}, ModeStudioWrapper)), "ui-weir-settings: mode studio");
+
+			const statusNs = "settings.weir.status";
+			const statusT = ctx.locale.bind(statusNs);
+			const readStatus = async (path, payload, signal) => {
+				const result = await httpChannel(path, payload, { signal });
+				if (!result.ok) throw new Error(result.error.message);
+				return result.value;
+			};
+			const loadStatus = lazyChunks(() => Promise.all([
+				require.async("./client.status-view.js"), require.async("./client.status-model.js"), loadSharedUi(),
+			]).then(([view, model, ui]) => {
+				if (live) registerChunkDictionaries(statusNs, model.dictionaries);
+				const reader = view.createStatusReader({ model, settingsBus, document: hostDocument,
+					fetchView: (sessionId, signal) => readStatus("api/weir-status/view", { sessionId }, signal),
+					subscribeSession: (sessionId, refresh) => {
+						const list = ctx.get("sessions")?.list;
+						const select = () => {
+							const snapshot = list?.getSnapshot();
+							const row = snapshot?.byId[sessionId];
+							return [row?.running, row?.updatedAt, snapshot?.projectionsBySession[sessionId]?.values];
+						};
+						let previous = select();
+						return list?.subscribe(() => {
+							const next = select();
+							if (next.some((value, index) => value !== previous[index])) { previous = next; refresh(); }
+						});
+					},
+				});
+				const sidebar = view.createSidebarReader({ document: hostDocument,
+					fetchSidebar: async (sessionIds, signal) => (await readStatus("api/weir-status/sidebar", { sessionIds }, signal))?.sessions,
+					refreshProjections: (sessionId) => ctx.get("sessions")?.refreshProjections?.(sessionId),
+				});
+				return { view, model, ui, reader, sidebar };
+			}));
+			const statusNavigation = () => ({
+				openSession: (sessionId) => ctx.get("uiWorkspace")?.openSession?.(sessionId),
+				openWorktrees: () => ctx.get("sidebarRight")?.openTab?.("weir-worktrees"),
+				openBlackboard: () => ctx.get("sidebarRight")?.openTab?.("weir-blackboard"),
+			});
+			for (const [name, id, order, component, conversation] of [
+				["conversation.session.header.utilities", "weir-status-pill", 0, "WeirStatusPill", true],
+				["conversation.input.dock", "weir-status-dock", 15, "WeirStatusDockBar", true],
+				["sidebar.session.row.trailing", "weir-status-row-trailing", 20, "WeirSidebarRowTrailing", false],
+				["sidebar.session.row.hover", "weir-status-row-hover", 20, "WeirSidebarRowHover", false],
+			]) {
+				function StatusWrapper({ sessionId }) {
+					const enabled = typeof sessionId === "string" && sessionId !== "";
+					const arrival = useChunkArrival(loadStatus, enabled);
+					if (!enabled || !arrival?.chunks) return null;
+					const { view, ...props } = arrival.chunks;
+					return react_jsx_runtime.jsx(view[component], { ...props, sessionId, t: statusT, ...(conversation ? statusNavigation() : {}) }, sessionId);
+				}
+				ctx.effect(() => ctx.slots.inject(name, () => ctx.slots.register({
+					name, id, order, locale: statusNs,
+					// Session slots get the scoped id at injection; root-scoped row
+					// slots already supply it in their owner props without retaining it.
+					...(conversation ? { inject: sessionId => ({ sessionId }) } : {}),
+				}, StatusWrapper)), `ui-weir-settings: ${id}`);
+			}
 		}
 		exports.NS = NS;
 		exports.apply = apply;
