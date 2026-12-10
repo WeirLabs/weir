@@ -81,8 +81,7 @@ export function launchDesktop({ root, profile, userData, leaseSocket, env, port,
       changed = false
       for (const row of table) {
         if (owned.has(row.pid)) continue
-        if (main && row.pgid === main.pid || alive(owned.get(row.ppid), table) ||
-            row.command.includes(join(profile, 'node_modules/weir-harness/')) && row.command.includes('/lease-broker/entry.js')) {
+        if (main && row.pgid === main.pid || alive(owned.get(row.ppid), table)) {
           remember(row)
           changed = true
         }

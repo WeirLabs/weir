@@ -9,7 +9,7 @@ node "$PWD/plugins/weir-test-harness/spikes/registry-upgrade/run.mjs" mounted
 node "$PWD/plugins/weir-test-harness/spikes/registry-upgrade/run.mjs" idle
 ```
 
-每轮用已安装 Desktop 自带的 `dsh plugin --profile desktop add weir-harness@2.7.3` 初始化 registry 基线。单独创建 `HOME`、`DSH_HOME`、Electron `userData`、workspace、pnpm store 和 Edit Lock socket；不拷贝个人数据，不安装开发 bundle，不登录或填写 API Key。只连接 `lsof` 和进程树确认为本轮启动的 loopback CDP；关闭时逐个复核 PID 身份，不使用应用名、进程组或个人 Desktop 端口发信号。`idle` 是没有挂载 **Weir** 会话、没有运行轮次的对照；Desktop 自己可以创建空白 `standard` 会话。`mounted` 通过本轮渲染器已认证的 `session/create` 创建旧 Weir 会话，用 `session/list` 和 capability receipt 证明已挂载，不调用模型。
+每轮用已安装 Desktop 自带的 `dsh plugin --profile desktop add weir-harness@2.7.3` 初始化 registry 基线。单独创建 `HOME`、`DSH_HOME`、Electron `userData`、workspace、pnpm store 和 Edit Lock socket；不拷贝个人数据，不安装开发 bundle，不登录或填写 API Key。只连接 `lsof` 和进程树确认为本轮启动的 loopback CDP；关闭时以本轮启动的 Desktop 身份、其进程组与存活子孙为唯一归属来源（重新挂父后沿用已记录身份），逐个复核 PID 身份后才发信号；命令行提及本轮 profile 路径不算归属，不使用应用名、进程组或个人 Desktop 端口发信号。`idle` 是没有挂载 **Weir** 会话、没有运行轮次的对照；Desktop 自己可以创建空白 `standard` 会话。`mounted` 通过本轮渲染器已认证的 `session/create` 创建旧 Weir 会话，用 `session/list` 和 capability receipt 证明已挂载，不调用模型。
 
 驱动向原生插件面板的指定版本 Update 按钮及确认按钮发送 CDP 鼠标输入；记录浏览器 `isTrusted` 的点击。更新请求没有被注入、模拟或重放；CDP Network 只读取面板实际提交的请求和原始响应。可选参数：`WEIR_QA_FROM`、`WEIR_QA_TO`（确切版本）、`WEIR_QA_REGISTRY`（默认公共 npm，或 `http://127.0.0.1:<port>/` 私有 origin）、`WEIR_QA_EXPECT`（`rollback` 或 `applied`）。本次只验收默认公共版本；loopback 选项不启动或发布 registry，本次未运行。
 
