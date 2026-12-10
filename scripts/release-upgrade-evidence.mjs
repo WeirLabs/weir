@@ -120,6 +120,21 @@ function checkHistory(read, history, updateAt) {
   assert.deepEqual(retained.events, index, 'Retained history index does not match the native records')
 }
 
+function checkPreservation(read, seed) {
+  // Both snapshots must show the probe's explicit overrides and their effective values,
+  // not a matching pair of stock settings. Ignore unrelated defaults and schema metadata.
+  for (const [file, snapshot] of [
+    ['candidate-seed.json', seed],
+    ['candidate-preservation.json', read('candidate-preservation.json')?.after],
+  ]) {
+    const { settings, preset, defaults } = snapshot ?? {}
+    assert(settings?.ns === 'weir-settings' && preset?.ns === 'agent-preset-registry', `${file}: Missing or wrong settings namespaces`)
+    assert(settings.user?.notifyEnabled === false && settings.value?.notifyEnabled === false, `${file}: Expected explicit and effective notifyEnabled=false`)
+    assert(preset.user?.selectedDefault === 'minimal' && preset.value?.selectedDefault === 'minimal', `${file}: Expected explicit and effective selectedDefault=minimal`)
+    assert.deepEqual(defaults, ['minimal'], `${file}: Expected minimal as the only Host default preset`)
+  }
+}
+
 function checkLeg(read, { version, digest, sources }) {
   const run = read('run.json')
   const { mode, from, to } = run
@@ -175,6 +190,8 @@ function checkLeg(read, { version, digest, sources }) {
   const { checks, restarted: probedAfterRestart } = read('candidate-checks.json')
   assert.equal(probedAfterRestart, restarted, 'Readback ran in the wrong restart phase')
   assert(['preservation', 'sessions', 'capabilities', 'panel'].every(key => checks?.[key] === 'passed'), 'Missing or degraded Desktop readback checks')
+  const seed = read('candidate-seed.json')
+  checkPreservation(read, seed)
   const final = read('candidate-final.json')
   assert.deepEqual(final.identity, verified.identity, 'Readback did not run on the verified Host and window')
   const sessions = read('session.json')
@@ -183,7 +200,7 @@ function checkLeg(read, { version, digest, sources }) {
   const mounted = sessions.before.filter(item => item.agentAvailable === true && /^weir(?:$|-)/.test(item.preset))
   if (mode === 'mounted') {
     assert(mounted.length === 1 && mounted[0].preset === 'weir' && text(oldId) && mounted[0].sessionId === oldId && oldId === sessions.created?.created?.sessionId && checks.history === 'passed', 'Missing mounted predecessor session')
-    const history = read('candidate-seed.json').history
+    const { history } = seed
     const retained = final.sessions.find(row => row.sessionId === oldId)
     assert(history?.sessionId === oldId && text(history.title) && retained?.title === history.title && retained.preset === 'weir' && (restarted || retained.agentAvailable === true), 'Persisted predecessor session was not retained')
     checkHistory(read, history, rpc.at)
