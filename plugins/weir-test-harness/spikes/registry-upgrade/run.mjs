@@ -6,13 +6,16 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } fro
 import { join } from 'node:path'
 import { connectCdp, waitFor } from '../taste/cdp.mjs'
 import { cli, contents, launchDesktop, redact, reservePort } from './desktop.mjs'
+import { candidateSnapshot, classifyCandidate, prepareCandidate, probeCandidate, restartDiagnostics, seedCandidate } from './candidate.mjs'
 
 const mode = process.argv[2]
-assert(process.argv.length === 3 && ['mounted', 'idle'].includes(mode), 'Usage: node run.mjs mounted|idle')
+const probe = process.argv[3] === '--candidate-probe'
+assert(process.argv.length === (probe ? 4 : 3) && ['mounted', 'idle'].includes(mode), 'Usage: node run.mjs mounted|idle [--candidate-probe]')
 assert.equal(process.platform, 'darwin')
 const from = process.env.WEIR_QA_FROM ?? '2.7.3'
 const to = process.env.WEIR_QA_TO ?? '2.7.4'
-const expect = process.env.WEIR_QA_EXPECT ?? (mode === 'mounted' ? 'rollback' : 'applied')
+const expect = process.env.WEIR_QA_EXPECT ?? (probe || mode === 'idle' ? 'applied' : 'rollback')
+assert(!probe || expect === 'applied', 'Candidate probe requires applied; restart-required is diagnostic only')
 assert([from, to].every(version => /^\d+\.\d+\.\d+(?:-[\da-z.-]+)?$/i.test(version)) && from !== to, 'Use distinct exact versions')
 assert(['rollback', 'applied'].includes(expect), 'Expected result must be rollback or applied')
 const registry = new URL(process.env.WEIR_QA_REGISTRY ?? 'https://registry.npmjs.org/')
@@ -41,6 +44,7 @@ const detail = `[data-plugin-detail="${pkg}"]`
 const save = (name, data) => writeFileSync(join(root, name), redact(`${JSON.stringify(data, null, 2)}\n`))
 const json = path => JSON.parse(readFileSync(path, 'utf8'))
 let desktop, cdp, interrupted
+let candidateResult, restartReason
 const deadline = async (operation, label, ms = 12_000) => {
   let timer
   try {
@@ -62,6 +66,7 @@ const text = selector => evaluate(`document.querySelector(${JSON.stringify(selec
 
 function prepare() {
   for (const dir of [home, userData, workspace, tmp, profile, store]) mkdirSync(dir, { recursive: true, mode: 0o700 })
+  if (probe) prepareCandidate(dshHome)
   const timestamp = new Date().toISOString()
   const workspaceId = randomUUID()
   save('dsh/storages/workspace.json', { unit: { name: 'workspace', version: 2 },
@@ -88,8 +93,8 @@ function diskVersion(expected) {
   const installed = json(join(dir, 'package.json'))
   const manifest = json(join(profile, 'package.json'))
   assert.equal(installed.name, pkg)
-  assert.equal(installed.version, expected)
-  assert.equal(manifest.dependencies[pkg], expected, 'Expected the exact installed dependency, not a link or range')
+  if (expected !== undefined) assert.equal(installed.version, expected)
+  assert.equal(manifest.dependencies[pkg], installed.version, 'Expected the exact installed dependency, not a link or range')
   assert(manifest.dsh.profile.bundles.includes(pkg), 'Weir is not selected in Desktop profile')
   assert(!Object.hasOwn(manifest.dependencies, 'weir-test-harness'), 'No development test bundle permitted')
   return { directory: dir, version: installed.version, dependency: manifest.dependencies[pkg], selected: true }
@@ -98,7 +103,8 @@ function diskVersion(expected) {
 // Only preparation/verification RPCs. The Electron scheme supplies the QA
 // Host's own authentication; no cookie, token, or personal Host is accessed.
 async function rpc(method, args) {
-  assert(['pluginManager/listBundles', 'session/create', 'session/list', 'weirCapabilities/receipt'].includes(method))
+  assert(['pluginManager/listBundles', 'session/create', 'session/list', 'weirCapabilities/receipt'].includes(method) ||
+    probe && ['weirCapabilities/list', 'weirCapabilities/defaultGet', 'commands/execute', 'settings/describe', 'settings/update', 'agentPresets/list'].includes(method))
   const request = { type: 'client-request', rpcId: randomUUID(), method, payload: { args } }
   const response = await evaluate(`(async () => {
     if (location.origin !== 'dsh-app://app') throw Error('Not Desktop product renderer');
@@ -106,6 +112,14 @@ async function rpc(method, args) {
       body: ${JSON.stringify(JSON.stringify(request))}, signal: AbortSignal.timeout(10000) });
     return { status: res.status, body: await res.json() };
   })()`)
+  if (probe) {
+    const name = `rpc-${request.rpcId}.json`
+    // Don't save unrelated settings namespaces (even in the fresh profile).
+    if (method === 'settings/describe' && response.body?.result?.value?.namespaces) {
+      response.body.result.value.namespaces = response.body.result.value.namespaces.filter(ns => ['weir-settings', 'agent-preset-registry'].includes(ns.ns))
+    }
+    save(name, { request, response })
+  }
   assert.equal(response.status, 200, `${method}: ${JSON.stringify(response.body)}`)
   const result = unwrap(response.body)
   assert.equal(result.ok, true, `${method}: ${JSON.stringify(result)}`)
@@ -206,7 +220,7 @@ async function updateResponse(events, confirmed) {
 
 async function run() {
   const port = await reservePort()
-  save('run.json', { mode, from, to, expect, registry: registry.href, version, home, dshHome, userData, profile, workspace, leaseSocket, port })
+  save('run.json', { mode, from, to, expect, registry: registry.href, version, home, dshHome, userData, profile, workspace, leaseSocket, port, ...(probe && { candidateProbe: true }) })
   prepare()
   desktop = launchDesktop({ root, profile, userData, leaseSocket, env, port, save })
   await until('owned Desktop CDP and child Host listeners', () => desktop.identity(), 45_000)
@@ -227,6 +241,7 @@ async function run() {
     cdp.close()
     cdp = await connect(url => url.startsWith(pageUrl))
   }
+  if (probe) await request('Network.enable')
   await deadline(cdp.setViewport(1250, 850), 'set viewport')
   await until('Desktop application document', () => evaluate(`location.origin === 'dsh-app://app'`))
   if (await evaluate(`Boolean(document.querySelector('[data-desktop-onboarding="credit"]'))`)) {
@@ -250,6 +265,8 @@ async function run() {
   const mounted = sessionsBefore.filter(item => item.agentAvailable && /^weir(?:$|-)/.test(item.preset ?? ''))
   assert.deepEqual(mounted.map(item => item.sessionId), session ? [session.created.sessionId] : [], 'Expected exactly the chosen mounted Weir session (or none)')
   if (session) assert.equal(mounted[0].preset, 'weir')
+  const seed = probe && await seedCandidate(rpc, save, session?.created.sessionId)
+  const preUpdateRevision = probe && candidateSnapshot(beforeDisk.directory).revision
   await click('stock Plugins panel', buttons, ['Plugins', '插件'])
   await click('installed Weir card', `${card} button[aria-describedby]`)
   await click('expand available versions', `${detail} [data-plugin-versions] button[aria-expanded="false"]`)
@@ -269,7 +286,8 @@ async function run() {
   }
   const before = await identity()
   save('before.json', { ui: beforeText, list: beforeList, disk: beforeDisk, identity: before })
-  await request('Network.enable')
+  if (!probe) await request('Network.enable')
+  const preUpdateResources = probe && await evaluate('performance.getEntriesByType("resource").map(entry => entry.name)')
   const updateEventsAt = cdp.events.length
   await click('stock exact-version Update', `${detail} [data-plugin-version="${to}"] button`, ['Update', '更新', `Update to ${to}`, `更新到 ${to}`])
   const confirmSelector = '[data-plugin-update="confirm"]'
@@ -281,12 +299,20 @@ async function run() {
     'The stock update should not start before confirmation')
   const confirmed = await click('stock Update confirmation', '[role="dialog"] button', ['Update', '更新'])
   const result = await updateResponse(cdp.events, confirmed)
+  if (probe) {
+    candidateResult = classifyCandidate(result)
+    if (candidateResult === 'diagnostic: restart-required') {
+      restartReason = result.result.restartReason
+      assert.deepEqual(await identity(), before, 'Original window/document or live Host changed')
+      await restartDiagnostics({ rpc, save, inventory, diskVersion, sessionFacts, workspace, oldId: session?.created.sessionId, restartReason })
+    }
+  }
   const done = await until('native result dialog', () => text('[data-plugin-update="done"]'), 15_000)
   save('outcome.json', { ui: done })
   await screenshot('outcome')
   await click('dismiss native result', '[role="dialog"] button', ['Done', '完成'])
   const afterList = await inventory()
-  const expectedVersion = expect === 'rollback' ? from : to
+  const expectedVersion = candidateResult === 'diagnostic: restart-required' ? diskVersion().version : expect === 'rollback' ? from : to
   const after = await identity()
   const afterText = await until('stock panel reflects installed version', async () => {
     return evaluate(`(() => {
@@ -300,6 +326,13 @@ async function run() {
   checkBundle(afterList, expectedVersion)
   const sessionsAfter = await sessionFacts()
   save('session.json', { mode, created: session, before: sessionsBefore, after: sessionsAfter })
+  if (candidateResult === 'diagnostic: restart-required') {
+    assert.equal(result.from, from)
+    assert.equal(result.to, to)
+    assert(restartReason, 'Missing native restart reason')
+    assert(!done.includes(`Updated to ${to}`) && !done.includes(`已更新到 ${to}`), 'Restart UI claimed success')
+    return
+  }
   if (session) assert(sessionsAfter.some(item => item.sessionId === session.created.sessionId && item.agentAvailable && item.preset === 'weir'), 'The original mounted session was lost')
   assert.equal(result.from, from)
   assert.equal(result.to, to)
@@ -321,6 +354,17 @@ async function run() {
     assert.equal(result.restore, undefined)
     assert(done.includes(`Updated to ${to}`) || done.includes(`已更新到 ${to}`))
   }
+  if (probe) {
+    const assertIdentity = async () => {
+      const current = await identity()
+      assert.deepEqual(current, before, 'Original window/document or live Host changed')
+      return current
+    }
+    await probeCandidate({ rpc, save, until, evaluate, request, screenshot, click, buttons, assertIdentity,
+      dshHome, sessionFacts,
+      events: cdp.events, seed, oldId: session?.created.sessionId, workspace, installed: diskVersion(to).directory,
+      preUpdateRevision, preUpdateResources })
+  }
 }
 
 console.log(`Evidence: ${root}`)
@@ -339,9 +383,17 @@ try { await run() } catch (error) {
   try { await desktop?.stop() } catch (error) { failure = failure ? new AggregateError([failure, error]) : error }
 }
 if (failure) {
-  save('verdict.json', { mode, verdict: 'fixture-or-unexpected-result', error: redact(failure.stack), causes: failure.errors?.map(error => redact(error.stack)) })
+  save('verdict.json', { mode, verdict: 'fixture-or-unexpected-result', ...(probe && { native: candidateResult, restartReason }), error: redact(failure.stack), causes: failure.errors?.map(error => redact(error.stack)) })
   console.error(redact(failure.stack))
   process.exitCode = 2
+} else if (probe && candidateResult === 'diagnostic: restart-required') {
+  save('verdict.json', { mode, verdict: candidateResult, restartReason })
+  console.log(`${mode}: ${candidateResult}`)
+  process.exitCode = 2
+} else if (probe) {
+  const verdict = mode === 'mounted' ? 'applied' : 'applied control: no mounted predecessor'
+  save('verdict.json', { mode, verdict, candidateProbe: true })
+  console.log(`${mode}: ${verdict}`)
 } else {
   const verdict = expect === 'rollback' ? 'product-rollback-reproduced' : 'applied'
   save('verdict.json', { mode, verdict })

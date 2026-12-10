@@ -30,3 +30,29 @@ node "$PWD/plugins/weir-test-harness/spikes/registry-upgrade/run.mjs" idle
 - `clicks.json`：定位、鼠标移动/按下/释放的数据包、DOM 的 trusted 点击收据。`session.json`：活跃 Agent / 预设和轮次状态。
 - `native-rpc.json`：原生确认点击后的完整请求/响应（不记录认证头）。`update-result.json`：包括 pnpm exit code、阶段与诊断、`restore` 和适用时的 `restartReason`。`baseline-cli.json`：基线 CLI 的命令和退出结果。
 - `cleanup.json`：进程身份、发送信号的 PID、退出状态、CDP / Host 端口与 lease socket 清理结果。
+
+## 候选探针（显式启用）
+
+请先启动仅提供测试 tarball 的只读 loopback registry；下列命令从车道根执行。不要打开第二个测试 Desktop，也不要在窗口里手动点击。`WEIR_QA_EXPECT` 不设（或须为 `applied`）。
+
+```sh
+fixture="$PWD/plugins/weir-test-harness/spikes/registry-upgrade"
+node --check "$fixture/run.mjs"
+node --check "$fixture/candidate.mjs"
+node --test "$fixture/candidate.test.mjs"
+
+# 替换成实际 loopback origin 和候选的精确版本；顺序运行两条 mounted。
+export WEIR_QA_REGISTRY='http://127.0.0.1:<port>/'
+export WEIR_QA_TO='<candidate-version>'
+WEIR_QA_FROM=2.7.3 node "$fixture/run.mjs" mounted --candidate-probe
+WEIR_QA_FROM=2.7.4 node "$fixture/run.mjs" mounted --candidate-probe
+# 可选空闲对照（无旧 Weir 会话，不是 mounted 通过证据）：
+WEIR_QA_FROM=2.7.3 node "$fixture/run.mjs" idle --candidate-probe
+```
+
+- **`diagnostic: restart-required`，退出 `2`**：不点击重启。`candidate-restart.json` 记录落盘与列表版本、旧会话再次取 receipt、新 `session/create` 及新 receipt（创建失败则明记未覆盖），也保留每个 RPC 的请求与原始 envelope。旧会话的创建和初次 receipt 仍在 `session.json`。两边 receipt 成功也不证明版本归属或热更新通过。若界面、身份或清理断言失败，`verdict.json` 保留 native 结果并另记 fixture 失败。
+- **`applied`，退出 `0`**（mounted）：先满足原生 `applied`、无 restore/restart、目标版确实安装且同一 Host/窗口；再验证旧/新 Weir 会话均在线。两边各读能力列表与 receipt、通过同一个原生 `/capabilities apply` 命令各加一个不同的隔离 Skill marker、交叉读回；当前会话只改变该 marker，另一会话的选择/版本号不能改变。读失败则不盲写。已预置的 `notifyEnabled` 用户值、显式 Host 默认预设和 mounted 工作区的 capability 默认分别回读，不用变更默认来制造 marker。`idle` 探针即使全绿也只会报告 `applied control: no mounted predecessor`。
+- **原窗口的未打开面板**：独立的 trusted 点击打开「偏好与品味」，CDP 被动捕获首次 `client.taste-page.js` GET（不禁用缓存、不手动发请求）。要求 HTTP `200`、未命中缓存、URL revision 对应新入口、响应 SHA-256 对应安装 chunk 经固定 Host 的 source-map 包装后的内容；安装 chunk 自身须符合入口 digest 清单。再用 trusted 点击打开可编辑的新建偏好表单，不保存。
+- `candidate-checks.json` 区分真实通过、失败与未覆盖；对照 `candidate-*.json`、`rpc-*.json`、`candidate-panel.png`（若到达）、`failure-ui.json`、`native-rpc.json` 和 `cleanup.json`。如果标题/语言不匹配，提供失败截图和 DOM 文字，不改用 JS click。保留整轮 `.qa/<run>/` 及 registry 的 tarball integrity/请求记录供独立复核。
+
+本探针不做独立服务端模块代际证明：不同 marker 能检出会话错投，但不能代替运行代际身份。也未覆盖非空对话历史、其它功能/资源、旧代卸载、连续两次更新、冷重启恢复或发布门禁；不要把某个 receipt、面板或 idle 通过解读为完整产品验收。
