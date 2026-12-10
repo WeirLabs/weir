@@ -42,7 +42,7 @@ test('the tracker correlates committed calls and results without caching content
   const shellResult = settle(shell, { content: [text('secret-stdout\n[exit code: 2]')], meta: { cwd: '/repo' } })
   const result = settle(read, { content: [text('🪐ok'), text('!')], meta: { path: '/repo/actual.js', offset: 3, lines: [{ number: 3, text: 'secret-file' }], totalLines: 3 } })
 
-  assert.equal(contextTrackerProjection.key, 'weirContextTracker')
+  assert.equal(contextTrackerProjection.key, 'weirContextTrackerV3')
   assert.equal(contextTrackerProjection.stateVersion, 3)
   assert.deepEqual(Object.keys(contextTrackerProjection.wire.view(init(header, 0))), ['batches', 'rereadSeqs', 'summary'])
   const empty = init(header, 0)

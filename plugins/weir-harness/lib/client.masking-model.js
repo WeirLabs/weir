@@ -5,7 +5,8 @@ window.__ModuleLoader__.load({
     // DERIVED FROM src/context-guard/observation-masking.js; parity-tested with
     // host-formatted pointers. Only the fallback needs to parse pointer text.
     const MASK_PREFIX = "[Weir masked observation] ";
-    const CONTEXT_TRACKER_PROJECTION_KEY = "weirContextTracker";
+    // Kept in sync with src/context-guard/tracker-key.js by the masking view tests.
+    const CONTEXT_TRACKER_PROJECTION_KEY = "weirContextTrackerV3";
     const isSeq = value => Number.isSafeInteger(value) && value >= 0;
     const isPath = value => typeof value === "string" && value.length > 0 && !value.includes("\0");
     const isObservationPointerContent = content => Array.isArray(content) && content.length === 1 &&

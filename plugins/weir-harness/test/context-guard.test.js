@@ -403,7 +403,7 @@ describe('context-guard plugin', () => {
     for (const absent of ['Verification:', 'UNVERIFIED', 'outdated', 'SECRET BODY', 'finished setup']) expect(text.includes(absent)).toBe(false)
     expect(text.length <= 6000).toBe(true)
     expect(listCalls).toEqual([h.session])
-    expect(h.trackerDefinition().key).toBe('weirContextTracker')
+    expect(h.trackerDefinition().key).toBe('weirContextTrackerV3')
     expect(typeof h.trackerDefinition().wire.view).toBe('function')
   })
 
