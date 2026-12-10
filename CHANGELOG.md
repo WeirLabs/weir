@@ -9,6 +9,8 @@
 
 ### Fixed
 
+- [桌面插件更新](docs/features/npm-distribution.md)：修复已打开 Weir 会话时，从 `2.7.3` 点「更新」会在启用新版时失败、又恢复到旧版的问题。可直接更新到 `2.7.5`；若提示「已安装，重启后生效」，正常退出并重开 DeepSeek Harness 即可，无需卸载或重装。
+- [会话能力面板](docs/features/session-capability-manager.md)：修复空闲时更新已显示成功，新建 Weir 会话却无法读取能力列表的问题。
 - [上下文压力保护](docs/features/context-pressure-guard.md)：保留旧 Weir 会话时，新会话的遮蔽记录不再与旧版争用同一个状态键；已有会话日志无需迁移。
 
 ## [2.7.4] - 2026-12-10
