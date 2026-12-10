@@ -1,3 +1,4 @@
+import { CONTEXT_TRACKER_KEY } from '../context-guard/tracker-key.js'
 import { readStatusDetail, readStatusProbe } from './bridge.js'
 
 /**
@@ -182,7 +183,7 @@ export async function snapshotSession(ctx, sessionId, options = {}) {
     if (isWeirPreset(presetId)) {
       todos = todoProgress(values?.todos, () => observation?.events)
       mode = modeBadge(values?.['weirMode']?.active)
-      const summary = values?.weirContextTracker?.summary
+      const summary = values?.[CONTEXT_TRACKER_KEY]?.summary
       if (summary?.maskedCount > 0) context = { ratio: null, level: 'unknown', compactionState: 'idle', masking: { enabled: false, ...summary } }
     }
   } catch { /* A missing or unreadable session stays cold. */ }

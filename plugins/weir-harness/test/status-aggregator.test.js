@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
+import { contextTrackerProjection } from '../src/context-guard/tracker.js'
 import { clearStatusBridge, registerStatusProbe } from '../src/status/bridge.js'
 import { collectChildren, countActiveSubagents, isWeirPreset, snapshotSession, snapshotSidebarBatch } from '../src/status/aggregator.js'
 
@@ -137,14 +138,23 @@ test('cold observation disposes on success and read failure, never activates', a
   assert.equal(disposals, 2)
 })
 
-test('cold Weir sessions surface masking history without claiming live pressure or enablement', async () => {
+test('cold status uses the current masking wire, not the retained key, without claiming live pressure', async () => {
   const f = fixture()
   const summary = { batchCount: 2, maskedCount: 5, activeMaskedCount: 3, totalShadowedTokens: 19000, totalReclaimedTokens: 18400 }
-  const values = { agentPreset: 'weir', weirContextTracker: { batches: [], rereadSeqs: [], summary } }
+  const current = { batches: [], rereadSeqs: [], summary }
+  const key = contextTrackerProjection.key
+  const values = {
+    agentPreset: 'weir',
+    [key]: current,
+    weirContextTracker: { batches: [], rereadSeqs: [], summary: { ...summary, maskedCount: 1 } },
+  }
   f.services.sessionQuery = { observeSession: async () => ({ projections: { values } }) }
   assert.deepEqual((await snapshotSession(f.ctx, 'cold')).telemetry.context, {
     ratio: null, level: 'unknown', compactionState: 'idle', masking: { enabled: false, ...summary },
   })
+  delete values[key]
+  assert.equal((await snapshotSession(f.ctx, 'cold')).telemetry.context, null, 'do not read the legacy key even when it has v3 wire data')
+  values[key] = current
   values.agentPreset = 'standard'
   assert.equal((await snapshotSession(f.ctx, 'cold')).telemetry.context, null)
 })

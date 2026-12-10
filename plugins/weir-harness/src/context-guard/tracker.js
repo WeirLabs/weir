@@ -2,8 +2,8 @@ import { isAbsolute, join } from 'node:path'
 import { checkBashCommand, DEFAULT_ROBASH } from '../delegate/robash-guard.js'
 import { checkPwshCommand, DEFAULT_ROBASH_PWSH } from '../delegate/robash-guard-pwsh.js'
 import { isObservationPointer, OBSERVATION_READ_TOOL } from './observation-masking.js'
+import { CONTEXT_TRACKER_KEY } from './tracker-key.js'
 
-export const CONTEXT_TRACKER_KEY = 'weirContextTracker'
 export const CONTEXT_TRACKER_PATH_LIMIT = 32
 const MASKING_BATCH_LIMIT = 128
 const REREAD_SEQ_LIMIT = 256

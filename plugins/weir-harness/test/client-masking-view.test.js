@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
+import { contextTrackerProjection } from '../src/context-guard/tracker.js'
 import { loadClientChunk } from './helpers/load-client-chunk.js'
 
 const jsx = (type, props, key) => ({ type, props, key })
@@ -32,11 +36,11 @@ const batches = [
   { id: '91', firstItemSeq: 91, items: [later], totalReclaimedTokens: 780, totalShadowedTokens: 800, totalOriginalChars: 3200 },
 ]
 const props = { model, ui, t: key => key, cwd: '/repo', useProjection: key => {
-  assert.equal(key, 'weirContextTracker')
+  assert.equal(key, contextTrackerProjection.key)
   return { batches, rereadSeqs: [37] }
 } }
 
-function makeHookRenderer() {
+function makeHookRenderer(renderer = view) {
   const components = new Map()
   const render = (node, path) => {
     if (Array.isArray(node)) return node.map((child, index) => render(child, `${path}/${child?.key ?? index}`))
@@ -50,7 +54,7 @@ function makeHookRenderer() {
     }
     return { ...node, props: { ...node.props, children: render(node.props.children, path) } }
   }
-  return props => render(jsx(view.WeirMaskingTimelineRow, props), props.node.key)
+  return props => render(jsx(renderer.WeirMaskingTimelineRow, props), props.node.key)
 }
 
 function collect(node, predicate) {
@@ -80,6 +84,38 @@ test('the batch head discloses item details and the second timeline node renders
   pathButtons[0].props.onClick()
   assert.deepEqual(opened, ['/repo/src/file.js'])
   assert.equal(render(83), null)
+})
+
+// Opt in to the release-tag comparison with the installed-registry canary;
+// ordinary tests and prepack also run in shallow checkouts without tags.
+test('the published 2.7.4 renderer keeps its projection or falls back to the recorded pointer', {
+  skip: !process.env.WEIR_MASK_NATIVE_PACKAGES,
+}, () => {
+  function releasedChunk(name) {
+    const source = execFileSync('git', ['show', `v2.7.4:plugins/weir-harness/lib/client.masking-${name}.js`], {
+      cwd: fileURLToPath(new URL('.', import.meta.url)), encoding: 'utf8',
+    })
+    let exports
+    runInNewContext(source, { window: { __ModuleLoader__: { load: ({ factory }) => { exports = factory(requireStub) } } } })
+    return exports
+  }
+  const oldModel = releasedChunk('model'), oldView = releasedChunk('view')
+  const renderRow = makeHookRenderer(oldView)
+  const oldKey = 'weirContextTracker'
+  const values = { [oldKey]: { batches, rereadSeqs: [37] } }
+  const useProjection = key => { assert.equal(key, oldKey); return values[key] }
+  const render = () => renderRow({ ...props, model: oldModel, useProjection, node: { key: '81', data: {
+    seq: 81, text: '[Weir masked observation] read at "/repo/src/file.js": 7800 characters, 9 steps ago. Read the recorded output with reread_observation({"seq":37}).',
+  } } })
+  assert.match(textOf(render()), /2 outputs masked.*~2\.9k tokens reclaimed/)
+  // A new wire value exists but cannot impersonate the retained projection.
+  values[contextTrackerProjection.key] = { batches: [], rereadSeqs: [] }
+  assert.match(textOf(render()), /2 outputs masked.*~2\.9k tokens reclaimed/)
+  delete values[oldKey]
+  const fallback = render()
+  assert.match(textOf(fallback), /1 output masked/)
+  headers(fallback)[0].props.onClick()
+  assert.match(textOf(render()), /read\s+src\/file\.js\s+#37/)
 })
 
 const headers = tree => collect(tree, node => node.props.className === 'weir-masking-head')
