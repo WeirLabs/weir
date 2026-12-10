@@ -65,6 +65,61 @@ function checkCheckpoint(point, version, pin, { profile }) {
   assert([identity?.host?.pid, identity?.main?.pid].every(pid => Number.isInteger(pid) && pid > 0) && text(identity.targetId) && identity.document?.origin === 'dsh-app://app', 'Missing Desktop/Host identity')
 }
 
+function historyRpc(read, suffix, method) {
+  const { request, response, at } = read(`rpc-history-${suffix}.json`)
+  const body = response?.body
+  assert(request?.type === 'client-request' && request.method === method && text(request.rpcId) &&
+    response?.status === 200 && body?.type === 'server-response' && body.rpcId === request.rpcId &&
+    body.result?.ok === true && Number.isFinite(at), `Missing successful native ${method} history RPC (${suffix})`)
+  return { args: request.payload?.args, value: body.result.value, at, rpcId: request.rpcId }
+}
+
+function checkHistory(read, history, updateAt) {
+  const { sessionId, title, events } = history
+  const command = historyRpc(read, 'command', 'commands/execute')
+  const rename = historyRpc(read, 'rename', 'session/rename')
+  const before = historyRpc(read, 'before', 'session/events')
+  const after = historyRpc(read, 'after', 'session/events')
+  const commandId = command.value?.commandId
+  const result = command.value?.result
+  const renameSeq = rename.value?.seq
+  assert.deepEqual(command.args, { agentId: sessionId, line: '/capabilities receipt', submittedAttachments: [] }, 'Wrong predecessor history command')
+  assert(text(commandId) && result?.kind === 'success' && text(result.text), 'Missing predecessor command receipt')
+  assert.deepEqual(rename.args, { request: { sessionId, title } }, 'Wrong predecessor history rename')
+  assert(rename.value?.title === title && Number.isSafeInteger(renameSeq) && renameSeq > 0, 'Missing predecessor rename receipt')
+  assert(command.at <= rename.at && rename.at <= before.at && before.at <= updateAt && updateAt <= after.at &&
+    new Set([command.rpcId, rename.rpcId, before.rpcId, after.rpcId]).size === 4, 'Native history RPCs did not bracket the update')
+
+  for (const { args, value } of [before, after]) {
+    assert.deepEqual(args, { request: { address: { kind: 'session', sessionId }, throughSeq: renameSeq, maxMessages: 1 } }, 'Wrong predecessor history request or cut')
+    assert(value?.cursor === renameSeq && value.hasMore === false && Array.isArray(value.records), 'Missing native history page at the predecessor cut')
+  }
+  const record = (page, type, match) => {
+    const matches = page.records.filter(row => row?.type === 'event' && row.event?.type === type && match(row.event))
+    assert.equal(matches.length, 1, `Missing or ambiguous durable ${type} history record`)
+    return matches[0]
+  }
+  const run = record(before.value, 'command/run', ({ data }) => data?.commandId === commandId)
+  const done = record(before.value, 'command/done', ({ data }) => data?.commandId === commandId)
+  const renamed = record(before.value, 'session/title', ({ seq }) => seq === renameSeq)
+  const commandRunSeq = run.event.seq, commandDoneSeq = done.event.seq
+  assert([commandRunSeq, commandDoneSeq].every(seq => Number.isSafeInteger(seq) && seq > 0) &&
+    commandRunSeq < commandDoneSeq && commandDoneSeq < renameSeq, 'Wrong durable history record order')
+  assert(run.event.data.name === 'capabilities' && run.event.data.args === ' receipt' && run.event.data.source?.kind === 'user' &&
+    done.event.data.kind === 'success' && done.event.data.text === result.text &&
+    renamed.event.data?.title === title && renamed.event.data.source?.kind === 'user', 'Durable history does not match the seeded command and rename')
+  for (const row of [run, done, renamed]) {
+    const { type, seq, time } = row.event
+    assert(Number.isFinite(time), `Missing durable ${type} event time`)
+    assert.deepEqual(record(after.value, type, event => event.seq === seq), row, `Durable ${type} history record changed`)
+  }
+  const index = { cursor: renameSeq, renameSeq, commandId, commandRunSeq, commandDoneSeq }
+  assert.deepEqual(events, index, 'Seed history index does not match the native records')
+  const retained = read('candidate-history.json')
+  assert(retained.sessionId === sessionId && retained.preset === 'weir' && retained.title === title, 'Wrong retained history session')
+  assert.deepEqual(retained.events, index, 'Retained history index does not match the native records')
+}
+
 function checkLeg(read, { version, digest, sources }) {
   const run = read('run.json')
   const { mode, from, to } = run
@@ -131,6 +186,7 @@ function checkLeg(read, { version, digest, sources }) {
     const history = read('candidate-seed.json').history
     const retained = final.sessions.find(row => row.sessionId === oldId)
     assert(history?.sessionId === oldId && text(history.title) && retained?.title === history.title && retained.preset === 'weir' && (restarted || retained.agentAvailable === true), 'Persisted predecessor session was not retained')
+    checkHistory(read, history, rpc.at)
   } else {
     assert(mounted.length === 0 && !oldId && sessions.created === null, 'Idle control had a mounted Weir session')
   }
@@ -153,7 +209,7 @@ function checkLeg(read, { version, digest, sources }) {
     network.finished?.requestId === network.requestId && text(network.requestId) && !network.failed &&
     hex(receivedDigest) && receivedDigest === expected?.servedDigest && expected.digest === target.files['lib/client.taste-page.js'],
   'Missing target UI panel or matching served asset readback')
-  return { mode, from }
+  return { mode, from, integrity: target.integrity }
 }
 
 export function requireUpgradeEvidence(matrixPath, { version, previous, product, manifest }) {
@@ -165,18 +221,22 @@ export function requireUpgradeEvidence(matrixPath, { version, previous, product,
   const sources = version === '2.7.5' ? ['2.7.3', '2.7.4'] : [previous]
   assert(sources.every(from => from !== version && /^\d+\.\d+\.\d+$/.test(from)), 'Expected a distinct published predecessor in the current release manifest')
   const digest = releasePayload(product, manifest)
+  let integrity
   const legs = matrix.legs.map(path => {
     assert(text(path) && !isAbsolute(path), 'Use relative run.json paths in the native Desktop matrix')
     const leg = realpathSync(requireBelow(root, resolve(root, path)))
     requireBelow(root, leg)
     assert.equal(leg, join(dirname(leg), 'run.json'), 'Matrix legs must point to raw run.json receipts')
     try {
-      return checkLeg(file => json(requireBelow(root, realpathSync(join(dirname(leg), file)))), { version, digest, sources })
+      const proof = checkLeg(file => json(requireBelow(root, realpathSync(join(dirname(leg), file)))), { version, digest, sources })
+      integrity ??= proof.integrity
+      assert.equal(proof.integrity, integrity, 'Target tarball SRI does not match the other matrix legs')
+      return proof
     } catch (error) {
       throw new Error(`Native Desktop leg ${path}: ${error.message}`, { cause: error })
     }
   })
   for (const from of sources) assert(legs.some(leg => leg.mode === 'mounted' && leg.from === from), `Missing mounted leg from ${from}`)
   assert(legs.some(leg => leg.mode === 'idle'), 'Missing idle control leg')
-  return digest
+  return { digest, integrity }
 }

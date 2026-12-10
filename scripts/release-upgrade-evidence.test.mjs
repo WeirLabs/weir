@@ -5,6 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { payloadDigest, releasePayload, requireUpgradeEvidence } from './release-upgrade-evidence.mjs'
 
 const version = '2.7.5'
@@ -62,6 +63,31 @@ test('candidate digest matches the installed package by path and bytes, includin
   }
   assert.notEqual(payloadDigest({ ...files, 'lib/extra.bin': sha256('') }), digest)
 })
+
+function mountedHistory(row) {
+  const { sessionId, title } = row
+  const commandId = `${sessionId}:command`
+  const text = '{"status":"applied"}'
+  const events = { cursor: 3, renameSeq: 3, commandId, commandRunSeq: 1, commandDoneSeq: 2 }
+  const page = { cursor: 3, hasMore: false, records: [
+    ['command/run', { commandId, name: 'capabilities', args: ' receipt', source: { kind: 'user' } }],
+    ['command/done', { commandId, kind: 'success', text }],
+    ['session/title', { title, source: { kind: 'user' }, messageSeqs: [] }],
+  ].map(([type, data], i) => ({ type: 'event', event: { type, data, seq: i + 1, time: i + 1 } })) }
+  const request = { address: { kind: 'session', sessionId }, throughSeq: 3, maxMessages: 1 }
+  const wire = (method, args, value, rpcId, at) => ({
+    request: { type: 'client-request', method, rpcId, payload: { args } },
+    response: { status: 200, body: { type: 'server-response', rpcId, result: { ok: true, value } } }, at,
+  })
+  return {
+    'candidate-seed': { history: { sessionId, title, preset: 'weir', events } },
+    'candidate-history': { ...row, events },
+    'rpc-history-command': wire('commands/execute', { agentId: sessionId, line: '/capabilities receipt', submittedAttachments: [] }, { commandId, result: { kind: 'success', text } }, 'command', 10),
+    'rpc-history-rename': wire('session/rename', { request: { sessionId, title } }, { title, seq: 3 }, 'rename', 20),
+    'rpc-history-before': wire('session/events', { request }, page, 'before', 30),
+    'rpc-history-after': wire('session/events', { request }, page, 'after', 110),
+  }
+}
 
 function matrixFixture(t, version = '2.7.5', previous = '2.7.4') {
   const { root, product, installed } = fixture(t)
@@ -124,7 +150,7 @@ function matrixFixture(t, version = '2.7.5', previous = '2.7.4') {
       verdict: { candidateProbe: true, mode, native: application, verdict: restarted ? 'restart-verified' : 'applied' },
       session: { mode, before: oldId ? [row] : [], created: oldId ? { created: { sessionId: oldId } } : null },
       'candidate-created': { oldId, created: { sessionId: 'fresh', agentPreset: 'weir' } },
-      'candidate-seed': { history: oldId ? row : undefined },
+      ...(oldId ? mountedHistory({ ...row, agentAvailable: !restarted }) : { 'candidate-seed': {} }),
       'candidate-checks': { restarted, checks: { history: oldId ? 'passed' : 'not applicable: idle', preservation: 'passed', sessions: 'passed', capabilities: 'passed', panel: 'passed' } },
       'candidate-final': { identity: restarted ? cold : stamp, sessions: [...(oldId ? [{ ...row, agentAvailable: !restarted }] : []), { ...row, sessionId: 'fresh' }] },
       'candidate-capabilities': {
@@ -138,17 +164,19 @@ function matrixFixture(t, version = '2.7.5', previous = '2.7.4') {
       'candidate-panel-network': { requestId: 'asset', finished: { requestId: 'asset' }, cached: false, response: { status: 200 }, receivedDigest: sha256('served'), expected: { servedDigest: sha256('served'), digest: files['lib/client.taste-page.js'] } },
     })) put(`${leg}/${name}.json`, value)
   }
-  return { root, product, matrixPath, put, load, change, check: () => requireUpgradeEvidence(matrixPath, { version, previous, product, manifest: manifest(version) }) }
+  return { root, product, installed, matrixPath, put, load, change, check: () => requireUpgradeEvidence(matrixPath, { version, previous, product, manifest: manifest(version) }) }
 }
 
 test('accepts mounted native installs after ordinary relaunch and idle native apply on the current Host', (t) => {
   const { check } = matrixFixture(t)
-  assert.match(check(), /^[a-f0-9]{64}$/)
+  const { digest, integrity } = check()
+  assert.match(digest, /^[a-f0-9]{64}$/)
+  assert.equal(integrity, targetIntegrity)
 })
 
 test('later releases use the currently published predecessor plus idle control', (t) => {
   const { check } = matrixFixture(t, '2.7.8', '2.7.7')
-  assert.match(check(), /^[a-f0-9]{64}$/)
+  assert.equal(check().integrity, targetIntegrity)
 })
 
 test('rejects corrupted, degraded, or incomplete proof with the exact leg diagnostic', (t) => {
@@ -193,8 +221,56 @@ test('rejects corrupted, degraded, or incomplete proof with the exact leg diagno
   assert.throws(check, /Stale package contents/)
 })
 
+test('mounted history must retain the native event records, not just the inventory title', (t) => {
+  const { check, load, change, put, root } = matrixFixture(t)
+  const file = 'mounted-73/rpc-history-after.json'
+  const page = rpc => rpc.response.body.result.value
+  const mutations = [
+    [rpc => { page(rpc).records[1].event.data.text = 'changed receipt text' }, /command\/done history record changed/],
+    [rpc => { page(rpc).records.splice(0, 1) }, /Missing or ambiguous durable command\/run/],
+    [rpc => { page(rpc).records[2].event.data.title = 'changed title event' }, /session\/title history record changed/],
+    [rpc => { rpc.request.payload.args.request.address.sessionId = 'different session' }, /Wrong predecessor history request/],
+    [rpc => { rpc.at = 90 }, /did not bracket the update/],
+  ]
+  const original = load(file)
+  for (const [mutate, diagnostic] of mutations) {
+    change(file, mutate)
+    assert.throws(check, diagnostic)
+    put(file, original)
+  }
+  const proofPath = join(root, file)
+  assert.equal(proofPath, `${root}/mounted-73/rpc-history-after.json`)
+  rmSync(proofPath)
+  assert.throws(check, /mounted-73.*rpc-history-after\.json/)
+})
+
+test('rejects differently packed target tarballs even with identical unpacked bytes', (t) => {
+  const { root, installed, check, load, change } = matrixFixture(t)
+  const [packed] = JSON.parse(execFileSync('npm', [
+    'pack', '.', '--pack-destination', root, '--ignore-scripts', '--json', '--offline', '--workspaces=false', '--logs-max=0', '--update-notifier=false',
+  ], { cwd: installed, encoding: 'utf8' }))
+  const tarball = readFileSync(join(root, packed.filename))
+  const tar = gunzipSync(tarball)
+  const repacked = gzipSync(tar, { level: 0 })
+  assert.deepEqual(gunzipSync(repacked), tar)
+  const integrity = bytes => `sha512-${createHash('sha512').update(bytes).digest('base64')}`
+  const original = integrity(tarball), different = integrity(repacked)
+  assert.equal(original, packed.integrity)
+  assert.notEqual(different, original)
+  const setPin = (leg, sri) => {
+    change(`${leg}/pinned-packages.json`, o => { o.target.integrity = sri })
+    change(`${leg}/after.json`, o => { o.disk.package.integrity = sri })
+    if (leg !== 'idle') change(`${leg}/restarted.json`, o => { o.disk.package.integrity = sri })
+  }
+  for (const leg of ['mounted-73', 'mounted-74', 'idle']) setPin(leg, original)
+  assert.equal(check().integrity, original)
+  setPin('idle', different)
+  assert.deepEqual(load('idle/pinned-packages.json').target.files, load('mounted-73/pinned-packages.json').target.files)
+  assert.throws(check, /Native Desktop leg idle\/run\.json: Target tarball SRI/)
+})
+
 test('CLI dry run cannot skip evidence and never writes the version or changelog', (t) => {
-  const { root, product, matrixPath } = matrixFixture(t)
+  const { root, product, matrixPath, check } = matrixFixture(t)
   const scripts = join(root, 'scripts')
   mkdirSync(scripts)
   for (const file of ['release.mjs', 'release-upgrade-evidence.mjs']) cpSync(new URL(file, import.meta.url), join(scripts, file))
@@ -217,6 +293,8 @@ test('CLI dry run cannot skip evidence and never writes the version or changelog
   const allowed = run()
   assert.equal(allowed.status, 0, allowed.stderr)
   assert.match(allowed.stdout, /native Desktop upgrade matrix verified/)
+  const { digest, integrity } = check()
+  assert(allowed.stdout.includes(`sha256:${digest}; tarball ${integrity}`))
   assert.match(allowed.stdout, /dry-run complete/)
   assert.equal(readFileSync(join(product, 'package.json'), 'utf8'), manifest('2.7.4'))
   assert.equal(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'), changelog)

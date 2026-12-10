@@ -38,13 +38,13 @@ export QA_TARBALL="$QA_PACK_DIR/weir-harness-$WEIR_QA_TO.tgz"
 export WEIR_QA_TO_INTEGRITY="sha512-$(openssl dgst -sha512 -binary "$QA_TARBALL" | openssl base64 -A)"
 ```
 
-测试 registry 只监听 `127.0.0.1`，仅以 `GET`/`HEAD` 提供原样的公开源 tarball 和候选 tarball，不代理写操作。下列可直接在同一终端启动最小只读 registry；源包从公共 npm 读一次，可在控制台看到各版本的 integrity。候选的 metadata 取自刚打包的 manifest，`time` 中的候选时间仅用于本机测试，不涉及公共发布。后续版本把命令参数 `2.7.3 2.7.4` 改为当前发布 manifest 的版本。
+测试 registry 只监听 `127.0.0.1`，仅以 `GET`/`HEAD` 提供原样的公开源 tarball 和候选 tarball，不代理写操作。下列可直接在同一终端启动最小只读 registry；源包从公共 npm 读一次，可在控制台看到各版本的 integrity。候选的 metadata 取自刚打包的 manifest，`time` 中的候选时间取原始打包文件的实际 `mtime`，不回填旧日期，也不放宽 pnpm 或 registry 策略。后续版本把命令参数 `2.7.3 2.7.4` 改为当前发布 manifest 的版本。
 
 ```sh
 node --input-type=module - 2.7.3 2.7.4 <<'JS'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 const name = 'weir-harness', npm = `https://registry.npmjs.org/${name}`
 const target = process.env.WEIR_QA_TO, archive = process.env.QA_TARBALL
@@ -68,7 +68,7 @@ if (manifest.name !== name || manifest.version !== target || sri(bytes) !== proc
   throw new Error('Expected the unpublished candidate tarball and its exact integrity')
 }
 versions[target] = { ...manifest, dist: { integrity: sri(bytes), shasum: digest('sha1', bytes, 'hex') } }
-tarballs[target] = bytes; time[target] = new Date(Date.now() - 14 * 86400_000).toISOString()
+tarballs[target] = bytes; time[target] = statSync(archive).mtime.toISOString()
 let origin
 createServer((req, res) => {
   if (!['GET', 'HEAD'].includes(req.method)) { res.writeHead(405).end(); return }
@@ -117,7 +117,9 @@ WEIR_QA_FROM=2.7.3 node "$fixture/run.mjs" idle --candidate-probe
 
 回到干净的发布 checkout，运行 `WEIR_UPGRADE_EVIDENCE=/absolute/path/to/matrix.json node scripts/release.mjs 2.7.5 --dry-run`。原生更新必须 pnpm 退出 `0`、没有 `restore`、返回安装目标，且磁盘和 Host 列表都核对出目标版。`applied` 要在原 Host 和窗口通过回读，不得用重启补救；`restart-required` 是正常结果，但须有普通退出和同一隔离 profile 的新 Host 启动证据，并在重启后核对目标版本、可交互面板、新 Weir 会话能力与旧会话记录，无需验证待重启阶段的跨版本互通。单独的 `applied`、仅冷安装、或 UI 上的版本号不算通过。
 
-预检使用 `npm pack --dry-run --ignore-scripts --json` 的真实文件清单，按相对路径与文件字节计算 SHA-256（包括二进制和 npm 自动纳入的 bundle README、存在时的 LICENSE；仓库根 README/LICENSE 不在当前 bundle 中）。只在内存里换成目标 manifest，比较探针逐文件核对过的目标 tarball。发布时 `prepack` 重建已提交的 client chunk 清单；先把构建产物同步提交，若构建造成产物字节变化，需要重跑验收。只信任本机原始探针输出；这不是远程证明，也不在 GitHub 发版流程中读取本地证据。
+仅 mounted 路径要求旧会话的原始事件回执：保留 `rpc-history-{command,rename,before,after}.json` 与 `candidate-history.json`。预检核对原生 `session/events` 在更新前与目标生效后读取的是同一旧会话、同一事件序号边界，且 `command/run`、`command/done`（含回执正文）和 `session/title` 记录完全一致。仅有会话列表标题不算通过；idle 对照无需旧会话历史。
+
+预检使用 `npm pack --dry-run --ignore-scripts --json` 的真实文件清单，按相对路径与文件字节计算 SHA-256（包括二进制和 npm 自动纳入的 bundle README、存在时的 LICENSE；仓库根 README/LICENSE 不在当前 bundle 中）。只在内存里换成目标 manifest，比较探针逐文件核对过的目标 tarball。矩阵各轮必须报告同一个目标 tarball 的 SHA-512 SRI；即使解包后的路径与字节完全相同，也不能混用分别打包的不同 tarball。发布时 `prepack` 重建已提交的 client chunk 清单；先把构建产物同步提交，若构建造成产物字节变化，需要重跑验收。只信任本机原始探针输出；这不是远程证明，也不在 GitHub 发版流程中读取本地证据。
 
 ## 3. npm 发布管线
 

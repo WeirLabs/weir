@@ -135,10 +135,10 @@ export async function main(argv) {
   // 2. Compute the release in memory, then check evidence before any writes.
   const currentManifest = readFileSync(MANIFEST, 'utf8')
   const manifest = bumpManifestVersion(currentManifest, version)
-  const digest = requireUpgradeEvidence(process.env.WEIR_UPGRADE_EVIDENCE, {
+  const { digest, integrity } = requireUpgradeEvidence(process.env.WEIR_UPGRADE_EVIDENCE, {
     version, previous: JSON.parse(currentManifest).version, product: dirname(MANIFEST), manifest,
   })
-  console.log(`\n=== precheck: native Desktop upgrade matrix verified (sha256:${digest})`)
+  console.log(`\n=== precheck: native Desktop upgrade matrix verified (sha256:${digest}; tarball ${integrity})`)
   const changelog = finalizeChangelog(readFileSync(CHANGELOG, 'utf8'), version, today())
   console.log(`release ${tag}: CHANGELOG finalized, manifest bumped to ${version}${dryRun ? ' (dry-run: not writing)' : ''}`)
 
