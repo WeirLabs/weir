@@ -3,44 +3,41 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-export function classifyCandidate(update) {
-  return update.result?.application === 'restart-required' ? 'diagnostic: restart-required' : update.result?.application
-}
-
-const createSession = (rpc, cwd) => rpc('session/create', { request: { cwd, agentPreset: 'weir' } })
-const receipt = (rpc, sessionId) => rpc('weirCapabilities/receipt', { sessionId })
-
-export async function restartDiagnostics({ rpc, save, inventory, diskVersion, sessionFacts, workspace, oldId, restartReason }) {
-  const evidence = { restartReason, oldId, uncovered: ['session mutations', 'unopened panel', 'runtime revision ownership'] }
-  async function capture(key, fn) {
-    try { evidence[key] = { value: await fn() } }
-    catch (error) { evidence[key] = { error: error.message } }
-    save('candidate-restart.json', evidence)
-    return evidence[key].value
+// A restore is never an upgrade, even if the restoration itself requests restart.
+export function classifyCandidate(update, { from, to, registry }, ui, installed) {
+  assert.equal(update.restore, undefined, 'Native update restored the predecessor')
+  const result = update.result
+  const application = result?.application
+  assert(application === 'applied' || application === 'restart-required', `Unexpected native activation ${application ?? 'result'}: ${result?.error?.diagnostic ?? ''}`)
+  assert.equal(update.from, from)
+  assert.equal(update.to, to)
+  assert.equal(update.step, 'install')
+  assert.equal(result.stage, 'enable')
+  assert.equal(result.packageResult?.exitCode, 0, 'Native package install did not succeed')
+  assert.equal(result.bundle, 'weir-harness')
+  assert.equal(result.version, to)
+  assert.equal(result.enabled, true)
+  assert.equal(result.error, undefined)
+  assert.deepEqual(result.registries, [registry === 'https://registry.npmjs.org/' ? null : registry], 'Unexpected native update registry')
+  assert.equal(installed, to, 'Expected the target only on disk')
+  const [title] = ui.split('\n')
+  if (application === 'restart-required') {
+    assert(result.restartReason, 'Missing native restart reason')
+    assert([`${to} installed; it takes effect after a restart`, `已安装 ${to}，重启后生效`].includes(title), 'Missing exact native restart notice')
+  } else {
+    assert.equal(result.restartReason, undefined)
+    assert([`Updated to ${to}`, `已更新到 ${to}`].includes(title), 'Missing exact native applied notice')
   }
-  await capture('disk', diskVersion)
-  await capture('list', inventory)
-  // The old creation/initial receipt are already in session.json. Never recreate it.
-  if (oldId) await capture('oldReceipt', () => receipt(rpc, oldId))
-  const fresh = await capture('newCreate', () => createSession(rpc, workspace))
-  if (fresh?.sessionId) await capture('newReceipt', () => receipt(rpc, fresh.sessionId))
-  else evidence.newReceipt = { uncovered: 'session/create did not return a new ID' }
-  await capture('sessions', sessionFacts)
+  return application
 }
 
-const markers = ['registry-qa-old', 'registry-qa-new']
+const marker = 'registry-qa-readback'
+const receiptCommand = '/capabilities receipt'
+
 export function prepareCandidate(dshHome) {
-  for (const name of markers) {
-    const dir = join(dshHome, 'skills', name)
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: Inert registry update QA marker.\n---\nRegistry upgrade probe only.\n`, { flag: 'wx' })
-  }
-}
-
-async function command(rpc, sessionId, verb, body) {
-  const { result } = await rpc('commands/execute', { agentId: sessionId, line: `/capabilities ${verb} ${JSON.stringify(body)}`, submittedAttachments: [] })
-  assert.equal(result.kind, 'success', result.text)
-  return JSON.parse(result.text)
+  const dir = join(dshHome, 'skills', marker)
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  writeFileSync(join(dir, 'SKILL.md'), `---\nname: ${marker}\ndescription: Inert registry update QA marker.\n---\nRegistry upgrade probe only.\n`, { flag: 'wx' })
 }
 
 async function preferences(rpc) {
@@ -53,83 +50,89 @@ async function preferences(rpc) {
   return { settings, preset, defaults }
 }
 
-const workspaceDefault = (rpc, sessionId) => rpc('weirCapabilities/defaultGet', { sessionId })
-
-export async function seedCandidate(rpc, save, oldId) {
-  // Only the fresh profile. Save through the same settings API used by Desktop.
+export async function seedCandidate(rpc, save, sessionFacts, oldId) {
   const before = await preferences(rpc)
   assert.equal(before.settings.user?.notifyEnabled, undefined)
   assert.equal(before.preset.user?.selectedDefault, undefined)
+  assert.equal(before.settings.value.notifyEnabled, true, 'Expected the stock setting before seeding')
+  const selectedDefault = 'minimal' // Non-Weir so the idle control stays idle.
+  assert.notEqual(selectedDefault, before.defaults[0])
   await rpc('settings/update', { ns: before.settings.ns, patch: { notifyEnabled: false }, expectedRevision: before.settings.revision })
-  await rpc('settings/update', { ns: before.preset.ns, patch: { selectedDefault: before.defaults[0] }, expectedRevision: before.preset.revision })
+  await rpc('settings/update', { ns: before.preset.ns, patch: { selectedDefault }, expectedRevision: before.preset.revision })
   const seeded = await preferences(rpc)
   assert.equal(seeded.settings.user.notifyEnabled, false)
   assert.equal(seeded.settings.value.notifyEnabled, false)
-  assert.equal(seeded.preset.user.selectedDefault, before.defaults[0])
-  assert.deepEqual(seeded.defaults, before.defaults)
-  let defaults, oldReceipt
+  assert.equal(seeded.preset.user.selectedDefault, selectedDefault)
+  assert.deepEqual(seeded.defaults, [selectedDefault])
+  let history, historyRecords
   if (oldId) {
-    assert.equal((await workspaceDefault(rpc, oldId)).status, 'absent')
-    const saved = await command(rpc, oldId, 'default-save', { from: 'applied', expectedRevision: 0 })
-    assert.equal(saved.status, 'saved', JSON.stringify(saved))
-    defaults = await workspaceDefault(rpc, oldId)
-    assert(defaults.status === 'ok' && !defaults.cleared)
-    oldReceipt = await receipt(rpc, oldId)
+    const executed = await rpc('commands/execute', { agentId: oldId, line: receiptCommand, submittedAttachments: [] }, 'rpc-history-command.json')
+    assert(executed?.commandId && executed.result?.kind === 'success' && executed.result.text, 'Predecessor capability command did not return a receipt')
+    const title = `Registry QA retained Weir ${randomUUID()}`
+    const renamed = await rpc('session/rename', { request: { sessionId: oldId, title } }, 'rpc-history-rename.json')
+    assert.equal(renamed.title, title)
+    assert(Number.isSafeInteger(renamed.seq) && renamed.seq > 0, 'Rename did not add a durable session event')
+    history = { sessionId: oldId, preset: 'weir', title }
+    assertHistory(await sessionFacts(), history)
+    historyRecords = await readHistory(rpc, 'before', history, renamed.seq, executed.commandId)
+    assert(historyRecords.done.event.data.text === executed.result.text, 'Native command/done text differs from the executed receipt')
+    history.events = historyIndex(historyRecords)
   }
-  const seed = { ...seeded, defaultsCapability: defaults, oldReceipt }
+  const seed = { ...seeded, history }
   save('candidate-seed.json', seed)
-  return seed
+  return { ...seed, historyRecords }
 }
 
-function selection(value) {
-  assert.equal(value.status, 'applied')
-  assert.deepEqual(value.warnings, [], 'Degraded capability receipt')
-  const { skillIdentities, mcpServers } = value.effective
-  return { revision: value.revision, skills: [...skillIdentities].sort((a, b) => a.opaqueId.localeCompare(b.opaqueId)), mcpServers: [...mcpServers].sort() }
+function assertHistory(sessions, history) {
+  const row = sessions.find(item => item.sessionId === history.sessionId)
+  assert(row, 'Missing retained Weir session record')
+  assert.equal(row.title, history.title, 'Persisted session title changed')
+  assert.equal(row.preset, history.preset, 'Persisted session preset changed')
+  return row
 }
 
-export function assertMutation(before, after, marker) {
-  const expected = selection(before)
-  expected.revision++
-  expected.skills.push(marker)
-  expected.skills.sort((a, b) => a.opaqueId.localeCompare(b.opaqueId))
-  assert.deepEqual(selection(after), expected, 'Expected the marker and no other change in the receiving session')
-}
-
-export async function verifySelections(rpc, save, assertIdentity, ids, skillRoot, seed) {
-  const readAll = async () => new Map(await Promise.all(ids.map(async id => [id, await receipt(rpc, id)])))
-  const listings = new Map(await Promise.all(ids.map(async id => {
-    const result = await rpc('weirCapabilities/list', { sessionId: id }).catch(error => ({ error: error.message }))
-    return [id, result]
-  })))
-  save('candidate-listings.json', Object.fromEntries(listings))
-  const before = await readAll()
-  if (ids.length === 2) assert.deepEqual(selection(before.get(ids[0])), selection(seed.oldReceipt), 'Old session selection changed during update')
-  assert([...listings.values()].every(value => Array.isArray(value.skills)), 'Missing session listing; no mutation attempted')
-  const history = []
-  for (const [index, id] of ids.entries()) {
-    const mark = markers[ids.length === 1 ? 1 : index]
-    const { skills } = listings.get(id)
-    const rows = skills.filter(item => item.name === mark)
-    assert.equal(rows.length, 1, `Expected a unique ${mark} marker`)
-    const row = rows[0]
-    const markerRoot = row.identity?.root
-    assert(!row.selected && !row.conflict && row.identity?.scope === 'user' && markerRoot === skillRoot, 'Not an unselected local QA marker')
-    const original = selection(before.get(id))
-    assert(!original.skills.some(skill => skill.name === mark))
-    await assertIdentity()
-    const { revision, skills: selected, mcpServers } = original
-    const changed = await command(rpc, id, 'apply', { requestId: randomUUID(), expectedRevision: revision, skills: [...selected, row.identity], mcpServers })
-    const after = await readAll()
-    history.push({ id, marker: row.identity, changed, before: Object.fromEntries(before), after: Object.fromEntries(after) })
-    save('candidate-selections.json', history)
-    assert(changed.status === 'applied' && changed.revision === revision + 1 && !changed.skipped?.length && !changed.warnings?.length, JSON.stringify(changed))
-    for (const [other, readback] of after) {
-      if (other === id) assertMutation(before.get(id), readback, row.identity)
-      else assert.deepEqual(selection(readback), selection(before.get(other)), 'Wrong session also changed')
-    }
-    before.set(id, after.get(id))
+// In rc.5, rename appends session/title. Pin its inclusive cut so the same
+// passive page covers the command and rename without replaying either action.
+async function readHistory(rpc, phase, { sessionId, title }, throughSeq, commandId) {
+  const page = await rpc('session/events', { request: { address: { kind: 'session', sessionId }, throughSeq, maxMessages: 1 } }, `rpc-history-${phase}.json`)
+  assert.equal(page.cursor, throughSeq, 'Unexpected native history cut')
+  assert.equal(page.hasMore, false, 'Unexpected pagination in the predecessor history')
+  const record = (type, match) => {
+    const matches = page.records.filter(({ type: kind, event }) => kind === 'event' && event.type === type && match(event))
+    assert.equal(matches.length, 1, `Missing or ambiguous native ${type} record`)
+    return matches[0]
   }
+  const rename = record('session/title', ({ seq, data }) => seq === throughSeq && data.title === title && data.source?.kind === 'user')
+  const run = record('command/run', ({ data }) => data.commandId === commandId && data.name === 'capabilities' &&
+    data.args === ' receipt' && data.source?.kind === 'user')
+  const done = record('command/done', ({ data }) => data.commandId === commandId && data.kind === 'success')
+  assert(run.event.seq < done.event.seq && done.event.seq < rename.event.seq, 'Unexpected native history record order')
+  return { rename, run, done }
+}
+
+function historyIndex({ rename, run, done }) {
+  return { cursor: rename.event.seq, renameSeq: rename.event.seq, commandId: run.event.data.commandId,
+    commandRunSeq: run.event.seq, commandDoneSeq: done.event.seq }
+}
+
+export async function verifyCandidateHistory({ rpc, save, sessionFacts, seed, restarted }) {
+  if (!seed.history) return 'not applicable: idle (no predecessor Weir session)'
+  const row = assertHistory(await sessionFacts(), seed.history)
+  const { cursor, commandId } = seed.history.events
+  const records = await readHistory(rpc, 'after', seed.history, cursor, commandId)
+  for (const [key, record] of Object.entries(records)) {
+    assert.deepEqual(record, seed.historyRecords[key], `Retained native ${record.event.type} record changed`)
+  }
+  save('candidate-history.json', { ...row, events: historyIndex(records) })
+  if (!restarted) assert(row.agentAvailable && !row.running, 'The original mounted session was lost')
+}
+
+export function assertUsefulReceipt(value) {
+  assert.equal(value?.status, 'applied', 'No applied capability receipt for fresh Weir session')
+  assert.deepEqual(value.warnings, [], 'Degraded capability receipt')
+  assert(Number.isInteger(value.revision) && value.revision >= 0, 'Missing receipt revision')
+  assert(value.effective.skillIdentities.some(skill => skill.scope === 'weir-builtin' && skill.opaqueId), 'No effective Weir builtin skill identity')
+  assert(Array.isArray(value.effective.mcpServers), 'No effective MCP snapshot')
 }
 
 const chunk = 'client.taste-page.js'
@@ -205,57 +208,53 @@ async function verifyPanel({ evaluate, until, click, buttons, save, screenshot, 
 }
 
 export async function probeCandidate(options) {
-  const { rpc, save, workspace, dshHome, oldId, seed, assertIdentity } = options
-  let ids
+  const { rpc, save, workspace, dshHome, seed, assertIdentity, restarted, sessionFacts } = options
+  const oldId = seed.history?.sessionId
+  let freshId
   const failures = []
   const checks = {}
   for (const [name, run] of [
-    ['sessions', async () => {
-      const created = await createSession(rpc, workspace)
-      save('candidate-created.json', { oldId, created })
-      assert(created.sessionId && created.sessionId !== oldId && created.agentPreset === 'weir')
-      const wanted = oldId ? [oldId, created.sessionId] : [created.sessionId]
-      const live = await options.sessionFacts()
-      assert(wanted.every(id => live.some(item => item.sessionId === id && item.agentAvailable && !item.running && item.preset === 'weir')), 'Missing live, idle Weir session')
-      ids = wanted
-    }],
-    ['selections', () => {
-      assert(ids, 'Not covered: no new Weir session')
-      return verifySelections(rpc, save, assertIdentity, ids, join(dshHome, 'skills'), seed)
-    }],
+    ['history', () => verifyCandidateHistory(options)],
     ['preservation', async () => {
       const after = await preferences(rpc)
       save('candidate-preservation.json', { after })
-      // This Host's user view also includes package defaults such as statusBarDock
-      // (removed in 2.7.4). Compare the explicit user override, not that base layer.
+      // Compare explicit user overrides, not version-specific package defaults.
       assert.equal(after.settings.user.notifyEnabled, seed.settings.user.notifyEnabled)
       assert.equal(after.settings.value.notifyEnabled, seed.settings.value.notifyEnabled)
-      assert.deepEqual(after.preset.user, seed.preset.user)
+      assert.equal(after.preset.user.selectedDefault, seed.preset.user.selectedDefault)
       assert.deepEqual(after.defaults, seed.defaults)
     }],
-    ['workspaceDefault', async () => {
-      assert(ids, 'Not covered: no new Weir session to inspect capability default')
-      const defaults = await Promise.all(ids.map(id => workspaceDefault(rpc, id)))
-      save('candidate-workspace-default.json', { defaults })
-      for (const value of defaults) {
-        if (oldId) assert.deepEqual(value, seed.defaultsCapability)
-        else assert.equal(value.status, 'absent')
-      }
+    ['sessions', async () => {
+      const created = await rpc('session/create', { request: { cwd: workspace, agentPreset: 'weir' } })
+      save('candidate-created.json', { oldId, created })
+      assert(created.sessionId && created.sessionId !== oldId && created.agentPreset === 'weir')
+      freshId = created.sessionId
+    }],
+    ['capabilities', async () => {
+      assert(freshId, 'Not covered: no fresh Weir session')
+      const receipt = await rpc('weirCapabilities/receipt', { sessionId: freshId })
+      const listing = await rpc('weirCapabilities/list', { sessionId: freshId })
+      save('candidate-capabilities.json', { sessionId: freshId, receipt, listing })
+      assertUsefulReceipt(receipt)
+      const [row] = listing.skills.filter(item => item.name === marker)
+      assert(row?.identity?.scope === 'user' && row.identity.root === join(dshHome, 'skills') && !row.selected && !row.conflict,
+        'Fresh capability listing did not see this profile’s inert marker')
     }],
     ['panel', () => verifyPanel(options)],
   ]) {
     await assertIdentity()
-    try { await run(); checks[name] = 'passed' }
+    try { checks[name] = (await run()) ?? 'passed' }
     catch (error) { failures.push(error); checks[name] = { error: error.message } }
-    save('candidate-checks.json', { checks, uncovered: [
-      ...(!oldId ? ['retained session and seeded workspace capability default'] : []),
-      'independent server revision attestation', 'nonempty history and other feature/resource surfaces',
-    ] })
+    save('candidate-checks.json', { restarted, checks })
   }
   const identity = await assertIdentity()
-  const sessions = await options.sessionFacts()
+  const sessions = await sessionFacts()
   save('candidate-final.json', { identity, sessions })
   assert(sessions.every(item => !item.running), 'The probe must not run a model turn')
-  if (ids) assert(ids.every(id => sessions.some(item => item.sessionId === id && item.agentAvailable && item.preset === 'weir')), 'Original or new live Weir session lost')
+  if (freshId) assert(sessions.some(item => item.sessionId === freshId && item.agentAvailable && item.preset === 'weir'), 'Fresh Weir session lost')
+  if (seed.history) {
+    const retained = assertHistory(sessions, seed.history)
+    if (!restarted) assert(retained.agentAvailable, 'The original mounted session was lost')
+  }
   if (failures.length) throw new AggregateError(failures, 'Candidate checks failed; see candidate-checks.json')
 }
