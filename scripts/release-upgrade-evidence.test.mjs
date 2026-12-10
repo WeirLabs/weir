@@ -64,6 +64,12 @@ test('candidate digest matches the installed package by path and bytes, includin
   assert.notEqual(payloadDigest({ ...files, 'lib/extra.bin': sha256('') }), digest)
 })
 
+const seedPreferences = {
+  settings: { ns: 'weir-settings', user: { notifyEnabled: false }, value: { notifyEnabled: false }, base: { notifyMinTurnSeconds: 10 } },
+  preset: { ns: 'agent-preset-registry', user: { selectedDefault: 'minimal' }, value: { selectedDefault: 'minimal' } },
+  defaults: ['minimal'],
+}
+
 function mountedHistory(row) {
   const { sessionId, title } = row
   const commandId = `${sessionId}:command`
@@ -80,7 +86,7 @@ function mountedHistory(row) {
     response: { status: 200, body: { type: 'server-response', rpcId, result: { ok: true, value } } }, at,
   })
   return {
-    'candidate-seed': { history: { sessionId, title, preset: 'weir', events } },
+    'candidate-seed': { ...seedPreferences, history: { sessionId, title, preset: 'weir', events } },
     'candidate-history': { ...row, events },
     'rpc-history-command': wire('commands/execute', { agentId: sessionId, line: '/capabilities receipt', submittedAttachments: [] }, { commandId, result: { kind: 'success', text } }, 'command', 10),
     'rpc-history-rename': wire('session/rename', { request: { sessionId, title } }, { title, seq: 3 }, 'rename', 20),
@@ -150,7 +156,10 @@ function matrixFixture(t, version = '2.7.5', previous = '2.7.4') {
       verdict: { candidateProbe: true, mode, native: application, verdict: restarted ? 'restart-verified' : 'applied' },
       session: { mode, before: oldId ? [row] : [], created: oldId ? { created: { sessionId: oldId } } : null },
       'candidate-created': { oldId, created: { sessionId: 'fresh', agentPreset: 'weir' } },
-      ...(oldId ? mountedHistory({ ...row, agentAvailable: !restarted }) : { 'candidate-seed': {} }),
+      ...(oldId ? mountedHistory({ ...row, agentAvailable: !restarted }) : { 'candidate-seed': seedPreferences }),
+      'candidate-preservation': { after: {
+        ...seedPreferences, settings: { ...seedPreferences.settings, base: { notifyMinTurnSeconds: 15 } },
+      } },
       'candidate-checks': { restarted, checks: { history: oldId ? 'passed' : 'not applicable: idle', preservation: 'passed', sessions: 'passed', capabilities: 'passed', panel: 'passed' } },
       'candidate-final': { identity: restarted ? cold : stamp, sessions: [...(oldId ? [{ ...row, agentAvailable: !restarted }] : []), { ...row, sessionId: 'fresh' }] },
       'candidate-capabilities': {
@@ -219,6 +228,54 @@ test('rejects corrupted, degraded, or incomplete proof with the exact leg diagno
   put(proof, original)
   writeFileSync(join(product, 'lib/asset.bin'), Buffer.from([0, 0xff, 0x80, 2]))
   assert.throws(check, /Stale package contents/)
+})
+
+test('requires raw seed and preservation receipts even when the summary passes', async (t) => {
+  const { check, load, put, root } = matrixFixture(t)
+  for (const [leg, name] of [['idle', 'candidate-seed'], ['mounted-73', 'candidate-preservation']]) {
+    const file = `${leg}/${name}.json`
+    await t.test(file, () => {
+      const original = load(file)
+      const path = join(root, file)
+      assert.equal(path, `${root}/${file}`)
+      rmSync(path)
+      try {
+        assert.throws(check, new RegExp(`Native Desktop leg ${leg}/run\\.json: .*${name}\\.json`))
+      } finally {
+        put(file, original)
+      }
+    })
+  }
+})
+
+test('rejects drift in the seeded and preserved preferences despite passing summaries', async (t) => {
+  const { check, load, put, change } = matrixFixture(t)
+  const seed = 'mounted-74/candidate-seed.json'
+  const post = 'idle/candidate-preservation.json'
+  for (const [label, file, mutate] of [
+    ['seed settings namespace', seed, o => { o.settings.ns = 'other' }],
+    ['seed explicit notification override', seed, o => { delete o.settings.user.notifyEnabled }],
+    ['seed effective notification setting', seed, o => { o.settings.value.notifyEnabled = true }],
+    ['seed Host default list', seed, o => { o.defaults = ['standard'] }],
+    ['post-update snapshot', post, o => { delete o.after }],
+    ['post-update explicit notification override', post, o => { o.after.settings.user.notifyEnabled = true }],
+    ['post-update effective notification setting', post, o => { o.after.settings.value.notifyEnabled = true }],
+    ['post-update preset namespace', post, o => { o.after.preset.ns = 'other' }],
+    ['post-update explicit preset selection', post, o => { delete o.after.preset.user.selectedDefault }],
+    ['post-update effective preset selection', post, o => { o.after.preset.value.selectedDefault = 'standard' }],
+    ['post-update Host default list', post, o => { o.after.defaults.push('standard') }],
+  ]) {
+    await t.test(label, () => {
+      const original = load(file)
+      change(file, mutate)
+      try {
+        const [leg, name] = file.split('/')
+        assert.throws(check, error => error.message.startsWith(`Native Desktop leg ${leg}/run.json: ${name}:`))
+      } finally {
+        put(file, original)
+      }
+    })
+  }
 })
 
 test('mounted history must retain the native event records, not just the inventory title', (t) => {
