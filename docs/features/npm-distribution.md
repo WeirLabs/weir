@@ -35,7 +35,7 @@ Weir 以 `weir-harness` 包发布到公共 npm registry。DSH 的插件管理原
 
 **Registry 安装的两道校验**：装前 preflight（`pnpm view` 读 peer，仅 registry spec 触发）与装后校验（恰好新增一个依赖、patch 可加载、peer 复查；失败回滚 profile 的 `package.json` + `pnpm-lock.yaml`）。路径/tarball 安装只有装后校验。
 
-**打版与发布分工**：`scripts/release.mjs` 编排——工作树干净检查 → CHANGELOG Unreleased 固化为版本段 → manifest version bump → check + 单测 + 集成测试门禁 → release commit → `git tag vX.Y.Z`，成功后只提示 `git push origin main` 与 `git push origin <tag>`。tag 推送后由 `.github/workflows/release.yml` 接管：先校验 tag 与 manifest 版本一致（防手工乱打 tag），再由 `prepare release notes` 提取 CHANGELOG 对应版本段并校验非空，随后经 npm Trusted Publishing（OIDC）带 `--provenance` 发布，最后只消费已验证的 `/tmp/release-notes.md` 创建 GitHub Release。
+**打版与发布分工**：`scripts/release.mjs` 在本地完成候选验证、提交与打 tag；只有 GitHub Actions 可以通过 OIDC 发布 npm 包和创建 GitHub Release。打版前的桌面证据与完整操作顺序见[发布指南](../contributing/releasing.md)。
 
 日常门禁由 `.github/workflows/ci.yml` 承担：push/PR 触发静态检查、单元测试、release 脚本测试与 pack 冒烟（prepack 门禁 + tarball 形状断言）。集成测试因依赖桌面运行时留在本地 release 门禁，不进 CI。
 
@@ -47,7 +47,7 @@ Weir 以 `weir-harness` 包发布到公共 npm registry。DSH 的插件管理原
 - tarball/路径安装绕过装前 preflight，兼容性问题只在装后暴露（仍回滚）——文档统一引导 registry 安装，tarball 仅用于发布前验证。
 - peer 区间上限随 DSH 升级维护：DSH 0.3 发布后由一次兼容性验证 + 区间放宽的小版本跟进。
 - `prepack` 任一门禁失败则 pack/publish 中止，不产生 tarball。
-- 启动诊断里的 `did not activate … failed to import` 只有一个含义：该行的模块说明符在 profile 里解析不到（预置行缺失不会产生这条诊断，patch 未命中只是被跳过并告警）。修法只有两种：补齐依赖，或把被指向的代码并回本包。
+- `failed to import` 表示该行未能加载，不等于 tarball 一定缺文件。看后面的首个具体错误：找不到模块时核对随包文件和导出；如果仅从旧版更新时缺少具名导出，要与该 profile 已加载的旧模块核对。单测或全新安装成功不能排除后者。
 - 永不发生：发布产物包含 `test/`、`scripts/` 或运行时不需要的开发文件（`files` 白名单 + packaging 单测双重保证）。
 
 ## 测试
