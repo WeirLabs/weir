@@ -1,4 +1,4 @@
-import { DEFAULT_HOT_MAX_ENTRIES, DEFAULT_HOT_MAX_TOKENS, hotTasteEntries, renderBoundedTasteEntries } from './prompt.js'
+import { DEFAULT_HOT_MAX_ENTRIES, DEFAULT_HOT_MAX_TOKENS, hotTasteEntries, renderBoundedTasteEntries } from './card.js'
 
 const engineering = ['architecture', 'coding', 'workflow', 'general']
 const design = ['ui', 'general']

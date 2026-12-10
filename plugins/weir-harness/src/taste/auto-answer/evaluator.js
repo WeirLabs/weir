@@ -1,6 +1,6 @@
 import { captureEventText } from '../capture/triggers.js'
 import { captureKeywords } from '../capture/window.js'
-import { DEFAULT_HOT_MAX_ENTRIES, DEFAULT_HOT_MAX_TOKENS, hotTasteEntries } from '../injection/prompt.js'
+import { DEFAULT_HOT_MAX_ENTRIES, DEFAULT_HOT_MAX_TOKENS, hotTasteEntries } from '../injection/card.js'
 import { extractJsonObject } from '../json.js'
 import { streamTasteSidecar } from '../sidecar.js'
 import { LIVE_STATUSES, redactLocalPaths } from '../store/contracts.js'
