@@ -189,6 +189,8 @@ Weir 是自身所管理 MCP server 的唯一挂载入口：用户经 Weir 配置
 
 **双预设读取归属与降级（fix-capability-read-preset-routing）**：普通 Weir 与 Weir Creative 的选择提供者可以在同一 Host 同时挂载；Badge/管理器/预设页的静默读取不能借用「最后挂载」的提供者。Host 对每个目标会话按已提交的当前预设投影选确切提供者（即使创建 header 仍写旧预设、或会话是冷读）；缺失、重复或在读取途中切换的归属返回明确不可用，不重启 Agent、不写会话日志、不改持久选择。若已接受选择记录有内容而库存读取不完整或回执带警告，已应用有效数量显示「未知／暂不可核实」和恢复提示，**不**把 0 个候选误称已应用空集，也不清空用户草稿；首次打开时基线未知，不以虚假的空集计算 +n/−m，用户明确核对并单独确认覆盖风险后才能再次 Apply。异步旧回执不能在新回执后覆盖页面。只有完整且无警告的真实空集才显示 0；已应用来源的预设保存继续要求回执摘要与修订证明，降级时禁用。
 
+**接收器生命周期**：Host 的读写接收器由当前 capability remote 插件 fiber 注册和释放。Typert 以同一套公开方法及参数注册；检查端点时同时核对内部服务键，不把仍指向旧根接收器的定义当作已恢复。旧定义释放后由当前 fiber 恢复注册，不覆盖旧根服务。对存活会话，唯一的本地 feed 也必须匹配宿主 `agentPresets.serviceFor` 返回的 MCP manager；缺少匹配时拒绝读写，不代理到旧接收器。无存活 Agent 的会话保留按投影预设及唯一 feed 的冷读规则。此修复不接管宿主的更新流程，也不改变 `restart-required`。
+
 **并发读取与降级诊断（2026-10-12 实况修复）**：Badge 与面板会并发请求同一会话的回执；provider 的 `fresh()` 曾先作废 epoch 再重新枚举，并发调用互相触发 stale-epoch 守卫，双双得到无错误详情的 `complete:false`（Badge 永久「?」）。修复后并发 `fresh()` 共享在途枚举（在途枚举本就是最新答案），stale-epoch 守卫仍拦截真正的中途失效（`sourceChanged`/Apply 作废旧结果）。Host 读服务在回执带 warning 时写一条 `weir/capability-read` 审计（方法、观察到的预设归属与 header 对照、live/prepared 来源、feed 数量、provider 状态原因，**不含技能名**），镜像到 `<cwd>/.weir/audit.jsonl`，供「已接受但不可核实」的现场定位。
 
 **视觉语言**（2026-10-06 `capabilities-panel-visual-polish`，skip_specs 纯视觉）：面板与弹层共用一套按 frame/header/tabs/list/row/tag/footer/state 分区的样式表——分段控件标签栏、带图标搜索框（焦点环）、sticky 分组标题（含计数徽标）、按 scope 着色的来源标签（Weir 内置/user/project/custom 四个色系）、行项 hover/选中/键盘焦点三态、MCP 与预设的卡片分组、loading 骨架行、error/unsupported/degraded 完整空态（图标+标题+说明+动作）、底栏 diff 徽标与主按钮层级、破坏操作用警示条；全部 `--dsw-*` token + hex fallback，深浅主题安全，过渡仅 hover/选中 120-160ms，可交互元素统一 focus-visible 环（环只在键盘等需要可见焦点的输入方式下绘制，指针点击不留下外框，见上文「焦点呈现按输入方式区分」）。行为零变化：hook 数、钉死的子节点路径、动词契约、t() 单参 echo-guard 契约全部保持，单测只加不缩。

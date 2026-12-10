@@ -1,22 +1,6 @@
-// Capability read remote (silent-capability-reads task 2.2): the plugin-owned
-// typert remote service that carries the Badge/manager READ operations
-// (receipt / list / conditions) off the /capabilities slash command, so reads
-// produce ZERO session-log events.
-//
-// Two halves sharing one module instance (the mcp-facade realm-bridge
-// pattern, docs/features/session-capability-manager.md):
-//
-//   - the PRESET-layer skill-selection plugin feeds the module-level BRIDGE
-//     with the faces the payloads need at apply and unregisters at dispose
-//     (preset services are invisible to the host-root gateway, S27);
-//   - the HOST-layer cordis plugin below creates the service, attaches the
-//     hand-built frozen typertRemote binding (validateBinding's exact shape,
-//     S27 — no @deepseek-ai/* import, no Remote decorators), publishes it on
-//     the host root, and registers a hand-written typert contribution
-//     (src-json codecs, zero generated artifacts).
-//
-// Each read observes the exact session's current preset and checks the same
-// ownership generation again after the payload resolves.
+// Silent capability reads and mutations: one typert contribution, with Host
+// receivers owned by the applying fiber and faces resolved in the session's
+// own preset scope. Neither the wire nor the command log carries the face.
 import { openCapabilityStore } from './store/store.js'
 import { buildReceiptPayload, buildListPayload, buildConditionsPayload, buildPresetsPayload, buildDefaultGetPayload } from './read-payloads.js'
 import { PRESET_SELECTED_EVENT } from './preset-invalidation.js'
@@ -24,8 +8,9 @@ import { createAudit } from '../shared/audit.js'
 import { mcpDiagnostic, sanitizeMcpPayload } from './mcp-diagnostics.js'
 import { createSkillScanPathRegistry } from './skill-scan-path-registry.js'
 
-/** The host-root service key the typert gateway resolves (S27: ctx.get from the host root). */
-export const CAPABILITY_READ_SERVICE_KEY = 'weirCapabilityRead'
+// The released root-fiber keys cannot be reclaimed. These internal keys stay
+// stable across subsequent revisions; the namespaces below stay on the wire.
+export const CAPABILITY_READ_SERVICE_KEY = 'weirCapabilityReadReceiver'
 /** The wire namespace: POST /api/weirCapabilities/<method>, client ctx.remote.weirCapabilities.*. */
 export const CAPABILITY_READ_NAMESPACE = 'weirCapabilities'
 /** The six read methods, each taking exactly one parameter. */
@@ -80,16 +65,17 @@ export function capabilityReadBridge(presetId) {
  * an old session keeps resolving its old revision after a config change or a
  * bundle toggle remounted the preset next to it. Everything is read through
  * caller-supplied ctx getters (never a static runtime import).
+ * @param {any} agent
  * @param {string} sessionId
+ * @param {string} presetId
  * @param {{ agents?: () => any, agentPresets?: () => any }} [runtime]
  */
-function sessionManager(sessionId, runtime) {
+function sessionManager(agent, sessionId, presetId, runtime) {
   try {
-    const agent = runtime?.agents?.()?.get?.(sessionId)
-    // A cold or unknown session has no live Agent and hence no retained mount.
     if (!agent?.ctx || agent.id !== sessionId) return undefined
     const registry = runtime?.agentPresets?.()
     if (typeof registry?.serviceFor !== 'function') return undefined
+    if (typeof registry.composedPreset === 'function' && registry.composedPreset(agent.ctx) !== presetId) return undefined
     return registry.serviceFor(agent, 'weirMcpManager') ?? undefined
   } catch { return undefined }
 }
@@ -97,14 +83,9 @@ function sessionManager(sessionId, runtime) {
 /**
  * Resolve the feed owning ONE session's read/mutation.
  *
- * A single feed is the fast path (no agent lookup). Several feeds for one
- * preset are legitimate — two retained revisions of the same preset stay
- * mounted while old sessions still use the old one — so the owner is the
- * unique feed whose `faces.mcpManager()` IS the manager the session's own
- * revision provides. Every other outcome fails closed with `owner-ambiguous`:
- * no runtime seam, a cold/unknown agent, a revision without a manager, no
- * matching feed, or several feeds sharing that manager (overlapping
- * generations of one revision). Never newest-wins.
+ * A live session must match its preset-owned MCP manager even with one local
+ * feed: a different ESM revision can own the live mount. With no live agent,
+ * only one feed for the explicit projected preset is usable (cold baseline).
  * @param {string} presetId
  * @param {string} sessionId
  * @param {{ agents?: () => any, agentPresets?: () => any }} [runtime]
@@ -112,9 +93,10 @@ function sessionManager(sessionId, runtime) {
 function sessionFeed(presetId, sessionId, runtime) {
   const feeds = bridgeFeeds.get(presetId)
   if (!feeds?.size) throw new CapabilityReadError('bridge-absent', `capability read: no feed for preset ${presetId}`)
-  if (feeds.size === 1) return [...feeds][0]
-  const ambiguous = reason => new CapabilityReadError('owner-ambiguous', `capability read: overlapping feeds for preset ${presetId}: ${reason}`)
-  const manager = sessionManager(sessionId, runtime)
+  const agent = runtime?.agents?.()?.get?.(sessionId)
+  if (!agent && feeds.size === 1) return [...feeds][0]
+  const ambiguous = reason => new CapabilityReadError('owner-ambiguous', `capability read: ${feeds.size > 1 ? 'overlapping feeds' : 'unverified feed'} for preset ${presetId}: ${reason}`)
+  const manager = sessionManager(agent, sessionId, presetId, runtime)
   if (manager === undefined) throw ambiguous(`session ${JSON.stringify(sessionId)} has no live agent with a preset-owned MCP manager`)
   const matches = [...feeds].filter(feed => {
     try { return feed.faces?.mcpManager?.() === manager } catch { return false }
@@ -248,7 +230,7 @@ export function createCapabilityReadService(dependencies = {}) {
   }
 }
 
-export const CAPABILITY_MUTATION_SERVICE_KEY = 'weirCapabilityMutation'
+export const CAPABILITY_MUTATION_SERVICE_KEY = 'weirCapabilityMutationReceiver'
 export const CAPABILITY_MUTATION_NAMESPACE = 'weirCapabilityMutations'
 export const CAPABILITY_MUTATION_METHODS = ['mutate', 'batch', 'skillPathAdd', 'skillPathRemove']
 
@@ -312,7 +294,9 @@ export function createCapabilityMutationService(dependencies = {}) {
   }
   // The same exact observation/feed/Profile recheck serves MCP and path writes.
   const ownershipAssertion = (sessionId, first) => async () => {
-    const current = await observe(sessionId)
+    const current = await observe(sessionId).catch(cause => {
+      throw new CapabilityReadError('owner-changed', 'capability mutation: session owner is no longer available', { cause })
+    })
     try {
       if (!sameMutationOwner(first, current)) throw new CapabilityReadError('owner-changed', 'capability mutation: session preset/profile/feed owner changed')
     } finally { current.lease[Symbol.dispose]() }
@@ -518,23 +502,24 @@ export function apply(ctx) {
   let disposed = false
   let retryQueued = false
   let registrationWarned = false
-  const endpointLive = endpoint => {
-    try { return Boolean(typert.local?.get?.(endpoint)) } catch { return false }
+  const contribution = capabilityContribution()
+  const endpointsComplete = () => {
+    try {
+      return contribution.invocations.every(expected => {
+        const actual = typert.local?.get?.(`${expected.namespace}/${expected.method}`)
+        return actual?.id === expected.id && actual.service === expected.service
+      })
+    } catch { return false }
   }
-  const endpointsComplete = () => CAPABILITY_ENDPOINTS.every(endpointLive)
   let readService
   let mutationService
-  // Provide one service unless another incarnation still holds the host-root
-  // key. A host-root provide lives on the ROOT fiber (S27: the gateway resolves
-  // ctx.get from the host root), so the first incarnation's receiver survives
-  // every reload; replacing it is neither possible nor needed. A lost race is
-  // not fatal — the retry below keeps every endpoint self-healing.
+  // Provision in the Host realm, but on this fiber, never on ctx.root.
   const ensureService = (key, service) => {
     try {
       const current = typeof ctx.get === 'function' ? ctx.get(key) : undefined
       if (current === service) return true
       if (current !== undefined) return false
-      ctx.root.reflect.provide(key, service)
+      ctx.reflect.provide(key, service)
       return true
     } catch { return false }
   }
@@ -548,7 +533,7 @@ export function apply(ctx) {
   const ensureContribution = () => {
     if (endpointsComplete()) return true
     try {
-      typert.register(capabilityContribution())
+      typert.register(contribution)
     } catch (cause) {
       if (!endpointsComplete()) {
         // A disposed fiber's rejection is terminal (the survivor owns the retry).
@@ -565,7 +550,7 @@ export function apply(ctx) {
     }
     return endpointsComplete()
   }
-  const ensureRegistered = () => ensureContribution()
+  const ensureRegistered = () => !disposed && ensureContribution()
   // Coalesce a burst of registry changes into one microtask. Waiting a turn also
   // lets the disposing incarnation finish synchronously releasing its service
   // keys, which a synchronous retry inside the change callback would still see.
@@ -575,8 +560,7 @@ export function apply(ctx) {
     queueMicrotask(() => {
       retryQueued = false
       if (disposed || endpointsComplete()) return
-      ensureServices()
-      ensureContribution()
+      if (ensureServices()) ensureContribution()
     })
   }
   // Latch disposal as early as the fiber allows, before a queued retry can run
@@ -591,13 +575,12 @@ export function apply(ctx) {
       warn(`weir capability read degraded: method=${facts.method} session=${facts.sessionId} preset=${facts.presetId} header=${facts.headerPreset} source=${facts.source} warnings=${facts.warnings.join(';')} provider=${facts.providerReason ?? '-'}: ${facts.providerError ?? '-'}`)
       audit({ id: facts.sessionId, header: { cwd: facts.cwd } }, 'capability-read', facts)
     }
-    // Per-session owner resolution reads the host agents registry and the
-    // preset registry lazily (both host-root services; no mount-time inject).
     const runtime = { agents: () => ctx.get?.('agents'), agentPresets: () => ctx.get?.('agentPresets') }
-    readService = createCapabilityReadService({ ensureRegistered, sessionQuery: () => ctx.get?.('sessionQuery'), onDegraded, ...runtime })
+    const sessionQuery = () => ctx.get?.('sessionQuery')
+    readService = createCapabilityReadService({ ensureRegistered, sessionQuery, onDegraded, ...runtime })
     readService.typertRemote = Object.freeze({ service: readService, serviceKey: CAPABILITY_READ_SERVICE_KEY, namespace: CAPABILITY_READ_NAMESPACE })
     Object.freeze(readService)
-    mutationService = createCapabilityMutationService({ ensureRegistered, sessionQuery: () => ctx.get?.('sessionQuery'), ...runtime })
+    mutationService = createCapabilityMutationService({ ensureRegistered, sessionQuery, ...runtime })
     mutationService.typertRemote = Object.freeze({ service: mutationService, serviceKey: CAPABILITY_MUTATION_SERVICE_KEY, namespace: CAPABILITY_MUTATION_NAMESPACE })
     Object.freeze(mutationService)
   } catch (cause) {
@@ -606,12 +589,12 @@ export function apply(ctx) {
   }
   // Provision BEFORE registering: the gateway resolves the service key of a
   // live definition, so an endpoint must never outlive its receiver.
-  ensureServices()
-  ensureContribution()
+  if (ensureServices()) ensureContribution()
   // Independent per-fiber subscription: hosts without it keep the older
   // self-heal-on-call behaviour (each service call still checks the endpoints).
   try {
     typert.local?.subscribe?.(() => { if (!endpointsComplete()) queueRetry() })
+    if (!endpointsComplete()) queueRetry()
   } catch (cause) {
     warn(`weir capability remote: registration watch failed (${cause instanceof Error ? cause.message : String(cause)}); the capability channel only self-heals on the next call`)
   }

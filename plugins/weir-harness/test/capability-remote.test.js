@@ -546,7 +546,7 @@ test('host apply publishes the frozen bindings and registers the one host-face c
   const registered = []
   const ctx = {
     get: name => (name === 'typert' ? { register: contribution => { registered.push(contribution) } } : undefined),
-    root: { reflect: { provide: (key, service) => provided.push({ key, service }) } },
+    reflect: { provide: (key, service) => provided.push({ key, service }) },
     logger: { warn() {} },
   }
   remoteApply(ctx)
@@ -603,7 +603,7 @@ test('host apply stays inert with a single warning when typert is unavailable or
   const warnings = []
   const silent = {
     get: () => undefined,
-    root: { reflect: { provide: () => { throw new Error('must not be reached') } } },
+    reflect: { provide: () => { throw new Error('must not be reached') } },
     logger: { warn: text => warnings.push(text) },
   }
   remoteApply(silent)
@@ -616,7 +616,7 @@ test('host apply stays inert with a single warning when typert is unavailable or
   let registrations = 0
   const throwing = {
     get: name => (name === 'typert' ? { register: () => { registrations += 1; throw new Error('duplicate contribution') } } : undefined),
-    root: { reflect: { provide: () => {} } },
+    reflect: { provide: () => {} },
     logger: { warn: text => warnings2.push(text) },
   }
   remoteApply(throwing)
@@ -629,7 +629,7 @@ test('host apply stays inert with a single warning when typert is unavailable or
   const warnings3 = []
   remoteApply({
     get: () => { throw new Error('context inactive') },
-    root: { reflect: { provide: () => {} } },
+    reflect: { provide: () => {} },
     logger: { warn: text => warnings3.push(text) },
   })
   expect(warnings3).toHaveLength(1)
@@ -676,16 +676,14 @@ test('the shipped contribution carries the package, face and both channels the r
   for (const invocation of contribution.invocations) {
     expect(invocation.id.startsWith('weir-harness.')).toBe(true)
     expect(invocation.id).toBe(`weir-harness.${invocation.namespace}.${invocation.method}`)
-    // Literal wire names: the gateway resolves these strings, not this module's constants.
-    expect(['weirCapabilityRead', 'weirCapabilityMutation']).toContain(invocation.service)
     expect(invocation.invocation).toEqual({ kind: 'direct' })
     expect(invocation.result).toEqual({ mode: 'src-json' })
   }
   const read = contribution.invocations.filter(entry => entry.namespace === 'weirCapabilities')
-  expect(read.every(entry => entry.service === 'weirCapabilityRead')).toBe(true)
+  expect(read.every(entry => entry.service === CAPABILITY_READ_SERVICE_KEY)).toBe(true)
   expect(read.every(entry => entry.parameters.length === 1 && entry.parameters[0].name === 'sessionId')).toBe(true)
   const mutation = contribution.invocations.filter(entry => entry.namespace === 'weirCapabilityMutations')
-  expect(mutation.every(entry => entry.service === 'weirCapabilityMutation')).toBe(true)
+  expect(mutation.every(entry => entry.service === CAPABILITY_MUTATION_SERVICE_KEY)).toBe(true)
   expect(mutation.map(entry => entry.parameters.map(parameter => parameter.name))).toEqual([
     ['sessionId', 'request'], ['sessionId', 'request'], ['sessionId', 'request'], ['sessionId', 'request'],
   ])
@@ -695,19 +693,22 @@ test('the shipped contribution survives the registry validatePackage, so registr
   const warnings = []
   const provided = []
   const captured = []
+  const descriptors = new Map()
   // The real registry's validatePackage, reproduced: a nonempty '#'-free package name,
   // a face restricted to host/client, and the package record keyed by face. It throws
   // instead of silently dropping the contribution.
   const typert = {
+    local: { get: endpoint => descriptors.get(endpoint) },
     register(contribution) {
       if (typeof contribution?.package !== 'string' || contribution.package.length === 0 || contribution.package.includes('#')) throw new TypeError('validatePackage: bad package')
       if (contribution?.face !== 'host' && contribution?.face !== 'client') throw new TypeError('validatePackage: bad face')
       captured.push(contribution)
+      for (const invocation of contribution.invocations) descriptors.set(`${invocation.namespace}/${invocation.method}`, invocation)
     },
   }
   const ctx = {
     get: name => (name === 'typert' ? typert : undefined),
-    root: { reflect: { provide: (key, service) => provided.push({ key, service }) } },
+    reflect: { provide: (key, service) => provided.push({ key, service }) },
     logger: { warn: text => warnings.push(text) },
   }
   remoteApply(ctx)
@@ -802,16 +803,16 @@ test('a duplicate registration race with every endpoint live is success, never a
   // Reproduces the ordinary reload overlap at the apply seam: another
   // incarnation already owns all ten endpoints, so the new generation must
   // neither re-register nor warn — its own listener owns the later recovery.
-  const endpoints = new Set(CAPABILITY_ENDPOINTS)
+  const endpoints = new Map(capabilityContribution().invocations.map(invocation => [`${invocation.namespace}/${invocation.method}`, invocation]))
   const warnings = []
   let registerCalls = 0
   const typert = {
-    local: { get: endpoint => (endpoints.has(endpoint) ? { id: endpoint } : undefined), hasSeen: endpoint => endpoints.has(endpoint), subscribe() {} },
+    local: { get: endpoint => endpoints.get(endpoint), hasSeen: endpoint => endpoints.has(endpoint), subscribe() {} },
     register: () => { registerCalls += 1; throw new Error('typert: package face "weir-harness#host" is already registered') },
   }
   const ctx = {
     get: name => (name === 'typert' ? typert : undefined),
-    root: { reflect: { provide: () => {} } },
+    reflect: { provide: () => {} },
     logger: { warn: text => warnings.push(text) },
     effect: fn => fn(),
   }
