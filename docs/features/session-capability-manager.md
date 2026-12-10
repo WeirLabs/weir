@@ -189,7 +189,7 @@ Weir 是自身所管理 MCP server 的唯一挂载入口：用户经 Weir 配置
 
 **双预设读取归属与降级（fix-capability-read-preset-routing）**：普通 Weir 与 Weir Creative 的选择提供者可以在同一 Host 同时挂载；Badge/管理器/预设页的静默读取不能借用「最后挂载」的提供者。Host 对每个目标会话按已提交的当前预设投影选确切提供者（即使创建 header 仍写旧预设、或会话是冷读）；缺失、重复或在读取途中切换的归属返回明确不可用，不重启 Agent、不写会话日志、不改持久选择。若已接受选择记录有内容而库存读取不完整或回执带警告，已应用有效数量显示「未知／暂不可核实」和恢复提示，**不**把 0 个候选误称已应用空集，也不清空用户草稿；首次打开时基线未知，不以虚假的空集计算 +n/−m，用户明确核对并单独确认覆盖风险后才能再次 Apply。异步旧回执不能在新回执后覆盖页面。只有完整且无警告的真实空集才显示 0；已应用来源的预设保存继续要求回执摘要与修订证明，降级时禁用。
 
-**接收器生命周期**：Host 的读写接收器由当前 capability remote 插件 fiber 注册和释放。Typert 以同一套公开方法及参数注册；检查端点时同时核对内部服务键，不把仍指向旧根接收器的定义当作已恢复。旧定义释放后由当前 fiber 恢复注册，不覆盖旧根服务。对存活会话，唯一的本地 feed 也必须匹配宿主 `agentPresets.serviceFor` 返回的 MCP manager；缺少匹配时拒绝读写，不代理到旧接收器。无存活 Agent 的会话保留按投影预设及唯一 feed 的冷读规则。此修复不接管宿主的更新流程，也不改变 `restart-required`。
+**接收器生命周期**：Host 的读写接收器由 capability remote 插件 fiber 提供，并随该 fiber 释放。宿主在空闲状态应用更新时，旧根服务可能仍然存在；旧定义撤下后，当前 fiber 用新的内部服务键恢复同一套公开方法及参数，不覆盖也不代理到旧根接收器。会话 feed 选择与变更规则不变；此修复不接管宿主的更新流程，也不改变 `restart-required`。
 
 **并发读取与降级诊断（2026-10-12 实况修复）**：Badge 与面板会并发请求同一会话的回执；provider 的 `fresh()` 曾先作废 epoch 再重新枚举，并发调用互相触发 stale-epoch 守卫，双双得到无错误详情的 `complete:false`（Badge 永久「?」）。修复后并发 `fresh()` 共享在途枚举（在途枚举本就是最新答案），stale-epoch 守卫仍拦截真正的中途失效（`sourceChanged`/Apply 作废旧结果）。Host 读服务在回执带 warning 时写一条 `weir/capability-read` 审计（方法、观察到的预设归属与 header 对照、live/prepared 来源、feed 数量、provider 状态原因，**不含技能名**），镜像到 `<cwd>/.weir/audit.jsonl`，供「已接受但不可核实」的现场定位。
 

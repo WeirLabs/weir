@@ -1,6 +1,22 @@
-// Silent capability reads and mutations: one typert contribution, with Host
-// receivers owned by the applying fiber and faces resolved in the session's
-// own preset scope. Neither the wire nor the command log carries the face.
+// Capability read remote (silent-capability-reads task 2.2): the plugin-owned
+// typert remote service that carries the Badge/manager READ operations
+// (receipt / list / conditions) off the /capabilities slash command, so reads
+// produce ZERO session-log events.
+//
+// Two halves sharing one module instance (the mcp-facade realm-bridge
+// pattern, docs/features/session-capability-manager.md):
+//
+//   - the PRESET-layer skill-selection plugin feeds the module-level BRIDGE
+//     with the faces the payloads need at apply and unregisters at dispose
+//     (preset services are invisible to the host-root gateway, S27);
+//   - the HOST-layer cordis plugin below creates the service, attaches the
+//     hand-built frozen typertRemote binding (validateBinding's exact shape,
+//     S27 — no @deepseek-ai/* import, no Remote decorators), provides it in
+//     the host realm on its own fiber, and registers a hand-written typert
+//     contribution (src-json codecs, zero generated artifacts).
+//
+// Each read observes the exact session's current preset and checks the same
+// ownership generation again after the payload resolves.
 import { openCapabilityStore } from './store/store.js'
 import { buildReceiptPayload, buildListPayload, buildConditionsPayload, buildPresetsPayload, buildDefaultGetPayload } from './read-payloads.js'
 import { PRESET_SELECTED_EVENT } from './preset-invalidation.js'
@@ -65,17 +81,16 @@ export function capabilityReadBridge(presetId) {
  * an old session keeps resolving its old revision after a config change or a
  * bundle toggle remounted the preset next to it. Everything is read through
  * caller-supplied ctx getters (never a static runtime import).
- * @param {any} agent
  * @param {string} sessionId
- * @param {string} presetId
  * @param {{ agents?: () => any, agentPresets?: () => any }} [runtime]
  */
-function sessionManager(agent, sessionId, presetId, runtime) {
+function sessionManager(sessionId, runtime) {
   try {
+    const agent = runtime?.agents?.()?.get?.(sessionId)
+    // A cold or unknown session has no live Agent and hence no retained mount.
     if (!agent?.ctx || agent.id !== sessionId) return undefined
     const registry = runtime?.agentPresets?.()
     if (typeof registry?.serviceFor !== 'function') return undefined
-    if (typeof registry.composedPreset === 'function' && registry.composedPreset(agent.ctx) !== presetId) return undefined
     return registry.serviceFor(agent, 'weirMcpManager') ?? undefined
   } catch { return undefined }
 }
@@ -83,9 +98,14 @@ function sessionManager(agent, sessionId, presetId, runtime) {
 /**
  * Resolve the feed owning ONE session's read/mutation.
  *
- * A live session must match its preset-owned MCP manager even with one local
- * feed: a different ESM revision can own the live mount. With no live agent,
- * only one feed for the explicit projected preset is usable (cold baseline).
+ * A single feed is the fast path (no agent lookup). Several feeds for one
+ * preset are legitimate — two retained revisions of the same preset stay
+ * mounted while old sessions still use the old one — so the owner is the
+ * unique feed whose `faces.mcpManager()` IS the manager the session's own
+ * revision provides. Every other outcome fails closed with `owner-ambiguous`:
+ * no runtime seam, a cold/unknown agent, a revision without a manager, no
+ * matching feed, or several feeds sharing that manager (overlapping
+ * generations of one revision). Never newest-wins.
  * @param {string} presetId
  * @param {string} sessionId
  * @param {{ agents?: () => any, agentPresets?: () => any }} [runtime]
@@ -93,10 +113,9 @@ function sessionManager(agent, sessionId, presetId, runtime) {
 function sessionFeed(presetId, sessionId, runtime) {
   const feeds = bridgeFeeds.get(presetId)
   if (!feeds?.size) throw new CapabilityReadError('bridge-absent', `capability read: no feed for preset ${presetId}`)
-  const agent = runtime?.agents?.()?.get?.(sessionId)
-  if (!agent && feeds.size === 1) return [...feeds][0]
-  const ambiguous = reason => new CapabilityReadError('owner-ambiguous', `capability read: ${feeds.size > 1 ? 'overlapping feeds' : 'unverified feed'} for preset ${presetId}: ${reason}`)
-  const manager = sessionManager(agent, sessionId, presetId, runtime)
+  if (feeds.size === 1) return [...feeds][0]
+  const ambiguous = reason => new CapabilityReadError('owner-ambiguous', `capability read: overlapping feeds for preset ${presetId}: ${reason}`)
+  const manager = sessionManager(sessionId, runtime)
   if (manager === undefined) throw ambiguous(`session ${JSON.stringify(sessionId)} has no live agent with a preset-owned MCP manager`)
   const matches = [...feeds].filter(feed => {
     try { return feed.faces?.mcpManager?.() === manager } catch { return false }
@@ -294,9 +313,7 @@ export function createCapabilityMutationService(dependencies = {}) {
   }
   // The same exact observation/feed/Profile recheck serves MCP and path writes.
   const ownershipAssertion = (sessionId, first) => async () => {
-    const current = await observe(sessionId).catch(cause => {
-      throw new CapabilityReadError('owner-changed', 'capability mutation: session owner is no longer available', { cause })
-    })
+    const current = await observe(sessionId)
     try {
       if (!sameMutationOwner(first, current)) throw new CapabilityReadError('owner-changed', 'capability mutation: session preset/profile/feed owner changed')
     } finally { current.lease[Symbol.dispose]() }
@@ -575,12 +592,13 @@ export function apply(ctx) {
       warn(`weir capability read degraded: method=${facts.method} session=${facts.sessionId} preset=${facts.presetId} header=${facts.headerPreset} source=${facts.source} warnings=${facts.warnings.join(';')} provider=${facts.providerReason ?? '-'}: ${facts.providerError ?? '-'}`)
       audit({ id: facts.sessionId, header: { cwd: facts.cwd } }, 'capability-read', facts)
     }
+    // Per-session owner resolution reads the host agents registry and the
+    // preset registry lazily (both host-root services; no mount-time inject).
     const runtime = { agents: () => ctx.get?.('agents'), agentPresets: () => ctx.get?.('agentPresets') }
-    const sessionQuery = () => ctx.get?.('sessionQuery')
-    readService = createCapabilityReadService({ ensureRegistered, sessionQuery, onDegraded, ...runtime })
+    readService = createCapabilityReadService({ ensureRegistered, sessionQuery: () => ctx.get?.('sessionQuery'), onDegraded, ...runtime })
     readService.typertRemote = Object.freeze({ service: readService, serviceKey: CAPABILITY_READ_SERVICE_KEY, namespace: CAPABILITY_READ_NAMESPACE })
     Object.freeze(readService)
-    mutationService = createCapabilityMutationService({ ensureRegistered, sessionQuery, ...runtime })
+    mutationService = createCapabilityMutationService({ ensureRegistered, sessionQuery: () => ctx.get?.('sessionQuery'), ...runtime })
     mutationService.typertRemote = Object.freeze({ service: mutationService, serviceKey: CAPABILITY_MUTATION_SERVICE_KEY, namespace: CAPABILITY_MUTATION_NAMESPACE })
     Object.freeze(mutationService)
   } catch (cause) {

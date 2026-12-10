@@ -141,20 +141,20 @@ test('the mutation channel rides the one host-face contribution with sessionId a
 })
 
 test('host self-healing verifies every read and write endpoint independently', async () => {
-  const live = new Set()
+  const live = new Map()
   const registrations = []
   const provided = []
   const typert = {
-    local: { get: key => live.has(key) ? { id: key } : undefined, hasSeen: key => live.has(key), subscribe() {} },
+    local: { get: key => live.get(key), hasSeen: key => live.has(key), subscribe() {} },
     register(contribution) {
       registrations.push(contribution)
-      for (const invocation of contribution.invocations) live.add(`${invocation.namespace}/${invocation.method}`)
+      for (const invocation of contribution.invocations) live.set(`${invocation.namespace}/${invocation.method}`, invocation)
     },
   }
   const observation = id => ({ header: { id, cwd: '/ws' }, projections: { values: { agentPreset: 'weir' } }, events: [], [Symbol.dispose]() {} })
   const ctx = {
     get: name => name === 'typert' ? typert : name === 'sessionQuery' ? { observeSession: async id => observation(id) } : undefined,
-    root: { reflect: { provide: (key, service) => provided.push({ key, service }) } },
+    reflect: { provide: (key, service) => provided.push({ key, service }) },
     logger: { warn() {} },
     emit() {},
     effect: fn => fn(),
