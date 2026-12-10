@@ -55,7 +55,7 @@
 
 `classifyCompactionOutcome` 保持结构化 code 优先：`busy` 才判 busy，其他 string code 一律 failed；仅缺少 string code 才使用遗留消息匹配。busy 的分类不意味着重试。审计走 cordis + `.weir/audit.jsonl`，不写自定义 Session 事件。
 
-`weirContextTracker` v3 仅从原生事件推导可见记录：相邻的单项 `compaction/prune` 与指针 `tool/result` replacement 聚为一批，成功的 `reread_observation` 追加结果更新回读标记。回收量用原生影子 token 数减去指针字符数除以四的向上取整值，因而是估算值。冷读可重建同一投影；wire 仅公开批次、回读序号和摘要，不公开原文、工具参数或跟踪器内部表。明细保留最近 128 批和 256 个回读序号；累计计数不随批次淘汰。没有对应投影明细时，聊天行从指针恢复单项明细、粗估回收量，并按相邻的替换事件归并同批条目。
+`weirContextTrackerV3` 从原生事件推导可见记录。这个键标识第 3 版状态格式，不随包版本变化；旧会话可保留原来的 `weirContextTracker`，新读者遇到只有旧键的检查点时会从日志重建，不改写历史。相邻的单项 `compaction/prune` 与指针 `tool/result` replacement 聚为一批，成功的 `reread_observation` 追加结果更新回读标记。回收量用原生影子 token 数减去指针字符数除以四的向上取整值，因而是估算值。wire 仅公开批次、回读序号和摘要，不公开原文、工具参数或跟踪器内部表。明细保留最近 128 批和 256 个回读序号；累计计数不随批次淘汰。没有对应投影明细时，聊天行从指针恢复单项明细、粗估回收量，并按相邻的替换事件归并同批条目。
 
 ## 边界与失败语义
 

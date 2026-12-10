@@ -37,7 +37,7 @@ Weir 是以 Orchestrator 为中心的编排式多 Agent 预设：主 Agent 派�
   - 显式排除常驻 `kind === 'bash'` 后台任务与进入 `idle` 驻留态的 `continuable` 子代理；受监督成员处于供应商错误退避间隙（底层 Agent 瞬时 `idle` 但监督态仍为 `running`）时仍归类为 `retrying` 活跃态；
   - 读取黑板条目计数时绕过会抢占写锁或创建规范侧车的事务路径，采用纯只读观测；
   - 对未加载的冷会话经 `sessionQuery.observeSession` 读取静态投影并在 `finally` 中释放，绝不激活冷会话。
-  - 遮蔽指标来自 `weirContextTracker`：活会话用 `contextGuard` 探针读取当前开关与累计指标；冷会话只读投影摘要，有历史时显示累计指标，不推断压力或开关状态。
+  - 遮蔽指标来自[上下文跟踪投影](context-pressure-guard.md)：活会话用 `contextGuard` 探针读取当前开关与累计指标；冷会话只读当前格式的投影摘要，有历史时显示累计指标，不推断压力或开关状态。
 - **只读 HTTP 视图端点（`src/status/endpoint.js`）**：挂在既有 `weir-notify` profile 行下（复用 `./notify` subpath，避免触发 S19 重启要求），注册 `POST /api/weir-status/view`（单会话完整快照）与 `POST /api/weir-status/sidebar`（最多 100 个会话的轻量批量快照，跳过详情探针与冷读）。
 - **客户端分块与设计系统契约**：
   - `lib/client.status-model.js`：纯状态映射、耗时格式化与秒级推进投影、子代理去重分组、轮询策略与中英双语字典（命名空间 `settings.weir.status`），零 DOM 依赖；

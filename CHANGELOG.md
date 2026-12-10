@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- [上下文压力保护](docs/features/context-pressure-guard.md)：保留旧 Weir 会话时，新会话的遮蔽记录不再与旧版争用同一个状态键；已有会话日志无需迁移。
+
 ## [2.7.4] - 2026-12-10
 
 ### Added
