@@ -32,6 +32,8 @@ export function classifyCandidate(update, { from, to, registry }, ui, installed)
 }
 
 const marker = 'registry-qa-readback'
+const receiptCommand = '/capabilities receipt'
+
 export function prepareCandidate(dshHome) {
   const dir = join(dshHome, 'skills', marker)
   mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -62,18 +64,23 @@ export async function seedCandidate(rpc, save, sessionFacts, oldId) {
   assert.equal(seeded.settings.value.notifyEnabled, false)
   assert.equal(seeded.preset.user.selectedDefault, selectedDefault)
   assert.deepEqual(seeded.defaults, [selectedDefault])
-  let history
+  let history, historyRecords
   if (oldId) {
+    const executed = await rpc('commands/execute', { agentId: oldId, line: receiptCommand, submittedAttachments: [] }, 'rpc-history-command.json')
+    assert(executed?.commandId && executed.result?.kind === 'success' && executed.result.text, 'Predecessor capability command did not return a receipt')
     const title = `Registry QA retained Weir ${randomUUID()}`
-    const renamed = await rpc('session/rename', { request: { sessionId: oldId, title } })
+    const renamed = await rpc('session/rename', { request: { sessionId: oldId, title } }, 'rpc-history-rename.json')
     assert.equal(renamed.title, title)
-    assert(Number.isInteger(renamed.seq) && renamed.seq > 0, 'Rename did not add a durable session event')
+    assert(Number.isSafeInteger(renamed.seq) && renamed.seq > 0, 'Rename did not add a durable session event')
     history = { sessionId: oldId, preset: 'weir', title }
     assertHistory(await sessionFacts(), history)
+    historyRecords = await readHistory(rpc, 'before', history, renamed.seq, executed.commandId)
+    assert(historyRecords.done.event.data.text === executed.result.text, 'Native command/done text differs from the executed receipt')
+    history.events = historyIndex(historyRecords)
   }
   const seed = { ...seeded, history }
   save('candidate-seed.json', seed)
-  return seed
+  return { ...seed, historyRecords }
 }
 
 function assertHistory(sessions, history) {
@@ -82,6 +89,42 @@ function assertHistory(sessions, history) {
   assert.equal(row.title, history.title, 'Persisted session title changed')
   assert.equal(row.preset, history.preset, 'Persisted session preset changed')
   return row
+}
+
+// In rc.5, rename appends session/title. Pin its inclusive cut so the same
+// passive page covers the command and rename without replaying either action.
+async function readHistory(rpc, phase, { sessionId, title }, throughSeq, commandId) {
+  const page = await rpc('session/events', { request: { address: { kind: 'session', sessionId }, throughSeq, maxMessages: 1 } }, `rpc-history-${phase}.json`)
+  assert.equal(page.cursor, throughSeq, 'Unexpected native history cut')
+  assert.equal(page.hasMore, false, 'Unexpected pagination in the predecessor history')
+  const record = (type, match) => {
+    const matches = page.records.filter(({ type: kind, event }) => kind === 'event' && event.type === type && match(event))
+    assert.equal(matches.length, 1, `Missing or ambiguous native ${type} record`)
+    return matches[0]
+  }
+  const rename = record('session/title', ({ seq, data }) => seq === throughSeq && data.title === title && data.source?.kind === 'user')
+  const run = record('command/run', ({ data }) => data.commandId === commandId && data.name === 'capabilities' &&
+    data.args === ' receipt' && data.source?.kind === 'user')
+  const done = record('command/done', ({ data }) => data.commandId === commandId && data.kind === 'success')
+  assert(run.event.seq < done.event.seq && done.event.seq < rename.event.seq, 'Unexpected native history record order')
+  return { rename, run, done }
+}
+
+function historyIndex({ rename, run, done }) {
+  return { cursor: rename.event.seq, renameSeq: rename.event.seq, commandId: run.event.data.commandId,
+    commandRunSeq: run.event.seq, commandDoneSeq: done.event.seq }
+}
+
+export async function verifyCandidateHistory({ rpc, save, sessionFacts, seed, restarted }) {
+  if (!seed.history) return 'not applicable: idle (no predecessor Weir session)'
+  const row = assertHistory(await sessionFacts(), seed.history)
+  const { cursor, commandId } = seed.history.events
+  const records = await readHistory(rpc, 'after', seed.history, cursor, commandId)
+  for (const [key, record] of Object.entries(records)) {
+    assert.deepEqual(record, seed.historyRecords[key], `Retained native ${record.event.type} record changed`)
+  }
+  save('candidate-history.json', { ...row, events: historyIndex(records) })
+  if (!restarted) assert(row.agentAvailable && !row.running, 'The original mounted session was lost')
 }
 
 export function assertUsefulReceipt(value) {
@@ -171,12 +214,7 @@ export async function probeCandidate(options) {
   const failures = []
   const checks = {}
   for (const [name, run] of [
-    ['history', async () => {
-      if (!seed.history) return 'not applicable: idle (no predecessor Weir session)'
-      const row = assertHistory(await sessionFacts(), seed.history)
-      save('candidate-history.json', row)
-      if (!restarted) assert(row.agentAvailable && !row.running, 'The original mounted session was lost')
-    }],
+    ['history', () => verifyCandidateHistory(options)],
     ['preservation', async () => {
       const after = await preferences(rpc)
       save('candidate-preservation.json', { after })

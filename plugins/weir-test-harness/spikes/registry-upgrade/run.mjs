@@ -108,10 +108,12 @@ function diskVersion(expected) {
 
 // Only preparation/verification RPCs. The Electron scheme supplies the QA
 // Host's own authentication; no cookie, token, or personal Host is accessed.
-async function rpc(method, args) {
+async function rpc(method, args, evidenceName) {
   assert(['pluginManager/listBundles', 'session/create', 'session/list', 'weirCapabilities/receipt'].includes(method) ||
-    probe && ['weirCapabilities/list', 'session/rename', 'settings/describe', 'settings/update', 'agentPresets/list'].includes(method))
+    probe && ['weirCapabilities/list', 'settings/describe', 'settings/update', 'agentPresets/list'].includes(method) ||
+    probe && mode === 'mounted' && ['commands/execute', 'session/rename', 'session/events'].includes(method))
   const request = { type: 'client-request', rpcId: randomUUID(), method, payload: { args } }
+  const at = Date.now()
   const response = await evaluate(`(async () => {
     if (location.origin !== 'dsh-app://app') throw Error('Not Desktop product renderer');
     const res = await fetch(${JSON.stringify('/api/' + method)}, { method: 'POST', headers: {'content-type': 'application/json'},
@@ -119,12 +121,16 @@ async function rpc(method, args) {
     return { status: res.status, body: await res.json() };
   })()`)
   if (probe) {
-    const name = `rpc-${request.rpcId}.json`
+    const name = evidenceName ?? `rpc-${request.rpcId}.json`
     // Don't save unrelated settings namespaces (even in the fresh profile).
     if (method === 'settings/describe' && response.body?.result?.value?.namespaces) {
       response.body.result.value.namespaces = response.body.result.value.namespaces.filter(ns => ['weir-settings', 'agent-preset-registry'].includes(ns.ns))
     }
-    save(name, { request, response })
+    save(name, { request, response, ...(evidenceName && { at }) })
+    if (evidenceName) {
+      assert.equal(response.body?.type, 'server-response', `${method}: missing native response envelope`)
+      assert.equal(response.body.rpcId, request.rpcId, `${method}: native RPC ID mismatch`)
+    }
   }
   assert.equal(response.status, 200, `${method}: ${JSON.stringify(response.body)}`)
   const result = unwrap(response.body)

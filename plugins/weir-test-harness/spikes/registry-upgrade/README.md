@@ -55,6 +55,11 @@ WEIR_QA_FROM=2.7.3 node "$fixture/run.mjs" idle --candidate-probe
 - **`applied`，退出 `0`**：原生 UI 明确显示目标已运行，无 restore 或 restart；继续在原 Host、原窗口、原隔离 profile 验证。旧 mounted 会话必须仍在，不准用重启掩盖能力读取或面板失败。
 - **`fixture-or-unexpected-result`，退出 `2`**：原生失败、恢复旧版（包括恢复本身要求重启）、目标未在磁盘、或任一后续断言不成立。`verdict.json` 保留原生 `native` / `restartReason`；完整结果/restore 与 UI 在 `native-rpc.json`、`update-result.json`、`outcome.json` 和 `outcome.png`。
 
-两种通过都要求同一个用户显式覆盖（`notifyEnabled=false`、默认预设 `minimal`）仍有效；mounted 还必须保留由原生 `session/rename` 写入的唯一 Weir 会话标题与原会话 ID/预设。新建 Weir 必须读出非空、无降级的实际 capability receipt，并列出隔离用户 Skill marker。首次 trusted 点击「偏好与品味」才请求 `client.taste-page.js`；CDP 被动验证 HTTP `200`、未使用缓存、目标 revision 及与安装 chunk 匹配的响应字节。再打开可编辑的新建偏好表单，不保存。详见 `candidate-checks.json`、`candidate-*.json`、`rpc-*.json`、`candidate-panel.png` 和 `cleanup.json`。
+两种通过都要求同一个用户显式覆盖（`notifyEnabled=false`、默认预设 `minimal`）仍有效。mounted 在更新前对旧会话执行一次离线 `/capabilities receipt`，再用 `session/rename` 写入唯一标题；在更新前及目标版生效后，对同一会话用只读 `session/events` 读取以 rename 序号为上界的同一页，比较 `session/title` 和配对的 `command/run`、`command/done` 完整记录。仅保留列表中的标题不足以通过；更新后不重跑命令、不重命名、不恢复旧 Agent。
+
+- `candidate-seed.json` 的 `history` 和 `candidate-history.json` 保留原字段，新增 `events: { cursor, renameSeq, commandId, commandRunSeq, commandDoneSeq }`；`cursor` 与 `renameSeq` 相同。idle 不产生这些会话历史证据。
+- `rpc-history-command.json`、`rpc-history-rename.json` 和 `rpc-history-{before,after}.json` 保存原生请求与响应（无认证头）及请求起始时间 `at`（Unix 毫秒，与 `native-rpc.json` 对照）。可按 `request.payload.args` 确认会话、读取上界及操作，再从 `response.body.result.value.records` 核对三条记录；命令完成记录的 `data.text` 必须与初次命令响应的 `result.text` 一致。
+
+新建 Weir 必须读出非空、无降级的实际 capability receipt，并列出隔离用户 Skill marker。首次 trusted 点击「偏好与品味」才请求 `client.taste-page.js`；CDP 被动验证 HTTP `200`、未使用缓存、目标 revision 及与安装 chunk 匹配的响应字节。再打开可编辑的新建偏好表单，不保存。详见 `candidate-checks.json`、`candidate-*.json`、`rpc-*.json`、`candidate-panel.png` 和 `cleanup.json`。
 
 探针不覆盖跨版本会话写入、模型对话、其它功能面、连续升级或独立的服务端模块归属。只有打包产物对应的完整真机矩阵才可作为发布验收，scratch 候选和单次 idle 对照不能代替。
