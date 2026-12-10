@@ -3,8 +3,8 @@
 //
 //   node scripts/release.mjs <X.Y.Z> [--dry-run] [--skip-it]
 //
-// Sequence: clean-worktree check → CHANGELOG finalize → manifest bump →
-// gates (check, unit tests, integration tests) → commit → tag.
+// Sequence: clean-worktree check → native Desktop evidence precheck →
+// CHANGELOG and manifest writes → check, unit and integration gates → commit → tag.
 // npm publication runs only through GitHub Actions after main and the tag are pushed.
 // --no-publish is accepted as a deprecated no-op.
 // --dry-run computes everything in memory, still runs the gates, and never
@@ -13,8 +13,9 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { requireUpgradeEvidence } from './release-upgrade-evidence.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const CHANGELOG = join(ROOT, 'CHANGELOG.md')
@@ -131,9 +132,14 @@ export async function main(argv) {
     if (e.status !== 1) throw e // status 1 = tag absent, as required
   }
 
-  // 2. compute transforms
+  // 2. Compute the release in memory, then check evidence before any writes.
+  const currentManifest = readFileSync(MANIFEST, 'utf8')
+  const manifest = bumpManifestVersion(currentManifest, version)
+  const { digest, integrity } = requireUpgradeEvidence(process.env.WEIR_UPGRADE_EVIDENCE, {
+    version, previous: JSON.parse(currentManifest).version, product: dirname(MANIFEST), manifest,
+  })
+  console.log(`\n=== precheck: native Desktop upgrade matrix verified (sha256:${digest}; tarball ${integrity})`)
   const changelog = finalizeChangelog(readFileSync(CHANGELOG, 'utf8'), version, today())
-  const manifest = bumpManifestVersion(readFileSync(MANIFEST, 'utf8'), version)
   console.log(`release ${tag}: CHANGELOG finalized, manifest bumped to ${version}${dryRun ? ' (dry-run: not writing)' : ''}`)
 
   // 3. write (skipped in dry-run)

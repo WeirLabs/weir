@@ -1,0 +1,304 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { gunzipSync, gzipSync } from 'node:zlib'
+import { payloadDigest, releasePayload, requireUpgradeEvidence } from './release-upgrade-evidence.mjs'
+
+const version = '2.7.5'
+const manifest = (version) => JSON.stringify({ name: 'weir-harness', version, files: ['lib'] }, null, 2) + '\n'
+const changelog = '# Changelog\n\n## [Unreleased]\n\n- Native Desktop update fix\n\n## [2.7.4] - 2026-12-10\n'
+const publicPins = {
+  '2.7.3': 'sha512-PfaqunGdayFR3IqeeqbHB+FovSwyEB2MRkB8h5meYK+WVfhKoOxSwsQCEXRIcydyKsKCQd8cK2Va4oae2tWARg==',
+  '2.7.4': 'sha512-rZGA92+ewXiGPp1186IZ4Auc8DBAgy5u8S1EWO7hFYYFRyVJezIZlHJJznK5VH8Rftu99PWXGQoMxKIUZe9O6Q==',
+}
+const targetIntegrity = `sha512-${Buffer.alloc(64, 1).toString('base64')}`
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
+const packedPaths = ['package.json', 'README.md', 'LICENSE', 'lib/asset.bin', 'lib/client.taste-page.js']
+const fileProof = (dir) => Object.fromEntries(packedPaths.map(path => [path, sha256(readFileSync(join(dir, path)))]))
+
+function fixture(t) {
+  const prefix = fileURLToPath(new URL('../.weir-release-test-', import.meta.url))
+  const root = mkdtempSync(prefix)
+  t.after(() => {
+    assert.equal(root.slice(0, -6), prefix)
+    rmSync(root, { recursive: true })
+  })
+  const product = join(root, 'plugins', 'weir-harness')
+  mkdirSync(join(product, 'lib'), { recursive: true })
+  const bytes = Buffer.from([0, 0xff, 0x80, 1])
+  writeFileSync(join(product, 'package.json'), manifest('2.7.4'))
+  writeFileSync(join(product, 'README.md'), 'packed by npm outside the files whitelist\n')
+  writeFileSync(join(product, 'LICENSE'), 'also packed by npm\n')
+  writeFileSync(join(product, 'lib/asset.bin'), bytes)
+  writeFileSync(join(product, 'lib/client.taste-page.js'), '/* target panel */\n')
+  writeFileSync(join(product, 'not-packed.txt'), 'dev only\n')
+  const installed = join(root, 'installed')
+  mkdirSync(join(installed, 'lib'), { recursive: true })
+  writeFileSync(join(installed, 'package.json'), manifest(version))
+  for (const path of packedPaths.slice(1)) cpSync(join(product, path), join(installed, path))
+  return { root, product, installed }
+}
+
+test('candidate digest matches the installed package by path and bytes, including binary assets and npm auto-inclusions', (t) => {
+  const { product, installed } = fixture(t)
+  const digest = releasePayload(product, manifest(version))
+  const files = fileProof(installed)
+  assert.equal(digest, payloadDigest(files))
+  assert.equal(digest, payloadDigest(Object.fromEntries(Object.entries(files).reverse())))
+  assert.equal(readFileSync(join(product, 'package.json'), 'utf8'), manifest('2.7.4'))
+  assert.notEqual(releasePayload(product, manifest('2.7.6')), digest)
+  writeFileSync(join(product, 'not-packed.txt'), 'different dev bytes\n')
+  assert.equal(releasePayload(product, manifest(version)), digest)
+  for (const path of ['README.md', 'LICENSE', 'lib/asset.bin']) {
+    const original = readFileSync(join(product, path))
+    const changed = Buffer.from(original)
+    changed[0] ^= 1
+    writeFileSync(join(product, path), changed)
+    assert.notEqual(releasePayload(product, manifest(version)), digest, path)
+    writeFileSync(join(product, path), original)
+  }
+  assert.notEqual(payloadDigest({ ...files, 'lib/extra.bin': sha256('') }), digest)
+})
+
+function mountedHistory(row) {
+  const { sessionId, title } = row
+  const commandId = `${sessionId}:command`
+  const text = '{"status":"applied"}'
+  const events = { cursor: 3, renameSeq: 3, commandId, commandRunSeq: 1, commandDoneSeq: 2 }
+  const page = { cursor: 3, hasMore: false, records: [
+    ['command/run', { commandId, name: 'capabilities', args: ' receipt', source: { kind: 'user' } }],
+    ['command/done', { commandId, kind: 'success', text }],
+    ['session/title', { title, source: { kind: 'user' }, messageSeqs: [] }],
+  ].map(([type, data], i) => ({ type: 'event', event: { type, data, seq: i + 1, time: i + 1 } })) }
+  const request = { address: { kind: 'session', sessionId }, throughSeq: 3, maxMessages: 1 }
+  const wire = (method, args, value, rpcId, at) => ({
+    request: { type: 'client-request', method, rpcId, payload: { args } },
+    response: { status: 200, body: { type: 'server-response', rpcId, result: { ok: true, value } } }, at,
+  })
+  return {
+    'candidate-seed': { history: { sessionId, title, preset: 'weir', events } },
+    'candidate-history': { ...row, events },
+    'rpc-history-command': wire('commands/execute', { agentId: sessionId, line: '/capabilities receipt', submittedAttachments: [] }, { commandId, result: { kind: 'success', text } }, 'command', 10),
+    'rpc-history-rename': wire('session/rename', { request: { sessionId, title } }, { title, seq: 3 }, 'rename', 20),
+    'rpc-history-before': wire('session/events', { request }, page, 'before', 30),
+    'rpc-history-after': wire('session/events', { request }, page, 'after', 110),
+  }
+}
+
+function matrixFixture(t, version = '2.7.5', previous = '2.7.4') {
+  const { root, product, installed } = fixture(t)
+  const registry = 'http://127.0.0.1:50000/'
+  const pkg = 'weir-harness'
+  const matrix = { version, legs: [...(version === '2.7.5' ? ['mounted-73/run.json'] : []), 'mounted-74/run.json', 'idle/run.json'] }
+  const matrixPath = join(root, 'matrix.json')
+  writeFileSync(join(installed, 'package.json'), manifest(version))
+  writeFileSync(join(product, 'package.json'), manifest(previous))
+  const files = fileProof(installed)
+  const put = (path, value) => writeFileSync(join(root, path), JSON.stringify(value))
+  const load = path => JSON.parse(readFileSync(join(root, path), 'utf8'))
+  const change = (path, mutate) => {
+    const value = load(path)
+    mutate(value)
+    put(path, value)
+  }
+  put('matrix.json', matrix)
+  for (const [leg, from, mode, restarted] of [
+    ...(version === '2.7.5' ? [['mounted-73', '2.7.3', 'mounted', true]] : []),
+    ['mounted-74', previous, 'mounted', true], ['idle', previous, 'idle', false],
+  ]) {
+    mkdirSync(join(root, leg))
+    const profile = join(root, leg, 'profile')
+    const dshHome = join(root, leg, 'dsh')
+    const stamp = { host: { pid: 1000 }, main: { pid: 1001 }, targetId: 'before', document: { origin: 'dsh-app://app', timeOrigin: 1 } }
+    const cold = { host: { pid: 1002 }, main: { pid: 1003 }, targetId: 'cold', document: { origin: 'dsh-app://app', timeOrigin: 2 } }
+    const isolation = { profile: { path: profile, dev: 1, ino: 100 } }
+    const application = restarted ? 'restart-required' : 'applied'
+    const pin = (v, integrity, files) => ({ url: `${registry}${pkg}/-/${pkg}-${v}.tgz`, integrity, files })
+    const source = pin(from, publicPins[from] ?? `sha512-${Buffer.alloc(64, 2).toString('base64')}`, { 'package.json': sha256(manifest(from)) })
+    const target = pin(version, targetIntegrity, files)
+    const checkpoint = (v, pin, identity) => ({
+      ui: `weir-harness\nv${v}`,
+      list: { name: pkg, version: v, installed: true, enabled: true, availability: 'profile' },
+      disk: { directory: join(profile, 'node_modules', pkg), version: v, dependency: v, selected: true, package: { integrity: pin.integrity, fileCount: Object.keys(pin.files).length } },
+      identity, isolation,
+    })
+    const row = { sessionId: 'old', preset: 'weir', agentAvailable: true, running: false, title: 'retained fixture marker' }
+    const oldId = mode === 'mounted' ? 'old' : undefined
+    const rpc = { status: 200, url: 'dsh-app://app/api/pluginManager/updateBundle', at: 100,
+      request: { method: 'pluginManager/updateBundle', rpcId: 'wire', payload: { args: { name: pkg, version } } },
+      response: { rpcId: 'wire', result: { ok: true, value: { from, to: version, step: 'install', result: {
+        stage: 'enable', bundle: pkg, version, enabled: true, packageResult: { exitCode: 0 }, application, registries: [registry],
+        ...(restarted && { restartReason: 'unmanaged-plugin' }),
+      } } } },
+    }
+    for (const [name, value] of Object.entries({
+      run: { mode, from, to: version, version: '0.2.2-rc.5', candidateProbe: true, profile, dshHome, registry },
+      'pinned-packages': { source, target },
+      'native-rpc': rpc,
+      clicks: [{ label: 'stock Update confirmation', observed: { trusted: true, at: 95 } }],
+      outcome: { ui: restarted ? `${version} installed; it takes effect after a restart` : `Updated to ${version}` },
+      before: checkpoint(from, source, stamp),
+      after: checkpoint(version, target, stamp),
+      ...(restarted && {
+        'restart-quit': { method: 'NSRunningApplication.terminate', owner: stamp, exit: { code: 0, signal: null }, remaining: [], cdpListeners: [], hostListeners: [], leaseSocketRemains: false },
+        restarted: checkpoint(version, target, cold),
+      }),
+      verdict: { candidateProbe: true, mode, native: application, verdict: restarted ? 'restart-verified' : 'applied' },
+      session: { mode, before: oldId ? [row] : [], created: oldId ? { created: { sessionId: oldId } } : null },
+      'candidate-created': { oldId, created: { sessionId: 'fresh', agentPreset: 'weir' } },
+      ...(oldId ? mountedHistory({ ...row, agentAvailable: !restarted }) : { 'candidate-seed': {} }),
+      'candidate-checks': { restarted, checks: { history: oldId ? 'passed' : 'not applicable: idle', preservation: 'passed', sessions: 'passed', capabilities: 'passed', panel: 'passed' } },
+      'candidate-final': { identity: restarted ? cold : stamp, sessions: [...(oldId ? [{ ...row, agentAvailable: !restarted }] : []), { ...row, sessionId: 'fresh' }] },
+      'candidate-capabilities': {
+        sessionId: 'fresh',
+        receipt: { status: 'applied', warnings: [], revision: 1, effective: {
+          skillIdentities: [{ scope: 'weir-builtin', root: join(profile, 'node_modules', pkg, 'skills'), opaqueId: 'value' }], mcpServers: [],
+        } },
+        listing: { skills: [{ name: 'registry-qa-readback', identity: { scope: 'user', root: join(dshHome, 'skills') }, selected: false, conflict: false }] },
+      },
+      'candidate-panel': { content: 'Interactive Taste form' },
+      'candidate-panel-network': { requestId: 'asset', finished: { requestId: 'asset' }, cached: false, response: { status: 200 }, receivedDigest: sha256('served'), expected: { servedDigest: sha256('served'), digest: files['lib/client.taste-page.js'] } },
+    })) put(`${leg}/${name}.json`, value)
+  }
+  return { root, product, installed, matrixPath, put, load, change, check: () => requireUpgradeEvidence(matrixPath, { version, previous, product, manifest: manifest(version) }) }
+}
+
+test('accepts mounted native installs after ordinary relaunch and idle native apply on the current Host', (t) => {
+  const { check } = matrixFixture(t)
+  const { digest, integrity } = check()
+  assert.match(digest, /^[a-f0-9]{64}$/)
+  assert.equal(integrity, targetIntegrity)
+})
+
+test('later releases use the currently published predecessor plus idle control', (t) => {
+  const { check } = matrixFixture(t, '2.7.8', '2.7.7')
+  assert.equal(check().integrity, targetIntegrity)
+})
+
+test('rejects corrupted, degraded, or incomplete proof with the exact leg diagnostic', (t) => {
+  const { check, load, put, change, product, root } = matrixFixture(t)
+  const native = object => object.response.result.value
+  for (const [file, mutate, reason] of [
+    ['mounted-73/native-rpc.json', o => { native(o).restore = { version: '2.7.3' } }, /restored/],
+    ['mounted-73/native-rpc.json', o => { native(o).result.application = 'failed' }, /application failed/],
+    ['mounted-73/native-rpc.json', o => { native(o).result.packageResult.exitCode = 1 }, /pnpm exit 0/],
+    ['mounted-73/native-rpc.json', o => { native(o).from = '2.7.4' }, /wrong from\/to/],
+    ['mounted-73/native-rpc.json', o => { native(o).result.version = '2.7.3' }, /enabled target/],
+    ['mounted-73/after.json', o => { o.disk.version = '2.7.3' }, /Wrong version on disk/],
+    ['mounted-73/after.json', o => { o.list.enabled = false }, /Host list/],
+    ['mounted-73/restart-quit.json', o => { o.exit.signal = 'SIGTERM' }, /quit cleanly/],
+    ['mounted-73/restarted.json', o => { o.identity.host.pid = 1000 }, /new Host/],
+    ['mounted-73/restarted.json', o => { o.isolation.profile.ino++ }, /same isolated profile/],
+    ['mounted-73/candidate-checks.json', o => { o.restarted = false }, /wrong restart phase/],
+    ['mounted-73/candidate-capabilities.json', o => { o.receipt.warnings.push('degraded') }, /degraded fresh-session/],
+    ['mounted-73/candidate-capabilities.json', o => { o.receipt.effective.skillIdentities[0].root = '/different/profile' }, /fresh-session backend/],
+    ['mounted-73/candidate-panel-network.json', o => { o.receivedDigest = sha256('wrong bytes') }, /matching served asset/],
+    ['mounted-73/candidate-final.json', o => { o.sessions.splice(0, 1) }, /predecessor session was not retained/],
+    ['mounted-73/pinned-packages.json', o => { o.source.integrity = targetIntegrity }, /public npm artifact/],
+    ['idle/candidate-final.json', o => { o.identity.host.pid++ }, /verified Host and window/],
+    ['idle/native-rpc.json', o => { native(o).result.restartReason = 'unmanaged-plugin' }, /restart status/],
+    ['matrix.json', o => { o.version = '2.7.6' }, /Stale evidence version/],
+    ['matrix.json', o => { o.legs.splice(1, 1) }, /Missing mounted leg from 2.7.4/],
+    ['matrix.json', o => { o.legs.pop() }, /Missing idle control leg/],
+  ]) {
+    const original = load(file)
+    change(file, mutate)
+    assert.throws(check, reason, file)
+    put(file, original)
+  }
+  const proof = 'mounted-73/restarted.json'
+  const original = load(proof)
+  const proofPath = join(root, proof)
+  assert.equal(proofPath, `${root}/mounted-73/restarted.json`)
+  rmSync(proofPath)
+  assert.throws(check, /restarted\.json/)
+  put(proof, original)
+  writeFileSync(join(product, 'lib/asset.bin'), Buffer.from([0, 0xff, 0x80, 2]))
+  assert.throws(check, /Stale package contents/)
+})
+
+test('mounted history must retain the native event records, not just the inventory title', (t) => {
+  const { check, load, change, put, root } = matrixFixture(t)
+  const file = 'mounted-73/rpc-history-after.json'
+  const page = rpc => rpc.response.body.result.value
+  const mutations = [
+    [rpc => { page(rpc).records[1].event.data.text = 'changed receipt text' }, /command\/done history record changed/],
+    [rpc => { page(rpc).records.splice(0, 1) }, /Missing or ambiguous durable command\/run/],
+    [rpc => { page(rpc).records[2].event.data.title = 'changed title event' }, /session\/title history record changed/],
+    [rpc => { rpc.request.payload.args.request.address.sessionId = 'different session' }, /Wrong predecessor history request/],
+    [rpc => { rpc.at = 90 }, /did not bracket the update/],
+  ]
+  const original = load(file)
+  for (const [mutate, diagnostic] of mutations) {
+    change(file, mutate)
+    assert.throws(check, diagnostic)
+    put(file, original)
+  }
+  const proofPath = join(root, file)
+  assert.equal(proofPath, `${root}/mounted-73/rpc-history-after.json`)
+  rmSync(proofPath)
+  assert.throws(check, /mounted-73.*rpc-history-after\.json/)
+})
+
+test('rejects differently packed target tarballs even with identical unpacked bytes', (t) => {
+  const { root, installed, check, load, change } = matrixFixture(t)
+  const [packed] = JSON.parse(execFileSync('npm', [
+    'pack', '.', '--pack-destination', root, '--ignore-scripts', '--json', '--offline', '--workspaces=false', '--logs-max=0', '--update-notifier=false',
+  ], { cwd: installed, encoding: 'utf8' }))
+  const tarball = readFileSync(join(root, packed.filename))
+  const tar = gunzipSync(tarball)
+  const repacked = gzipSync(tar, { level: 0 })
+  assert.deepEqual(gunzipSync(repacked), tar)
+  const integrity = bytes => `sha512-${createHash('sha512').update(bytes).digest('base64')}`
+  const original = integrity(tarball), different = integrity(repacked)
+  assert.equal(original, packed.integrity)
+  assert.notEqual(different, original)
+  const setPin = (leg, sri) => {
+    change(`${leg}/pinned-packages.json`, o => { o.target.integrity = sri })
+    change(`${leg}/after.json`, o => { o.disk.package.integrity = sri })
+    if (leg !== 'idle') change(`${leg}/restarted.json`, o => { o.disk.package.integrity = sri })
+  }
+  for (const leg of ['mounted-73', 'mounted-74', 'idle']) setPin(leg, original)
+  assert.equal(check().integrity, original)
+  setPin('idle', different)
+  assert.deepEqual(load('idle/pinned-packages.json').target.files, load('mounted-73/pinned-packages.json').target.files)
+  assert.throws(check, /Native Desktop leg idle\/run\.json: Target tarball SRI/)
+})
+
+test('CLI dry run cannot skip evidence and never writes the version or changelog', (t) => {
+  const { root, product, matrixPath, check } = matrixFixture(t)
+  const scripts = join(root, 'scripts')
+  mkdirSync(scripts)
+  for (const file of ['release.mjs', 'release-upgrade-evidence.mjs']) cpSync(new URL(file, import.meta.url), join(scripts, file))
+  writeFileSync(join(root, 'CHANGELOG.md'), changelog)
+  // Isolated fixture repository; the fake pnpm runs no product or Desktop code.
+  const fakePnpm = join(root, 'fake-pnpm.mjs')
+  writeFileSync(fakePnpm, `import assert from 'node:assert/strict'; import { readFileSync } from 'node:fs';\nassert.equal(JSON.parse(readFileSync(${JSON.stringify(join(product, 'package.json'))})).version, '2.7.4');`)
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
+  git('init', '--quiet')
+  git('add', '.')
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '--quiet', '-m', 'fixture')
+  const env = { ...process.env, WEIR_PNPM: fakePnpm }
+  delete env.WEIR_UPGRADE_EVIDENCE
+  const run = () => spawnSync(process.execPath, [join(scripts, 'release.mjs'), version, '--dry-run', '--skip-it'], { cwd: root, env, encoding: 'utf8' })
+  const denied = run()
+  assert.equal(denied.status, 1, denied.stderr)
+  assert.match(denied.stderr, /Set WEIR_UPGRADE_EVIDENCE/)
+  const initialHead = git('rev-parse', 'HEAD')
+  env.WEIR_UPGRADE_EVIDENCE = matrixPath
+  const allowed = run()
+  assert.equal(allowed.status, 0, allowed.stderr)
+  assert.match(allowed.stdout, /native Desktop upgrade matrix verified/)
+  const { digest, integrity } = check()
+  assert(allowed.stdout.includes(`sha256:${digest}; tarball ${integrity}`))
+  assert.match(allowed.stdout, /dry-run complete/)
+  assert.equal(readFileSync(join(product, 'package.json'), 'utf8'), manifest('2.7.4'))
+  assert.equal(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'), changelog)
+  assert.equal(git('rev-parse', 'HEAD'), initialHead)
+  assert.equal(git('tag', '--list'), '')
+  assert.equal(git('status', '--short'), '')
+})
