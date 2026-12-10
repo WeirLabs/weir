@@ -1,7 +1,7 @@
 ![Weir — Orchestrator preset for DeepSeek Harness](docs/assets/readme-hero.svg)
 
 <p>
-  <img src="https://img.shields.io/badge/版本-2.7.4-0a0a0b?labelColor=1c1d20&color=ccff00" alt="版本">
+  <img src="https://img.shields.io/badge/版本-2.7.5-0a0a0b?labelColor=1c1d20&color=ccff00" alt="版本">
   <img src="https://img.shields.io/badge/许可-MIT-0a0a0b?labelColor=1c1d20&color=ccff00" alt="许可 MIT">
   <img src="https://img.shields.io/badge/宿主-DeepSeek%20Harness-0a0a0b?labelColor=1c1d20&color=ecece6" alt="宿主">
 </p>
@@ -91,16 +91,13 @@ Weir 会话只显示**已启用**的技能与 MCP server，由右侧栏 **Capabi
 
 **MCP server 管理**：在 Capabilities 面板添加、编辑、测试、重启或删除 `stdio` / `streamable-http` server，支持粘贴 JSON、凭据引用、批量预览与真实错误诊断。工具较多的受管 server 可在 Advanced 中显式开启 **Defer tool definitions**，让支持的模型按需加载完整定义；默认关闭，权限与调用约束不变。安装、当前会话启用、新会话默认彼此独立；直接说「安装某个 MCP server」，主 Orchestrator 会生成计划并请你确认。→ [MCP server 管理](docs/features/mcp-server-management.md)
 
-## 安装
+## 安装与更新
 
 **前置要求**：DeepSeek Harness 桌面版 `>=0.2.2-rc.1 <0.3.0`（安装时自动校验，不匹配会被拒绝并提示）。仍在 DSH 0.2.1 线的用户请安装 **2.1.3**（该线的最后一个支持版本：`npm i weir-harness@2.1.3`）；DSH 0.2.0 线请安装 **1.2.1**。逐版本支持范围见 [版本兼容性矩阵](docs/compatibility.md)。
 
-打开 DeepSeek Harness 桌面应用，进入**插件管理面板**：
+**已安装 Weir？** 打开桌面的**插件管理**，在 `weir-harness` 的版本列表里选新版，点**更新**并确认，不用卸载或打开终端。如果提示需要重启，新版已经安装；正常退出并重新打开 DeepSeek Harness 即可。如果提示「更新失败，已恢复到 …」，表示这次没有更新成功，当前仍是旧版。
 
-1. 点击**添加插件**按钮；
-2. 输入包名 `weir-harness@2.7.4`，点击**安装**。
-
-安装器会从 npm registry 拉取，无需克隆仓库。习惯终端的话也可以直接执行 `dsh plugin --profile <profile> add weir-harness@2.7.4`；升级时安装 `weir-harness@latest`，profile 只会保留一个已安装版本。
+**首次安装**：在同一面板点击**添加插件**，输入 `weir-harness@2.7.5` 并点击**安装**。也可用终端执行 `dsh plugin --profile <profile> add weir-harness@2.7.5`。
 
 安装成功后：
 

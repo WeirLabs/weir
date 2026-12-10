@@ -1,6 +1,6 @@
 # npm 公共分发
 
-> 用户不克隆仓库，一条命令从 npm registry 安装 Weir；版本不兼容的 DSH 运行时在安装前就被明确拒绝。
+> 用户可从桌面插件管理直接安装和更新 Weir，无需克隆仓库或打开终端。不兼容的 DSH 版本会在安装前被明确拒绝。
 
 ## 概述
 
@@ -10,9 +10,9 @@ Weir 以 `weir-harness` 包发布到公共 npm registry。DSH 的插件管理原
 
 ## 用户可见行为
 
-- 安装：`dsh plugin --profile web add weir-harness`，或会话内 `plugin_manager` 的 `install_bundle`（target 填 `weir-harness`，可带 `@版本`）。
-- 升级：对 registry 安装的副本执行 `install_bundle` 目标 `weir-harness@latest`；profile 依赖状态收敛到恰好一个新版本，之后创建的会话用新组合，存活会话保持原组合。
-- 兼容性：DSH 运行时版本不满足 manifest 声明的 `peerDependencies["@deepseek-ai/dsh"]` 区间时，registry 安装在下载前即被拒绝（incompatible-version），profile 依赖状态不变；用户可通过插件管理的 `set_version_exemption` 自担风险豁免。
+- 首次安装：桌面插件管理 → **添加插件** → `weir-harness`；也可在 CLI 执行 `dsh plugin --profile <profile> add weir-harness`。需要固定版本时，在包名后加 `@版本`。
+- 升级：在已安装 `weir-harness` 的版本列表中选择目标版本，点**更新**并确认。`applied` 表示新版已生效；`restart-required` 表示新版已安装，正常退出并重开同一 profile 后生效。两种情况都不需要卸载、重装或清理会话。
+- 兼容性：当前宿主优先校验 `engines.dsh`，旧宿主回退到 `peerDependencies["@deepseek-ai/dsh"]`。不满足区间时，registry 安装在下载前即被拒绝（`incompatible-version`），profile 的安装状态不变。
 - 设置默认预设的行为不变：安装不会把 Weir 设为默认预设。
 
 ## 配置
@@ -24,8 +24,8 @@ Weir 以 `weir-harness` 包发布到公共 npm registry。DSH 的插件管理原
 **Manifest 契约**（`plugins/weir-harness/package.json`）：
 
 - `dsh.bundle.patch` 指向 `cordis.patch.yml`——DSH 认定 bundle 的唯一必需字段。
-- `peerDependencies: { "@deepseek-ai/dsh": ">=0.2.0-rc.2 <0.3.0" }`——DSH 的兼容性检查只认 `peerDependencies` 中 `@deepseek-ai/dsh` / `@deepseek-ai/dsh-*` 条目（`dsh-app-boot/lib/index.js:286-313`，`includePrerelease: true`）；不声明等于放弃闸门，`@deepseek-ai/cordis` peer 被检查器无视。区间取显式上下界：精确 pin 会让每次 rc bump 都要求用户豁免。
-- `files` 白名单：`src/`、`lib/`、`skills/`、`cordis.patch.yml`、`whitelist-defaults.json`（README/LICENSE 由 npm 自动附带，`src/vendor/THIRD-PARTY.md` 随 `src/` 进包）。白名单可枚举、可测试，优于 `.npmignore` 黑名单（易误带 `test/` 与杂散文件）。
+- `engines.dsh` 与 `peerDependencies["@deepseek-ai/dsh"]` 声明相同的兼容区间。范围取显式上下界，包含支持的 rc 下限；实测版本见[兼容性矩阵](../compatibility.md)。
+- `files` 白名单包括 `src/`、`lib/`、`skills/`、`modes/`、`cordis.patch.yml`、`whitelist-defaults.json` 与 `icon.svg`；包内 README 由 npm 自动附带，第三方声明随 `src/` 入包。
 - `prepack` 钩子串联 `check && test && build`，保证 GitHub 发布工作流的 `npm publish` 与发布前 `npm/pnpm pack` 验证都产出含新鲜构建 client 的 tarball。
 - 禁止 `dependencies`/`devDependencies` 引入 `@deepseek-ai/*`（AGENTS.md §3.8）：DSH profile 的 pnpm 配置 `autoInstallPeers: false`，peer 只作闸门不作拉取。
 
@@ -42,7 +42,7 @@ Weir 以 `weir-harness` 包发布到公共 npm registry。DSH 的插件管理原
 ## 边界与失败语义
 
 - GitHub 发布工作流失败时，只能修复工作流或预检输入后重跑；不得回退到本地 npm/pnpm publish，也不得为同一版本重复打 tag。
-- 重复 `install_bundle` 同一包被幂等拒绝（DSH ≥ 0.2.1 为装前 `already-installed`，更早版本为装后 `ambiguous-install`）——bundle 改动重应用走 `set_bundle` 先禁后启（开发者）或 `weir-harness@新版本`（用户）。
+- 更新时若显示「更新失败，已恢复到 …」，则当前安装的是旧版；即使 pnpm 输出 `Done`，也不能算安装成功。不要把回滚当作「重启后生效」。对开发用 link 副本，重新应用才走禁用再启用；用户升级走**更新**。
 - 兼容性豁免（`compatibility.json`）以精确 `name@version` → 精确 DSH 版本数组登记，需 `acceptRisk: true`；不可读/不可解析的豁免文件不授权任何豁免。
 - tarball/路径安装绕过装前 preflight，兼容性问题只在装后暴露（仍回滚）——文档统一引导 registry 安装，tarball 仅用于发布前验证。
 - peer 区间上限随 DSH 升级维护：DSH 0.3 发布后由一次兼容性验证 + 区间放宽的小版本跟进。
@@ -55,4 +55,4 @@ Weir 以 `weir-harness` 包发布到公共 npm registry。DSH 的插件管理原
 - 单元测试：`plugins/weir-harness/test/packaging.test.js`——manifest 无 `private`、`files` 覆盖五个运行时必需路径且路径存在于磁盘、peer 区间是合法 semver、`prepack` 钩子存在。
 - 分发自包含：`plugins/weir-harness/test/patch-rows.test.js`——patch 中每个模块说明符都可解析（本包 `exports` + `files` 白名单，或运行时 `@deepseek-ai/*`），且每个 `exports` 目标都在 `files` 内；另有两组反例钉（`weir-model-picker` 事故形状、未导出/未随包的子路径）。
 - `scripts/release.mjs` 的纯逻辑（版本解析、CHANGELOG 固化文本变换、参数归一化与 GitHub handoff 文案）及发布工作流预检顺序有配套契约测试（`scripts/release.test.mjs`）。
-- 发布前手工验证路径：`pnpm pack` → 开发 profile 卸 link 换 tarball 绝对路径 `install_bundle` → preset/设置页/技能/client UI 验证 → 恢复 link。发布后：registry spec 真机安装验证（触发 preflight 路径）。
+- 原生更新验收：使用[隔离桌面装置](../../plugins/weir-test-harness/spikes/registry-upgrade/README.md)，从已发布版本在官方桌面点更新到真实候选；核对界面、原生响应、已安装版本和会话。仅在提示重启时退出并重开同一 profile，不在两次启动之间重新安装。冷安装与 tarball 形状检查不能替代这项验收。

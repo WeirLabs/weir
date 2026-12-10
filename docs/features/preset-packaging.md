@@ -12,7 +12,7 @@ Weir 的全部能力以一个 bundle 包（`plugins/weir-harness/`，包名 `wei
 - 选择器同时出现 "Weir 创造模式"（`weir-creative`）：完整 Weir 工作方式 + DSH 创造模式的调试/实验能力（见下节）。
 - 使用其他预设（如 standard）的会话完全感知不到 Weir：没有它的工具，也没有它的提示词段落。
 - Weir 会话自带技能目录（10 项），经 `skill` 工具加载。
-- bundle 代码或组合更新后，新创建的 agent 使用新版本；进行中的 agent 保持原组合直到结束。
+- 从 npm 安装的用户在桌面插件面板点**更新**；新版生效后可新建会话。若宿主提示重启，用原 profile 正常退出再打开即可，已有会话记录和设置保留。开发用 link 副本重应用时，进行中的 agent 仍保留原组合。
 - Weir 不会抢占默认预设，除非用户显式把它设为默认。
 - 插件管理器中的 `weir-harness` bundle 卡片/详情/行显示 Weir 品牌图标：`package.json` 顶层 `icon` 字段指向包内 `icon.svg`（品牌资产 `docs/assets/brand/weir-icon.svg` 的副本，已加入 `files` 发布清单）。
 - **BREAKING：单一任务派遣入口**：两个预设都只通过 `delegate` 派任务，不再提供 `subagent`、`subagent_fork`、`list_subagent_models`、`workflow`。保留 `send_message`、`interrupt_agent`、`list_agents` 与 `resume_agent`、`terminate_agent`、`supervised_status`。批量/分组委派不等价于 JavaScript workflow 的可编程流水线或结构化脚本能力，旧 workflow 脚本不自动迁移（见 [分类委派](category-delegation.md)）。
@@ -40,12 +40,12 @@ bundle 另在 profile 层插入 `weir-harness/settings` 行：以 schemastery �
 
 ## 设计细节
 
-- bundle 为 `private: true` 的 npm 风格包，清单经 `dsh.bundle.patch` 指向 Cordis patch 文件；**不声明任何 `@deepseek-ai/*` 运行时依赖**——这些在运行时由安装环境解析（link 安装下静态 import 不可解析，插件代码一律走 `ctx`）。
+- bundle 是公共 npm 包，清单经 `dsh.bundle.patch` 指向 Cordis patch 文件；**不声明任何 `@deepseek-ai/*` 运行时依赖**——这些在运行时由安装环境解析（link 安装下静态 import 不可解析，插件代码一律走 `ctx`）。
 - 预设组合包含：标准工具面（fs/搜索/bash 或 pwsh/jobs/todo/web/ask-user/present/skills）、计划模式组、压缩组、Weir 自有委派模块与 DSH 子代理控制行。两个 `delegation` 组均不再挂载 `tool-subagent`、`tool-subagent-fork`、`workflow-ptc`、`tool-workflow`，也不再 isolate `workflowEngine`；保留 `tool-subagent-control`，DSH 0.2.2 起由该主入口统一注册 `list_agents`，不再挂载已删除的 `tool-subagent-list-agents` 子路径行；`tool-ralph` 继续禁用。宿主 `subagents` 服务及 spawn/fork providers 不变。预设刻意排除 DSH 的 goal 行（`command-goal`/`tool-goal`）：goal 驱动的续推与 Weir 事件驱动的多 Agent 编排相冲突。
 - 技能经预设内**选择 provider**（`weir-skill-selection` 行，`src/capabilities/skill-selection-plugin.js`）挂载：bundle 自带目录由 provider 枚举并标注为 Weir 内置（原 `skill-filesystem` 行及其 `customSkillDirs` 已移除；宿主层 `skill-filesystem`/`tool-skill` 由 patch 行显式 `disabled: true`），预设保留 stock `tool-skill` 作为 catalog 与 loader。自带目录：`deep-work`、`research`、`review-work`、`debugging`、`git-master`、`refactor`、`programming`（含分语言 references/）、`remove-ai-slops`、`work-with-pr`、`remove-deadcode`。结构纪律：frontmatter `name`==目录名、`description` 一行、正文英文（`test/skills.test.js` 机器强制）。详见 [会话能力管理器](session-capability-manager.md)「库存、身份与选择 provider」。
 - 服务隔离纪律：被 `isolate` 的服务（如压缩组），其消费者插件行必须与提供者同组，否则预设加载永久等待（历史事故，已修复并镜像进集成测试）。
 - **预设库与用户预设的组合关系**：cordis patch 声明的是 Weir 预设自身的静态组合（本节）；**用户预设**（团队能力集合）由会话能力管理器的预设库承载——`global`／`workspace` 两个 namespace 存在 Weir 自管存储里（稳定 ID 与显示名分离、同域重名显式决策、CAS 冲突显式化），可移植导出文档只含无凭据引用（详见 [会话能力管理器](session-capability-manager.md)「预设与默认值」）。用户预设的加载绝不改变宿主组合，只作用于会话选择。
-- 重复安装同一路径被幂等拒绝；改动经"禁用→启用"循环重应用。
+- 对开发用 link 副本，重复安装同一路径会被拒绝；改动经「禁用 → 启用」循环重应用。这不是 registry 用户的升级步骤。
 - **双预设同步纪律**：`weir-creative` 的 `config.plugins` 是 `weir` 组合的全量副本加上述创造增量。**修改 `weir` 预设组合时必须同步修改 `weir-creative`**；`test/preset-creative.test.js` 钉住全部插件行序列（含嵌套组；除 tool-cordis / creative-guide 插入外逐一相同）与各组 isolate 表的一致性。
 - **插件显示图标**：宿主（`dsh-app-boot`）读取导出 `package.json` 的 `icon` 字段——必须是相对路径、解析后留在包目录内、扩展名为 SVG/PNG/JPEG/WebP、≤256 KiB；插件管理器以 `<img src>` 渲染。`icon.svg` 是品牌资产的**副本**而非符号链接（npm pack/link 安装下符号链接解析不可靠），`scripts/release.mjs` 打版编排不受影响。
 

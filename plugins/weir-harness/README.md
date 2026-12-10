@@ -23,7 +23,7 @@ Weir — 以 Orchestrator 为中心的 DSH agent 预设 bundle。声明预设 `w
 
 要求 DeepSeek Harness 版本 `>=0.2.2-rc.1 <0.3.0`（不兼容的运行时会在安装前被明确拒绝）。仍在 DSH 0.2.1 线的用户请固定 `weir-harness@2.1.3`，它是该线的最后支持版本。
 
-CLI 一条命令：
+在桌面**插件管理**中点击**添加插件**，输入 `weir-harness` 并安装。也可用 CLI：
 
 ```sh
 dsh plugin --profile web add weir-harness
@@ -31,7 +31,7 @@ dsh plugin --profile web add weir-harness
 
 或 Harness 会话内：`plugin_manager` 的 `install_bundle`，target 填 `weir-harness`（可带 `@版本`）。
 
-安装后在新建会话的预设选择器中选择 **Weir**；GUI 设置页出现「Weir」专页。升级到最新版：同一安装命令改填 `weir-harness@latest`。
+安装后在新建会话的预设选择器中选择 **Weir**。以后升级，在插件管理的 `weir-harness` 版本列表点**更新**并确认即可；若提示需要重启，正常退出并重新打开 DeepSeek Harness，无需重新安装。
 
 ## 开发
 
