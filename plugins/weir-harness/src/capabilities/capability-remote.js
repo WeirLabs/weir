@@ -11,9 +11,9 @@
 //     (preset services are invisible to the host-root gateway, S27);
 //   - the HOST-layer cordis plugin below creates the service, attaches the
 //     hand-built frozen typertRemote binding (validateBinding's exact shape,
-//     S27 — no @deepseek-ai/* import, no Remote decorators), publishes it on
-//     the host root, and registers a hand-written typert contribution
-//     (src-json codecs, zero generated artifacts).
+//     S27 — no @deepseek-ai/* import, no Remote decorators), provides it in
+//     the host realm on its own fiber, and registers a hand-written typert
+//     contribution (src-json codecs, zero generated artifacts).
 //
 // Each read observes the exact session's current preset and checks the same
 // ownership generation again after the payload resolves.
@@ -24,8 +24,9 @@ import { createAudit } from '../shared/audit.js'
 import { mcpDiagnostic, sanitizeMcpPayload } from './mcp-diagnostics.js'
 import { createSkillScanPathRegistry } from './skill-scan-path-registry.js'
 
-/** The host-root service key the typert gateway resolves (S27: ctx.get from the host root). */
-export const CAPABILITY_READ_SERVICE_KEY = 'weirCapabilityRead'
+// The released root-fiber keys cannot be reclaimed. These internal keys stay
+// stable across subsequent revisions; the namespaces below stay on the wire.
+export const CAPABILITY_READ_SERVICE_KEY = 'weirCapabilityReadReceiver'
 /** The wire namespace: POST /api/weirCapabilities/<method>, client ctx.remote.weirCapabilities.*. */
 export const CAPABILITY_READ_NAMESPACE = 'weirCapabilities'
 /** The six read methods, each taking exactly one parameter. */
@@ -248,7 +249,7 @@ export function createCapabilityReadService(dependencies = {}) {
   }
 }
 
-export const CAPABILITY_MUTATION_SERVICE_KEY = 'weirCapabilityMutation'
+export const CAPABILITY_MUTATION_SERVICE_KEY = 'weirCapabilityMutationReceiver'
 export const CAPABILITY_MUTATION_NAMESPACE = 'weirCapabilityMutations'
 export const CAPABILITY_MUTATION_METHODS = ['mutate', 'batch', 'skillPathAdd', 'skillPathRemove']
 
@@ -518,23 +519,24 @@ export function apply(ctx) {
   let disposed = false
   let retryQueued = false
   let registrationWarned = false
-  const endpointLive = endpoint => {
-    try { return Boolean(typert.local?.get?.(endpoint)) } catch { return false }
+  const contribution = capabilityContribution()
+  const endpointsComplete = () => {
+    try {
+      return contribution.invocations.every(expected => {
+        const actual = typert.local?.get?.(`${expected.namespace}/${expected.method}`)
+        return actual?.id === expected.id && actual.service === expected.service
+      })
+    } catch { return false }
   }
-  const endpointsComplete = () => CAPABILITY_ENDPOINTS.every(endpointLive)
   let readService
   let mutationService
-  // Provide one service unless another incarnation still holds the host-root
-  // key. A host-root provide lives on the ROOT fiber (S27: the gateway resolves
-  // ctx.get from the host root), so the first incarnation's receiver survives
-  // every reload; replacing it is neither possible nor needed. A lost race is
-  // not fatal — the retry below keeps every endpoint self-healing.
+  // Provision in the Host realm, but on this fiber, never on ctx.root.
   const ensureService = (key, service) => {
     try {
       const current = typeof ctx.get === 'function' ? ctx.get(key) : undefined
       if (current === service) return true
       if (current !== undefined) return false
-      ctx.root.reflect.provide(key, service)
+      ctx.reflect.provide(key, service)
       return true
     } catch { return false }
   }
@@ -548,7 +550,7 @@ export function apply(ctx) {
   const ensureContribution = () => {
     if (endpointsComplete()) return true
     try {
-      typert.register(capabilityContribution())
+      typert.register(contribution)
     } catch (cause) {
       if (!endpointsComplete()) {
         // A disposed fiber's rejection is terminal (the survivor owns the retry).
@@ -565,7 +567,7 @@ export function apply(ctx) {
     }
     return endpointsComplete()
   }
-  const ensureRegistered = () => ensureContribution()
+  const ensureRegistered = () => !disposed && ensureContribution()
   // Coalesce a burst of registry changes into one microtask. Waiting a turn also
   // lets the disposing incarnation finish synchronously releasing its service
   // keys, which a synchronous retry inside the change callback would still see.
@@ -575,8 +577,7 @@ export function apply(ctx) {
     queueMicrotask(() => {
       retryQueued = false
       if (disposed || endpointsComplete()) return
-      ensureServices()
-      ensureContribution()
+      if (ensureServices()) ensureContribution()
     })
   }
   // Latch disposal as early as the fiber allows, before a queued retry can run
@@ -606,12 +607,12 @@ export function apply(ctx) {
   }
   // Provision BEFORE registering: the gateway resolves the service key of a
   // live definition, so an endpoint must never outlive its receiver.
-  ensureServices()
-  ensureContribution()
+  if (ensureServices()) ensureContribution()
   // Independent per-fiber subscription: hosts without it keep the older
   // self-heal-on-call behaviour (each service call still checks the endpoints).
   try {
     typert.local?.subscribe?.(() => { if (!endpointsComplete()) queueRetry() })
+    if (!endpointsComplete()) queueRetry()
   } catch (cause) {
     warn(`weir capability remote: registration watch failed (${cause instanceof Error ? cause.message : String(cause)}); the capability channel only self-heals on the next call`)
   }

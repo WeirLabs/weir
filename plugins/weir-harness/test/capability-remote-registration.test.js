@@ -32,6 +32,9 @@ import {
   capabilityContribution,
 } from '../src/capabilities/capability-remote.js'
 
+const LEGACY_READ_KEY = 'weirCapabilityRead'
+const LEGACY_MUTATION_KEY = 'weirCapabilityMutation'
+
 const READ_ENDPOINTS = CAPABILITY_READ_METHODS.map(method => `${CAPABILITY_READ_NAMESPACE}/${method}`)
 const MUTATION_ENDPOINTS = CAPABILITY_MUTATION_METHODS.map(method => `${CAPABILITY_MUTATION_NAMESPACE}/${method}`)
 
@@ -55,7 +58,7 @@ function legacyReadContribution() {
     model: { services: [], events: [], objects: [] },
     invocations: CAPABILITY_READ_METHODS.map(method => ({
       id: `weir-harness.${CAPABILITY_READ_NAMESPACE}.${method}`,
-      service: CAPABILITY_READ_SERVICE_KEY,
+      service: LEGACY_READ_KEY,
       namespace: CAPABILITY_READ_NAMESPACE,
       method,
       invocation: { kind: 'direct' },
@@ -209,9 +212,8 @@ function createFiber(registry, name) {
         },
       },
     },
-    /** Take one registry-service slot exactly like the shipped apply does. */
-    provideService(key, value) {
-      return fiber.root.reflect.provide(key, value)
+    reflect: {
+      provide(key, value) { fiber.effect(() => fiber.root.reflect.provide(key, value), 'service') },
     },
     /** Full disposal; `listenerLast` lets the withdrawal fire while the listener is still attached. */
     dispose(options = {}) {
@@ -233,7 +235,7 @@ function createFiber(registry, name) {
       const pending = effects.splice(0)
       detachedLatch = pending[0]
       for (const entry of pending.slice(1).filter(entry => entry.label === 'typert-register')) entry.run()
-      for (const entry of pending.slice(1).filter(entry => entry.label === 'typert-subscription')) entry.run()
+      for (const entry of pending.slice(1).filter(entry => entry.label === 'typert-subscription' || entry.label === 'service')) entry.run()
     },
     finishDetach() {
       detachedLatch?.run()
@@ -246,8 +248,8 @@ function createFiber(registry, name) {
 /** The legacy generation: services provided, only the six read endpoints registered. */
 function mountLegacy(registry) {
   const fiber = createFiber(registry, 'legacy-generation')
-  fiber.provideService(CAPABILITY_READ_SERVICE_KEY, Object.freeze({ legacy: true, typertRemote: Object.freeze({ service: null, serviceKey: CAPABILITY_READ_SERVICE_KEY, namespace: CAPABILITY_READ_NAMESPACE }) }))
-  fiber.provideService(CAPABILITY_MUTATION_SERVICE_KEY, Object.freeze({ legacy: true, typertRemote: Object.freeze({ service: null, serviceKey: CAPABILITY_MUTATION_SERVICE_KEY, namespace: CAPABILITY_MUTATION_NAMESPACE }) }))
+  fiber.root.reflect.provide(LEGACY_READ_KEY, Object.freeze({ legacy: true }))
+  fiber.root.reflect.provide(LEGACY_MUTATION_KEY, Object.freeze({ legacy: true }))
   const fiberTypert = fiber.get('typert')
   fiberTypert.register(legacyReadContribution())
   return fiber
@@ -298,6 +300,8 @@ test('disposing the sole generation withdraws the package and every endpoint, an
   expect(registry.live()).toEqual([])
   expect(registry.packageFace()).toBe(false)
   expect(registry.listenerCount()).toBe(0)
+  expect(survivor.get(CAPABILITY_READ_SERVICE_KEY)).toBe(undefined)
+  expect(survivor.get(CAPABILITY_MUTATION_SERVICE_KEY)).toBe(undefined)
 
   // Hostile unrelated registry traffic after the withdrawal: no surviving
   // listener may react, and the disposed fiber may never re-register.
@@ -353,7 +357,7 @@ for (const listenerOutlivesWithdrawal of [true, false]) {
   })
 }
 
-test('a retry queued before disposal is rejected by the detached fiber and recreates nothing', async () => {
+test('a retry queued before disposal cannot publish services or definitions on a detached fiber', async () => {
   const registry = createRegistry()
   const legacy = mountLegacy(registry)
   const product = createFiber(registry, 'product-generation')
@@ -368,9 +372,8 @@ test('a retry queued before disposal is rejected by the detached fiber and recre
   legacy.dispose()
   product.detach()
   await settle()
-  // The queued retry DID run and was rejected by the detached fiber (Cordis's
-  // final barrier): no warning, no commit, no resurrection.
-  expect(registry.rejected('INACTIVE_EFFECT')).toBe(1)
+  // With no live receiver the queued retry cannot even attempt registration.
+  expect(registry.rejected('INACTIVE_EFFECT')).toBe(0)
   expect(registry.live()).toEqual([])
   expect(registry.packageFace()).toBe(false)
   expect(registry.warnings.filter(text => text.includes('registration failed'))).toHaveLength(1)
@@ -381,7 +384,7 @@ test('a retry queued before disposal is rejected by the detached fiber and recre
   stranger.get('typert').register(foreignContribution('unrelated-package'))
   await settle()
   expect(registry.live()).toEqual([])
-  expect(registry.weirAttempts()).toHaveLength(attemptsAfterMount + 1)
+  expect(registry.weirAttempts()).toHaveLength(attemptsAfterMount)
 })
 
 test('a burst of changes while the endpoints stay incomplete is one attempt and one warning', async () => {
