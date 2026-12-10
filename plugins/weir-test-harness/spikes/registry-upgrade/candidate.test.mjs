@@ -1,72 +1,37 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
-import { assertChunk, assertMutation, classifyCandidate, restartDiagnostics, verifySelections } from './candidate.mjs'
+import { assertChunk, assertUsefulReceipt, classifyCandidate } from './candidate.mjs'
 
-test('a native restart is diagnostic even with exit code 0 and no restore', () => {
-  assert.equal(classifyCandidate({ result: { application: 'restart-required', packageResult: { exitCode: 0 } } }), 'diagnostic: restart-required')
-  assert.equal(classifyCandidate({ result: { application: 'applied' } }), 'applied')
-  assert.equal(classifyCandidate({ result: { application: 'failed', restartReason: undefined }, restore: { application: 'restart-required' } }), 'failed')
+const target = { from: '2.7.3', to: '2.7.5', registry: 'http://127.0.0.1:50494/' }
+const nativeUpdate = (application, extra = {}) => ({ from: target.from, to: target.to, step: 'install', result: {
+  application, stage: 'enable', enabled: true, version: target.to, bundle: 'weir-harness', packageResult: { exitCode: 0 }, registries: [target.registry], ...extra,
+} })
+
+test('only the matching native result, target disk version and UI authorize restart or immediate verification', () => {
+  const restart = nativeUpdate('restart-required', { restartReason: 'unmanaged-plugin' })
+  const prompt = '2.7.5 installed; it takes effect after a restart\nRestart DSH to apply the change.'
+  assert.equal(classifyCandidate(restart, target, prompt, '2.7.5'), 'restart-required')
+  assert.equal(classifyCandidate(nativeUpdate('applied'), target, 'Updated to 2.7.5\nThe new version is running.', '2.7.5'), 'applied')
+  assert.throws(() => classifyCandidate(restart, target, 'Updated to 2.7.5', '2.7.5'), /restart notice/)
+  assert.throws(() => classifyCandidate(restart, target, prompt, '2.7.3'), /target only/)
+  assert.throws(() => classifyCandidate(nativeUpdate('restart-required'), target, prompt, '2.7.5'), /restart reason/)
+  assert.throws(() => classifyCandidate(nativeUpdate('restart-required', { restartReason: 'unmanaged-plugin', registries: [null] }), target, prompt, '2.7.5'), /registry/)
 })
 
-test('restart readbacks keep going after an old receipt error and a failed create', async () => {
-  const methods = []
-  let evidence
-  await restartDiagnostics({
-    oldId: 'old', workspace: '/fixture', restartReason: 'unmanaged-plugin',
-    inventory: async () => ({ version: 'candidate' }), diskVersion: () => ({ version: 'candidate' }), sessionFacts: async () => [{ sessionId: 'old' }],
-    rpc: async (method, args) => { methods.push([method, args]); throw Error(method) },
-    save: (_, value) => { evidence = structuredClone(value) },
-  })
-  assert.deepEqual(methods, [
-    ['weirCapabilities/receipt', { sessionId: 'old' }],
-    ['session/create', { request: { cwd: '/fixture', agentPreset: 'weir' } }],
-  ])
-  assert.deepEqual(evidence.oldReceipt, { error: 'weirCapabilities/receipt' })
-  assert.deepEqual(evidence.newCreate, { error: 'session/create' })
-  assert(evidence.newReceipt.uncovered)
-  assert.equal(evidence.disk.value.version, 'candidate')
-  assert.equal(evidence.list.value.version, 'candidate')
-  assert.equal(evidence.sessions.value[0].sessionId, 'old')
+test('a native failure or restore cannot authorize restart even when the restore requests one', () => {
+  const restore = { version: '2.7.3', application: 'restart-required', restartReason: 'unmanaged-plugin' }
+  const prompt = '已安装 2.7.5，重启后生效'
+  assert.throws(() => classifyCandidate({ ...nativeUpdate('failed'), restore }, target, prompt, '2.7.3'), /restored/)
+  assert.throws(() => classifyCandidate({ ...nativeUpdate('restart-required', { restartReason: 'unmanaged-plugin' }), restore }, target, prompt, '2.7.5'), /restored/)
+  assert.throws(() => classifyCandidate(nativeUpdate('failed'), target, prompt, '2.7.5'), /activation failed/)
 })
 
-test('mutating a session requires just the exact marker and a new revision', () => {
-  const old = { name: 'original', opaqueId: '1' }
-  const marker = { name: 'new-marker', opaqueId: '2' }
-  const make = (revision, skillIdentities, mcpServers = ['existing']) => ({ status: 'applied', revision, warnings: [], effective: { skillIdentities, mcpServers } })
-  const before = make(3, [old])
-  assert.doesNotThrow(() => assertMutation(before, make(4, [old, marker]), marker))
-  for (const bad of [before, make(4, [marker]), make(4, [old, { ...marker, opaqueId: 'wrong-source' }]), make(4, [old, marker], [])]) {
-    assert.throws(() => assertMutation(before, bad, marker), /no other change/)
-  }
-})
-
-test('each Apply targets exactly one session and a crossed write stops the sequence', async () => {
-  const skillRoot = '/fixture/skills'
-  const marks = ['old', 'new'].map(name => ({ name: `registry-qa-${name}`, opaqueId: name, scope: 'user', root: skillRoot }))
-  const empty = { status: 'applied', warnings: [], revision: 0, effective: { skillIdentities: [], mcpServers: [] } }
-  for (const crossWrite of [false, true]) {
-    const state = { old: empty, new: empty }
-    const writes = []
-    const rpc = async (method, args) => {
-      if (method === 'weirCapabilities/list') return { skills: marks.map(identity => ({ name: identity.name, identity, selected: false })) }
-      if (method === 'weirCapabilities/receipt') return state[args.sessionId]
-      assert.equal(method, 'commands/execute')
-      writes.push(args.agentId)
-      const prefix = '/capabilities apply '
-      assert(args.line.startsWith(prefix))
-      const draft = JSON.parse(args.line.slice(prefix.length))
-      assert.equal(draft.expectedRevision, 0)
-      assert.deepEqual(draft.skills, [marks[args.agentId === 'old' ? 0 : 1]])
-      const changed = { ...empty, revision: 1, effective: { skillIdentities: draft.skills, mcpServers: [] } }
-      state[args.agentId] = changed
-      if (crossWrite) state.new = changed
-      return { result: { kind: 'success', text: JSON.stringify({ status: 'applied', revision: 1 }) } }
-    }
-    const run = () => verifySelections(rpc, () => {}, async () => {}, ['old', 'new'], skillRoot, { oldReceipt: empty })
-    if (crossWrite) await assert.rejects(run, /Wrong session also changed/)
-    else await run()
-    assert.deepEqual(writes, crossWrite ? ['old'] : ['old', 'new'])
+test('a useful receipt proves actual Weir capabilities, not a running session with an empty feed', () => {
+  const value = { status: 'applied', revision: 0, warnings: [], effective: { skillIdentities: [{ scope: 'weir-builtin', opaqueId: 'd' }], mcpServers: [] } }
+  assert.doesNotThrow(() => assertUsefulReceipt(value))
+  for (const invalid of [null, { status: 'not-found' }, { ...value, warnings: ['degraded'] }, { ...value, effective: { skillIdentities: [], mcpServers: [] } }]) {
+    assert.throws(() => assertUsefulReceipt(invalid))
   }
 })
 test('lazy evidence rejects pre-click, cache, stale revision, and mismatched bytes', () => {

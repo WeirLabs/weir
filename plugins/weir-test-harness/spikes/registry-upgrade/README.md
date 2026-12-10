@@ -33,26 +33,28 @@ node "$PWD/plugins/weir-test-harness/spikes/registry-upgrade/run.mjs" idle
 
 ## 候选探针（显式启用）
 
-请先启动仅提供测试 tarball 的只读 loopback registry；下列命令从车道根执行。不要打开第二个测试 Desktop，也不要在窗口里手动点击。`WEIR_QA_EXPECT` 不设（或须为 `applied`）。
+请先启动仅提供测试 tarball 的只读 loopback registry；下列命令从车道根执行。不要打开第二个测试 Desktop，也不要在窗口里手动点击。`WEIR_QA_EXPECT` 只用于以上诊断，不用于候选验收。
 
 ```sh
 fixture="$PWD/plugins/weir-test-harness/spikes/registry-upgrade"
-node --check "$fixture/run.mjs"
-node --check "$fixture/candidate.mjs"
 node --test "$fixture/candidate.test.mjs"
 
-# 替换成实际 loopback origin 和候选的精确版本；顺序运行两条 mounted。
+# 替换为实际 registry、确切版本，以及从发行打包产物独立计算的完整 SHA-512 SRI。
 export WEIR_QA_REGISTRY='http://127.0.0.1:<port>/'
 export WEIR_QA_TO='<candidate-version>'
+export WEIR_QA_TO_INTEGRITY='<sha512-...>'
 WEIR_QA_FROM=2.7.3 node "$fixture/run.mjs" mounted --candidate-probe
 WEIR_QA_FROM=2.7.4 node "$fixture/run.mjs" mounted --candidate-probe
-# 可选空闲对照（无旧 Weir 会话，不是 mounted 通过证据）：
+# 空闲对照（无旧 Weir 会话，不可替代 mounted）：
 WEIR_QA_FROM=2.7.3 node "$fixture/run.mjs" idle --candidate-probe
 ```
 
-- **`diagnostic: restart-required`，退出 `2`**：不点击重启。`candidate-restart.json` 记录落盘与列表版本、旧会话再次取 receipt、新 `session/create` 及新 receipt（创建失败则明记未覆盖），也保留每个 RPC 的请求与原始 envelope。旧会话的创建和初次 receipt 仍在 `session.json`。两边 receipt 成功也不证明版本归属或热更新通过。若界面、身份或清理断言失败，`verdict.json` 保留 native 结果并另记 fixture 失败。
-- **`applied`，退出 `0`**（mounted）：先满足原生 `applied`、无 restore/restart、目标版确实安装且同一 Host/窗口；再验证旧/新 Weir 会话均在线。两边各读能力列表与 receipt、通过同一个原生 `/capabilities apply` 命令各加一个不同的隔离 Skill marker、交叉读回；当前会话只改变该 marker，另一会话的选择/版本号不能改变。读失败则不盲写。已预置的 `notifyEnabled` 用户值、显式 Host 默认预设和 mounted 工作区的 capability 默认分别回读，不用变更默认来制造 marker。`idle` 探针即使全绿也只会报告 `applied control: no mounted predecessor`。
-- **原窗口的未打开面板**：独立的 trusted 点击打开「偏好与品味」，CDP 被动捕获首次 `client.taste-page.js` GET（不禁用缓存、不手动发请求）。要求 HTTP `200`、未命中缓存、URL revision 对应新入口、响应 SHA-256 对应安装 chunk 经固定 Host 的 source-map 包装后的内容；安装 chunk 自身须符合入口 digest 清单。再用 trusted 点击打开可编辑的新建偏好表单，不保存。
-- `candidate-checks.json` 区分真实通过、失败与未覆盖；对照 `candidate-*.json`、`rpc-*.json`、`candidate-panel.png`（若到达）、`failure-ui.json`、`native-rpc.json` 和 `cleanup.json`。如果标题/语言不匹配，提供失败截图和 DOM 文字，不改用 JS click。保留整轮 `.qa/<run>/` 及 registry 的 tarball integrity/请求记录供独立复核。
+公开 `2.7.3` / `2.7.4` 使用固定的已发布 integrity；用其它版本作为源时还须传 `WEIR_QA_FROM_INTEGRITY`。探针核对 registry 的精确版本元数据和 tarball 的 SHA-512，并逐个比对安装包文件 SHA-256 和总数。`pinned-packages.json` 保存两份文件清单；`before.json`、`after.json` 和适用时的 `restarted.json` 记录 native 来源及安装/选用状态，并报告已核验的 integrity 与文件数。
 
-本探针不做独立服务端模块代际证明：不同 marker 能检出会话错投，但不能代替运行代际身份。也未覆盖非空对话历史、其它功能/资源、旧代卸载、连续两次更新、冷重启恢复或发布门禁；不要把某个 receipt、面板或 idle 通过解读为完整产品验收。
+- **`restart-verified`，退出 `0`**：只有原生 RPC 和 UI 都明确告知目标版已安装、需重启，pnpm 成功且无 restore，磁盘才允许进入重启分支。探针按 PID 向已证明归属的隔离 Desktop 发出正常 macOS 退出请求；等到进程正常退出、监听器释放和旧 Edit Lock broker 自行结束（约一分钟），再用同一启动参数和同一 HOME、DSH profile、Electron userData 启动 stock Desktop。不重跑 `prepare()`、不重装、不刷新。无凭证环境的 Welcome 在每次启动出现时只走原生 Later。保留 `restart-quit.json`、`restarted-desktop.log`、`restarted.json` 和截图；核对新 Desktop/Host PID、窗口及同一目录身份。只要求旧会话记录仍可读，不要求旧进程或 fiber 延续，也不在待重启阶段创建新会话或做跨代写入。
+- **`applied`，退出 `0`**：原生 UI 明确显示目标已运行，无 restore 或 restart；继续在原 Host、原窗口、原隔离 profile 验证。旧 mounted 会话必须仍在，不准用重启掩盖能力读取或面板失败。
+- **`fixture-or-unexpected-result`，退出 `2`**：原生失败、恢复旧版（包括恢复本身要求重启）、目标未在磁盘、或任一后续断言不成立。`verdict.json` 保留原生 `native` / `restartReason`；完整结果/restore 与 UI 在 `native-rpc.json`、`update-result.json`、`outcome.json` 和 `outcome.png`。
+
+两种通过都要求同一个用户显式覆盖（`notifyEnabled=false`、默认预设 `minimal`）仍有效；mounted 还必须保留由原生 `session/rename` 写入的唯一 Weir 会话标题与原会话 ID/预设。新建 Weir 必须读出非空、无降级的实际 capability receipt，并列出隔离用户 Skill marker。首次 trusted 点击「偏好与品味」才请求 `client.taste-page.js`；CDP 被动验证 HTTP `200`、未使用缓存、目标 revision 及与安装 chunk 匹配的响应字节。再打开可编辑的新建偏好表单，不保存。详见 `candidate-checks.json`、`candidate-*.json`、`rpc-*.json`、`candidate-panel.png` 和 `cleanup.json`。
+
+探针不覆盖跨版本会话写入、模型对话、其它功能面、连续升级或独立的服务端模块归属。只有打包产物对应的完整真机矩阵才可作为发布验收，scratch 候选和单次 idle 对照不能代替。

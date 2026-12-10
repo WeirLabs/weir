@@ -46,8 +46,8 @@ function processes() {
 }
 const sameProcess = (a, b) => Boolean(a && b && a.pid === b.pid && a.started === b.started && a.command === b.command)
 
-export function launchDesktop({ root, profile, userData, leaseSocket, env, port, save }) {
-  const log = join(root, 'desktop.log')
+export function launchDesktop({ root, profile, userData, leaseSocket, env, port, save, phase = 'desktop' }) {
+  const log = join(root, `${phase}.log`)
   const args = [`--user-data-dir=${userData}`, '--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${port}`, '--lang=en-US']
   assert.deepEqual(listeners(port), [], 'CDP port already occupied')
   assert(!existsSync(leaseSocket), 'Isolated lease socket already occupied')
@@ -102,20 +102,51 @@ export function launchDesktop({ root, profile, userData, leaseSocket, env, port,
     }
     return [...hostPorts]
   }
+  function identity() {
+    if (error || child.exitCode !== null || child.signalCode !== null) throw error ?? new Error('Isolated Desktop exited')
+    const rows = census()
+    const main = rows.find(row => row.pid === child.pid)
+    if (!main) return null
+    const hosts = rows.filter(row => row.ppid === main.pid && row.command.includes(hostEntry) && row.command.includes(profile))
+    if (hosts.length !== 1) return null
+    const host = hosts[0]
+    const hostPort = readHostPorts().at(-1)
+    if (!hostPort || hostPort === port) return null
+    const cdpListener = loopbackOwned(port, main)
+    const hostListener = loopbackOwned(hostPort, host)
+    return cdpListener && hostListener ? { main, host, cdpListener, hostListener, hostPort } : null
+  }
+  const cleanupFacts = () => ({
+    owned: [...owned.values()], remaining: census(),
+    cdpPort: port, cdpListeners: listeners(port),
+    hostListeners: readHostPorts().map(value => ({ port: value, listeners: listeners(value) })),
+    leaseSocket, leaseSocketRemains: existsSync(leaseSocket), exit: { code: child.exitCode, signal: child.signalCode },
+  })
+  const assertClean = cleanup => assert(!cleanup.remaining.length && !cleanup.cdpListeners.length &&
+    cleanup.hostListeners.every(item => !item.listeners.length) && !cleanup.leaseSocketRemains, 'Owned Desktop cleanup not confirmed')
   return {
-    identity() {
-      if (error || child.exitCode !== null || child.signalCode !== null) throw error ?? new Error('Isolated Desktop exited')
-      const rows = census()
-      const main = rows.find(row => row.pid === child.pid)
-      if (!main) return null
-      const hosts = rows.filter(row => row.ppid === main.pid && row.command.includes(hostEntry) && row.command.includes(profile))
-      if (hosts.length !== 1) return null
-      const host = hosts[0]
-      const hostPort = readHostPorts().at(-1)
-      if (!hostPort || hostPort === port) return null
-      const cdpListener = loopbackOwned(port, main)
-      const hostListener = loopbackOwned(hostPort, host)
-      return cdpListener && hostListener ? { main, host, cdpListener, hostListener, hostPort } : null
+    identity,
+    async quitForRestart() {
+      const owner = identity()
+      assert(owner && alive(owner.main, processes()), 'Will not quit an unproven Desktop')
+      // A normal Cocoa quit request by PID. No app-name resolution, global
+      // keystroke, forced exit, or request to restart the user's Desktop.
+      const script = `ObjC.import('AppKit');
+        const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${owner.main.pid});
+        if (ObjC.unwrap(app.executableURL.path) !== ${JSON.stringify(binary)} || !app.terminate) throw Error('Owned Desktop refused quit');`
+      const output = execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script], { encoding: 'utf8', timeout: 5000, cwd: root, env })
+      const deadline = Date.now() + 15_000
+      while (child.exitCode === null && child.signalCode === null && Date.now() < deadline) await delay(100)
+      if (child.exitCode === 0 && child.signalCode === null) {
+        // The detached Weir broker outlives Desktop and self-exits on its
+        // stock 60s idle timer. Wait for its real exit/socket cleanup too.
+        const drained = Date.now() + 75_000
+        while ((census().length || existsSync(leaseSocket)) && Date.now() < drained) await delay(250)
+      }
+      const cleanup = cleanupFacts()
+      save('restart-quit.json', { owner, method: 'NSRunningApplication.terminate', output, ...cleanup })
+      assert.deepEqual(cleanup.exit, { code: 0, signal: null }, 'Isolated Desktop did not quit normally; refusing relaunch')
+      assertClean(cleanup)
     },
     async stop() {
       const signals = []
@@ -133,15 +164,9 @@ export function launchDesktop({ root, profile, userData, leaseSocket, env, port,
         while (census().length && Date.now() < deadline) await delay(100)
         if (fallback) for (const row of census()) signal(row, fallback)
       }
-      const cleanup = {
-        owned: [...owned.values()], signals, remaining: census(),
-        cdpPort: port, cdpListeners: listeners(port),
-        hostListeners: readHostPorts().map(value => ({ port: value, listeners: listeners(value) })),
-        leaseSocket, leaseSocketRemains: existsSync(leaseSocket), exit: { code: child.exitCode, signal: child.signalCode },
-      }
+      const cleanup = { ...cleanupFacts(), signals }
       save('cleanup.json', cleanup)
-      assert(!cleanup.remaining.length && !cleanup.cdpListeners.length &&
-        cleanup.hostListeners.every(item => !item.listeners.length) && !cleanup.leaseSocketRemains, 'Owned Desktop cleanup not confirmed')
+      assertClean(cleanup)
     },
   }
 }
