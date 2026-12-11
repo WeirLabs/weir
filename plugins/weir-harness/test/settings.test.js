@@ -10,6 +10,8 @@ import { apply as applyIntentGate } from '../src/intent-gate/index.js'
 import { apply as applyTodoDriver } from '../src/todo-driver/index.js'
 import { apply as applyHashline } from '../src/hashline-edit/index.js'
 import { updateVolatile } from '../src/vendor/cosmokit.js'
+import { OBSERVATION_MASKING_DEFAULTS } from '../src/context-guard/observation-masking.js'
+import { overlayConfig } from '../src/shared/runtime-messages.js'
 
 describe('settings Config schema', () => {
   const validate = (value) => Config['~standard'].validate(value)
@@ -67,6 +69,7 @@ describe('settings Config schema', () => {
       guardMaskMinReclaimTokens: [0, -1, 2.5, '12000', null, NaN, Infinity, -Infinity],
       guardMaskKeepRecentSteps: [0, -1, 2.5, '6', null, NaN, Infinity, -Infinity],
       guardMaskMinResultChars: [0, -1, 2.5, '1500', null, NaN, Infinity, -Infinity],
+      guardMaskPenaltyRatio: [0, -1, 2.5, '25', true, null, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER + 1],
     }
     for (const [key, values] of Object.entries(cases)) {
       for (const value of values) {
@@ -75,6 +78,9 @@ describe('settings Config schema', () => {
     }
     for (const guardMaskTriggerThreshold of [Number.MIN_VALUE, 0.55, 1 - Number.EPSILON / 2]) {
       expect(validate({ guardMaskTriggerThreshold }).issues).toBeUndefined()
+    }
+    for (const guardMaskPenaltyRatio of [1, 25, 40, Number.MAX_SAFE_INTEGER]) {
+      expect(validate({ guardMaskPenaltyRatio }).issues).toBeUndefined()
     }
   })
 
@@ -164,6 +170,9 @@ describe('settings plugin apply', () => {
     const config = parse({})
     const { service, handlers } = harness(config)
     expect(service.get('contextGuard')).toBeUndefined()
+    const readOptions = () => overlayConfig({ get: () => service }, 'contextGuard', {}, { defaults: OBSERVATION_MASKING_DEFAULTS })
+    expect(readOptions().observationMaskingEnabled).toBe(false)
+    expect(readOptions().maskPenaltyRatio).toBe(25)
 
     const overrides = parse({
       guardObservationMaskingEnabled: true,
@@ -185,9 +194,15 @@ describe('settings plugin apply', () => {
       maskMinResultChars: 2000,
     }])
 
+    const penalty = parse({ guardMaskPenaltyRatio: 40 })
+    updateVolatile(config.guardMaskPenaltyRatio, penalty.guardMaskPenaltyRatio)
+    handlers['loader/volatile-update']([['guardMaskPenaltyRatio']])
+    expect(changes[1]).toEqual({ ...changes[0], maskPenaltyRatio: 40 })
+    expect(readOptions().maskPenaltyRatio).toBe(40)
     const disabled = parse({ guardObservationMaskingEnabled: false })
-    for (const key of keys) updateVolatile(config[key], disabled[key])
+    for (const key of [...keys, 'guardMaskPenaltyRatio']) updateVolatile(config[key], disabled[key])
     expect(service.get('contextGuard')).toEqual({ observationMaskingEnabled: false })
+    expect(readOptions().maskPenaltyRatio).toBe(25)
   })
 
   it('parses categoryChains JSON into a validated object map', () => {

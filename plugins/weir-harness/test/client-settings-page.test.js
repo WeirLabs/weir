@@ -382,6 +382,26 @@ describe('client.settings-page chunk', () => {
     }
   })
 
+  it('keeps all five masking knobs off all three pages even when configured and enabled', async () => {
+    const { exports, editors } = await loadPage()
+    const maskingKnobs = {
+      guardMaskTriggerThreshold: '0.48',
+      guardMaskMinReclaimTokens: '18000',
+      guardMaskKeepRecentSteps: '1',
+      guardMaskMinResultChars: '2000',
+      guardMaskPenaltyRatio: '40',
+    }
+    const fields = makeFields({ guardObservationMaskingEnabled: { text: 'true', value: true, overridden: true } })
+    for (const [key, text] of Object.entries(maskingKnobs)) fields[key] = { text, invalid: false, overridden: true }
+    const state = { fields, env: { status: 'ready', facts: { platform: 'darwin' } } }
+    for (const page of ['main', 'routing', 'taste']) {
+      const cards = cardsOf(renderCard(exports, editors, state, { page }))
+      const rows = Object.keys(cards).flatMap((group) => rowKeys(cards, group))
+      for (const key of Object.keys(maskingKnobs)) expect(rows, `${page} renders ${key}`).not.toContain(key)
+      if (page === 'main') expect(rows).toContain('guardObservationMaskingEnabled')
+    }
+  })
+
   it('keeps the Edit Lock diagnostics seat and renders no retired editLock* row, in both locales', async () => {
     const { exports, editors } = await loadPage()
     const dicts = await loadDictionaries()

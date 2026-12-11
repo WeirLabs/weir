@@ -211,6 +211,7 @@ window.__ModuleLoader__.load({
 			guardMaskMinReclaimTokens: 12000,
 			guardMaskKeepRecentSteps: 6,
 			guardMaskMinResultChars: 1500,
+			guardMaskPenaltyRatio: 25,
 
 			tasteLearningEnabled: true,
 			tasteAutoAnswerDefault: true,

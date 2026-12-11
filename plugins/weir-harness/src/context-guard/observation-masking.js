@@ -4,6 +4,7 @@ export const OBSERVATION_MASKING_DEFAULTS = Object.freeze({
   maskMinReclaimTokens: 12000,
   maskKeepRecentSteps: 6,
   maskMinResultChars: 1500,
+  maskPenaltyRatio: 25,
 })
 
 export const OBSERVATION_READ_TOOL = 'reread_observation'

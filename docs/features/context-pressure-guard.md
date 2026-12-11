@@ -40,10 +40,11 @@
 | `guardSoftThreshold` | `0.72` | 每次越线提醒一次 |
 | `guardHardThreshold` | `0.88` | 停止边界申请维护 |
 | `guardObservationMaskingEnabled` | `false` | 页面开关，保存后影响下一次判定 |
-| `guardMaskTriggerThreshold` | `0.55` | 仅配置文件；实际门槛取本值与 `guardSoftThreshold - 0.12` 中较小者 |
+| `guardMaskTriggerThreshold` | `0.55` | 仅配置文件；评估起点取「上下文窗口 × 本值」与 32000 token 中较小者（含等号）；本值须严格介于 0 与 1 之间 |
 | `guardMaskMinReclaimTokens` | `12000` | 仅配置文件；整批预计可回收的最低 token 数 |
 | `guardMaskKeepRecentSteps` | `6` | 仅配置文件；保留最近的步骤数 |
 | `guardMaskMinResultChars` | `1500` | 仅配置文件；候选输出的最短字符数 |
+| `guardMaskPenaltyRatio` | `25` | 仅配置文件，在线生效；缓存重建的相对惩罚系数，须为正安全整数，不是供应商单价 |
 
 后续决策读取最新设置；阈值须满足有限数值及 `0 < soft < hard < 1`。配置或路由变化使旧测量和待执行请求失效。Weir 设置不重新配置 DSH 原生自动策略。
 
