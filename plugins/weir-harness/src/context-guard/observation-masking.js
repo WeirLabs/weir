@@ -1,3 +1,4 @@
+import { isTokenCount } from './masking-evidence.js'
 export const OBSERVATION_MASKING_DEFAULTS = Object.freeze({
   observationMaskingEnabled: false,
   maskTriggerThreshold: 0.55,
@@ -16,7 +17,8 @@ const allowedTools = new Set([
 const observesPath = name => name === 'read' || name === 'grep'
 
 /** @typedef {import('./tracker.js').SurfaceResult} SurfaceResult */
-/** @typedef {{pointer: string, shadowedTokens: number, reclaimedTokens: number}} Quote */
+/** @typedef {{seq: number, tokens: number, heuristicTokens: number}} MeasuredNode */
+/** @typedef {{pointer: string, visibleTokens: number, pointerTokens: number}} Quote */
 
 /** @param {SurfaceResult} result @param {number} latestStep */
 export function formatObservationPointer(result, latestStep) {
@@ -33,15 +35,32 @@ export function isObservationPointer(content) {
   return content.length === 1 && content[0].type === 'text' && content[0].text.startsWith(MASK_PREFIX)
 }
 
+/** @param {{logRevision: number, totalTokens: number, surfaceTokens: number, nodes: readonly MeasuredNode[]}} measurement */
+export function alignedMeasurement(measurement, revision, surface) {
+  if (measurement?.logRevision !== revision || !isTokenCount(measurement.totalTokens) || !isTokenCount(measurement.surfaceTokens) ||
+    !Array.isArray(measurement.nodes) || measurement.nodes.length !== surface.length) return false
+  let sum = 0
+  const seen = new Set()
+  for (let index = 0; index < surface.length; index++) {
+    const row = measurement.nodes[index]
+    if (!row || !isTokenCount(row.seq) || row.seq >= revision || row.seq !== surface[index] || seen.has(row.seq) ||
+      !isTokenCount(row.tokens) || !isTokenCount(row.heuristicTokens)) return false
+    sum += row.tokens
+    if (!isTokenCount(sum)) return false
+    seen.add(row.seq)
+  }
+  return sum === measurement.surfaceTokens
+}
 /**
- * Select one batch from active metadata. A quote is present only when the
- * caller can retrieve the exact original and price the current surface node.
+ * Compare profitable cuts in aligned model-visible order. `quote` returns
+ * null for ineligible content (not safely rereadable), not for bad prices.
  * @param {readonly SurfaceResult[]} results
  * @param {number} latestStep - last committed absolute step, across turns
- * @param {Pick<typeof OBSERVATION_MASKING_DEFAULTS, 'maskKeepRecentSteps' | 'maskMinResultChars' | 'maskMinReclaimTokens'>} options
- * @param {(result: SurfaceResult) => (Quote | null)} quote
+ * @param {Pick<typeof OBSERVATION_MASKING_DEFAULTS, 'maskKeepRecentSteps' | 'maskMinResultChars' | 'maskMinReclaimTokens'> & {reuseSteps: number, effectivePenaltyRatio: number}} options
+ * @param {readonly MeasuredNode[]} nodes - validated by alignedMeasurement
+ * @param {(result: SurfaceResult, node: MeasuredNode) => Quote | null} quote
  */
-export function selectObservationMasks(results, latestStep, options, quote) {
+export function selectObservationMasks(results, latestStep, options, nodes, quote) {
   const latestAnchor = new Map()
   let latestFailure = -1
   for (const entry of results) {
@@ -54,14 +73,41 @@ export function selectObservationMasks(results, latestStep, options, quote) {
     entry.absoluteStep > 0 && latestStep >= entry.absoluteStep && latestStep - entry.absoluteStep >= options.maskKeepRecentSteps &&
     entry.charCount >= options.maskMinResultChars && entry.originalSeq !== latestFailure &&
     entry.anchorPathsComplete && !entry.anchorPaths.some(path => latestAnchor.get(path) === entry.originalSeq))
-  candidates.sort((a, b) => Number(b.supersededByEdit) - Number(a.supersededByEdit) || a.originalSeq - b.originalSeq)
-  const entries = []
-  let reclaimedTokens = 0
+  const positions = new Map(nodes.map((row, position) => [row.seq, position]))
+  const quotes = new Map()
   for (const entry of candidates) {
-    const priced = quote(entry)
-    if (!priced || !Number.isFinite(priced.reclaimedTokens) || priced.reclaimedTokens <= 0) continue
-    entries.push({ seq: entry.seq, ...priced })
-    reclaimedTokens += priced.reclaimedTokens
+    const position = positions.get(entry.seq)
+    if (position === undefined || quotes.has(position)) return null
+    const row = nodes[position]
+    const priced = quote(entry, row)
+    if (!priced) continue
+    if (!isTokenCount(priced.visibleTokens) || !isTokenCount(priced.pointerTokens) ||
+      row.tokens !== priced.visibleTokens || row.heuristicTokens !== priced.visibleTokens) return null
+    const reclaimedTokens = row.tokens - priced.pointerTokens
+    if (reclaimedTokens > 0) quotes.set(position, { seq: row.seq, pointer: priced.pointer, shadowedTokens: row.heuristicTokens, reclaimedTokens })
   }
-  return entries.length && reclaimedTokens >= options.maskMinReclaimTokens ? { entries, reclaimedTokens } : null
+
+  const reuse = BigInt(options.reuseSteps), penalty = BigInt(options.effectivePenaltyRatio)
+  let suffix = 0, reclaimed = 0, bestScore = 0n, best = null
+  for (let position = nodes.length - 1; position >= 0; position--) {
+    suffix += nodes[position].tokens
+    const priced = quotes.get(position)
+    if (!priced) continue
+    reclaimed += priced.reclaimedTokens
+    if (reclaimed < options.maskMinReclaimTokens) continue
+    const invalidated = suffix - reclaimed
+    const score = reuse * BigInt(reclaimed) - penalty * BigInt(invalidated)
+    // Strict improvement preserves the later cut on a tie.
+    if (score > bestScore) {
+      bestScore = score
+      best = { position, reclaimedTokens: reclaimed, invalidatedTokens: invalidated }
+    }
+  }
+  if (!best) return null
+  const entries = []
+  for (let position = best.position; position < nodes.length; position++) {
+    const priced = quotes.get(position)
+    if (priced) entries.push(priced)
+  }
+  return { entries, reclaimedTokens: best.reclaimedTokens, invalidatedTokens: best.invalidatedTokens }
 }

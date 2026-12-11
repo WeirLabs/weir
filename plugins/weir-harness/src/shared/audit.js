@@ -21,7 +21,7 @@ export const AUDIT_TYPES = Object.freeze({
   continuationBlocked: 'continuation-blocked',
   continuationStop: 'continuation-stop',
   compaction: 'compaction',
-  observationMasking: 'observation-masking', // Committed count and estimated token savings only.
+  observationMasking: 'observation-masking', // Committed batch size and content-free cost estimates.
   supervision: 'supervision',
   worktree: 'worktree',
   // Session capability manager (tasks 4.2+): one record per durable Apply
