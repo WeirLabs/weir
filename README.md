@@ -1,7 +1,7 @@
 ![Weir — Orchestrator preset for DeepSeek Harness](docs/assets/readme-hero.svg)
 
 <p>
-  <img src="https://img.shields.io/badge/版本-2.7.5-0a0a0b?labelColor=1c1d20&color=ccff00" alt="版本">
+  <img src="https://img.shields.io/badge/版本-2.7.6-0a0a0b?labelColor=1c1d20&color=ccff00" alt="版本">
   <img src="https://img.shields.io/badge/许可-MIT-0a0a0b?labelColor=1c1d20&color=ccff00" alt="许可 MIT">
   <img src="https://img.shields.io/badge/宿主-DeepSeek%20Harness-0a0a0b?labelColor=1c1d20&color=ecece6" alt="宿主">
 </p>
@@ -97,7 +97,7 @@ Weir 会话只显示**已启用**的技能与 MCP server，由右侧栏 **Capabi
 
 **已安装 Weir？** 打开桌面的**插件管理**，在 `weir-harness` 的版本列表里选新版，点**更新**并确认，不用卸载或打开终端。如果提示需要重启，新版已经安装；正常退出并重新打开 DeepSeek Harness 即可。如果提示「更新失败，已恢复到 …」，表示这次没有更新成功，当前仍是旧版。
 
-**首次安装**：在同一面板点击**添加插件**，输入 `weir-harness@2.7.5` 并点击**安装**。也可用终端执行 `dsh plugin --profile <profile> add weir-harness@2.7.5`。
+**首次安装**：在同一面板点击**添加插件**，输入 `weir-harness@2.7.6` 并点击**安装**。也可用终端执行 `dsh plugin --profile <profile> add weir-harness@2.7.6`。
 
 安装成功后：
 
