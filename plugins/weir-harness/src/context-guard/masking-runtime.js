@@ -12,6 +12,16 @@ const originalOf = (events, entry) => {
     isText(original.data.message.content) ? original : null
 }
 
+// A tracker flag is only a candidate: authorization belongs to the current slot.
+const originalForPointer = (session, events, active, entry) => {
+  if (!entry?.masked || !active.has(entry.seq)) return null
+  const current = events[entry.seq]
+  if (!matchesResult(current, entry.seq, entry) || current.surfaceOp?.op !== 'replace') return null
+  const original = originalOf(events, entry)
+  return original && current.data.message.id === original.data.message.id &&
+    matchesObservationPointer(session.deriveEventMessage(current), entry) ? original : null
+}
+
 export function maskingPolicy(options) {
   const { observationMaskingEnabled, maskTriggerThreshold, maskMinReclaimTokens, maskKeepRecentSteps, maskMinResultChars, maskPenaltyRatio, softThreshold } = options
   if (observationMaskingEnabled !== true || !Number.isFinite(maskTriggerThreshold) || !(maskTriggerThreshold > 0 && maskTriggerThreshold < 1) ||
@@ -29,7 +39,7 @@ export function createObservationMasking(ctx, tracker, audit, isLive, readOption
   }
   // A live observation borrows the actual Session's frozen header object. The
   // cursor and header together reject a stale lease or a different incarnation.
-  const exact = (lease, session, revision) => lease.source === 'live' && lease.header === session.header && lease.cursor === revision - 1
+  const exact = (lease, session, revision) => lease?.source === 'live' && lease.header === session.header && lease.cursor === revision - 1
 
   async function mask(agent, policy, measurement, window, cacheState, evidence, signal, canCommit) {
     const tokens = measurement?.totalTokens
@@ -104,6 +114,20 @@ export function createObservationMasking(ctx, tracker, audit, isLive, readOption
     return { generation, revision: committedRevision, measurement: measured }
   }
 
+  async function hasActivePointer(agent, session, candidates, signal) {
+    const revision = session.seq
+    try {
+      const lease = await observe(session, signal)
+      try {
+        if (signal?.aborted || !isLive(agent) || agent.session !== session || session.seq !== revision || !exact(lease, session, revision)) return false
+        const active = new Set(session.surface.nodes), events = lease.events
+        return candidates.some(entry => originalForPointer(session, events, active, entry) !== null)
+      } finally { lease?.[Symbol.dispose]() }
+    } catch {
+      // A failed observation must hide the reader, not fail step preparation.
+      return false
+    }
+  }
   // The stock model-facing session query package is optional. Keep readback
   // available even for old active pointers after the user disables new masks.
   const readTool = {
@@ -126,36 +150,22 @@ export function createObservationMasking(ctx, tracker, audit, isLive, readOption
           throw new Error('Observation readback could not verify the owning session.')
         }
         const entry = Object.values(tracker.stateOf(session).surfaceResults).find(entry => entry.masked && entry.originalSeq === seq)
-        const current = entry && session.surface.nodes.includes(entry.seq) && lease.events[entry.seq]
-        const original = current && originalOf(lease.events, entry)
-        if (!original || !matchesResult(current, entry.seq, entry) || current.surfaceOp?.op !== 'replace' ||
-          current.data.message.id !== original.data.message.id || !matchesObservationPointer(session.deriveEventMessage(current), entry)) {
+        const original = originalForPointer(session, lease.events, new Set(session.surface.nodes), entry)
+        if (!original) {
           throw new Error('This sequence is not a masked observation on the current surface.')
         }
         return { content: original.data.message.content }
-      } finally { lease[Symbol.dispose]() }
+      } finally { lease?.[Symbol.dispose]() }
     },
   }
-  ctx.tools.register(readTool, { when: ({ agent }) => {
+  ctx.tools.register(readTool, { when: ({ agent, signal }) => {
     if (!query()?.observeSession) return false
     const opts = readOptions()
     if (opts.enabled && maskingPolicy(opts)) return true
+    if (!isLive(agent)) return false
     const session = agent.session
-    const { surfaceResults } = tracker.stateOf(session)
-    const groups = new Map()
-    for (const entry of Object.values(surfaceResults)) if (entry.masked) groups.set(entry.callId, { entries: [], messages: [] })
-    if (!groups.size) return false
-    // Derived messages can omit non-tool nodes. Match occurrences of each
-    // call ID in surface order, failing closed if any occurrence is untracked.
-    for (const seq of session.surface.nodes) {
-      const entry = surfaceResults[seq]
-      if (entry) groups.get(entry.callId)?.entries.push(entry)
-    }
-    for (const message of session.deriveMessages()) {
-      if (message.role === 'tool') groups.get(message.toolCallId)?.messages.push(message)
-    }
-    return [...groups.values()].some(({ entries, messages }) => entries.length === messages.length &&
-      entries.some((entry, index) => entry.masked && matchesObservationPointer(messages[index], entry)))
+    const candidates = Object.values(tracker.stateOf(session).surfaceResults).filter(entry => entry.masked)
+    return candidates.length > 0 && hasActivePointer(agent, session, candidates, signal)
   } })
 
   return { mask }

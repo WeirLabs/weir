@@ -137,7 +137,6 @@ describe('context-guard plugin', () => {
       requestHeader: () => header,
       snapshotEvents: () => [],
       deriveEventMessage: event => options.project ? options.project(event) : event.data.message,
-      deriveMessages: () => session.surface.nodes.map(seq => session.deriveEventMessage(events[seq - session.firstLiveSeq])).filter(Boolean),
       get currentBatchPublication() { return publishing ? events.at(-1) : undefined },
       append(batch) {
         if (!options.masking || !Array.isArray(batch) || publishing) throw new Error('non-batch or reentrant append')
@@ -688,6 +687,8 @@ describe('context-guard plugin', () => {
       const h = harness(0.60, { masking: true, window: 1_000_000, afterMask: 51_000 })
       const { old, shell, anchor, failure, rich } = await prepare(h)
       const beforeEnable = h.session.seq
+      const when = h.toolOptions.get('reread_observation').when
+      assert.equal(when({ agent: h.agent, signal: h.turnAbort.signal }), false, 'no flagged candidates needs no async admission')
       await h.preStep()
       assert.deepEqual([h.batches.length, h.reads.length, h.audits.length], [0, 0, 0])
       const status = () => readStatusProbe('contextGuard', { agent: h.agent })
@@ -740,9 +741,10 @@ describe('context-guard plugin', () => {
     })
 
     it('only admits and reads the current pointer in its own result slot', async () => {
-      let projectedSeq
-      const h = harness(0.5, { masking: true, window: 1_000_000, project: event => event.seq === projectedSeq
-        ? { ...event.data.message, content: [{ type: 'text', text: 'projected host result' }] } : event.data.message })
+      let projectedSeq, observe = lease => lease
+      const h = harness(0.5, { masking: true, window: 1_000_000, observe: lease => observe(lease),
+        project: event => event.seq === projectedSeq
+          ? { ...event.data.message, content: [{ type: 'text', text: 'projected host result' }] } : event.data.message })
       const first = { turn: 1, step: 1 }, later = { turn: 2, step: 1 }
       await h.event('step/start', first)
       const a = await observation(h, first, 'bash', { command: 'ls' }, 'a'.repeat(8000))
@@ -768,29 +770,36 @@ describe('context-guard plugin', () => {
       await h.event('step/start', { turn: 3, step: 1 }) // Recorded age must not change.
       const exec = { agent: h.agent, signal: h.turnAbort.signal }
       const reader = h.ctx.tools.get('reread_observation')
-      const visible = () => {
-        const reads = h.reads.length
-        const result = h.toolOptions.get(reader.name).when(exec)
-        assert.equal(h.reads.length, reads, 'tool admission never observes raw events')
-        return result
-      }
+      const visible = () => h.toolOptions.get(reader.name).when(exec)
       const read = seq => reader.execute({ seq }, exec)
-      assert.equal(visible(), true)
+      assert.equal(await visible(), true)
+      assert.deepEqual(h.released, h.reads, 'admission releases a successful observation')
+      observe = async lease => { await h.event('step/end', { turn: 3, step: 1 }); return lease }
+      assert.equal(await visible(), false, 'a lease captured before the session advances cannot admit the reader')
+      assert.deepEqual(h.released, h.reads, 'admission releases the stale observation too')
+      observe = lease => { lease[Symbol.dispose](); return undefined }
+      assert.equal(await visible(), false, 'missing lease cannot admit the reader')
+      observe = lease => lease
       assert.deepEqual(await read(a.seq), { content: a.data.message.content }, 'reread the original, not the native trim')
       projectedSeq = pointerA.seq
       await assert.rejects(read(a.seq), /not a masked observation/)
       projectedSeq = undefined
       await replace(pointerA, '[Weir masked observation] malformed')
       await assert.rejects(read(a.seq), /not a masked observation/)
-      assert.equal(visible(), true)
+      projectedSeq = pointerB.seq
+      assert.equal(await visible(), false, 'a pointer projected out of the last valid slot grants no admission')
+      projectedSeq = undefined
+      assert.equal(await visible(), true)
       assert.deepEqual(await read(b.seq), { content: b.data.message.content })
       // A canonical pointer copied into the other occurrence of the same call ID
       // grants nothing, even though both results still have old V3 mask flags.
       await replace(pointerB, pointerA.data.message.content[0].text)
-      assert.equal(visible(), false)
+      assert.equal(await visible(), false)
       for (const seq of [a.seq, b.seq]) await assert.rejects(read(seq), /not a masked observation/)
       h.publishSettings({ observationMaskingEnabled: true })
-      assert.equal(visible(), true)
+      const reads = h.reads.length
+      assert.equal(visible(), true, 'opt-in admission stays synchronous')
+      assert.equal(h.reads.length, reads, 'opt-in admission does not borrow a lease')
       for (const seq of [a.seq, b.seq]) await assert.rejects(read(seq), /not a masked observation/)
     })
 

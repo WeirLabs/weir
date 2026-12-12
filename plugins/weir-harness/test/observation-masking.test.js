@@ -144,7 +144,7 @@ test('installed DSH publishes the entire batch atomically and reprices live and 
   const load = name => import(`${process.env.WEIR_MASK_NATIVE_PACKAGES}/${name}/lib/index.js`)
   const { apply } = await import('../src/context-guard/index.js')
   const { Context } = await load('cordis')
-  const { Session, SessionStore } = await load('dsh-session')
+  const { Session, SessionStore, interruptedTurnClosers } = await load('dsh-session')
   const { SessionQueryEngine } = await load('dsh-session-query')
   const { agentEvents } = await load('dsh-agent')
   const ctx = new Context()
@@ -266,6 +266,28 @@ test('installed DSH publishes the entire batch atomically and reprices live and 
   } finally { lease[Symbol.dispose]() }
   t.diagnostic(JSON.stringify({ oldPressure, oldWindow: 9000, before, after, delta: before - after, audit: audits[0], nativeTrimTarget: trimmed, publications }))
 
+  await t.test('interrupted unstarted call reusing the ID leaves the disabled reader available', async () => {
+    const pending = { turn: 9, step: 1 }, callId = shell.data.message.toolCallId
+    session.append([
+      ['turn/start', { turn: pending.turn }],
+      ['step/start', pending],
+      ['assistant/message', { ...pending, stream: [], message: { id: 'assistant-interrupted', role: 'assistant',
+        source: { kind: 'model', ...modelSelection }, content: [{ type: 'tool-call', id: callId, name: 'bash', arguments: '{}' }] } },
+      { surfaceOp: 'append' }],
+    ])
+    const observation = await ctx.get('sessionQuery').observeSession(session.id, { signal, projectionMode: 'none' })
+    let closers
+    try { closers = interruptedTurnClosers(observation.events) }
+    finally { observation[Symbol.dispose]() }
+    const [result, stepEnd, turnEnd] = closers
+    assert.equal(result.data.error.code, 'TOOL_NOT_STARTED')
+    assert.equal(result.data.message.toolCallId, callId)
+    session.append([[result.type, result.data, { surfaceOp: result.surfaceOp }], [stepEnd.type, stepEnd.data], [turnEnd.type, turnEnd.data]])
+    assert.deepEqual(await reader.execute({ seq: shell.seq }, { agent, signal }), { content: shell.data.message.content })
+    const admitted = await resolve()
+    try { assert.equal(tools.get('reread_observation', agent, admitted), reader) }
+    finally { admitted.dispose() }
+  })
   const pointerSeq = revision + 1
   session.append('tool/result', {
     ...shell.data, message: { ...shell.data.message, content: [{ type: 'text', text: 'ordinary host result' }] },
