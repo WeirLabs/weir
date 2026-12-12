@@ -5,6 +5,7 @@ import { DEFAULT_CLASSIFIER_TIMEOUT_MS } from '../src/intent-gate/classifier.js'
 import { DEFAULT_SUPERVISION } from '../src/delegate/group-coordinator.js'
 import { DEFAULTS as TODO_DEFAULTS } from '../src/todo-driver/state-machine.js'
 import { PRESSURE_DEFAULTS } from '../src/context-guard/pressure.js'
+import { OBSERVATION_MASKING_DEFAULTS } from '../src/context-guard/observation-masking.js'
 import { LSP_DEFAULTS } from '../src/lsp/manager.js'
 import { APPROVE_MODES } from '../src/worktree/projection.js'
 import { DEFAULTS as WORKTREE_DEFAULTS, resolveApproveMode } from '../src/worktree/index.js'
@@ -57,7 +58,8 @@ describe('settings field-key parity (FIELDS ↔ patch row ↔ settings page)', (
   it('the settings page shows exactly FIELDS minus the config-face-only keys', () => {
     const page = settingsPageFields()
     const expected = new Set([...fieldKeys].filter((key) => !CONFIG_FACE_ONLY.has(key)))
-    expect([...page].sort()).toEqual([...expected].sort())
+    for (const key of page) expect(expected.has(key), `Unexpected settings page field: ${key}`).toBe(true)
+    for (const key of expected) expect(page.has(key), `Missing settings page field: ${key}`).toBe(true)
   })
 })
 
@@ -66,13 +68,14 @@ describe('CONFIG_FACE_ONLY_KEYS (config-face-only settings declaration)', () => 
   const EXPECTED = [
     'todoErrorBackoffBaseMs', 'todoErrorBackoffCapMs',
     'guardMaskTriggerThreshold', 'guardMaskMinReclaimTokens', 'guardMaskKeepRecentSteps', 'guardMaskMinResultChars',
+    'guardMaskPenaltyRatio',
     'tasteStorePath',
     'robashDefaultsPath', 'robashDefaultsReload',
     'lspIdleMs', 'lspRequestTimeoutMs', 'lspDiagnosticsWaitMs',
     'blackboardWriteTokenTtlMinutes',
   ]
 
-  it('contains exactly the 13 config-face-only keys in declaration order', () => {
+  it('contains exactly the 14 config-face-only keys in declaration order', () => {
     expect([...CONFIG_FACE_ONLY_KEYS]).toEqual(EXPECTED)
   })
 
@@ -131,9 +134,9 @@ function chunkFieldDefaults() {
 }
 
 describe('FIELD_DEFAULTS (canonical product-default declaration)', () => {
-  it('declares exactly the 47 concrete defaults, frozen, with no entry where unset is meaningful', () => {
+  it('declares exactly the 48 concrete defaults, frozen, with no entry where unset is meaningful', () => {
     expect(Object.isFrozen(FIELD_DEFAULTS)).toBe(true)
-    expect(Object.keys(FIELD_DEFAULTS)).toHaveLength(47)
+    expect(Object.keys(FIELD_DEFAULTS)).toHaveLength(48)
     for (const key of NO_DEFAULT_KEYS) {
       expect(Object.hasOwn(FIELD_DEFAULTS, key), `${key} must stay unset-meaningful (no default entry)`).toBe(false)
     }
@@ -142,18 +145,21 @@ describe('FIELD_DEFAULTS (canonical product-default declaration)', () => {
     }
   })
 
-  it('pins the observation masking defaults to the spec on the Host, patch and Client', () => {
+  it('pins the observation masking defaults to the spec on the Host, guard, patch and Client', () => {
     const expected = {
       guardObservationMaskingEnabled: false,
       guardMaskTriggerThreshold: 0.55,
       guardMaskMinReclaimTokens: 12000,
       guardMaskKeepRecentSteps: 6,
       guardMaskMinResultChars: 1500,
+      guardMaskPenaltyRatio: 25,
     }
     const patch = patchRowEntries()
     const client = chunkFieldDefaults()
     for (const [key, value] of Object.entries(expected)) {
       expect(FIELD_DEFAULTS[key], `Host default for ${key}`).toBe(value)
+      const { field } = FIELDS.find((entry) => entry.key === key)
+      expect(OBSERVATION_MASKING_DEFAULTS[field], `Guard default for ${key}`).toBe(value)
       expect(patch.get(key), `patch default for ${key}`).toBe(String(value))
       expect(client.get(key), `Client default for ${key}`).toBe(value)
     }
@@ -205,7 +211,7 @@ describe('FIELD_DEFAULTS (canonical product-default declaration)', () => {
     // The row's keys are a subset of FIELD_DEFAULTS keys; the deliberate
     // absences (whitelist tables, defaultsPath/Reload) are covered by the
     // dedicated tests above, not required here
-    expect(entries.size).toBe(43)
+    expect(entries.size).toBe(44)
     for (const [key, raw] of entries) {
       expect(Object.hasOwn(FIELD_DEFAULTS, key), `patch row key ${key} has no FIELD_DEFAULTS entry`).toBe(true)
       expect(FIELD_DEFAULTS[key], `patch row value of ${key} drifted from FIELD_DEFAULTS`).toEqual(coerceRowValue(raw))

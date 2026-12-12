@@ -1,133 +1,158 @@
-// Host-only recorder. The preset, tool executor, persistence and token meter
-// are the installed product. Only the model script and toggle timing are fixed.
+// Host-only recorder: no product policy, projection, or estimator stubs.
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { userTextMessage } from '../../../weir-harness/src/shared/user-message.js'
 import { textOf } from '../message-text.js'
 import { apply as selectPreset, inject as presetInject } from '../preset-delegation-surface-probe.js'
-import { digest } from './observation-masking.js'
+import { CHANGED_SOURCE, COLD_PROMPT, READER, RECLAIM_FLOOR, SHELL, callId, digest, fixturePath, shellArgs } from './observation-masking.js'
 
 export const name = 'weir-it-observation-masking-probe'
-export const inject = [...presetInject, 'sessionQuery', 'tokenMeter', 'configEditor', 'weirSettings']
+export const inject = [...presetInject, 'agents', 'sessionQuery', 'tokenMeter', 'configEditor', 'weirSettings']
 const key = 'guardObservationMaskingEnabled'
-const prefix = 'observation-masking'
-const hashes = events => Object.fromEntries(events.filter(e => e.type === 'tool/result').map(e => [e.seq, digest(e.data.message.content)]))
 const tap = (kind, session, fields = {}) => appendFileSync(process.env.WEIR_IT_TRACE,
   JSON.stringify({ kind: `masking-${kind}`, session, ...fields }) + '\n')
+const resultHash = event => digest(event.data.message.content)
+const surfaceEvents = session => session.surface.nodes.map(seq => session.eventAt(seq))
+const stamp = (session, meter) => ({ eventCount: session.seq, eventHash: digest(session.snapshotEvents()),
+  surfaceHash: digest(surfaceEvents(session)), tokens: meter.measure(session).totalTokens })
 
 export function apply(ctx) {
+  const id = process.env.WEIR_IT_SCENARIO
   const coldId = process.env.WEIR_IT_MASKING_COLD
   const meter = ctx.tokenMeter
-  const query = ctx.sessionQuery
-  const measure = session => meter.measure(session).totalTokens
-  const readSetting = () => ctx.weirSettings.get('contextGuard').observationMaskingEnabled
-  if (coldId) {
-    ctx.on('agent/created', async () => {
-      try {
-        const wasLive = Boolean(ctx.get('agents').get(coldId))
-        using lease = await query.observeSession(coldId, { projectionMode: 'none' })
-        const surface = await query.readSurface(coldId)
-        const tokens = await query.inspectSession(coldId, measure)
-        tap('cold', coldId, { source: lease.source, wasLive, eventCount: lease.events.length,
-          eventHash: digest(lease.events), surfaceHash: digest(surface.events), tokens,
-          resultHashes: hashes(lease.events), surface: surface.events.map(e => e.seq) })
-      } catch (error) {
-        tap('cold', coldId, { error: String(error) })
-      }
-    })
-    return
-  }
-  selectPreset(ctx)
-  let subject
-  let shellOriginal
-  let staleRead
+  const options = () => ctx.weirSettings.get('contextGuard')
+  const reader = agent => Boolean(ctx.tools.get(READER, agent))
+  if (!coldId) selectPreset(ctx)
+  let subject = coldId
   let enabled = false
-  let disabled = false
-  let published = false
-  let boundary = false
-  const tokenFloor = Number(process.env.WEIR_IT_MASKING_FLOOR)
-  const config = ctx.configEditor
-  ctx.on('agent/created', ({ agent }) => {
+  let captured = false
+  ctx.on('agent/created', async ({ agent, source }) => {
+    if (coldId && agent.id !== coldId) {
+      // Stock headless --session-id rejects preset sessions in rc.5. Use the
+      // same native service directly from this new CLI's driver agent.
+      const wasLive = Boolean(ctx.agents.get(coldId))
+      using lease = await ctx.sessionQuery.observeSession(coldId, { projectionMode: 'none' })
+      const surface = await ctx.sessionQuery.readSurface(coldId)
+      const tokens = await ctx.sessionQuery.inspectSession(coldId, session => meter.measure(session).totalTokens)
+      tap('cold', coldId, { pid: process.pid, source: lease.source, wasLive, enabled: options().observationMaskingEnabled,
+        eventCount: lease.events.length, eventHash: digest(lease.events), surfaceHash: digest(surface.events), tokens,
+        surface: surface.events.map(e => e.seq) })
+      const preset = lease.events.findLast(e => e.type === 'agent-preset/selected')?.data.agentPreset ?? lease.header.agentPreset
+      const handle = await ctx.agents.resume({ resumeSessionId: coldId, agentOptions: { provider: 'mock', model: 'mock-1' },
+        setup: async agentCtx => { await ctx.agentPresets.mount(agentCtx, preset) } })
+      try {
+        await ctx.agents.withInitiator(handle.agent, async () => {
+          handle.agent.followup(userTextMessage(COLD_PROMPT, 'user'))
+          await handle.agent.whenIdle()
+        })
+      } finally { await handle.dispose() }
+      return
+    }
     subject ??= agent.id
-    if (agent.id === subject) tap('setting', subject, { value: readSetting(), query: typeof query.observeSession === 'function' })
-    if (agent.id === subject) for (const { type, seq } of agent.session.snapshotEvents()) tap('event', subject, { type, seq })
+    if (agent.id !== subject) return
+    if (coldId) {
+      tap('resumed', subject, { source, preset: ctx.agentPresets.composedPreset(agent.ctx) })
+      return
+    }
+    tap('setting', subject, { phase: 'initial', enabled: options().observationMaskingEnabled, pid: process.pid })
+    for (const { type, seq } of agent.session.snapshotEvents()) tap('event', subject, { type, seq })
   })
-  // The loop resolves its per-step tool set *before* agent/pre-step. Save
-  // between tool dispatches and the next step, never inside the append feed.
+
   ctx.on('tools/post-execute', async (exec, outcome, next) => {
     if (exec.agent?.id !== subject) return next()
     const { session } = exec.agent
-    const snapshot = session.snapshotEvents()
-    const calls = snapshot.filter(e => e.type === 'tool/call')
-    const nativeResult = index => snapshot.find(e => e.type === 'tool/result' && e.surfaceOp === 'append' && e.data.message.toolCallId === calls[index]?.data.callId)
-    if (exec.name === 'bash' || exec.name === 'pwsh') {
-      const command = exec.arguments.command
-      if (command === `cat ${prefix}/source.txt` || command === `Get-Content -Raw ${prefix}/source.txt`) {
-        // The stock shell has already captured stdout. A re-execution would
-        // now produce different text; trace every dispatch of this command.
-        writeFileSync(join(session.header.cwd, prefix, 'source.txt'), process.env.WEIR_IT_MASKING_CHANGED_SOURCE)
-        tap('source-execution', subject, { name: exec.name, command, failed: outcome.isError })
-      }
+    const command = exec.arguments.command
+    if (exec.name === SHELL && command === shellArgs(id, 'source').command) {
+      // A repeat of the original command could no longer produce the same text.
+      writeFileSync(join(session.header.cwd, fixturePath(id, 'source')), CHANGED_SOURCE)
+      tap('source-execution', subject, { name: exec.name, command, failed: outcome.isError === true })
     }
-    if ((!enabled && calls.length === 11) || (!disabled && calls.length === 12)) {
-      const before = readSetting()
-      const value = !enabled
-      const tokens = measure(session)
-      const pressure = tokens / session.requestContext().contextWindow
-      staleRead ??= nativeResult(0)
-      shellOriginal ??= nativeResult(3)
-      // Conservative bound for the two outputs, independent of the planner.
-      const reclaimable = [staleRead, shellOriginal].reduce((n, e) => e ? n + meter.estimateMessage(e.data.message) - 128 : n, 0)
-      const entry = config.entries().find(row => row.options.id === 'weir-settings')
-      await config.edit(entry, current => ({ ...current, [key]: value,
-        guardMaskTriggerThreshold: Number(process.env.WEIR_IT_MASKING_TRIGGER), guardMaskMinReclaimTokens: tokenFloor }))
-      tap('setting', subject, { before, value: readSetting(), tokens, pressure, reclaimable })
-      if (value) enabled = true
-      else disabled = true
+    const phase = !coldId && !enabled && exec.name === SHELL && command === shellArgs(id, 'recent').command ? 'enable'
+      : !coldId && exec.name === READER && exec.callId === callId('on') ? 'disable' : null
+    if (phase) {
+      const before = options().observationMaskingEnabled
+      const entry = ctx.configEditor.entries().find(row => row.options.id === 'weir-settings')
+      await ctx.configEditor.edit(entry, current => ({ ...current, [key]: phase === 'enable', guardMaskMinReclaimTokens: RECLAIM_FLOOR }))
+      if (phase === 'enable') enabled = true
+      tap('setting', subject, { phase, before, enabled: options().observationMaskingEnabled })
     }
     return next()
   })
 
-  ctx.on('agent/pre-step', async ({ agent }, next) => {
-    const tokensBefore = agent.id === subject && enabled && !published ? measure(agent.session) : undefined
-    const result = await next()
-    if (published && !boundary) {
-      boundary = true
-      tap('boundary', subject, { tokens: measure(agent.session), tokensBefore })
-    }
-    return result
+  ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
+    if (agent.id !== subject || coldId || captured) return next()
+    const { session } = agent
+    const measured = meter.measure(session)
+    tap('pressure-sample', subject, { revision: measured.logRevision, tokens: measured.totalTokens })
+    if (!enabled) return next()
+    captured = true
+    const config = options()
+    using lease = await ctx.sessionQuery.observeSession(subject, { projectionMode: 'none', signal })
+    // Independently quote the documented pointer format for the three fixture
+    // candidates: the two eventual winners and the eligible rejected early cut.
+    const steps = lease.events.filter(e => e.type === 'step/start')
+    const quotes = lease.events.filter(e => e.type === 'tool/call' && ['early', 'superseded', 'source'].some(tag => callId(tag) === e.data.callId)).map(call => {
+      const result = surfaceEvents(session).find(e => e?.type === 'tool/result' && e.data.message.toolCallId === call.data.callId)
+      const age = steps.length - 1 - steps.findIndex(e => e.data.turn === call.data.turn && e.data.step === call.data.step)
+      const message = session.deriveEventMessage(result)
+      const chars = textOf(message).length
+      const hint = call.data.name === 'read' ? ` at ${JSON.stringify(join(session.header.cwd, fixturePath(id, 'superseded')).slice(0, 120))}` : ''
+      const pointer = `[Weir masked observation] ${call.data.name}${hint}: ${chars} characters, ${age} steps ago. Read the recorded output with reread_observation({"seq":${result.seq}}).`
+      return { seq: result.seq, age, chars, tokens: meter.estimateMessage(message),
+        pointerTokens: meter.estimateMessage({ ...message, content: [{ type: 'text', text: pointer }] }) }
+    })
+    tap('decision', subject, { ...measured, route: session.requestContext(), surface: session.surface.nodes, quotes,
+      source: lease.source, cursor: lease.cursor, enabled: config.observationMaskingEnabled, guardEnabled: config.enabled,
+      trigger: config.maskTriggerThreshold, floor: config.maskMinReclaimTokens, penalty: config.maskPenaltyRatio,
+      keep: config.maskKeepRecentSteps, minChars: config.maskMinResultChars, soft: config.softThreshold,
+      reader: reader(agent), aborted: signal.aborted, publishing: Boolean(session.currentBatchPublication) })
+    const outcome = await next()
+    tap('boundary', subject, { revision: session.seq, tokens: meter.measure(session).totalTokens })
+    return outcome
   }, { prepend: true })
 
+  // Observe frozen model input without extending the shared mock trace schema.
+  ctx.on('llm/stream', (request, next) => {
+    if (request.sessionId === subject && (request.purpose ?? 'main') === 'main') {
+      tap('input', subject, { toolContent: request.messages.filter(m => m.role === 'tool')
+        .map(m => [m.toolCallId, digest(m.content)]) })
+    }
+    return next()
+  })
   ctx.on('session/event', (session, event) => {
     if (session.id !== subject) return
     const { type, seq, data, surfaceOp, sourceEventSeqs } = event
     let fields = {}
+    if (['turn/end', 'step/start', 'step/end'].includes(type)) fields = { turn: data.turn, step: data.step, reason: data.reason?.kind }
+    if (type === 'request/header') fields = { route: [data.header.config.provider, data.header.config.model], reason: data.reason, startsSeries: data.startsSeries }
+    if (type === 'assistant/message') fields = { turn: data.turn, step: data.step, surfaceOp,
+      route: [data.message.source.provider, data.message.source.model], usage: data.usage, interrupted: data.interrupted }
     if (type === 'tool/call') fields = { name: data.name, callId: data.callId, turn: data.turn, step: data.step, args: JSON.parse(data.arguments) }
     if (type === 'tool/result') {
       const { content, ...identity } = data.message
       const text = textOf(data.message)
       fields = { callId: data.message.toolCallId, turn: data.turn, step: data.step,
-        isError: data.message.isError === true, contentHash: digest(content), text: text.slice(0, 300),
-        exitCode: /\[exit code: (-?\d+)\]\s*$/.exec(text)?.[1],
+        isError: data.message.isError === true, contentHash: resultHash(event), text: text.slice(0, 300), chars: text.length,
+        allText: content.length > 0 && content.every(block => block.type === 'text'),
+        exitCode: Number(/\[exit code: (-?\d+)\]\s*$/.exec(text)?.[1] ?? 0),
         identity: digest({ ...data, message: identity }), surfaceOp, sourceEventSeqs }
     }
     if (type === 'compaction/prune' || surfaceOp?.op === 'replace') {
-      published = true
       Object.assign(fields, { tail: session.seq, publication: session.currentBatchPublication?.seq,
-        surface: session.surface.nodes, tokens: measure(session) })
+        surface: session.surface.nodes, tokens: meter.measure(session).totalTokens })
       if (type === 'compaction/prune') Object.assign(fields, data)
+      else fields.pointerTokens = meter.estimateMessage(session.deriveEventMessage(event))
     }
     tap('event', subject, { type, seq, ...fields })
-    if (type === 'turn/end') {
-      const events = session.snapshotEvents()
-      const cwd = session.header.cwd
-      const source = join(cwd, prefix)
-      const surface = session.surface.nodes.map(seq => session.eventAt(seq))
-      tap('files', subject, { activeFirstLine: readFileSync(join(source, 'active.txt'), 'utf8').split('\n')[0],
-        sourceNow: readFileSync(join(source, 'source.txt'), 'utf8'),
-        eventHash: digest(events), surfaceHash: digest(surface), tokens: measure(session) })
-      // Raw installed-native cut for the opt-in browser replay; not a mock of
-      // Session events. Kept under the isolated run root, not the user profile.
-      writeFileSync(join(process.env.WEIR_IT_ROOT, 'observation-masking-native.json'), JSON.stringify({ header: session.header, events }))
+    if (type === 'turn/end' && !coldId) {
+      const file = tag => readFileSync(join(session.header.cwd, fixturePath(id, tag)), 'utf8')
+      tap('files', subject, { ...stamp(session, meter), activeFirstLine: file('active').split(/\r?\n/, 1)[0],
+        supersededFirstLine: file('superseded').split(/\r?\n/, 1)[0], sourceNow: file('source') })
+      if (id === 'observation-masking') {
+        // Optional browser replay input; never copied into the git fixture.
+        writeFileSync(join(process.env.WEIR_IT_ROOT, 'observation-masking-native.json'),
+          JSON.stringify({ header: session.header, events: session.snapshotEvents() }))
+      }
     }
   })
 }

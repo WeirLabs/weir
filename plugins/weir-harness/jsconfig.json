@@ -30,6 +30,7 @@
     "src/todo-driver/state-machine.js",
     "src/context-guard/pressure.js",
     "src/context-guard/compaction-outcome.js",
+    "src/context-guard/masking-evidence.js",
     "src/settings/index.js",
     "src/taste/store/contracts.js",
     "src/taste/json.js",

@@ -43,10 +43,11 @@ const FIELDS = [
   { key: 'guardSoftThreshold', section: 'contextGuard', field: 'softThreshold', type: 'number', description: 'Soft pressure threshold (live advisory; 0 < soft < hard < 1)' },
   { key: 'guardHardThreshold', section: 'contextGuard', field: 'hardThreshold', type: 'number', description: 'Hard pressure threshold (live maintenance request; not a completion guarantee)' },
   { key: 'guardObservationMaskingEnabled', section: 'contextGuard', field: 'observationMaskingEnabled', type: 'strictBoolean', description: 'Enable batch replacement of eligible old tool outputs in model context (live; default off)' },
-  { key: 'guardMaskTriggerThreshold', section: 'contextGuard', field: 'maskTriggerThreshold', type: 'openRatio', description: 'Context pressure ratio for considering observation masking (strictly between 0 and 1)', page: false },
+  { key: 'guardMaskTriggerThreshold', section: 'contextGuard', field: 'maskTriggerThreshold', type: 'openRatio', description: 'Observation masking starts being considered at the smaller of 32,000 tokens and this fraction of the context window (strictly between 0 and 1)', page: false },
   { key: 'guardMaskMinReclaimTokens', section: 'contextGuard', field: 'maskMinReclaimTokens', type: 'positiveInteger', description: 'Minimum estimated tokens reclaimed per masking batch', page: false },
   { key: 'guardMaskKeepRecentSteps', section: 'contextGuard', field: 'maskKeepRecentSteps', type: 'positiveInteger', description: 'Number of recent steps protected from observation masking', page: false },
   { key: 'guardMaskMinResultChars', section: 'contextGuard', field: 'maskMinResultChars', type: 'positiveInteger', description: 'Minimum tool output length in characters eligible for observation masking', page: false },
+  { key: 'guardMaskPenaltyRatio', section: 'contextGuard', field: 'maskPenaltyRatio', type: 'positiveSafeInteger', description: 'Relative cache rebuild penalty for observation masking (positive safe integer, not a price)', page: false },
   { key: 'tasteLearningEnabled', section: 'taste', field: 'learningEnabled', type: 'boolean', description: 'Enable preference learning, prompt injection, and recall' },
   { key: 'tasteAutoAnswerDefault', section: 'taste', field: 'autoAnswerDefault', type: 'boolean', description: 'Enable automatic answers by default in new root sessions' },
   { key: 'tasteSidecarChain', section: 'taste', field: 'sidecarChain', type: 'string', description: 'Ordered sidecar model rungs; empty inherits the session route' },
@@ -129,6 +130,7 @@ export const FIELD_DEFAULTS = Object.freeze({
   guardMaskMinReclaimTokens: 12000,
   guardMaskKeepRecentSteps: 6,
   guardMaskMinResultChars: 1500,
+  guardMaskPenaltyRatio: 25,
   tasteLearningEnabled: true,
   tasteAutoAnswerDefault: true,
   tasteHotMaxEntries: 20,
@@ -162,6 +164,7 @@ export const FIELD_DEFAULTS = Object.freeze({
 const FIELD_REFINEMENTS = {
   strictBoolean: { base: 'boolean', accepts: (value) => typeof value === 'boolean', expected: 'a boolean' },
   positiveInteger: { base: 'number', accepts: (value) => Number.isInteger(value) && value > 0, expected: 'a positive integer' },
+  positiveSafeInteger: { base: 'number', accepts: (value) => Number.isSafeInteger(value) && value > 0, expected: 'a positive safe integer' },
   openRatio: { base: 'number', accepts: (value) => Number.isFinite(value) && value > 0 && value < 1, expected: 'a finite ratio strictly between 0 and 1' },
 }
 

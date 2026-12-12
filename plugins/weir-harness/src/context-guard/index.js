@@ -7,6 +7,7 @@ import { finishHandoffEvidence, readHandoffEvidence } from './handoff-evidence.j
 import { contextTrackerProjection, summarizeMasking } from './tracker.js'
 import { OBSERVATION_MASKING_DEFAULTS } from './observation-masking.js'
 import { createObservationMasking, maskingPolicy } from './masking-runtime.js'
+import { cacheState, createMaskEvidence, foldMaskEvidence, sampleGrowth } from './masking-evidence.js'
 import { classifyCompactionOutcome } from './compaction-outcome.js'
 import { unconfirmedRequest } from './recovery.js'
 import { userTextMessage } from '../shared/user-message.js'
@@ -30,10 +31,28 @@ async function apply(ctx, config = {}) {
     let state = states.get(agent)
     if (!state) {
       state = { key: '', version: 0, measurement: 0, pressure: createPressureState(), request: null, blocked: false, notice: null,
-        lastDeliveredCompactionSeq: (mountFloors.get(agent) ?? agent.session.firstLiveSeq ?? agent.session.seq ?? 0) - 1, inputEpoch: 0, manual: null }
+        lastDeliveredCompactionSeq: (mountFloors.get(agent) ?? agent.session.firstLiveSeq ?? agent.session.seq ?? 0) - 1, inputEpoch: 0, manual: null,
+        maskPolicyKey: '', maskPolicyVersion: 0 }
       states.set(agent, state)
     }
     return state
+  }
+  function maskEvidenceOf(state, session) {
+    if (state.maskSession !== session) {
+      state.maskSession = session
+      // Retain only the active route/header, never usage from the restored log.
+      state.maskEvidence = createMaskEvidence(session.requestContext?.(), session.requestHeader?.()?.config)
+    }
+    return state.maskEvidence
+  }
+  function refreshMaskPolicy(state, opts) {
+    const policy = maskingPolicy(opts)
+    const key = JSON.stringify(policy)
+    if (key !== state.maskPolicyKey) {
+      state.maskPolicyKey = key
+      state.maskPolicyVersion++
+    }
+    return policy
   }
   function restore(agent) {
     if (!unconfirmedRequest(agent.session.snapshotEvents?.() ?? [])) return
@@ -79,7 +98,7 @@ async function apply(ctx, config = {}) {
       state.pressure = createPressureState(opts)
       state.ratio = undefined
     }
-    return { state, opts, route }
+    return { state, opts, route, policy: refreshMaskPolicy(state, opts) }
   }
   function bindAbort(agent, state, signal) {
     if (!signal) return () => {}
@@ -107,38 +126,48 @@ async function apply(ctx, config = {}) {
     if (!live(agent) || agent.session.currentBatchPublication) return
     const { state, opts, route } = fresh(agent)
     if (!opts.enabled || state.blocked || signal?.aborted) return
-    const version = state.version, measurement = ++state.measurement
+    const version = state.version, evaluation = ++state.measurement
+    const policyVersion = state.maskPolicyVersion, inputEpoch = state.inputEpoch
     const session = agent.session
+    const routeRevision = maskEvidenceOf(state, session).routeRevision
     const generation = session.surface?.replaceGeneration
-    let tokens = ctx.tokenMeter.measure(session).totalTokens
     let window = route.contextWindow
     if (!window && route.provider && route.model) {
       try { window = (await ctx.llm.resolveModelInfo(route.provider, route.model))?.context?.contextWindow }
       catch (error) { ctx.logger?.warn?.(`context-guard: context window unavailable: ${error}`); return }
     }
     const evaluationCurrent = () => live(agent) && session === agent.session && version === state.version &&
-      measurement === state.measurement && !signal?.aborted
-    const currentOptions = fresh(agent).opts
+      evaluation === state.measurement && routeRevision === state.maskEvidence.routeRevision && !signal?.aborted && !session.currentBatchPublication
+    const { policy } = fresh(agent)
     if (!evaluationCurrent() || generation !== session.surface?.replaceGeneration) return
-    // Use a fresh reading after route resolution; an inbox append may not
-    // change replaceGeneration but must not fund a mask using stale pressure.
-    const policy = maskingPolicy(currentOptions)
+    // One reading after route resolution funds both planning and pressure.
+    const measured = ctx.tokenMeter.measure(session)
+    let tokens = measured?.totalTokens
+    const evidence = state.maskEvidence = sampleGrowth(state.maskEvidence, measured?.logRevision === session.seq ? tokens : undefined, route)
     let ownGeneration = generation
-    if (policy && !pending(state.request) && !state.manual) {
-      tokens = ctx.tokenMeter.measure(session).totalTokens
-      const policyKey = JSON.stringify(policy)
-      const epoch = state.inputEpoch
+    const compactionAvailable = () => !pending(state.request) && !state.manual && !(state.request?.kind === 'applied' && !state.request.delivered)
+    if (policy && compactionAvailable() && policyVersion === state.maskPolicyVersion && state.inputEpoch === inputEpoch) {
+      const revision = session.seq, contentGeneration = session.surface?.contentGeneration
+      const currentRequest = state.request
       const canCommit = () => {
-        const opts = readOptions()
-        return evaluationCurrent() && opts.enabled && !state.blocked && state.inputEpoch === epoch &&
-          opts.softThreshold === currentOptions.softThreshold && opts.hardThreshold === currentOptions.hardThreshold &&
-          !pending(state.request) && !state.manual && JSON.stringify(maskingPolicy(opts)) === policyKey
+        const currentOptions = readOptions()
+        refreshMaskPolicy(state, currentOptions)
+        const currentRoute = session.requestContext?.() ?? {}
+        return evaluationCurrent() && currentOptions.enabled && !state.blocked && state.inputEpoch === inputEpoch &&
+          currentOptions.softThreshold === opts.softThreshold && currentOptions.hardThreshold === opts.hardThreshold &&
+          currentRoute.provider === route.provider && currentRoute.model === route.model && currentRoute.contextWindow === route.contextWindow &&
+          compactionAvailable() && state.request === currentRequest && policyVersion === state.maskPolicyVersion
       }
-      const maskedGeneration = await observationMasking.mask(agent, policy, computePressure(tokens, window), signal, canCommit)
+      const committed = await observationMasking.mask(agent, policy, measured, window, cacheState(evidence, route), evidence, signal, canCommit)
       fresh(agent)
-      if (!evaluationCurrent() || (maskedGeneration ?? generation) !== session.surface?.replaceGeneration) return
-      ownGeneration = maskedGeneration ?? generation
-      if (maskedGeneration !== undefined) tokens = ctx.tokenMeter.measure(session).totalTokens
+      if (!evaluationCurrent() || (committed?.generation ?? generation) !== session.surface?.replaceGeneration) return
+      ownGeneration = committed?.generation ?? generation
+      if (committed && committed.revision === session.seq) tokens = committed.measurement?.totalTokens
+      else if (revision !== session.seq || contentGeneration !== session.surface?.contentGeneration) {
+        // An unrelated append or projection could invalidate the plan without
+        // invalidating the boundary. Still evaluate the latest pressure.
+        tokens = ctx.tokenMeter.measure(session)?.totalTokens
+      }
     }
     const pressure = computePressure(tokens, window)
     state.ratio = pressure
@@ -149,7 +178,9 @@ async function apply(ctx, config = {}) {
     return { advisory, generation: ownGeneration }
   }
   async function evaluateBoundary(agent, signal) {
+    if (!live(agent)) return
     const { advisory } = (await evaluate(agent, 'turn', signal)) ?? {}
+    if (!live(agent)) return
     const state = stateOf(agent)
     if (pending(state.request) && state.request.kind === 'requested') state.request.kind = 'waiting-boundary'
     if (advisory && live(agent) && !signal?.aborted && !pending(state.request) && !state.blocked) {
@@ -335,8 +366,9 @@ async function apply(ctx, config = {}) {
   })
   ctx.on('session/event', (session, event) => {
     const agent = ctx.agents.get(session.id)
-    if (!agent || agent.session !== session) return
+    if (disposed || !agent || agent.session !== session) return
     const state = stateOf(agent), current = state.request
+    state.maskEvidence = foldMaskEvidence(maskEvidenceOf(state, session), event)
     if (event.type === 'compaction/end' && nativeEndOf(agent) === event.seq) {
       // Own work is reserved until compactNow returns, including on failure.
       if (state.manual && event.data.sourceCommandId === state.manual.id) state.manual.endSeq = event.seq
@@ -365,7 +397,11 @@ async function apply(ctx, config = {}) {
     if (state) settle(agent, state, 'cancelled', { reason: 'Agent disposed.' })
     states.delete(agent)
   })
-  ctx.on('loader/volatile-update', () => { for (const agent of states.keys()) fresh(agent) })
+  const refreshSettings = () => { for (const agent of states.keys()) fresh(agent) }
+  ctx.on('loader/volatile-update', refreshSettings)
+  // Loader deliveries are fiber-local. Subscribe to the settings row's relay
+  // so a publish-and-revert there invalidates every in-flight masking plan.
+  ctx.inject?.(['weirSettings'], scope => scope.weirSettings.onChange?.(refreshSettings))
   ctx.tools.register({
     name: 'compact_context', description: COMPACT_CONTEXT_DESCRIPTION,
     parameters: { type: 'object', properties: Object.fromEntries(Object.entries(MODEL_HANDOFF_LIMITS).map(([key, cap]) => [key, { type: 'string', description: `Optional handoff ${key.replace('_', ' ')} (up to ${cap} characters).` }])), required: [] },
