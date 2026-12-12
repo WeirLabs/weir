@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [2.7.6] - 2026-12-12
+
 ### Changed
 
 - **触发规则变更**：[遮蔽旧工具输出](https://github.com/WeirLabs/weir/blob/v2.7.6/docs/features/context-pressure-guard.md)仍默认关闭。开启后，Weir 在上下文达到 32,000 token 或配置比例（默认 55%）时开始评估，以先到者为准。只在预计净收益为正时剪枝，同一压缩周期内两批剪枝至少间隔六个成功模型步。达到 200,000 token 后，除非同一路由连续三步明确报告有输入且缓存读写均为零，否则保留原文以保护缓存。
