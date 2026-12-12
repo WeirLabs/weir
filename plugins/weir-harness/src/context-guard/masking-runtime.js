@@ -1,4 +1,4 @@
-import { alignedMeasurement, formatObservationPointer, OBSERVATION_READ_TOOL, selectObservationMasks } from './observation-masking.js'
+import { alignedMeasurement, formatObservationPointer, matchesObservationPointer, OBSERVATION_READ_TOOL, selectObservationMasks } from './observation-masking.js'
 import { maskingInterval, reuseSteps, verifyMaskCooldown } from './masking-evidence.js'
 import { AUDIT_TYPES } from '../shared/audit.js'
 
@@ -125,10 +125,13 @@ export function createObservationMasking(ctx, tracker, audit, isLive, readOption
         if (!isLive(agent) || agent.session !== session || !exact(lease, session, session.seq)) {
           throw new Error('Observation readback could not verify the owning session.')
         }
-        const active = new Set(session.surface.nodes)
-        const entry = Object.values(tracker.stateOf(session).surfaceResults).find(entry => entry.masked && entry.originalSeq === seq && active.has(entry.seq))
-        const original = entry && originalOf(lease.events, entry)
-        if (!original) throw new Error('This sequence is not a masked observation on the current surface.')
+        const entry = Object.values(tracker.stateOf(session).surfaceResults).find(entry => entry.masked && entry.originalSeq === seq)
+        const current = entry && session.surface.nodes.includes(entry.seq) && lease.events[entry.seq]
+        const original = current && originalOf(lease.events, entry)
+        if (!original || !matchesResult(current, entry.seq, entry) || current.surfaceOp?.op !== 'replace' ||
+          current.data.message.id !== original.data.message.id || !matchesObservationPointer(session.deriveEventMessage(current), entry)) {
+          throw new Error('This sequence is not a masked observation on the current surface.')
+        }
         return { content: original.data.message.content }
       } finally { lease[Symbol.dispose]() }
     },
@@ -136,8 +139,23 @@ export function createObservationMasking(ctx, tracker, audit, isLive, readOption
   ctx.tools.register(readTool, { when: ({ agent }) => {
     if (!query()?.observeSession) return false
     const opts = readOptions()
-    return Boolean((opts.enabled && maskingPolicy(opts)) ||
-      Object.values(tracker.stateOf(agent.session).surfaceResults).some(entry => entry.masked))
+    if (opts.enabled && maskingPolicy(opts)) return true
+    const session = agent.session
+    const { surfaceResults } = tracker.stateOf(session)
+    const groups = new Map()
+    for (const entry of Object.values(surfaceResults)) if (entry.masked) groups.set(entry.callId, { entries: [], messages: [] })
+    if (!groups.size) return false
+    // Derived messages can omit non-tool nodes. Match occurrences of each
+    // call ID in surface order, failing closed if any occurrence is untracked.
+    for (const seq of session.surface.nodes) {
+      const entry = surfaceResults[seq]
+      if (entry) groups.get(entry.callId)?.entries.push(entry)
+    }
+    for (const message of session.deriveMessages()) {
+      if (message.role === 'tool') groups.get(message.toolCallId)?.messages.push(message)
+    }
+    return [...groups.values()].some(({ entries, messages }) => entries.length === messages.length &&
+      entries.some((entry, index) => entry.masked && matchesObservationPointer(messages[index], entry)))
   } })
 
   return { mask }

@@ -265,4 +265,17 @@ test('installed DSH publishes the entire batch atomically and reprices live and 
     assert.equal(meter.measure(replay).totalTokens, after)
   } finally { lease[Symbol.dispose]() }
   t.diagnostic(JSON.stringify({ oldPressure, oldWindow: 9000, before, after, delta: before - after, audit: audits[0], nativeTrimTarget: trimmed, publications }))
+
+  const pointerSeq = revision + 1
+  session.append('tool/result', {
+    ...shell.data, message: { ...shell.data.message, content: [{ type: 'text', text: 'ordinary host result' }] },
+  }, { surfaceOp: { op: 'replace', startSeq: pointerSeq, endSeq: pointerSeq }, sourceEventSeqs: [pointerSeq] })
+  await t.test('same-slot native replacement revokes readback', async () => {
+    await assert.rejects(reader.execute({ seq: shell.seq }, { agent, signal }), /not a masked observation/)
+  })
+  await t.test('same-slot native replacement hides disabled reader', async () => {
+    const admitted = await resolve()
+    try { assert.equal(tools.get('reread_observation', agent, admitted), undefined) }
+    finally { admitted.dispose() }
+  })
 })

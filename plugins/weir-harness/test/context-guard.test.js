@@ -117,6 +117,7 @@ describe('context-guard plugin', () => {
     let definition, trackerState
     const projections = options.projections ?? {}
     const events = [], batches = [], reads = [], released = [], measurements = [], appendAttempts = []
+    const toolOptions = new Map()
     const settingsListeners = new Set()
     const weirSettings = { get: () => settings, onChange(callback) {
       settingsListeners.add(callback)
@@ -135,7 +136,8 @@ describe('context-guard plugin', () => {
       requestContext: () => route,
       requestHeader: () => header,
       snapshotEvents: () => [],
-      deriveEventMessage: event => event.data.message,
+      deriveEventMessage: event => options.project ? options.project(event) : event.data.message,
+      deriveMessages: () => session.surface.nodes.map(seq => session.deriveEventMessage(events[seq - session.firstLiveSeq])).filter(Boolean),
       get currentBatchPublication() { return publishing ? events.at(-1) : undefined },
       append(batch) {
         if (!options.masking || !Array.isArray(batch) || publishing) throw new Error('non-batch or reentrant append')
@@ -168,7 +170,8 @@ describe('context-guard plugin', () => {
         assert.deepEqual(deps, ['weirSettings'])
         return effect({ weirSettings })
       },
-      tools: { register: (tool) => registered.push(tool), get: name => registered.findLast(tool => tool.name === name) },
+      tools: { register: (tool, registration) => { registered.push(tool); toolOptions.set(tool.name, registration) },
+        get: name => registered.findLast(tool => tool.name === name) },
       agents: { get: (id) => agents.get(id) },
       tokenMeter: { estimateMessage: price, measure(current) {
         assert.equal(current, session)
@@ -246,7 +249,7 @@ describe('context-guard plugin', () => {
       return handlers['agent/pre-step']?.({ agent, turn: 2, step: 1, messages, signal: turnAbort.signal }, next)
     }
     return { ctx, handlers, services, settings, injected, followups, compactions, audits, warns, session, agent, agents, mounted, event, stopping, idle, preStep, turnAbort, maintenanceAbort,
-      publishSettings,
+      publishSettings, toolOptions,
       batches, reads, released, measurements, appendAttempts, events, registered, publish,
       trackerDefinition: () => definition,
       tokens: (value) => { tokens = value },
@@ -734,6 +737,61 @@ describe('context-guard plugin', () => {
       await h.event('user/message', { source: { kind: 'user' } },
         { surfaceOp: { op: 'replace', startSeq: shellPointer, endSeq: shellPointer }, sourceEventSeqs: [shellPointer] })
       await assert.rejects(reread.execute({ seq: shell.seq }, exec), /not a masked observation/i)
+    })
+
+    it('only admits and reads the current pointer in its own result slot', async () => {
+      let projectedSeq
+      const h = harness(0.5, { masking: true, window: 1_000_000, project: event => event.seq === projectedSeq
+        ? { ...event.data.message, content: [{ type: 'text', text: 'projected host result' }] } : event.data.message })
+      const first = { turn: 1, step: 1 }, later = { turn: 2, step: 1 }
+      await h.event('step/start', first)
+      const a = await observation(h, first, 'bash', { command: 'ls' }, 'a'.repeat(8000))
+      await h.event('step/end', first)
+      await h.event('step/start', later)
+      // Like DSH, skip an empty assistant message and allow a provider to repeat its call ID.
+      await h.event('assistant/message', later, { surfaceOp: 'append' })
+      const call = await h.event('tool/call', { ...later, callId: a.data.message.toolCallId, name: 'bash', arguments: '{"command":"ls"}' })
+      const b = await h.event('tool/result', { ...later, message: { ...a.data.message, id: 'second-result', content: [{ type: 'text', text: 'b'.repeat(8000) }] } },
+        { surfaceOp: 'append', sourceEventSeqs: [call.seq] })
+      await h.event('step/end', later)
+      async function replace(event, text) {
+        return h.event('tool/result', { ...event.data, message: { ...event.data.message, content: [{ type: 'text', text }] } },
+          { surfaceOp: { op: 'replace', startSeq: event.seq, endSeq: event.seq }, sourceEventSeqs: [event.seq] })
+      }
+      await replace(a, 'native-trimmed\n' + 'a'.repeat(7000))
+      h.publishSettings({ ...maskingOptions, maskKeepRecentSteps: 0 })
+      await h.stopping()
+      const pointers = h.events.slice(-4).filter(event => event.type === 'tool/result')
+      assert.equal(pointers.length, 2)
+      const [pointerA, pointerB] = pointers
+      h.publishSettings({ observationMaskingEnabled: false })
+      await h.event('step/start', { turn: 3, step: 1 }) // Recorded age must not change.
+      const exec = { agent: h.agent, signal: h.turnAbort.signal }
+      const reader = h.ctx.tools.get('reread_observation')
+      const visible = () => {
+        const reads = h.reads.length
+        const result = h.toolOptions.get(reader.name).when(exec)
+        assert.equal(h.reads.length, reads, 'tool admission never observes raw events')
+        return result
+      }
+      const read = seq => reader.execute({ seq }, exec)
+      assert.equal(visible(), true)
+      assert.deepEqual(await read(a.seq), { content: a.data.message.content }, 'reread the original, not the native trim')
+      projectedSeq = pointerA.seq
+      await assert.rejects(read(a.seq), /not a masked observation/)
+      projectedSeq = undefined
+      await replace(pointerA, '[Weir masked observation] malformed')
+      await assert.rejects(read(a.seq), /not a masked observation/)
+      assert.equal(visible(), true)
+      assert.deepEqual(await read(b.seq), { content: b.data.message.content })
+      // A canonical pointer copied into the other occurrence of the same call ID
+      // grants nothing, even though both results still have old V3 mask flags.
+      await replace(pointerB, pointerA.data.message.content[0].text)
+      assert.equal(visible(), false)
+      for (const seq of [a.seq, b.seq]) await assert.rejects(read(seq), /not a masked observation/)
+      h.publishSettings({ observationMaskingEnabled: true })
+      assert.equal(visible(), true)
+      for (const seq of [a.seq, b.seq]) await assert.rejects(read(seq), /not a masked observation/)
     })
 
     it('rereads a job output pointer without touching the job service or its cursor', async () => {

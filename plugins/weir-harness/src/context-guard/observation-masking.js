@@ -22,17 +22,36 @@ const observesPath = name => name === 'read' || name === 'grep'
 
 /** @param {SurfaceResult} result @param {number} latestStep */
 export function formatObservationPointer(result, latestStep) {
-  const { toolName, targetPath, originalSeq, originalCharCount, absoluteStep } = result
+  return formatPointer(result, latestStep - result.absoluteStep)
+}
+
+/** @param {SurfaceResult} result @param {number} age */
+function formatPointer(result, age) {
+  const { toolName, targetPath, originalSeq, originalCharCount } = result
   // File observations may include a bounded path; other arguments (URLs,
   // command text, patterns and descriptions) are not safe retrieval hints.
   const path = (observesPath(toolName) || toolName === 'glob') && targetPath
     ? ` at ${JSON.stringify(targetPath.slice(0, 120).replace(/[\uD800-\uDBFF]$/u, ''))}` : ''
-  return `${MASK_PREFIX}${toolName}${path}: ${originalCharCount} characters, ${latestStep - absoluteStep} steps ago. ` +
+  return `${MASK_PREFIX}${toolName}${path}: ${originalCharCount} characters, ${age} steps ago. ` +
     `Read the recorded output with ${OBSERVATION_READ_TOOL}({"seq":${originalSeq}}).`
 }
 
 export function isObservationPointer(content) {
   return content.length === 1 && content[0].type === 'text' && content[0].text.startsWith(MASK_PREFIX)
+}
+
+// Keep Tracker V3's historical prefix test separate from current readback.
+/** @param {SurfaceResult} entry */
+export function matchesObservationPointer(message, entry) {
+  if (message?.role !== 'tool' || message.toolCallId !== entry.callId ||
+    message.source?.kind !== 'tool' || message.source.callId !== entry.callId) return false
+  const content = message.content
+  const text = content?.length === 1 && content[0]?.type === 'text' ? content[0].text : undefined
+  if (typeof text !== 'string' || !text.startsWith(MASK_PREFIX)) return false
+  const match = /, (\d+) steps ago\. Read the recorded output with reread_observation\(\{"seq":\d+\}\)\.$/.exec(text)
+  const age = match ? Number(match[1]) : NaN
+  // The recorded age is fixed at write time, not recomputed at read time.
+  return isTokenCount(age) && text === formatPointer(entry, age)
 }
 
 /** @param {{logRevision: number, totalTokens: number, surfaceTokens: number, nodes: readonly MeasuredNode[]}} measurement */
