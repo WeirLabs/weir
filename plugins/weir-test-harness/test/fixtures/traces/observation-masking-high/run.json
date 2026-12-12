@@ -1,0 +1,8 @@
+{
+  "scenario": "observation-masking-high",
+  "home": null,
+  "code": 0,
+  "stdout": "MASKING_HIGH_DONE\n",
+  "stderr": "",
+  "sessionId": "session-6c314dee-43f3-4bca-b293-79dc5587c165"
+}

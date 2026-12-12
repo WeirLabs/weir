@@ -88,4 +88,4 @@
 
 集成成功证据必须包含原生摘要/检查点及后续模型请求实际消费摘要；仅 inbox 插入不算通过。GUI 验证须使用包含该实现的新预设修订，主树旧会话不能替代 lane 验收。
 
-[两条交接路径与负对照](../../plugins/weir-test-harness/test/fixtures/traces/planned-compaction-handoff/EVIDENCE.md)验证模型从卡片找到黑板原文。[遮蔽验收与复验命令](../../plugins/weir-test-harness/spikes/observation-masking/README.md)覆盖默认关闭、关闭后回查、原子替换、锚点、冷读及安装版 Chat 渲染器；浏览器回放不等同于已登录的完整 Desktop 会话。
+[两条交接路径与负对照](../../plugins/weir-test-harness/test/fixtures/traces/planned-compaction-handoff/EVIDENCE.md)验证模型从卡片找到黑板原文。[遮蔽安装版验收与复验命令](../../plugins/weir-test-harness/spikes/observation-masking/README.md)用两个独立暖缓存会话对拍成本：低压只替换有正收益的后缀，保留较早的不经济候选和受保护结果；高压即使同样有收益也不改写、不发成功审计。打开、关闭及新进程从磁盘重开后，均通过真实回查工具核对原始正文；这不是供应商疑似冷缓存测试。文中另列历史 Chat 卡片回放，它不等同于已登录的完整 Desktop 会话。
