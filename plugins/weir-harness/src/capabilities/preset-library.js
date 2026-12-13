@@ -195,15 +195,29 @@ export const noWorkspaceError = () => ({ kind: 'error', text: JSON.stringify({ s
 export const draftSelectionSets = spec => ({
   skills: Array.isArray(spec.skills) ? spec.skills : [],
   mcpServers: Array.isArray(spec.mcpServers) ? spec.mcpServers : [],
-  unresolvedRefs: Array.isArray(spec.unresolvedRefs) ? spec.unresolvedRefs : [],
+  unresolvedRefs: Array.isArray(spec.unresolvedRefs) ? spec.unresolvedRefs.map(entry => {
+    if (entry?.kind !== 'mcp') return entry
+    const { configureAction, ...portable } = entry
+    return portable
+  }) : [],
 })
+
+// Configuration guidance belongs to the current host, not the portable document.
+export function withMcpConfigureAction(refs, mcpMode) {
+  const configureAction = mcpMode === 'connectors' ? 'dsh-connectors' : 'weir-mcp'
+  return refs.map(entry => entry?.kind === 'mcp' ? { ...entry, configureAction } : entry)
+}
 
 // A raw Host row or old Classic identity must not become an authorization
 // for a future connector. Classic retains its existing draft semantics.
 export async function missingConnectorBindings(wiring, identities) {
   if (!Array.isArray(identities) || !identities.length) return []
   const record = await wiring.resolveMcpInventory?.()
-  if (record?.mcpMode !== 'connectors') return []
+  return record?.mcpMode === 'connectors' ? missingBindings(record, identities) : []
+}
+
+function missingBindings(record, identities) {
+  if (record?.kind !== 'ok') return []
   return identities.filter(id => typeof id !== 'string' || !Object.hasOwn(record.servers, id))
 }
 
@@ -349,11 +363,14 @@ export function createPresetVerbs(wiring) {
       const loaded = await library.load(spec.scope, spec.presetId, workspaceKey)
       if (loaded.kind !== 'ok') return { kind: 'success', text: JSON.stringify({ status: loaded.kind }) }
       const selection = loaded.document.selection
-      const missing = await missingConnectorBindings(wiring, selection?.mcpServers)
+      const inventory = selection.mcpServers.length || selection.unresolvedRefs.some(entry => entry?.kind === 'mcp')
+        ? await wiring.resolveMcpInventory?.() : null
+      const missing = missingBindings(inventory, selection.mcpServers)
       if (missing.length) {
         selection.mcpServers = selection.mcpServers.filter(id => !missing.includes(id))
         selection.unresolvedRefs.push(...missing.map(identity => ({ kind: 'mcp', ref: { identity, label: identity } })))
       }
+      selection.unresolvedRefs = withMcpConfigureAction(selection.unresolvedRefs, inventory?.mcpMode)
       return { kind: 'success', text: JSON.stringify({ status: 'ok', revision: loaded.revision, document: loaded.document }) }
     } catch (cause) {
       return { kind: 'error', text: `capabilities preset-load failed: ${message(cause)}` }

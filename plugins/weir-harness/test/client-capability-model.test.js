@@ -663,6 +663,9 @@ test('the MCP locale slice covers both guides, server badges and all migration m
     'connectorTools', 'disabledInConnectorsHint', 'migrateBannerTitle', 'migrateBannerBody', 'migratePreviewButton',
     'migrateDialogTitle', 'migrateDialogNote', 'migrateConfirmButton', 'migrateDispMigratable', 'migrateDispExists',
     'migrateDispManual', 'migrateRefs', 'migrateUnavailable', 'migrateNone', 'migrateResults', 'migrateDoneSummary',
+    'staleSelections', 'removeFromDraft', 'needsApply',
+    'migratePreviewChanged', 'reason.config-editor-unavailable', 'reason.credentials-unavailable', 'reason.invalid-config',
+    'reason.sensitive-arg-requires-manual-setup', 'reason.sensitive-url-requires-manual-setup', 'reason.owner-changed', 'reason.migration-failed',
     'migrateMigrated', 'migrateItemFailed', 'migratePreservedNote', 'migratePreviewFailed', 'migrateFailed', 'migrateUnconfirmed',
   ].map(name => `capability.mcp.${name}`).sort()
   expect(Object.keys(en).sort()).toEqual(keys)

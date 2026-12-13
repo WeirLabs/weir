@@ -655,6 +655,11 @@ window.__ModuleLoader__.load({
 			return listing?.mcpMode === "connectors" ? "connectors" : "classic";
 		}
 
+		function mcpNeedsApply(receipt, identity) {
+			const stamps = receipt?.effective?.mcpIncarnations;
+			return Boolean(stamps && Object.hasOwn(stamps, identity) && stamps[identity] !== "dsh-connectors");
+		}
+
 		const CONNECTOR_STATUS = {
 			connected: ["success", "statusConnected"],
 			disabled: ["muted", "statusDisabled"],
@@ -1464,6 +1469,9 @@ window.__ModuleLoader__.load({
 				"capability.mcp.connectorOneTool": "1 tool",
 				"capability.mcp.connectorTools": "{count} tools",
 				"capability.mcp.disabledInConnectorsHint": "Globally disabled in DSH Connectors. Your session selection will take effect once you enable it there.",
+				"capability.mcp.staleSelections": "These draft servers aren’t in DSH Connectors. Remove them before applying.",
+				"capability.mcp.removeFromDraft": "Remove from draft",
+				"capability.mcp.needsApply": "Needs Apply",
 				"capability.mcp.migrateBannerTitle": "Local Weir MCP servers: {count} saved · {ready} ready to migrate",
 				"capability.mcp.migrateBannerBody": "Migration copies servers to DSH Connectors without deleting local Weir configurations or credentials. Disable Connectors to restore them immediately.",
 				"capability.mcp.migratePreviewButton": "Migrate legacy Weir servers…",
@@ -1483,6 +1491,14 @@ window.__ModuleLoader__.load({
 				"capability.mcp.migratePreservedNote": "Your local Weir configurations and credentials were preserved. Disable Connectors to restore them immediately.",
 				"capability.mcp.migratePreviewFailed": "Could not load the migration preview. Refresh and try again.",
 				"capability.mcp.migrateFailed": "Migration failed.",
+				"capability.mcp.migratePreviewChanged": "The migration preview is out of date. Refresh and review a new preview before confirming.",
+				"capability.mcp.reason.config-editor-unavailable": "The DSH configuration editor is unavailable.",
+				"capability.mcp.reason.credentials-unavailable": "The credential store is unavailable.",
+				"capability.mcp.reason.invalid-config": "Invalid server configuration.",
+				"capability.mcp.reason.sensitive-arg-requires-manual-setup": "Set up this sensitive or unsupported argument in Connectors.",
+				"capability.mcp.reason.sensitive-url-requires-manual-setup": "Set up this sensitive URL in Connectors.",
+				"capability.mcp.reason.owner-changed": "The session or MCP mode changed. Review a new preview.",
+				"capability.mcp.reason.migration-failed": "Could not copy the server. Check DSH Connectors.",
 				"capability.mcp.migrateUnconfirmed": "Could not confirm the migration result. Check DSH Connectors before trying again.",
 			},
 			zh: {
@@ -1505,6 +1521,9 @@ window.__ModuleLoader__.load({
 				"capability.mcp.connectorOneTool": "1 个工具",
 				"capability.mcp.connectorTools": "{count} 个工具",
 				"capability.mcp.disabledInConnectorsHint": "此服务器已在 DSH 连接器中全局停用。可先保存会话选择，在连接器中启用后即生效。",
+				"capability.mcp.staleSelections": "以下草稿服务器不在 DSH 连接器中，请先移除再应用。",
+				"capability.mcp.removeFromDraft": "从草稿移除",
+				"capability.mcp.needsApply": "需重新应用",
 				"capability.mcp.migrateBannerTitle": "本地已保存 {count} 个 Weir MCP 服务器 · {ready} 个可迁移",
 				"capability.mcp.migrateBannerBody": "迁移只会将服务器配置复制到 DSH 连接器，不会删除 Weir 的本地配置或凭据。关闭连接器即可立即恢复原配置。",
 				"capability.mcp.migratePreviewButton": "迁移旧版 Weir 服务器…",
@@ -1524,6 +1543,14 @@ window.__ModuleLoader__.load({
 				"capability.mcp.migratePreservedNote": "Weir 的本地配置和凭据已原样保留。关闭连接器即可立即恢复原配置。",
 				"capability.mcp.migratePreviewFailed": "无法加载迁移预览。请刷新后重试。",
 				"capability.mcp.migrateFailed": "迁移失败。",
+				"capability.mcp.migratePreviewChanged": "迁移预览已过期。请刷新并重新预览后再确认。",
+				"capability.mcp.reason.config-editor-unavailable": "DSH 配置编辑器不可用。",
+				"capability.mcp.reason.credentials-unavailable": "凭据存储不可用。",
+				"capability.mcp.reason.invalid-config": "服务器配置无效。",
+				"capability.mcp.reason.sensitive-arg-requires-manual-setup": "参数含敏感信息或格式不受支持，请在连接器中手动配置。",
+				"capability.mcp.reason.sensitive-url-requires-manual-setup": "网址含敏感信息，请在连接器中手动配置。",
+				"capability.mcp.reason.owner-changed": "会话或 MCP 模式已更改，请重新预览。",
+				"capability.mcp.reason.migration-failed": "无法复制服务器，请检查 DSH 连接器。",
 				"capability.mcp.migrateUnconfirmed": "暂时无法确认迁移结果。请先检查 DSH 连接器中的服务器，再决定是否重试。",
 			},
 		};
@@ -1552,6 +1579,7 @@ window.__ModuleLoader__.load({
 		exports.mcpAddErrorsOf = mcpAddErrorsOf;
 		exports.mcpStateOf = mcpStateOf;
 		exports.mcpModeOf = mcpModeOf;
+		exports.mcpNeedsApply = mcpNeedsApply;
 		exports.mcpConnectorStatusOf = mcpConnectorStatusOf;
 		exports.mcpListingAfterRead = mcpListingAfterRead;
 		exports.mcpEditorFromServer = mcpEditorFromServer;

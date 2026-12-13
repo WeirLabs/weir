@@ -346,9 +346,19 @@ test('Connectors hides mcp_install dynamically and direct calls refuse without a
   const agent = { session: { id: 'test' } }
   expect(inclusion.getAll(agent)).toEqual([])
   delete services.connectors
-  expect(inclusion.get('mcp_install', agent).name).toBe('mcp_install')
+  const registered = inclusion.get('mcp_install', agent)
+  expect(registered.name).toBe('mcp_install')
+  expect(inclusion.getAll(agent)[0]).toBe(registered)
+  expect(inclusion.getAll()).toEqual([])
   services.connectors = {}
   expect(inclusion.get('mcp_install', agent)).toBe(undefined)
+  expect(inclusion.getAll(agent)).toEqual([])
+  for (const action of ['preview', 'install']) {
+    const result = await registered.execute({ action, plan: plan() }, { agent })
+    expect(result.error.code).toBe('CONNECTORS_MODE_ACTIVE')
+    expect(result.next.action).toBe('use-dsh-connectors')
+    expect(result.saved).toBe(false)
+  }
   let effects = 0
   const effect = () => { effects++ }
   const tool = createMcpInstallTool({ isConnectorsMode: () => true, operationsFor: effect,

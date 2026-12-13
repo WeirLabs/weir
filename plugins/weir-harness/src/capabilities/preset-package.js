@@ -30,7 +30,7 @@ import { readFile, readdir, realpath, stat } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { createSkillIdentity, skillIdentityKey } from './skill-identity.js'
 import { validateMcpRef, validateSkillRef, bindImportedSelection, validatePortableDocument } from './portable-refs.js'
-import { createPresetLibrary, workspaceKeyOf, presetScopeError, noWorkspaceError } from './preset-library.js'
+import { createPresetLibrary, withMcpConfigureAction, workspaceKeyOf, presetScopeError, noWorkspaceError } from './preset-library.js'
 import { installBundledSkills } from './preset-package-install.js'
 import { inspectPresetNamespace } from './store/enumerate.js'
 import { createMcpRegistry } from './mcp-registry.js'
@@ -568,7 +568,7 @@ export function createPackageVerbs(wiring) {
       const name = typeof spec.name === 'string' && spec.name.length ? spec.name : pkg.name
       const conflicts = view.names.get(name) ?? []
       const presetConflict = conflicts.length ? { with: conflicts[0], withRevision: view.activeById.get(conflicts[0]).revision, duplicates: conflicts.length > 1 } : null
-      return { kind: 'success', text: JSON.stringify({ status: 'dry-run', install: plan.install, unresolved: carried, collisions: plan.collisions, presetConflict }) }
+      return { kind: 'success', text: JSON.stringify({ status: 'dry-run', install: plan.install, unresolved: withMcpConfigureAction(carried, record.mcpMode), collisions: plan.collisions, presetConflict }) }
     }
     // Confirmed: the install is this import's explicit main effect.
     const neededScopes = [...new Set(pkg.bundled.map(entry => entry.targetScope))]
@@ -632,7 +632,7 @@ export function createPackageVerbs(wiring) {
           bound: { mcpServers: bound.mcpServers.length, unresolvedRefs: unresolvedRefs.length },
           installed: install.installed,
           collisions: install.collisions,
-          unresolved: unresolvedRefs,
+          unresolved: withMcpConfigureAction(unresolvedRefs, record.mcpMode),
           ...(result.status !== 'created' && result.status !== 'edited' ? { presetStatus: 'unconfirmed' } : {}),
         }) }
       } catch (cause) {
@@ -688,7 +688,10 @@ export function createPackageVerbs(wiring) {
       const library = createPresetLibrary({ store })
       const result = await library.create({ scope: spec.scope, presetId, workspaceKey, document,
         onNameConflict: spec.onNameConflict ?? 'cancel', replaceTarget: spec.replaceTarget })
-      return { kind: 'success', text: JSON.stringify({ ...result, bound: { mcpServers: bound.mcpServers.length, unresolvedRefs: bound.unresolvedRefs.length } }) }
+      return { kind: 'success', text: JSON.stringify({ ...result,
+        ...(document.selection.unresolvedRefs.some(entry => entry?.kind === 'mcp')
+          ? { unresolved: withMcpConfigureAction(document.selection.unresolvedRefs, record.mcpMode) } : {}),
+        bound: { mcpServers: bound.mcpServers.length, unresolvedRefs: bound.unresolvedRefs.length } }) }
     } catch (cause) {
       return { kind: 'error', text: `capabilities preset-import failed: ${cause instanceof Error ? cause.message : String(cause)}` }
     }

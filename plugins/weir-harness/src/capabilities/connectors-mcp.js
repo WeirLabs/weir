@@ -1,11 +1,13 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { normalizeMcpServer, MCP_REDACTED } from './mcp-config.js'
 import { collectMcpCredentialRefs } from './mcp-credentials.js'
-import { markMcpConfigProjection, sanitizeMcpText } from './mcp-diagnostics.js'
+import { markMcpConfigProjection, sanitizeMcpConfigText, sanitizeMcpText } from './mcp-diagnostics.js'
 import { partitionMcpInventory } from './mcp-inventory.js'
 
 export const CONNECTOR_INCARNATION = 'dsh-connectors'
 export const OFFICIAL_SERVER_ROW_NAME = '@deepseek-ai/dsh-mcp-manager/server'
+
+const credentialTemplate = /^\$\{credential:[A-Za-z_][A-Za-z0-9_]*\}$/
 
 export function isConnectorsModeActive(ctx) {
   return Boolean(ctx?.get?.('connectors') && ctx?.get?.('mcpManager'))
@@ -33,6 +35,7 @@ function officialInventory({ mcpManager, configEditor }) {
     const status = disabled ? { state: 'disabled' } : view?.status ?? { state: 'failed' }
     const detail = status.lastError ?? status.reason
     const secrets = [...Object.values(config?.env ?? {}), ...Object.values(config?.headers ?? {})]
+      .filter(value => typeof value === 'string' && !credentialTemplate.test(value))
     const statusDetail = typeof detail === 'string' ? sanitizeMcpText(detail, secrets).slice(0, 1024) : null
     // Never pass through raw configuration, OAuth URLs or cleanup diagnostics.
     const toolCount = Number.isSafeInteger(status.toolCount) ? status.toolCount : null
@@ -112,13 +115,23 @@ function translate(raw, serverName, transport) {
     const badIndex = Object.keys(secretRefs.args ?? {}).some(key => !Object.hasOwn(client.args, key) || !/^\d+$/.test(key))
     if (secretRefs.url || secretRefs.headers || badIndex) throw new TypeError('unsupported references')
     config.command = client.command
-    config.args = client.args.map((arg, index) => field('args', index, arg))
+    config.args = client.args.map((arg, index) => {
+      if (secretRefs.args?.[index] || secretValues?.args?.[index]) return field('args', index, arg)
+      const tokens = arg.match(/\$\{[^}]*\}/g) ?? []
+      if (sanitizeMcpConfigText(arg) !== arg || tokens.some(token => !credentialTemplate.test(token))) {
+        throw Object.assign(new TypeError('sensitive or unsupported argument'), { migrationReason: 'sensitive-arg-requires-manual-setup' })
+      }
+      return arg
+    })
     config.env = dictionary('env')
     if (client.cwd) config.cwd = client.cwd
   } else {
     if (secretRefs.args || secretRefs.env) throw new TypeError('unsupported references')
     config.url = field('url', null, input.url)
     if (!config.url) throw new TypeError('missing URL')
+    if (!credentialTemplate.test(config.url) && sanitizeMcpConfigText(config.url) !== config.url) {
+      throw Object.assign(new TypeError('sensitive URL'), { migrationReason: 'sensitive-url-requires-manual-setup' })
+    }
     config.headers = dictionary('headers')
   }
   if (client.toolCallTimeoutMs !== undefined) config.toolCallTimeoutMs = client.toolCallTimeoutMs
@@ -159,26 +172,38 @@ async function migrationPlan(services, inventory = officialInventory(services)) 
         summary.migratable++
         continue
       }
-    } catch { item.reason = 'invalid-config' }
+    } catch (error) { item.reason = error?.migrationReason ?? 'invalid-config' }
     summary.manualRequired++
   }
-  return { items, summary, available, pending }
+  // Bind the reviewed projection only, never the private staging values.
+  const digest = createHash('sha256').update(JSON.stringify({
+    available,
+    items: items.map(({ identity, serverName, targetRowId, disposition, reason, credentialRefs, hasLegacyPlaintext, redactedConfig }) => ({
+      identity, serverName, targetRowId, disposition, reason: reason ?? null, credentialRefs, hasLegacyPlaintext, redactedConfig: redactedConfig ?? null,
+    })),
+  })).digest('hex')
+  return { items, summary, available, pending, digest }
 }
 
 export async function previewLegacyMcpMigration(services) {
-  const { items, summary, available } = await migrationPlan(services)
-  return { status: 'preview', available, items, summary }
+  const { items, summary, available, digest } = await migrationPlan(services)
+  return { status: 'preview', available, digest, items, summary }
 }
 
 export async function executeLegacyMcpMigration(services) {
-  const { identities, credentials, configEditor, assertOwner } = services
+  const { identities, expectedDigest, credentials, configEditor, assertOwner } = services
   if (identities !== undefined && !Array.isArray(identities)) throw new TypeError('identities must be an array')
-  const { items, pending } = await migrationPlan(services)
+  const { items, pending, digest } = await migrationPlan(services)
+  if (expectedDigest !== undefined && digest !== expectedDigest) {
+    return { status: 'preview-changed', saved: false, results: [], legacyPreserved: true,
+      summary: { migrated: 0, failed: 0, skippedExisting: 0 },
+      error: { code: 'preview-changed', message: 'Migration preview is stale; review a fresh preview before confirming.' } }
+  }
   const results = []
   const inserted = new Set()
   for (const item of items) {
     const { identity, serverName, targetRowId } = item
-    if (identities && !identities.includes(identity)) continue
+    if (identities && (item.disposition !== 'migratable' || !identities.includes(identity))) continue
     if (item.disposition === 'manual-required') continue
     const result = { identity, serverName, targetRowId, status: 'skipped-existing' }
     results.push(result)

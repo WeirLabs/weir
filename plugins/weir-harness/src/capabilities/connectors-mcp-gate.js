@@ -51,10 +51,18 @@ function filterResourceNames(text, denied) {
   return visible.length ? text.replace(array, () => JSON.stringify(visible)) : ''
 }
 
+function isScoped(ctx) {
+  for (let cur = ctx; cur && cur !== Object.prototype; cur = Object.getPrototypeOf(cur)) {
+    if (Object.getOwnPropertySymbols(cur).some(sym => sym.description === 'dsh.scope' && cur[sym] !== undefined)) return true
+  }
+  return false
+}
+
 export function createConnectorsMcpGate({ ctx, lifecycle, isConnectorsMode = () => isConnectorsModeActive(ctx),
   officialServerNames = () => collectOfficialMcpServers(ctx) }) {
   const tools = ctx.get?.('tools') ?? ctx.tools
-  let hostFallback = false
+  // Headless startup may precede tool-registry-native. Never claim its root.
+  const hostFallback = !isScoped(ctx) && typeof tools?.setHosts === 'function'
   function policyFor(agent) {
     if (!agent?.session?.id || !isConnectorsMode()) return null
     // Real preset roots are already scope-filtered by DSH. Only a bare
@@ -78,15 +86,13 @@ export function createConnectorsMcpGate({ ctx, lifecycle, isConnectorsMode = () 
     }
   }
   const root = filteredRoot(policyFor)
-  try {
-    tools?.setRoot?.(root)
-  } catch (error) {
-    if (!error.message.includes('Only one root tool registry')) throw error
-    hostFallback = true
-    try { tools.setHosts?.(root) } catch (cause) {
+  if (hostFallback) {
+    try { tools.setHosts(root) } catch (cause) {
       if (!cause.message.includes('Only one tool host registry')) throw cause
       ctx.logger?.warn?.('MCP visibility filtering unavailable: tool host registry already installed')
     }
+  } else {
+    tools?.setRoot?.(root)
   }
   tools?.guard?.(exec => {
     const name = exec?.name
