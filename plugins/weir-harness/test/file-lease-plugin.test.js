@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { describe, expect, it } from './helpers.js'
 import { createFileLeasePlugin, apply as defaultApply, inject as defaultInject, name as defaultName } from '../src/file-lease/plugin.js'
 import { createLeaseClient } from '../src/file-lease/client.js'
@@ -918,7 +919,8 @@ describe('mount lifetime (D11)', () => {
     expect(registeredNames(ctx)).toHaveLength(0)
   })
 
-  it('unregisters its tools, listeners and event subscription, and never closes the client', async () => {
+  it('gives Cordis RC12 a non-constructible apply whose disposer tears down the entire mount', async () => {
+    assert.equal(defaultApply.prototype, undefined)
     const agents = new Map()
     const ctx = createCtx(agents)
     const client = createFakeClient({
@@ -928,7 +930,12 @@ describe('mount lifetime (D11)', () => {
     const plugin = createFileLeasePlugin({ client, ownerOf: () => OWNER, deliver: () => { delivered += 1; return true } })
     const agent = createAgent(OWNER.session)
     agents.set(OWNER.session, agent)
-    const dispose = plugin.apply(ctx)
+    const { apply } = plugin
+    assert.equal(apply.prototype, undefined)
+    const dispose = apply(ctx)
+    assert.equal(typeof dispose, 'function')
+    assert.equal(registeredNames(ctx).length, 6)
+    assert.ok(client.resetSubscriberCount() > 0)
     expect(client.subscriberCount()).toBe(1)
 
     dispose()
@@ -937,6 +944,7 @@ describe('mount lifetime (D11)', () => {
     expect(ctx.listenerCount('session/event')).toBe(0)
     expect(ctx.listenerCount('agent/disposed')).toBe(0)
     expect(client.subscriberCount()).toBe(0)
+    assert.equal(client.resetSubscriberCount(), 0)
 
     // A late request must not resume any registration after unmount.
     client.push(requestEvent())

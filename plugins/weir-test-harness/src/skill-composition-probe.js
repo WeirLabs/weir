@@ -42,7 +42,9 @@ export function apply(ctx, config = {}) {
       const office = mode === 'OFFICE'
       const preset = 'weir-it-selection'
       const root = join(IT_ROOT, 'ws', 'skill-roots')
-      for (const name of ['selected-fixture', 'unselected-fixture']) {
+      const fixtures = ['selected-fixture', 'unselected-fixture']
+      if (office) fixtures.push('office')
+      for (const name of fixtures) {
         await mkdir(join(root, name), { recursive: true })
         await writeFile(join(root, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Integration fixture ${name}\n---\nCONTENT_${name}\n`)
       }
@@ -97,12 +99,12 @@ export function apply(ctx, config = {}) {
         // are not all present in the observed inventory, record the absence
         // marker with evidence and finish normally (no throw) — the scenario
         // reports SKIP, never FAIL. Every other mode is byte-identical.
-        const unavailable = office ? officeUnavailable(inventory) : null
+        const unavailable = office ? officeUnavailable({ candidates: inventory.candidates.filter(c => c.provider === 'dsh-office') }) : null
         if (unavailable) report.officeUnavailable = unavailable
         const exercise = async () => {
         const chosen = office ? 'office' : 'selected-fixture'
         const rejected = 'unselected-fixture'
-        const identity = inventory.candidates.find(c => c.name === chosen)?.identity
+        const identity = inventory.candidates.find(c => c.name === chosen && (!office || c.provider === 'dsh-office'))?.identity
         if (!identity) throw new Error(`Missing raw candidate ${chosen}`)
         const observe = async options => {
           const skills = await ctx.skills.list(options)
@@ -111,7 +113,21 @@ export function apply(ctx, config = {}) {
             slash: skills.filter(s => s.invocation.userInvocable).map(s => s.name) }
         }
         report.empty = await observe(lookup)
+        const documentTools = () => ctx.tools.getAll(agent).map(tool => tool.name).filter(name => name.startsWith('document_')).sort()
+        const guardedDocuments = () => ['document_convert', 'document_recalculate', 'document_render'].filter(name =>
+          ctx.tools.checkGuards({ ...exec, name, agent, arguments: {} })?.reason.includes('official bundled'))
+        // Invoke the pipeline, not just the definition: tool-document observes tools/result.
+        const loadOffice = async () => {
+          const { results } = await ctx.tools.execute({ agent, signal: exec.signal, calls: [
+            { type: 'tool-call', id: randomUUID(), name: 'skill', arguments: JSON.stringify({ name: chosen }) },
+          ] })
+          const { result } = results[0]
+          if (result.isError) throw new Error(result.error.message)
+          return result.value
+        }
+        if (office) report.documentTools = { empty: documentTools() }
         selection.provider.acceptSelection([identity], lookup)
+        if (office) report.documentTools.selected = documentTools()
         report.live = await observe(lookup)
         const messages = [{ id: randomUUID(), role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: `/${chosen} /${rejected}` }] }]
         const decision = await agent.ctx.waterfall('agent/pre-step', { agent, messages, signal: exec.signal }, async () => ({ kind: 'continue', messages }))
@@ -122,13 +138,29 @@ export function apply(ctx, config = {}) {
         report.toolDescription = typeof tool.description === 'function' ? await tool.description({ agent }) : tool.description
         report.loads = {}
         for (const name of [chosen, rejected]) {
-          try { report.loads[name] = await tool.execute({ name }, { ...exec, agent }) }
+          try { report.loads[name] = office && name === chosen ? await loadOffice() : await tool.execute({ name }, { ...exec, agent }) }
           catch (error) { report.loads[name] = { error: error.message } }
+        }
+        if (office) {
+          report.documentTools.loaded = documentTools()
+          report.documentTools.loadedDenials = guardedDocuments()
         }
         lease = await registry.acquireScope(preset)
         report.cold = await observe({ cwd: lookup.cwd, scope: lease.key })
         selection.provider.acceptSelection([], lookup)
+        if (office) {
+          report.documentTools.revoked = documentTools()
+          report.documentTools.revokedDenials = guardedDocuments()
+        }
         report.revoked = await observe(lookup)
+        if (office) {
+          const custom = inventory.candidates.find(c => c.name === chosen && c.provider === 'filesystem' && c.source === 'custom')
+          selection.provider.acceptSelection([custom.identity], lookup)
+          report.documentTools.customLoaded = (await loadOffice()).content.includes('CONTENT_office')
+          report.documentTools.custom = documentTools()
+          report.documentTools.customDenials = guardedDocuments()
+          selection.provider.acceptSelection([], lookup)
+        }
         }
         if (!unavailable) await exercise()
         }

@@ -57,6 +57,16 @@ export default ['OFF', 'LEAK', 'HOST', 'OFFICE', 'MIGRATION'].map(mode => ({
         ? expected.slice(1).every(name => denied('live', name))
         : denied('empty', selected) && denied('revoked', selected))
       run.check('selected Office definition loads its validated body', typeof report?.loads?.[selected]?.content === 'string' && report.loads[selected].content.length > 0, JSON.stringify(report?.loads?.[selected]))
+      if (report?.officeVersion === 3) {
+        const docs = report.documentTools
+        const expectedTools = ['document_convert', 'document_recalculate', 'document_render']
+        run.check('document tools are hidden before Office loads', docs?.empty?.length === 0 && docs?.selected?.length === 0, JSON.stringify(docs))
+        run.check('successful bundled Office load activates all three document tools', JSON.stringify(docs?.loaded) === JSON.stringify(expectedTools), JSON.stringify(docs))
+        run.check('revocation immediately hides activated document tools', docs?.revoked?.length === 0, JSON.stringify(docs))
+        run.check('successful custom office load cannot expose document tools', docs?.customLoaded === true && docs?.custom?.length === 0, JSON.stringify(docs))
+        run.check('execution guards allow bundled Office and deny revoked and custom selections', docs?.loadedDenials?.length === 0
+          && [docs.revokedDenials, docs.customDenials].every(names => JSON.stringify(names) === JSON.stringify(expectedTools)), JSON.stringify(docs))
+      }
     }
     run.check('no invalid preset diagnostic', !`${run.stdout} ${run.stderr}`.includes('agent-preset/invalid'))
     run.check('headless exits cleanly', run.code === 0 || run.code === null, `code=${run.code}`)

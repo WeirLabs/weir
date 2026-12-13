@@ -25,6 +25,18 @@ export function takeForkSource(childId) {
   return source ?? peekForkSource(childId)
 }
 
+async function createWithSource(childId, create) {
+  const sourceId = forkScope.getStore()?.sourceId
+  if (!sourceId || typeof childId !== 'string' || !childId || childId === sourceId) return create()
+  forkSources.set(childId, sourceId)
+  try {
+    return await forkScope.run({ sourceId, childId }, create)
+  } catch (error) {
+    forkSources.delete(childId)
+    throw error
+  }
+}
+
 function wrapMethod(target, key, wrapper) {
   const original = Object.getOwnPropertyDescriptor(target, key)
   target[key] = wrapper
@@ -74,25 +86,13 @@ export function installForkProvenance(ctx, runtime) {
         if (typeof agents.createFromData === 'function') {
           const orig = agents.createFromData
           restorers.push(wrapMethod(agents, 'createFromData', /** @this {any} */ async function (data, options, ...rest) {
-            const store = forkScope.getStore()
-            const childId = data?.header?.id
-            if (store?.sourceId && typeof childId === 'string' && childId.length > 0 && childId !== store.sourceId) {
-              forkSources.set(childId, store.sourceId)
-              return forkScope.run({ sourceId: store.sourceId, childId }, () => orig.call(this, data, options, ...rest))
-            }
-            return orig.call(this, data, options, ...rest)
+            return createWithSource(data?.header?.id, () => orig.call(this, data, options, ...rest))
           }))
         }
         if (typeof agents.create === 'function') {
           const orig = agents.create
           restorers.push(wrapMethod(agents, 'create', /** @this {any} */ async function (options, ...rest) {
-            const store = forkScope.getStore()
-            const childId = options?.sessionId
-            if (store?.sourceId && typeof childId === 'string' && childId.length > 0 && childId !== store.sourceId) {
-              forkSources.set(childId, store.sourceId)
-              return forkScope.run({ sourceId: store.sourceId, childId }, () => orig.call(this, options, ...rest))
-            }
-            return orig.call(this, options, ...rest)
+            return createWithSource(options?.sessionId, () => orig.call(this, options, ...rest))
           }))
         }
         return () => {

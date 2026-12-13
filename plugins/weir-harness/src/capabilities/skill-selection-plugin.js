@@ -10,7 +10,7 @@ import { discoverSkillInventory, resolveSkillRoots } from './skill-inventory.js'
 import { createSkillScanPathRegistry } from './skill-scan-path-registry.js'
 import { createSkillSelectionProvider } from './skill-selection-provider.js'
 import { assertBuiltinSkillMigration } from './skill-builtin-migration.js'
-import { createOfficeAdapter, DOCUMENT_TOOL_NAMES, officeDenials } from './skill-office-adapter.js'
+import { createOfficeAdapter, DOCUMENT_TOOL_NAMES, isOfficialOfficeSkillIdentity, officeDenials } from './skill-office-adapter.js'
 import { createPresetInvalidation, emitPresetSelected } from './preset-invalidation.js'
 import { createLifecycleSnapshots } from './lifecycle-snapshot.js'
 import { preloadLifecycleSnapshots } from './lifecycle-preload.js'
@@ -72,6 +72,12 @@ export function createSkillSelectionPlugin(dependencies = {}) {
     const scanPathRegistry = dependencies.skillScanPathRegistry ?? createSkillScanPathRegistry({
       store: openCapabilityStore({ profileContext: ctx.get?.('profileContext') }),
     })
+    // Discovery and synchronous document policy share one installation namespace.
+    const machineId = config.machineId ?? (() => {
+      const profile = ctx.get?.('profileContext')
+      if (typeof profile?.home !== 'string' || typeof profile?.name !== 'string') return undefined
+      return createHash('sha256').update(`${profile.home}\0${profile.name}`).digest('hex').slice(0, 24)
+    })()
     try {
       ctx.skills.registerProvider(control => {
         const readSelection = dependencies.readSelection ?? (async options => {
@@ -121,15 +127,6 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           if (record.kind !== 'ok') throw new Error(`Skill selection policy is ${record.kind}`)
           return record.payload?.skills
         })
-        // The persisted installation-local opaque namespace the inventory
-        // requires: explicit config wins; otherwise derived from the host-
-        // supplied profile identity (the same sanctioned source as the store
-        // root), never from skill content or a guessed default.
-        const machineId = config.machineId ?? (() => {
-          const profile = ctx.get?.('profileContext')
-          if (typeof profile?.home !== 'string' || typeof profile?.name !== 'string') return undefined
-          return createHash('sha256').update(`${profile.home}\0${profile.name}`).digest('hex').slice(0, 24)
-        })()
         const filesystem = dependencies.inventory ?? (async (options, previous) => {
           const profile = ctx.get('profileContext')
           const roots = await resolveSkillRoots({
@@ -226,6 +223,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
                 mcpIncarnations: resolved.selection.mcpIncarnations,
                 captured: null,
               })
+              if (docMasks.has(options.scope)) syncDocumentTools(options.scope)
               ctx.get?.('weirMcpManager')?.syncSession?.(sessionId)
             }
           }
@@ -285,15 +283,23 @@ export function createSkillSelectionPlugin(dependencies = {}) {
     // sessions that explicitly selected the official bundled `office` skill can
     // see or invoke document tools (blocks third-party same-name `office` and
     // enforces revocation after Apply).
-    const docMasks = new WeakMap()
+    // skills/change is global; only reconcile agents created in THIS preset.
+    // A null mask tracks an authorized agent so revocation can re-mask it.
+    const docMasks = new Map()
+    const hasOfficialOffice = agent => {
+      if (!agent?.session?.id) return false
+      const snap = lifecycle?.snapshotFor?.(agent.session.id)
+      if (snap?.state === 'blocked') return false
+      const skills = provider?.acceptedSelection({ scope: agent, cwd: agent.session.header?.cwd })
+        ?? (snap?.state === 'ready' ? snap.skills : null)
+      return Array.isArray(skills) && skills.some(skill => isOfficialOfficeSkillIdentity(skill, machineId))
+    }
     const syncDocumentTools = (agent) => {
       if (!agent?.session?.id || typeof agent.ctx?.tools?.restrict !== 'function') return
-      const snap = lifecycle?.snapshotFor?.(agent.session.id)
-      const selected = snap?.state === 'ready' && Array.isArray(snap.skills)
-        && snap.skills.some(skill => skill?.name === 'office' && skill?.scope === 'custom')
       const current = docMasks.get(agent)
-      if (selected) {
-        if (current) { current(); docMasks.delete(agent) }
+      if (hasOfficialOffice(agent)) {
+        current?.()
+        docMasks.set(agent, null)
       } else if (!current) {
         docMasks.set(agent, agent.ctx.tools.restrict({ deny: [...DOCUMENT_TOOL_NAMES] }))
       }
@@ -301,18 +307,15 @@ export function createSkillSelectionPlugin(dependencies = {}) {
     ctx.on?.('agent/created', ({ agent }) => { syncDocumentTools(agent) })
     ctx.on?.('agent/disposed', ({ agent }) => { docMasks.get(agent)?.(); docMasks.delete(agent) })
     ctx.on?.('skills/change', () => {
-      const agents = ctx.get?.('agents')
-      if (typeof agents?.list === 'function') {
-        for (const agent of agents.list()) syncDocumentTools(agent)
-      }
+      for (const agent of docMasks.keys()) syncDocumentTools(agent)
     })
+    ctx.effect?.(() => () => {
+      for (const release of docMasks.values()) release?.()
+      docMasks.clear()
+    }, 'weir-document-masks')
     ctx.get?.('tools')?.guard?.((exec) => {
       if (!DOCUMENT_TOOL_NAMES.includes(exec?.name)) return
-      const agent = exec?.agent
-      const snap = agent?.session?.id ? lifecycle?.snapshotFor?.(agent.session.id) : null
-      const selected = snap?.state === 'ready' && Array.isArray(snap.skills)
-        && snap.skills.some(skill => skill?.name === 'office' && skill?.scope === 'custom')
-      if (!selected) return `Tool "${exec.name}" requires the official bundled "office" skill to be selected for this session.`
+      if (!hasOfficialOffice(exec.agent)) return `Tool "${exec.name}" requires the official bundled "office" skill to be selected for this session.`
     })
     // Task 12.4: the shared apply engine and the model-facing removal
     // notifier. The engine's accepted deltas queue into the notifier; the

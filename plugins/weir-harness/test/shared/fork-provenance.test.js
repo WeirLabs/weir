@@ -94,6 +94,35 @@ test('overlapping forks share a temporary patch but not their sources', async t 
   assert.equal(Object.hasOwn(agents, 'createFromData'), false)
 })
 
+for (const method of ['createFromData', 'create']) {
+  test(`${method} rejection rolls back only the failed child's source`, async t => {
+    const gate = Promise.withResolvers()
+    const failure = new Error('creation failed')
+    const agents = {
+      async [method](data) {
+        const id = data.header?.id ?? data.sessionId
+        if (id === 'failed-child') {
+          assert.equal(peekForkSource(id), 'failed')
+          await gate.promise
+          throw failure
+        }
+        return id
+      },
+    }
+    const { controller } = host(t, agents, ({ sessionId }) => {
+      const id = `${sessionId}-child`
+      return method === 'createFromData' ? createChild(agents, id) : agents.create({ sessionId: id })
+    })
+    const rejected = assert.rejects(controller.fork({ sessionId: 'failed' }), error => error === failure)
+    await controller.fork({ sessionId: 'success' })
+    gate.resolve()
+    await rejected
+    assert.equal(peekForkSource('failed-child'), undefined)
+    assert.equal(takeForkSource('failed-child'), undefined)
+    assert.equal(takeForkSource('success-child'), 'success')
+  })
+}
+
 test('a failed fork preserves the host error and restores the original own descriptor', async t => {
   const agents = {}
   const descriptor = { value: () => {}, writable: true, configurable: true, enumerable: false }

@@ -76,6 +76,7 @@ const apply = (ctx, config = {}) => {
   const settings = ctx.get?.('weirSettings')
   const settingsNow = () => worktreeSettings(config, settings?.get?.('worktree'))
   const projections = ctx.get?.('sessionProjections')
+  const sessionModeOf = (/** @type {any} */ session) => liveProjection(projections, session, WORKTREE_PROJECTION_KEY)?.mode === true
   // The auto-approve reads (design D2): the projection cell on the same
   // live/cold path as `modeOf`, the volatile global setting re-read on every
   // use. A throwing projection registry (pseudo cold sessions) resolves as
@@ -116,7 +117,7 @@ const apply = (ctx, config = {}) => {
     ask: createAsk(ctx),
     notify: (sessionId, text) => deliver(ctx, audit, sessionId, text),
     audit: (kind, data, root, sessionId) => audit({ id: sessionId ?? null, header: { cwd: root } }, `${AUDIT_TYPES.worktree}/${kind}`, data, { root }),
-    modeOf: (session) => liveProjection(projections, session, WORKTREE_PROJECTION_KEY)?.mode === true,
+    modeOf: sessionModeOf,
     approveModeOf: (session) => resolveApproveMode(sessionApproveOf(session), globalApprove()),
     approveModeSourceOf: (session) => (APPROVE_MODES.includes(sessionApproveOf(session)) ? 'session' : 'global'),
     approveGlobal: globalApprove,
@@ -127,7 +128,7 @@ const apply = (ctx, config = {}) => {
   // Service API for the delegate plugin (same realm; see the row comment).
   ctx.reflect?.provide?.(WORKTREE_SERVICE, {
     enabled: () => settingsNow().enabled,
-    modeOf: (/** @type {any} */ session) => settingsNow().enabled && projections?.stateOf?.(session, WORKTREE_PROJECTION_KEY)?.mode === true,
+    modeOf: (/** @type {any} */ session) => settingsNow().enabled && sessionModeOf(session),
     approveModeOf: (/** @type {any} */ session) => resolveApproveMode(sessionApproveOf(session), globalApprove()),
     approveModeSourceOf: (/** @type {any} */ session) => (APPROVE_MODES.includes(sessionApproveOf(session)) ? 'session' : 'global'),
     prepareBind: service.prepareBind,

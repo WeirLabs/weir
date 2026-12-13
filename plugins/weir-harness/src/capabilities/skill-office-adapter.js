@@ -1,11 +1,30 @@
 import { createHash } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
-import { dirname } from 'node:path'
-import { createSkillIdentity } from './skill-identity.js'
+import { dirname, join } from 'node:path'
+import { createSkillIdentity, skillIdentityKey } from './skill-identity.js'
 
 export const OFFICE_NAMES = Object.freeze(['office'])
 export const RETIRED_OFFICE_NAMES = Object.freeze(['office-docx', 'office-pptx', 'office-xlsx'])
 export const DOCUMENT_TOOL_NAMES = Object.freeze(['document_render', 'document_convert', 'document_recalculate'])
+
+const observedOfficeKeys = new Set()
+const officeKey = (identity, machineId) => JSON.stringify([machineId, skillIdentityKey(identity)])
+const officeOpaqueId = (machineId, root, name, path) =>
+  createHash('sha256').update(JSON.stringify([machineId, 'dsh-office', root, name, path])).digest('hex')
+
+// A restored selection can precede discovery. Reconstruct only the bundled
+// provider's namespace, never the filesystem inventory's 'custom' namespace.
+export function isOfficialOfficeSkillIdentity(identity, machineId) {
+  if (!OFFICE_NAMES.includes(identity?.name) || identity.scope !== 'custom' || identity.provenance !== null
+    || typeof identity.root !== 'string' || !identity.root || typeof identity.opaqueId !== 'string' || !identity.opaqueId
+    || typeof machineId !== 'string' || !machineId) return false
+  if (observedOfficeKeys.has(officeKey(identity, machineId))) return true
+  const locator = join(identity.root, identity.name, 'SKILL.md')
+  let resolvedPath
+  try { resolvedPath = realpathSync(locator) } catch { resolvedPath = locator }
+  return identity.opaqueId === officeOpaqueId(machineId, identity.root, identity.name, resolvedPath)
+}
 
 // Keep denials even when discovery or policy reads fail. Rank also protects
 // host-level test mounts; production relies on the nearer preset layer.
@@ -39,8 +58,9 @@ export function createOfficeAdapter(skills, machineId) {
       scope: 'custom',
       root,
       name: raw.name,
-      opaqueId: createHash('sha256').update(JSON.stringify([machineId, 'dsh-office', root, raw.name, path])).digest('hex'),
+      opaqueId: officeOpaqueId(machineId, root, raw.name, path),
     })
+    observedOfficeKeys.add(officeKey(identity, machineId))
     return {
       ...raw,
       status: 'parsed',

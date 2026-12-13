@@ -70,8 +70,6 @@ const apply = (ctx, config = {}, dependencies = {}) => {
 
   // Per-session arming ledger: intent id set, so a full payload fires once.
   const armed = new Map()
-  // Per-session effort flags: turns whose requests get the raised effort.
-  const effortTurns = new Map()
 
   ctx.on('agent/pre-step', async ({ agent, messages, turn }, next) => {
     const text = latestUserText(messages)
@@ -166,11 +164,10 @@ const apply = (ctx, config = {}, dependencies = {}) => {
     audit(agent.session, AUDIT_TYPES.intentHit, { intent: intent.id, first, ...(extra?.suppressed ? { suppressed: extra.suppressed } : {}) })
   }
 
-  // Dispose: clear the in-memory ledgers (symmetric with todo-driver /
+  // Dispose: clear the in-memory ledger (symmetric with todo-driver /
   // context-guard; the ctx.on listeners are reaped by the runtime itself).
   return () => {
     armed.clear()
-    effortTurns.clear()
   }
 }
 

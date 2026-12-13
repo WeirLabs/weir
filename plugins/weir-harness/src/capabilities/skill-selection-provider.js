@@ -158,12 +158,17 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
         conflicts: state.conflicts,
       })
     },
+    // Synchronous policy readers must see an explicit empty Apply as a
+    // revocation, distinct from a cold scope with no publication yet.
+    acceptedSelection(options) {
+      return states.get(keyOf(options))?.selected ?? null
+    },
     acceptSelection(identities, options = {}) {
       const state = stateOf(options)
       const selection = validateSkillSelection(identities)
       state.conflicts = selection.conflicts
       if (selection.conflicts.length) return { accepted: false, conflicts: structuredClone(selection.conflicts) }
-      state.selected = selection.identities
+      state.selected = Object.freeze(selection.identities)
       // An accepted Apply proves the session live and working: any pinned
       // resume-failure note is obsolete.
       state.note = null

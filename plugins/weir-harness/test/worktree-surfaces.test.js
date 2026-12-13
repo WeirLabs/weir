@@ -4,12 +4,12 @@ import assert from 'node:assert/strict'
 // the delegate binding, and the Worktree mode guard.
 import { describe, expect, it } from './helpers.js'
 import { decideLaneCall, decideModeCall, isLaneQuery, laneGitViolation, tokenize } from '../src/worktree/guard.js'
-import { APPROVE_MODES, foldWorktreeState, initialWorktreeState, worktreeStateSchema, worktreeView } from '../src/worktree/projection.js'
+import { APPROVE_MODES, WORKTREE_PROJECTION_KEY, foldWorktreeState, initialWorktreeState, worktreeStateSchema, worktreeView } from '../src/worktree/projection.js'
 import { createWorktreeTools, renderResult } from '../src/worktree/tools.js'
 import { COMMAND_USAGE, createWorktreeCommand } from '../src/worktree/command.js'
 import { WorktreeError } from '../src/worktree/errors.js'
 import { LANES_CONTEXT_NAME, LANES_SECTION_NAME, LANES_SECTION_TEXT, LANES_VARIABLE_NAME, renderBoard, renderChildContract, renderNotice, renderWatchHit } from '../src/worktree/prompts.js'
-import { apply, worktreeSettings } from '../src/worktree/index.js'
+import { WORKTREE_SERVICE, apply, worktreeSettings } from '../src/worktree/index.js'
 import { oneShotLane, spawnGuardedChild, supervisedLane } from '../src/delegate/spawn-adapter.js'
 import { createDelegateTool } from '../src/delegate/tool.js'
 import { createGroupCoordinator } from '../src/delegate/group-coordinator.js'
@@ -89,6 +89,37 @@ describe('lane guard decisions', () => {
 })
 
 describe('worktree session projection', () => {
+  it('exposes current RC1 mode to delegate only while worktree is enabled', () => {
+    const session = { id: 'main', seq: 3 }
+    const settings = { enabled: true }
+    let mode = true
+    const projections = {
+      getProjections(target, keys) {
+        assert.equal(target, session)
+        assert.deepEqual(keys, [WORKTREE_PROJECTION_KEY])
+        return { asOfSeq: 2, values: { [WORKTREE_PROJECTION_KEY]: { mode } } }
+      },
+    }
+    const services = new Map([['sessionProjections', projections], ['weirSettings', { get: () => settings }]])
+    const dispose = apply({
+      get: key => services.get(key),
+      reflect: { provide: (key, service) => services.set(key, service) },
+      tools: { register() {} },
+      systemPrompt: { section() {}, variable() {} },
+    })
+    try {
+      const lanes = services.get(WORKTREE_SERVICE)
+      assert.equal(lanes.modeOf(session), true)
+      mode = false
+      assert.equal(lanes.modeOf(session), false)
+      mode = true
+      settings.enabled = false
+      assert.equal(lanes.modeOf(session), false)
+    } finally {
+      dispose()
+    }
+  })
+
   it('flips the mode only when the /worktree command succeeded', () => {
     let state = initialWorktreeState()
     state = foldWorktreeState(state, { type: 'command/run', data: { commandId: 'c1', name: 'worktree', args: ' on' } })

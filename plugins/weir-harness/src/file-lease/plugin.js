@@ -404,7 +404,7 @@ export function createFileLeasePlugin(options = {}) {
    * @param {{ enabled?: boolean }} [config] composition config (`enabled` seam only)
    * @returns {(() => void) | undefined} the unmount disposer
    */
-  function apply(ctx, config) {
+  const apply = (ctx, config) => {
     // The seam is checked before anything touches the ctx: a disabled mount must
     // leave no tool, no listener and no subscription behind (design D11 mount
     // lifetime), so there is nothing to return a disposer for.
