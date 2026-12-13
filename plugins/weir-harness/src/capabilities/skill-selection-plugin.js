@@ -27,7 +27,8 @@ import { createSessionDrainAdapter } from './mcp-drain.js'
 import { createSelectionNotifier } from './selection-notify.js'
 import { createMcpRegistry } from './mcp-registry.js'
 import { createMcpOperations } from './mcp-operations.js'
-import { CONNECTOR_INCARNATION, collectOfficialMcpServers, isConnectorsModeActive, previewLegacyMcpMigration, executeLegacyMcpMigration } from './connectors-mcp.js'
+import { CONNECTOR_INCARNATION, collectOfficialMcpServers, isConnectorsModeActive, previewLegacyMcpMigration, executeLegacyMcpMigration,
+  previewConnectorsMcpInstall, executeConnectorsMcpInstall } from './connectors-mcp.js'
 import { createConnectorsMcpGate } from './connectors-mcp-gate.js'
 import { mcpDiagnostic } from './mcp-diagnostics.js'
 import { buildReceiptPayload, buildListPayload, buildConditionsPayload } from './read-payloads.js'
@@ -702,12 +703,29 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         await options.assertOwner?.(phase)
         if (connectors !== isConnectorsMode()) throw Object.assign(new Error('MCP mode changed'), { code: 'owner-changed' })
       }
-      if (!connectors) return createMcpOperations({ registry, manager, credentials, audit, session, assertOwner })
+      // The mutation bridge resolves the preset again after awaiting the session
+      // lease. Never send an approved install to a different backend.
+      const checkMode = request => {
+        if (request.expectedMode && request.expectedMode !== (connectors ? 'connectors' : 'classic')) {
+          throw Object.assign(new Error('MCP mode changed'), { code: 'owner-changed' })
+        }
+      }
+      if (!connectors) {
+        const classic = createMcpOperations({ registry, manager, credentials, audit, session, assertOwner })
+        return { ...classic, execute(request) {
+          if (request?.action === 'installFromAgent') checkMode(request)
+          return classic.execute(request)
+        } }
+      }
       const unsupported = async () => ({ status: 'unsupported', saved: false, error: {
         code: 'connectors-mode-active', message: 'Official DSH Connectors mode is active; manage MCP servers in DSH Plugins -> Connectors.',
       } })
       const services = { registry, credentials, mcpManager: ctx.get('mcpManager'), configEditor: ctx.get('configEditor') }
       const preview = async request => {
+        if (request?.action === 'preview' && (request.surface === 'refs' || request.refsOnly === true)) {
+          await assertOwner('connectors-install-preview')
+          return previewConnectorsMcpInstall({ ...services, config: request.config })
+        }
         if (request?.action !== 'migratePreview') return unsupported()
         await assertOwner('migrate-preview')
         const result = await (manager?.previewMigration?.() ?? previewLegacyMcpMigration(services))
@@ -715,6 +733,10 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         return result
       }
       const execute = async request => {
+        if (request?.action === 'installFromAgent') {
+          checkMode(request)
+          return executeConnectorsMcpInstall({ ...services, config: request.config, assertOwner, audit, session })
+        }
         if (request?.action !== 'migrateExecute') return preview(request)
         await assertOwner('migrate-execute')
         const input = { identities: request.identities, expectedDigest: request.expectedDigest, assertOwner }
@@ -725,7 +747,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         return result
       }
       return { preview, execute, executeBatch: unsupported, add: unsupported, edit: unsupported, remove: unsupported,
-        restart: unsupported, test: unsupported, setDefault: unsupported, recover: unsupported, installFromAgent: unsupported }
+        restart: unsupported, test: unsupported, setDefault: unsupported, recover: unsupported, installFromAgent: request => execute({ ...request, action: 'installFromAgent' }) }
     }
     const face = {
       provider,
@@ -789,6 +811,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
             return { owner, feed, profile: faces.profileContext?.() }
           } finally { lease[Symbol.dispose]() }
         }
+        const visible = agent => agent?.session && (agent.session.header?.delegationDepth ?? 0) < 1
         const tool = createMcpInstallTool({
           isConnectorsMode,
           operationsFor: session => face.mcpOperations(session),
@@ -797,17 +820,16 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           sameOwnership: sameMutationOwner,
           describeExecution: entry => ctx.get?.('weirMcpManager')?.describeExecution?.(entry),
           userQuestions: () => ctx.get?.('userQuestions'),
-          isLiveRoot: agent => Boolean(agent && ctx.get?.('agents')?.get?.(agent.id) === agent),
+          isLiveRoot: agent => Boolean(visible(agent) && ctx.get?.('agents')?.get?.(agent.id) === agent),
         })
         if (tools.include) {
-          // Keep the original definition so retained calls receive its explicit mode refusal.
           const include = () => tools.include({
-            get: (name, agent) => name === tool.name && agent?.session && !isConnectorsMode() ? tool : undefined,
-            getAll: agent => agent?.session && !isConnectorsMode() ? [tool] : [],
+            get: (name, agent) => name === tool.name && visible(agent) ? tool : undefined,
+            getAll: agent => visible(agent) ? [tool] : [],
           })
           if (typeof ctx.effect === 'function') ctx.effect(include, 'weir-mcp-install-tool')
           else include()
-        } else if (!isConnectorsMode()) {
+        } else {
           if (typeof ctx.effect === 'function') ctx.effect(() => tools.register(tool), 'weir-mcp-install-tool')
           else tools.register(tool)
         }

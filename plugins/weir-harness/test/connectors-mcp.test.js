@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { storePlatformSkip } from './helpers.js'
 import {
+  previewConnectorsMcpInstall, executeConnectorsMcpInstall,
   CONNECTOR_INCARNATION, OFFICIAL_SERVER_ROW_NAME, collectOfficialMcpServers,
   isConnectorsModeActive, projectConnectorsMcpInventory, previewLegacyMcpMigration, executeLegacyMcpMigration,
 } from '../src/capabilities/connectors-mcp.js'
@@ -456,4 +457,67 @@ test('Connectors mutation face refuses Classic actions and rechecks owner before
   assert.equal(done.status, 'migrated')
   assert.equal(inserts.length, 1)
   assert.deepEqual(await registry.read(), before)
+})
+
+test('direct HTTP preview binds the exact official row and only accepts credential templates', async () => {
+  const config = { identity: 'docs', serverName: 'web', transport: 'streamable-http', toolLoading: 'eager',
+    url: { ref: 'ENDPOINT' }, headers: { Authorization: { ref: 'TOKEN', prefix: 'Bearer ' } },
+    toolCallTimeoutMs: 4000, reconnect: { enabled: false } }
+  const preview = overrides => previewConnectorsMcpInstall({ config: { ...config, ...overrides },
+    mcpManager: { list: () => [], probe: assert.fail }, configEditor: { configuration: () => [], insert: assert.fail, remove: assert.fail } })
+  const result = await preview()
+  assert.equal(result.status, 'preview')
+  assert.equal(result.targetRowId, 'mcp-server-web')
+  assert.deepEqual(result.capabilities, { configEditor: true, configRemove: true, probe: true })
+  assert.deepEqual(result.plan[0].config, { serverName: 'web', transport: 'streamable-http', toolLoading: 'eager',
+    url: '${credential:ENDPOINT}', headers: { Authorization: 'Bearer ${credential:TOKEN}' },
+    toolCallTimeoutMs: 4000, reconnect: { enabled: false } })
+  assert.equal(result.digest, (await preview()).digest)
+  assert.notEqual(result.digest, (await preview({ toolLoading: 'on-demand' })).digest)
+  for (const override of [{ toolLoading: 'bad' }, { url: 'https://example.org/${bad' }, { url: 'https://example.org/?token=secret' },
+    { headers: { key: { ref: 'KEY', prefix: '${broken' } } }]) {
+    const invalid = await preview(override)
+    assert.equal(invalid.status, 'validation-failed')
+    assert.equal(invalid.error.code, 'invalid-config')
+  }
+})
+
+test('Connectors execution rechecks ownership, live conflict and rollback support before insertion', async () => {
+  const events = []
+  const config = { identity: 'docs', command: 'node', transport: 'stdio' }
+  const configEditor = { insert: () => events.push('insert'), remove: () => events.push('remove'), configuration: () => [] }
+  const mcpManager = { list: () => [], probe: () => events.push('probe') }
+  const services = { config, configEditor, mcpManager }
+  const result = await executeConnectorsMcpInstall({ ...services, assertOwner(phase) {
+    events.push(phase)
+    mcpManager.list = () => [connected('docs')]
+  } })
+  assert.equal(result.status, 'conflict')
+  mcpManager.list = () => []
+  assert.equal((await executeConnectorsMcpInstall({ ...services, assertOwner() { throw Error('changed') } })).status, 'owner-changed')
+  delete configEditor.remove
+  assert.equal((await executeConnectorsMcpInstall(services)).status, 'unsupported')
+  assert.deepEqual(events, ['connectors-install-insert'])
+})
+
+test('Connectors probe discovery is bounded and a thrown probe removes only the inserted Loader entry', async () => {
+  const audits = [], rows = [row('other', 'other', {})]
+  const services = {
+    config: { identity: 'docs', command: 'node', transport: 'stdio' },
+    audit: (_, type, data) => audits.push({ type, data }),
+    configEditor: { configuration: () => rows, insert(options) { rows.push({ entry: { options } }) },
+      remove(entry) { assert.equal(entry, rows[1].entry); rows.pop() } },
+    mcpManager: { list: () => [], probe() { throw new Error('Bearer private-value') } },
+  }
+  const failure = await executeConnectorsMcpInstall(services)
+  assert.equal(failure.status, 'probe-failed')
+  assert.equal(failure.rolledBack, true)
+  assert.equal(rows.length, 1)
+  const toolNames = Array.from({ length: 21 }, (_, i) => `tool${i}`)
+  services.mcpManager.probe = () => ({ ok: true, toolNames })
+  const success = await executeConnectorsMcpInstall(services)
+  assert.equal(success.incarnation, CONNECTOR_INCARNATION)
+  assert.deepEqual(success.discovery, { toolCount: 21, toolNamesPreview: toolNames.slice(0, 20), truncated: true })
+  assert.deepEqual(audits.map(a => a.data.status), ['probe-failed', 'mounted'])
+  assert.doesNotMatch(JSON.stringify([failure, audits]), /private-value/)
 })

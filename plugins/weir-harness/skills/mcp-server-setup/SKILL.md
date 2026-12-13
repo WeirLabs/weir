@@ -10,23 +10,25 @@ metadata:
 Use this workflow for genuine requests to install, add, or configure a new MCP
 server. It is not a tool-repair or general MCP discussion workflow.
 
-## Choose the workflow from the current session's tool catalog
+## Choose the setup path
 
-- **`mcp_install` absent — Official Connectors mode:** Guide the user to
-  **DSH Plugins -> Connectors** to add or enable the server and authenticate
-  there, or use the official plugin-management workflow when available and
-  authorized. Never ask for secrets in chat. After DSH shows a connection,
-  return to Weir's capability manager, **Select** the server for this session
-  and **Apply**. A global connection alone does not grant session access.
-  Do not use private Weir setup commands or follow the Classic steps below.
-- **`mcp_install` present — Classic Weir mode:** Follow the steps below:
-  credential-safe preview, Host confirmation, strict discovery, then separate
-  Select and Apply. Delegated callers must refer setup to the parent.
+- **First-party connectors:** For Feishu, WeCom, DingTalk, Tencent Meeting,
+  Notion, Tencent Docs, or Linear, check DSH's `official-plugins` skill or the
+  **DSH Plugins -> Connectors** catalog first. Use the one-click install and
+  account connection workflow. Let the user complete OAuth in the browser.
+  Once connected, return to Weir's capability manager to **Select** and **Apply**.
+- **Custom servers:** In both Classic Weir and Official Connectors modes, use
+  `mcp_install` for a new `stdio` or `streamable-http` server. The Host chooses
+  the backend. Do not infer the mode from tool visibility. Delegated callers
+  must refer setup to the parent Orchestrator.
+- **Browser OAuth, edits, or removal in Official Connectors mode:** Use
+  **DSH Plugins -> Connectors**. Do not reinstall a row to change it or try
+  to automate interactive sign-in.
 
-## Classic mode boundaries
+## Credential and authority boundaries
 
-- Classic Weir supports `stdio` and `streamable-http` only. Do not propose legacy SSE,
-  OAuth flows, a marketplace, or adoption of an unmanaged server.
+- Do not propose legacy SSE, adoption of unmanaged servers, or custom OAuth
+  flows through `mcp_install`.
 - Never ask the user to paste a token, password, private endpoint, or other
   secret into chat. Use an existing DSH credential reference such as
   `{ "ref": "GITHUB_TOKEN" }`. A reference may include a non-secret `prefix`.
@@ -49,7 +51,9 @@ are rejected.
 For stdio, `command` and non-secret `args` describe the process. For
 `streamable-http`, use `url` and credential-referenced `headers`; stdio fields
 are forbidden. `failOnStartupError` is not configurable: initial mounting is
-always strict. Discovering zero tools is still a valid result.
+always strict. Discovering zero tools is still a valid result. In Official
+Connectors mode, optionally specify `toolLoading: "eager" | "on-demand"`.
+This field does not change Classic loading behavior.
 
 Example stdio plan shape (references, not secrets):
 
@@ -92,34 +96,45 @@ credentials or configuration, or change selection. Correct the plan and preview
 again when necessary.
 
 `mcp_install` is single-server and fresh-identity only. Do not use it to edit,
-restart, remove, batch-import, or set a default. Use the management UI or the
-shared `/capabilities` MCP commands for those operations.
+restart, remove, batch-import, or set a default. In Classic mode, use Weir's management
+UI or `/capabilities` MCP commands for those operations. For official rows,
+use DSH Plugins -> Connectors.
 
 ## 3. Let the Host obtain approval
 
 After a clean preview, call `mcp_install` with `action: "install"` and the same
-plan. The Host displays the exact redacted plan, its digest, and process or
+plan. The Host displays the exact redacted plan, the target backend, its digest, and process or
 network effects. Only the user can approve that card. There is no `confirmed`
 argument; chat text, custom answers, and extra selections are not approval.
 
 Cancellation, close, timeout, missing confirmation support, delegated callers,
-ownership changes, plan changes, registry changes, and namespace changes stop
+ownership or mode changes, plan changes, registry changes, and namespace changes stop
 before probe or write. Report the outcome and request a fresh preview when
 required; never fabricate approval or retry an unchanged conflict in a loop.
 
 ## 4. Interpret the actual outcome
 
-An approved install probes before registration. A failed probe does not create
-a registry entry. A mounted result reports the real identity, incarnation,
-generation, and bounded discovery summary.
+In **Classic mode**, the Host probes before registering in the local Weir
+registry. A failed probe creates no entry. A successful strict mount reports
+identity, incarnation, generation, and discovery.
 
-- `mounted`: registration and strict mount succeeded.
-- `saved-degraded`: configuration was saved (`saved: true`) but strict mounting
-  failed. This is not installation success; offer Edit, Test, or Restart.
-- `owner-changed` or `indeterminate`: inspect actual registry/mount facts. Never
-  claim rollback or zero effects.
-- `cleanup-failed` / `cleanup-unknown`: follow the recovery action; do not start
-  an immediate same-name replacement.
+In **Official Connectors mode**, the Host inserts an official
+`@deepseek-ai/dsh-mcp-manager/server` row (`mcp-server-<serverName>`) using
+`${credential:...}` templates, then runs `mcpManager.probe`. It attempts to
+remove that row if the probe fails. It never writes to Weir's local registry.
+
+- `mounted`: report the backend, server name, and discovery summary. This
+  verifies discovery, not session authorization.
+- `probe-failed`: correct the configuration and preview again. For an official
+  row, verify `rolledBack: true` and `saved: false` before reporting removal.
+- `cleanup-failed` / `cleanup-unknown`: do not retry with the same name. If an
+  official row remains (`saved: true`, `rolledBack: false`), give its ID and
+  direct the user to remove it in **DSH Plugins -> Connectors**. Otherwise
+  follow the reported recovery action.
+- `saved-degraded`: Classic configuration was saved but strict mounting failed.
+  This is not installation success; offer Edit, Test, or Restart.
+- `owner-changed` or `indeterminate`: check actual state in the target backend.
+  Do not assume rollback or zero effects.
 
 Do not run an arbitrary discovered tool as an installation test. Discovery and
 the reported mount outcome are the evidence.
@@ -129,7 +144,7 @@ the reported mount outcome are the evidence.
 After a mounted result, direct the user to the separate **Select for this
 session** action and explicit **Apply**. Installation and the optional
 new-session default are independent of the current draft and accepted sets.
-Editing or restarting preserves the registration incarnation; removing and
+In Classic mode, editing or restarting preserves the registration incarnation; removing and
 re-adding the same identity creates a new one and requires reauthorization.
 
 Credential rotation takes effect on the next explicit probe or restart, not as
