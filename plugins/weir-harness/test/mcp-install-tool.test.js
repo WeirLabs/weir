@@ -18,7 +18,7 @@ import { openCapabilityStore } from '../src/capabilities/store/store.js'
 import { normalizeMcpServer } from '../src/capabilities/mcp-config.js'
 import { sameMutationOwner } from '../src/capabilities/capability-remote.js'
 import { CHILD_DENY_TOOLS } from '../src/shared/child-scope.js'
-import { createSkillSelectionPlugin } from '../src/capabilities/skill-selection-plugin.js'
+import { createSkillSelectionPlugin, skillSelectionFor } from '../src/capabilities/skill-selection-plugin.js'
 
 const plan = (identity = 'docs') => ({
   identity, label: `Docs ${identity}`, transport: 'stdio', command: process.execPath,
@@ -71,7 +71,7 @@ function harness(options = {}) {
     async unset() {},
     async resolve(ref) { return { value: `resolved-${ref}` } },
   }
-  const baseOperations = createMcpOperations({
+  const baseOperations = options.operations ?? createMcpOperations({
     registry, manager, credentials,
     audit: (_session, type, data) => audit.push({ type, data }),
   })
@@ -96,6 +96,7 @@ function harness(options = {}) {
     },
   }
   const tool = createMcpInstallTool({
+    isConnectorsMode: options.isConnectorsMode,
     operationsFor: () => operations,
     mutate: async (_sessionId, request) => {
       calls.mutate += 1
@@ -338,39 +339,147 @@ test('the existing selection row registers mcp_install without a new package exp
   expect(registered.some(tool => tool.name === 'mcp_install')).toBe(true)
 })
 
-test('Connectors hides mcp_install dynamically and direct calls refuse without any effects', async () => {
+function connectorsHarness(options = {}) {
   let inclusion
-  const services = { tools: { include(view) { inclusion = view; return () => {} } }, mcpManager: {}, connectors: {} }
-  const ctx = { skills: { registerProvider() {} }, get: key => services[key], on() {}, effect: run => run() }
+  const rows = [], events = [], live = []
+  const services = {
+    tools: { include(view) { inclusion = view; return () => {} } }, connectors: {},
+    mcpManager: { list: () => live, probe(name, budget) {
+      events.push(['probe', name, budget])
+      return options.probe ?? { ok: true, toolNames: ['echo'] }
+    } },
+    configEditor: {
+      configuration: () => rows,
+      insert(row) { events.push(['insert', row.id]); rows.push({ entry: { id: row.id, options: row } }) },
+      remove(entry) {
+        events.push(['remove', entry.id])
+        if (options.cleanupFails) throw Error('private-editor-message')
+        rows.splice(rows.findIndex(item => item.entry === entry), 1)
+      },
+    },
+  }
+  const ctx = { skills: { registerProvider() {} }, get: key => services[key], on() {}, effect: run => run(), emit() {} }
   createSkillSelectionPlugin()(ctx)
-  const agent = { session: { id: 'test' } }
-  expect(inclusion.getAll(agent)).toEqual([])
-  delete services.connectors
-  const registered = inclusion.get('mcp_install', agent)
-  expect(registered.name).toBe('mcp_install')
-  expect(inclusion.getAll(agent)[0]).toBe(registered)
-  expect(inclusion.getAll()).toEqual([])
-  services.connectors = {}
-  expect(inclusion.get('mcp_install', agent)).toBe(undefined)
-  expect(inclusion.getAll(agent)).toEqual([])
-  for (const action of ['preview', 'install']) {
-    const result = await registered.execute({ action, plan: plan() }, { agent })
-    expect(result.error.code).toBe('CONNECTORS_MODE_ACTIVE')
-    expect(result.next.action).toBe('use-dsh-connectors')
-    expect(result.saved).toBe(false)
+  const h = harness({ ...options, isConnectorsMode: () => Boolean(services.connectors),
+    operations: skillSelectionFor(ctx).mcpOperations({ id: 's1' }) })
+  return { ...h, inclusion, services, rows, events, live }
+}
+
+test('mcp_install is visible only to roots in either mode; a retained child call is denied', async () => {
+  const { inclusion, services, agent } = connectorsHarness()
+  const child = { session: { header: { delegationDepth: 1 } } }
+  for (const mode of [{}, undefined]) {
+    services.connectors = mode
+    const registered = inclusion.get('mcp_install', agent)
+    expect(registered.name).toBe('mcp_install')
+    expect(inclusion.getAll(agent)).toEqual([registered])
+    expect(inclusion.getAll()).toEqual([])
+    expect(inclusion.get('mcp_install', child)).toBeUndefined()
+    expect(inclusion.getAll(child)).toEqual([])
+    for (const action of ['preview', 'install']) {
+      const result = await registered.execute({ action, plan: plan() }, { agent: child })
+      expect(result.error.code).toBe('DELEGATED_CALLER')
+    }
   }
-  let effects = 0
-  const effect = () => { effects++ }
-  const tool = createMcpInstallTool({ isConnectorsMode: () => true, operationsFor: effect,
-    captureOwnership: effect, userQuestions: effect, mutate: effect, describeExecution: effect })
-  for (const action of ['preview', 'install']) {
-    const result = await tool.execute({ action, plan: plan() }, { agent })
-    expect(result.status).toBe('unsupported')
-    expect(result.saved).toBe(false)
-    expect(result.error.code).toBe('CONNECTORS_MODE_ACTIVE')
-    expect(result.next.action).toBe('use-dsh-connectors')
+})
+
+test('Connectors preview is inert and rejects live server and profile row conflicts before approval', async () => {
+  const h = connectorsHarness()
+  const input = { ...plan(), toolLoading: 'on-demand' }
+  expect(MCP_INSTALL_PARAMETERS.properties.plan.properties.toolLoading.enum).toEqual(['eager', 'on-demand'])
+  const preview = await h.tool.execute({ action: 'preview', plan: input }, h.exec)
+  expect(preview.status).toBe('preview')
+  expect(preview.mcpMode).toBe('connectors')
+  expect(preview.targetRowId).toBe('mcp-server-docs')
+  expect(preview.plan[0].name).toBe('@deepseek-ai/dsh-mcp-manager/server')
+  expect(preview.plan[0].config).toEqual({ serverName: 'docs', transport: 'stdio', command: process.execPath,
+    args: ['--stdio', '${credential:MCP_CLI_TOKEN}'], env: { TOKEN: '${credential:USER_TOKEN}' }, toolLoading: 'on-demand' })
+  h.live.push({ name: 'docs' })
+  expect((await h.tool.execute({ action: 'install', plan: input }, h.exec)).status).toBe('conflict')
+  h.live.pop()
+  h.rows.push({ entry: { id: 'mcp-server-docs' } })
+  expect((await h.tool.execute({ action: 'install', plan: input }, h.exec)).status).toBe('conflict')
+  h.rows.pop()
+  delete h.services.configEditor.remove
+  expect((await h.tool.execute({ action: 'install', plan: input }, h.exec)).status).toBe('unsupported')
+  expect(h.calls.ask).toBe(0)
+  expect(h.events).toEqual([])
+})
+
+test('Connectors rejects secret literals and malformed templates before any question or effect', async () => {
+  const h = connectorsHarness()
+  for (const input of [
+    ...[['--token', 'private-value'], ['--secret=private-value'], ['Bearer private-value'], ['${credential:BAD'], ['${env:BAD}']]
+      .map(args => ({ ...plan(), args })),
+    { mcpServers: { docs: { transport: 'streamable-http', url: 'https://example.org/${broken' } } },
+    { ...plan(), env: { KEY: 'private-value' } }, { ...plan(), toolLoading: 'later' },
+    { identity: 'web', transport: 'streamable-http', url: 'https://host/', headers: { key: 'private-value' } },
+    { identity: 'web', transport: 'streamable-http', url: 'https://host/?key=private-value' },
+  ]) {
+    for (const action of ['preview', 'install']) {
+      const result = await h.tool.execute({ action, plan: input }, h.exec)
+      expect(result.status).toBe('validation-failed')
+      expect(result.error.code).toBe('invalid-config')
+      expect(JSON.stringify(result)).not.toContain('private-value')
+    }
   }
-  expect(effects).toBe(0)
+  expect(h.calls.ask).toBe(0)
+  expect(h.events).toEqual([])
+})
+
+test('Connectors confirmation rejects custom text, cancellation, timeout, mode, plan and namespace changes', async () => {
+  for (const [kind, status] of [['custom', 'cancelled'], ['cancel', 'cancelled'], ['timeout', 'cancelled'],
+    ['mode', 'owner-changed'], ['conflict', 'conflict'], ['plan', 'conflict']]) {
+    const h = connectorsHarness({ ask({ questions }) {
+      if (kind === 'timeout') h.timers[0].fn()
+      if (kind === 'mode') delete h.services.connectors
+      if (kind === 'conflict') h.live.push({ name: 'docs' })
+      if (kind === 'plan') h.retained().plan[0].config.command = 'changed'
+      return { answers: [{ id: questions[0].id, selected: [kind === 'cancel' ? 'Cancel' : MCP_INSTALL_APPROVE_LABEL],
+        custom: kind === 'custom' ? 'also edit' : undefined }] }
+    } })
+    expect((await h.tool.execute({ action: 'install', plan: plan() }, h.exec)).status).toBe(status)
+    expect(h.calls.ask).toBe(1)
+    expectNoExecution(h)
+    expect(h.events).toEqual([])
+  }
+})
+
+test('approved Connectors install inserts exactly the reviewed row, probes and leaves selection alone', async () => {
+  const h = connectorsHarness()
+  const input = { ...plan(), label: 'Example=1', args: ['--port=8080', { ref: 'TOKEN', prefix: '--token=' }], toolLoading: 'on-demand' }
+  const preview = await h.tool.execute({ action: 'preview', plan: input }, h.exec)
+  const result = await h.tool.execute({ action: 'install', plan: input }, h.exec)
+  expect(result.status).toBe('mounted')
+  expect(result.saved).toBe(true)
+  expect(result.mcpMode).toBe('connectors')
+  expect(result.discovery).toEqual({ toolCount: 1, toolNamesPreview: ['echo'], truncated: false })
+  expect(result.next.action).toBe('select-and-apply')
+  const detail = h.questions[0].questions[0].detail
+  expect(detail).toContain('Target: official DSH Connectors row "mcp-server-docs" (@deepseek-ai/dsh-mcp-manager/server). Local Weir MCP registry is untouched.')
+  expect(detail).toContain('Process effect:')
+  expect(detail).toContain('Default for new sessions: off. No session selection or Apply is changed.')
+  expect(detail).toContain(preview.digest)
+  expect(detail).toContain(JSON.stringify(preview.plan, null, 2))
+  expect(h.events).toEqual([['insert', 'mcp-server-docs'], ['probe', 'docs', { timeoutMs: 30000 }]])
+  expect(h.rows[0].entry.options.config).toEqual(preview.plan[0].config)
+  expect((await h.registry.read()).kind).toBe('absent')
+  expect((await h.store.read({ kind: 'selection', sessionId: 's1' })).kind).toBe('absent')
+})
+
+test('failed Connectors probe rolls back or directs manual cleanup, never writing Classic state', async () => {
+  for (const cleanupFails of [false, true]) {
+    const h = connectorsHarness({ probe: { ok: false, message: 'private-value' }, cleanupFails })
+    const result = await h.tool.execute({ action: 'install', plan: plan() }, h.exec)
+    expect(result.status).toBe(cleanupFails ? 'cleanup-failed' : 'probe-failed')
+    expect(result.saved).toBe(cleanupFails)
+    expect(result.rolledBack).toBe(!cleanupFails)
+    expect(result.next.action).toBe(cleanupFails ? 'remove-row-in-dsh-connectors' : 'fix-config-and-preview-again')
+    expect(JSON.stringify(result)).not.toContain('private-')
+    expect(h.events.map(([event]) => event)).toEqual(['insert', 'probe', 'remove'])
+    expect(h.rows).toHaveLength(cleanupFails ? 1 : 0)
+    expect((await h.registry.read()).kind).toBe('absent')
+  }
 })
 
 test('the confirmation card shows the exact non-secret argv and the plan digest stays stable', async () => {

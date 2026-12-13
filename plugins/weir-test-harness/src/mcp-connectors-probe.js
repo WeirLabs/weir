@@ -32,6 +32,7 @@ export function apply(ctx, config) {
     // masquerade as successful default-off gating.
     const pending = await ctx.mcpManager.whenSettled(AbortSignal.timeout(15000))
     if (pending.length) throw new Error(`Official MCP startup timed out: ${pending.join(', ')}`)
+    await ctx.credentials.set('WEIR_MCP_IT_ORIGIN', 'official')
     await ctx.credentials.set('WEIR_MCP_IT_LOG', log)
     await ctx.credentials.set('WEIR_MCP_IT_TOKEN', process.env.WEIR_IT_MCP_CANARY)
     // RC1 already provides a Host configEditor. Scope the spy to the same
@@ -55,18 +56,40 @@ export function apply(ctx, config) {
 }
 
 function installTool(ctx) {
-  const inserts = []
+  const inserts = [], removals = [], approvals = []
+  const registrations = new Map()
+  ctx.on('user-questions/request', async ({ questions }, next) => {
+    const [card] = questions
+    if (questions.length !== 1 || card.id !== 'mcp-install-confirmation' || !card.detail.includes('Target: official DSH Connectors row')) return next()
+    approvals.push(card.detail)
+    return { answers: [{ id: card.id, selected: ['Install MCP server'] }] }
+  })
   ctx.reflect.provide('configEditor', {
     configuration: () => inserts.map(options => ({ entry: { id: options.id, disabled: false, options }, inserted: true })),
-    insert: async options => { inserts.push(structuredClone(options)) },
+    async insert(options) {
+      const { serverName, ...registration } = options.config
+      // Direct installs must exercise the real RC1 registration and probe. Leave
+      // migration as a copy-only spy to test Classic fallback in this same boot.
+      if (serverName !== 'legacy_srv') registrations.set(options.id, ctx.mcpManager.register(serverName, registration))
+      inserts.push(structuredClone(options))
+    },
+    async remove(entry) {
+      const index = inserts.indexOf(entry.options)
+      if (index < 0) throw Error('Not an inserted row')
+      await registrations.get(entry.id)?.()
+      registrations.delete(entry.id)
+      inserts.splice(index, 1)
+      removals.push(entry.id)
+    },
   })
   const registry = join(IT_ROOT, 'home', 'weir', 'profiles', 'weir-it', 'capabilities', 'mcp', 'registry.json')
   const original = readFileSync(registry)
   ctx.tools.register({
     name: 'mcp_connectors_probe', description: 'Drive session selection, migration and Connectors plugin disposal in the integration fixture.',
-    parameters: { type: 'object', properties: { op: { type: 'string', enum: ['enable', 'revoke', 'migrate', 'disable'] } }, required: ['op'] },
+    parameters: { type: 'object', properties: { op: { type: 'string', enum: ['enable', 'revoke', 'install', 'migrate', 'disable'] } }, required: ['op'] },
     output: { schema: { type: 'object' }, render: ({ op }, value) => [{ type: 'text', text: `${op}:${value.status}` }] },
-    async execute({ op }, { agent }) {
+    async execute({ op }, exec) {
+      const { agent } = exec
       const sessionId = agent.session.id
       const cwd = agent.session.header.cwd
       const selection = skillSelectionFor(agent.ctx)
@@ -82,6 +105,26 @@ function installTool(ctx) {
         record({ op, sessionId, logLength, mode: manager.mcpMode(), mounted: [...manager.mounted.keys()],
           preserved: original.equals(readFileSync(registry)), errors: manager.startErrors })
         return { status: manager.mcpMode() }
+      }
+      if (op === 'install') {
+        const tool = ctx.tools.get('mcp_install', agent)
+        const plan = {
+          identity: 'direct_srv', transport: 'stdio', command: process.execPath, toolLoading: 'on-demand',
+          args: [fileURLToPath(new URL('./mock-mcp-server.mjs', import.meta.url)), 'direct_srv'],
+          env: { WEIR_IT_MCP_LOG: { ref: 'WEIR_MCP_IT_LOG' }, WEIR_IT_MCP_ORIGIN: { ref: 'WEIR_MCP_IT_ORIGIN' }, IT_TOKEN: { ref: 'WEIR_MCP_IT_TOKEN' } },
+        }
+        const preview = await tool.execute({ action: 'preview', plan }, exec)
+        const previewInserts = inserts.length, previewQuestions = approvals.length
+        const result = await tool.execute({ action: 'install', plan }, exec)
+        const failure = await tool.execute({ action: 'install', plan: { ...plan, identity: 'bad_srv',
+          args: ['-e', 'process.exit(1)'], reconnect: { enabled: false } } }, exec)
+        await ctx.mcpManager.whenSettled(AbortSignal.timeout(15000))
+        record({ ...entry, preview, previewInserts, previewQuestions, result, failure, approvals, inserts, removals,
+          registered: [...registrations.keys()], acceptedAfter: selection.lifecycle.snapshotFor(sessionId).mcpServers,
+          preserved: original.equals(readFileSync(registry)) })
+        // Restore the empty editor before checking migration's own write counts.
+        for (const { entry } of ctx.get('configEditor').configuration()) await ctx.get('configEditor').remove(entry)
+        return { status: result.status }
       }
       if (op === 'migrate') {
         const operations = selection.mcpOperations(agent.session)

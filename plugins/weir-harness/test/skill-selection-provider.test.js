@@ -128,8 +128,49 @@ test('in-flight enumeration cannot republish a selection revoked by Apply', asyn
   await Promise.resolve()
   provider.acceptSelection([])
   release()
-  expect((await pending).candidates).toEqual([])
-  expect((await provider.list()).candidates).toEqual([])
+  expect(await pending).toEqual({ complete: true, candidates: [] })
+  expect(await provider.list()).toEqual({ complete: true, candidates: [] })
+  expect(provider.status().error).toBe(null)
+})
+
+test('source change during shared fresh/list retries inventory before publishing the receipt', async () => {
+  let scans = 0
+  const { provider } = setup({ inventory: async () => {
+    if (++scans === 1) provider.sourceChanged()
+    return { complete: true, candidates: [{ ...user, description: `scan ${scans}` }] }
+  } })
+  const results = await Promise.all([provider.fresh(), provider.list()])
+  for (const result of results) {
+    expect(result.complete).toBe(true)
+    expect(result.candidates.map(c => c.description)).toEqual(['scan 2'])
+  }
+  expect(await provider.list()).toEqual(results[0])
+  expect(scans).toBe(2)
+  expect(provider.status().error).toBe(null)
+})
+
+test('source change during an empty selection read retries the latest policy', async () => {
+  let reads = 0
+  const { provider } = setup({ readSelection: async () => {
+    if (++reads > 1) return [user.identity]
+    provider.sourceChanged()
+    return []
+  } })
+  const result = await provider.list()
+  expect(result.complete).toBe(true)
+  expect(result.candidates.map(c => c.identity)).toEqual([user.identity])
+  expect(provider.status().error).toBe(null)
+})
+
+test('sustained source churn fails closed after four retries without caching a denial', async () => {
+  let scans = 0
+  const { provider } = setup({ inventory: async () => {
+    if (++scans <= 5) provider.sourceChanged()
+    return { complete: true, candidates: [user] }
+  } })
+  expect(await provider.fresh()).toEqual({ complete: false, candidates: [] })
+  expect(scans).toBe(5)
+  expect((await provider.list()).complete).toBe(true)
 })
 
 test('concurrent fresh reads share the in-flight collect instead of degrading each other', async () => {

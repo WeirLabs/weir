@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { normalizeMcpServer, MCP_REDACTED } from './mcp-config.js'
+import { normalizeMcpServer, MCP_REDACTED, parseMcpDocument, fingerprintMcpEntry, assertMcpPlanSize } from './mcp-config.js'
 import { collectMcpCredentialRefs } from './mcp-credentials.js'
-import { markMcpConfigProjection, sanitizeMcpConfigText, sanitizeMcpText } from './mcp-diagnostics.js'
+import { markMcpConfigProjection, sanitizeMcpConfigText, sanitizeMcpText, sanitizeMcpPayload, mcpDiagnostic } from './mcp-diagnostics.js'
+import { AUDIT_TYPES } from '../shared/audit.js'
 import { partitionMcpInventory } from './mcp-inventory.js'
 
 export const CONNECTOR_INCARNATION = 'dsh-connectors'
@@ -19,7 +20,8 @@ function officialInventory({ mcpManager, configEditor }) {
   const live = new Map((mcpManager?.list?.() ?? []).map(view => [view.name, view]))
   const rows = new Map(), configured = new Map(), rowIds = new Set()
   for (const { entry } of configEditor?.configuration?.() ?? []) {
-    const { id = entry.id, name, config } = entry.options
+    const { id = entry.id, name, config } = entry.options ?? {}
+    if (entry.id) rowIds.add(entry.id)
     rowIds.add(id)
     if (name === OFFICIAL_SERVER_ROW_NAME && typeof config?.serverName === 'string' && config.serverName) {
       rows.set(config.serverName, { id, config, disabled: entry.disabled === true })
@@ -110,8 +112,13 @@ function translate(raw, serverName, transport) {
   const input = { ...raw.client, serverName, transport }
   // Classic HTTP edits can leave an empty stdio env map in the registry.
   if (transport === 'streamable-http' && input.env && !Object.keys(input.env).length) delete input.env
-  const { entry, secretValues } = normalizeMcpServer({ identity: raw.identity, client: input, secretRefs: raw.secretRefs })
+  const normalized = normalizeMcpServer({ identity: raw.identity, client: input, secretRefs: raw.secretRefs })
+  return compileRow(normalized, input.url, raw.deferLoading === true ? 'on-demand' : undefined)
+}
+
+function compileRow({ entry, secretValues }, url, toolLoading) {
   const { client, secretRefs = {} } = entry
+  const { serverName, transport } = client
   const config = { serverName, transport }
   const staged = []
   const field = (kind, key, fallback) => {
@@ -141,7 +148,7 @@ function translate(raw, serverName, transport) {
     if (client.cwd) config.cwd = client.cwd
   } else {
     if (secretRefs.args || secretRefs.env) throw new TypeError('unsupported references')
-    config.url = field('url', null, input.url)
+    config.url = field('url', null, url)
     if (!config.url) throw new TypeError('missing URL')
     if (!credentialTemplate.test(config.url) && (unsafePlaceholder.test(config.url) || sanitizeMcpConfigText(config.url) !== config.url)) {
       throw Object.assign(new TypeError('sensitive URL'), { migrationReason: 'sensitive-url-requires-manual-setup' })
@@ -150,7 +157,7 @@ function translate(raw, serverName, transport) {
   }
   if (client.toolCallTimeoutMs !== undefined) config.toolCallTimeoutMs = client.toolCallTimeoutMs
   if (client.reconnect !== undefined) config.reconnect = client.reconnect
-  if (raw.deferLoading === true) config.toolLoading = 'on-demand'
+  if (toolLoading !== undefined) config.toolLoading = toolLoading
   return { config, staged, credentialRefs: collectMcpCredentialRefs(entry) }
 }
 
@@ -257,4 +264,104 @@ export async function executeLegacyMcpMigration(services) {
   // Migration is non-destructive by design: legacy rows and credentials are kept.
   return { status, saved: migrated > 0, results, legacyPreserved: true,
     summary: { migrated, failed, skippedExisting: results.length - migrated - failed } }
+}
+
+export function connectorsInstallDigest({ targetRowId, plan }) {
+  return fingerprintMcpEntry({ mcpMode: 'connectors', targetRowId, plan })
+}
+
+function installPlan(config) {
+  if (!config || typeof config !== 'object' || Object.hasOwn(config, 'mcpServers')) throw new TypeError('Expected a server object')
+  const { entries } = parseMcpDocument(config, { surface: 'refs' })
+  if (entries.length !== 1 || Object.keys(entries[0].secretValues).length) throw new TypeError('Expected one refs-only server')
+  const normalized = entries[0]
+  const { entry, toolLoading } = normalized
+  const { identity, label, client, secretRefs = {} } = entry
+  // Check the original URL before URL normalization can percent-encode a malformed template.
+  const raw = config.client ?? config
+  const literals = [label, client.command, client.cwd, raw.url]
+  for (const kind of ['args', 'env', 'headers']) {
+    for (const [key, reference] of Object.entries(secretRefs[kind] ?? {})) {
+      if (kind === 'args' && client.args?.[key] !== '') throw new TypeError('Expected an empty reference slot')
+      // Validate a flag prefix like --token= together with its reference.
+      literals.push(key, secretAssignment.test(reference.prefix) ? template(reference) : reference.prefix)
+    }
+  }
+  literals.push(secretRefs.url?.prefix)
+  if (literals.some(value => typeof value === 'string' && sensitiveArg(value, null))) throw new TypeError('Unsafe literal')
+  const { config: row } = compileRow(normalized, client.url, toolLoading)
+  const targetRowId = `mcp-server-${client.serverName}`
+  const plan = [markMcpConfigProjection({ identity, label, id: targetRowId, name: OFFICIAL_SERVER_ROW_NAME, config: row })]
+  assertMcpPlanSize(plan)
+  return { identity, serverName: client.serverName, targetRowId, plan, digest: connectorsInstallDigest({ targetRowId, plan }) }
+}
+
+export function previewConnectorsMcpInstall({ config, mcpManager, configEditor }) {
+  const base = { mcpMode: 'connectors', saved: false, registryRevision: 0 }
+  let compiled
+  try { compiled = installPlan(config) } catch {
+    return { ...base, status: 'validation-failed', error: mcpDiagnostic(new Error('Expected one valid refs-only MCP server.'), { code: 'invalid-config' }) }
+  }
+  const { identity, serverName, targetRowId } = compiled
+  const { servers, rowIds } = officialInventory({ mcpManager, configEditor })
+  const targets = [{ identity, serverName, conflict: rowIds.has(targetRowId) ? 'row-exists' : null,
+    namespaceConflict: servers.has(serverName) ? 'server-name-exists' : null }]
+  const capabilities = { configEditor: typeof configEditor?.insert === 'function',
+    configRemove: typeof configEditor?.remove === 'function', probe: typeof mcpManager?.probe === 'function' }
+  return sanitizeMcpPayload({ ...base, ...compiled, status: 'preview', targets, capabilities, next: { action: 'review-plan-then-install' } })
+}
+
+export async function executeConnectorsMcpInstall({ config, mcpManager, configEditor, assertOwner, audit, session }) {
+  const finish = result => {
+    const bounded = sanitizeMcpPayload({ mcpMode: 'connectors', saved: false, ...result })
+    try {
+      audit?.(session, AUDIT_TYPES.capabilityMcp, {
+        action: 'installFromAgent', identity: bounded.identity ?? null, mcpMode: bounded.mcpMode,
+        status: bounded.status, saved: bounded.saved, incarnation: bounded.incarnation ?? null,
+        errorCode: bounded.error?.code ?? null,
+      })
+    } catch { /* audit never changes policy */ }
+    return bounded
+  }
+  try { await assertOwner?.('connectors-install-insert') } catch {
+    return finish({ status: 'owner-changed', error: mcpDiagnostic('MCP ownership changed', { code: 'owner-changed' }) })
+  }
+  const preview = previewConnectorsMcpInstall({ config, mcpManager, configEditor })
+  if (preview.status !== 'preview') return finish(preview)
+  const { identity, serverName, targetRowId, targets, capabilities } = preview
+  const target = { identity, serverName, targetRowId }
+  if (targets[0].conflict || targets[0].namespaceConflict) {
+    return finish({ ...target, status: 'conflict', error: mcpDiagnostic('Official server name or row exists', { code: 'name-conflict' }) })
+  }
+  if (!Object.values(capabilities).every(Boolean)) {
+    return finish({ ...target, status: 'unsupported', error: mcpDiagnostic('Official install requires insert, remove and probe support.', { code: 'unsupported' }) })
+  }
+  try {
+    await configEditor.insert({ id: targetRowId, name: OFFICIAL_SERVER_ROW_NAME, config: preview.plan[0].config })
+  } catch {
+    return finish({ ...target, status: 'indeterminate', error: mcpDiagnostic('Could not confirm official row insertion.', { code: 'indeterminate' }),
+      next: { action: 'inspect-actual-state' } })
+  }
+  let probe
+  try { probe = await mcpManager.probe(serverName, { timeoutMs: 30000 }) } catch { /* also requires rollback */ }
+  if (probe?.ok === true) {
+    const names = probe.toolNames ?? []
+    return finish({ ...target, status: 'mounted', saved: true, incarnation: CONNECTOR_INCARNATION,
+      discovery: { toolCount: names.length, toolNamesPreview: names.slice(0, 20), truncated: Boolean(probe.truncated || names.length > 20) },
+      next: { action: 'select-and-apply' } })
+  }
+  // Probe errors can include resolved credentials. Report only the known stage.
+  const stage = ['connect', 'list'].includes(probe?.stage) ? ` during ${probe.stage}` : ''
+  try {
+    const item = configEditor.configuration().find(({ entry }) => entry.id === targetRowId || entry.options?.id === targetRowId)
+    if (!item || item.inserted === false) throw new Error('Inserted row unavailable')
+    await configEditor.remove(item.entry)
+  } catch {
+    return finish({ ...target, status: 'cleanup-failed', saved: true, rolledBack: false,
+      error: mcpDiagnostic(`Probe failed${stage}; could not remove the official row.`, { code: 'cleanup-failed', action: 'remove-row-in-dsh-connectors' }),
+      next: { action: 'remove-row-in-dsh-connectors' } })
+  }
+  return finish({ ...target, status: 'probe-failed', rolledBack: true,
+    error: mcpDiagnostic(`Probe failed${stage}; removed the official row.`, { code: 'probe-failed', action: 'fix-config-and-preview-again' }),
+    next: { action: 'fix-config-and-preview-again' } })
 }

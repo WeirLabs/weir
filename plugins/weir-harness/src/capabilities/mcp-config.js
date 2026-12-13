@@ -18,7 +18,7 @@ export const MCP_LIMITS = Object.freeze({
 const SERVER_NAME = /^[A-Za-z0-9_-]{1,32}$/
 const CREDENTIAL_REF = /^[A-Za-z_][A-Za-z0-9_]*$/
 const COMMON = new Set(['transport', 'type', 'serverName', 'toolCallTimeoutMs', 'maxInstructionBytes', 'reconnect', 'failOnStartupError'])
-const ROOT = new Set(['identity', 'label', 'owner', 'incarnation', 'generation', 'configuredAt', 'client', 'transport', 'secretRefs', 'secretValues', 'deferLoading', ...COMMON, 'command', 'args', 'env', 'cwd', 'url', 'headers', 'secretArgs'])
+const ROOT = new Set(['identity', 'label', 'owner', 'incarnation', 'generation', 'configuredAt', 'client', 'transport', 'secretRefs', 'secretValues', 'deferLoading', 'toolLoading', ...COMMON, 'command', 'args', 'env', 'cwd', 'url', 'headers', 'secretArgs'])
 const RECONNECT = new Set(['enabled', 'initialDelayMs', 'maxDelayMs', 'maxAttempts'])
 const clone = value => value == null ? value : structuredClone(value)
 const object = value => value && typeof value === 'object' && !Array.isArray(value)
@@ -145,8 +145,9 @@ export function normalizeMcpServer(raw, options = {}) {
   if (!object(clientInput)) fail('client', 'must be an object')
   const kind = normalizeTransport(raw, clientInput)
   const allowed = new Set(kind === 'stdio' ? ['command', 'args', 'env', 'cwd', 'secretArgs'] : ['url', 'headers'])
-  known(clientInput, new Set([...COMMON, ...allowed, 'identity', 'label', 'owner', 'incarnation', 'generation', 'configuredAt', 'client', 'secretRefs', 'secretValues', ...(raw.client ? [] : ['deferLoading'])]), 'client')
+  known(clientInput, new Set([...COMMON, ...allowed, 'identity', 'label', 'owner', 'incarnation', 'generation', 'configuredAt', 'client', 'secretRefs', 'secretValues', ...(raw.client ? [] : ['deferLoading', 'toolLoading'])]), 'client')
   validateMcpDeferLoading(raw)
+  if (raw.toolLoading !== undefined && !['eager', 'on-demand'].includes(raw.toolLoading)) fail('toolLoading', 'must be eager or on-demand')
   const identity = options.identity ?? raw.identity
   if (!isSegment(identity)) fail('identity', 'must be a stable identity segment')
   const label = raw.label ?? identity
@@ -246,6 +247,7 @@ export function normalizeMcpServer(raw, options = {}) {
   const transient = Object.keys(secretValues.env).length || Object.keys(secretValues.headers).length || Object.keys(secretValues.args).length || secretValues.url
   return {
     entry,
+    ...(raw.toolLoading !== undefined ? { toolLoading: raw.toolLoading } : {}),
     secretValues: transient ? secretValues : {},
     hasSecrets: Boolean(hasRefs || hasLegacy || transient),
     legacyLiteralSecrets: hasLegacy,

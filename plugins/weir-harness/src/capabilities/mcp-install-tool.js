@@ -1,6 +1,6 @@
 // Primary-Orchestrator MCP installation. Preview is inert; install executes only
 // the Host-stored plan approved through userQuestions, never post-answer model input.
-import { createHash } from 'node:crypto'
+import { connectorsInstallDigest, OFFICIAL_SERVER_ROW_NAME } from './connectors-mcp.js'
 import { parseMcpDocument, fingerprintMcpEntry } from './mcp-config.js'
 import { mcpDiagnostic, sanitizeMcpPayload } from './mcp-diagnostics.js'
 
@@ -61,6 +61,7 @@ export const MCP_INSTALL_PARAMETERS = {
         toolCallTimeoutMs: { type: 'number', exclusiveMinimum: 0 },
         maxInstructionBytes: { type: 'integer', minimum: 1 },
         reconnect: RECONNECT,
+        toolLoading: { type: 'string', enum: ['eager', 'on-demand'] },
       },
       required: ['identity', 'transport'], additionalProperties: false,
     },
@@ -93,7 +94,7 @@ export function mcpInstallApproved(answer, questionId, approveLabel = MCP_INSTAL
 }
 
 export function assertMcpInstallStoredPlan(stored) {
-  const digest = createHash('sha256').update(JSON.stringify(stored?.plan)).digest('hex')
+  const digest = stored?.mcpMode === 'connectors' ? connectorsInstallDigest(stored) : fingerprintMcpEntry(stored?.plan)
   if (digest !== stored?.digest || fingerprintMcpEntry(stored?.entry) !== stored?.entryFingerprint) {
     throw Object.assign(new Error('The stored MCP installation plan changed while confirmation was open'), { code: 'plan-changed' })
   }
@@ -148,10 +149,13 @@ function questionFor(stored, execution) {
   const effect = transport === 'stdio'
     ? `Process effect: run ${execution?.requestedCommand ?? entry.client.command} and perform MCP discovery.${execution?.resolvedCommand ? `\nResolved executable: ${execution.resolvedCommand}` : ''}`
     : `Network effect: connect to ${entry.client.url ?? 'the credential-referenced endpoint'} and perform MCP discovery.`
+  const connectors = stored.mcpMode === 'connectors'
   const detail = [
+    connectors ? `Target: official DSH Connectors row "${stored.targetRowId}" (${OFFICIAL_SERVER_ROW_NAME}). Local Weir MCP registry is untouched.`
+      : 'Target: local Weir MCP registry.',
     `Plan digest: ${stored.digest}`,
     effect,
-    ...(transport === 'stdio' ? [`Arguments (exact argv; credential-referenced positions show [redacted]): ${JSON.stringify(stored.plan?.[0]?.entry?.client?.args ?? [])}`] : []),
+    ...(!connectors && transport === 'stdio' ? [`Arguments (exact argv; credential-referenced positions show [redacted]): ${JSON.stringify(stored.plan?.[0]?.entry?.client?.args ?? [])}`] : []),
     'Default for new sessions: off. No session selection or Apply is changed.',
     `Exact redacted plan:\n${JSON.stringify(stored.plan, null, 2)}`,
   ].join('\n')
@@ -161,8 +165,10 @@ function questionFor(stored, execution) {
     question: `Install MCP server "${stored.identity}" with exactly this plan?`,
     detail,
     options: [
-      { label: MCP_INSTALL_APPROVE_LABEL, description: 'Probe first; only a successful probe may register and strictly mount this server.' },
-      { label: MCP_INSTALL_CANCEL_LABEL, description: 'Do not probe, write credentials or registry records, or change selection.' },
+      { label: MCP_INSTALL_APPROVE_LABEL, description: connectors
+        ? 'Insert the official row, probe it and attempt rollback if discovery fails.'
+        : 'Probe first; only a successful probe may register and strictly mount this server.' },
+      { label: MCP_INSTALL_CANCEL_LABEL, description: 'Do not probe, write configuration, or change selection.' },
     ],
     multiSelect: false,
   }
@@ -179,18 +185,13 @@ export function createMcpInstallTool(dependencies) {
   const clearTimer = dependencies.clearTimeout ?? clearTimeout
   return {
     name: MCP_INSTALL_TOOL_NAME,
-    description: 'Preview or install one fresh MCP server using credential references. Install requires exact-plan Host user confirmation, probes before registration, and never changes defaults or session selection.',
+    description: 'Preview or install one fresh MCP server using credential references. Install requires exact-plan Host user confirmation, verifies discovery, and never changes defaults or session selection.',
     parameters: MCP_INSTALL_PARAMETERS,
     output: {
       schema: { type: 'object' },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
     async execute(args, exec) {
-      if (dependencies.isConnectorsMode?.() === true) {
-        return failure('unsupported', 'CONNECTORS_MODE_ACTIVE', 'Official DSH Connectors mode is active; configure MCP servers in DSH Plugins -> Connectors, then Select and Apply them in Weir.', {
-          next: { action: 'use-dsh-connectors' },
-        })
-      }
       const agent = exec?.agent
       const session = agent?.session
       if (delegated(agent)) return delegatedResult()
@@ -198,6 +199,7 @@ export function createMcpInstallTool(dependencies) {
 
       let mutationStarted = false
       try {
+        const activeMode = dependencies.isConnectorsMode?.() === true
         const operations = dependencies.operationsFor(session)
         const parsed = parseMcpDocument(args.plan, { surface: 'refs' })
         if (parsed.entries.length !== 1) return failure('validation-failed', 'invalid-config', 'mcp_install accepts exactly one server plan.')
@@ -205,10 +207,17 @@ export function createMcpInstallTool(dependencies) {
         const identity = normalized.entry.identity
         const request = { action: 'preview', mode: 'add', identity, config: args.plan, refsOnly: true, surface: 'refs' }
         const preview = await operations.preview(request)
-        if (preview.digest !== parsed.digest) throw Object.assign(new Error('MCP preview normalization was not stable'), { code: 'plan-changed' })
+        if (preview.status !== 'preview') return sanitizeMcpPayload(preview)
+        const expectedDigest = activeMode ? connectorsInstallDigest(preview) : parsed.digest
+        if (preview.digest !== expectedDigest || activeMode !== (preview.mcpMode === 'connectors')) {
+          throw Object.assign(new Error('MCP preview normalization was not stable'), { code: 'plan-changed' })
+        }
         if (args.action === 'preview') return sanitizeMcpPayload({ ...preview, next: { action: 'review-plan-then-install' } })
         if (previewConflict(preview)) {
           return failure('conflict', 'name-conflict', `MCP identity or namespace is already registered: ${previewConflict(preview)}`, { identity, registryRevision: preview.registryRevision })
+        }
+        if (activeMode && !Object.values(preview.capabilities).every(Boolean)) {
+          return failure('unsupported', 'unsupported', 'Official install requires insert, remove and probe support.')
         }
         if (dependencies.isLiveRoot?.(agent) !== true) return confirmationFailure({ code: 'CALLER_NOT_LIVE' })
         const questions = dependencies.userQuestions?.()
@@ -218,13 +227,17 @@ export function createMcpInstallTool(dependencies) {
         }
 
         const ownership = await dependencies.captureOwnership(session.id)
-        const execution = await dependencies.describeExecution?.(normalized.entry) ?? null
+        const execution = activeMode ? null : await dependencies.describeExecution?.(normalized.entry) ?? null
+        const entry = structuredClone(normalized.entry)
+        if (activeMode && normalized.toolLoading !== undefined) entry.toolLoading = normalized.toolLoading
         const stored = {
           identity,
           plan: structuredClone(preview.plan),
-          entry: structuredClone(normalized.entry),
+          entry,
+          mcpMode: activeMode ? 'connectors' : 'classic',
+          targetRowId: preview.targetRowId,
           digest: preview.digest,
-          entryFingerprint: fingerprintMcpEntry(normalized.entry),
+          entryFingerprint: fingerprintMcpEntry(entry),
           registryRevision: preview.registryRevision,
         }
         const retained = dependencies.storePlan?.(stored) ?? stored
@@ -241,14 +254,15 @@ export function createMcpInstallTool(dependencies) {
 
         if (dependencies.isLiveRoot?.(agent) !== true) return confirmationFailure({ code: 'CALLER_NOT_LIVE' })
         assertMcpInstallStoredPlan(retained)
+        const approved = structuredClone(retained.entry)
         const currentOwner = await dependencies.captureOwnership(session.id)
-        if (!dependencies.sameOwnership(ownership, currentOwner)) {
+        if (!dependencies.sameOwnership(ownership, currentOwner) || activeMode !== (dependencies.isConnectorsMode?.() === true)) {
           return failure('owner-changed', 'owner-changed', 'MCP mutation ownership changed while confirmation was open; no probe or write occurred.', {
             next: { action: 'preview-again' },
           })
         }
         const current = await operations.preview({
-          action: 'preview', mode: 'add', identity, config: retained.entry, refsOnly: true, surface: 'refs',
+          action: 'preview', mode: 'add', identity, config: approved, refsOnly: true, surface: 'refs',
         })
         if (current.digest !== retained.digest || current.registryRevision !== retained.registryRevision) {
           return failure('revision-conflict', 'plan-or-revision-changed', 'The MCP plan or registry revision changed while confirmation was open; preview again.', {
@@ -261,9 +275,10 @@ export function createMcpInstallTool(dependencies) {
           })
         }
 
+        if (activeMode !== (dependencies.isConnectorsMode?.() === true)) return failure('owner-changed', 'owner-changed', 'MCP mode changed; preview again.')
         mutationStarted = true
         const outcome = await dependencies.mutate(session.id, {
-          action: 'installFromAgent', identity, config: retained.entry, refsOnly: true, surface: 'refs', targetFingerprint: null,
+          action: 'installFromAgent', expectedMode: retained.mcpMode, identity, config: approved, refsOnly: true, surface: 'refs', targetFingerprint: null,
         })
         return sanitizeMcpPayload(outcome)
       } catch (cause) {
