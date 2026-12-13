@@ -192,6 +192,8 @@ export function digestApplyRequest(normalized) {
  *   locateSession: (authSession: unknown) => Promise<{ sessionId: string, workspaceKey?: string, presetId?: string, cwd?: string } | null> | { sessionId: string, workspaceKey?: string, presetId?: string, cwd?: string } | null,
  *   inventory: (options: { cwd?: string, scope: { session: { id: string } } }) => Promise<{ complete: boolean, candidates: any[] }>,
  *   provider: { acceptSelection(identities: unknown[], options?: unknown): { accepted: boolean, conflicts?: unknown[] } },
+ *   mcpRegistry?: { read(): Promise<any> },
+ *   resolveMcpServers?: () => Promise<{ kind: string, servers?: Record<string, { incarnation?: string | null }> }>,
  *   fence?: ReturnType<typeof createAdmissionFence>,
  *   drain?: ApplyDrain,
  *   conditions?: () => string[] | Promise<string[]>,
@@ -207,7 +209,7 @@ export function digestApplyRequest(normalized) {
  */
 export function createApplyEngine(options) {
   const {
-    store, locateSession, inventory, provider, mcpRegistry,
+    store, locateSession, inventory, provider, mcpRegistry, resolveMcpServers,
     fence = createAdmissionFence(),
     drain = createDrainCoordinator(),
     conditions = () => [],
@@ -370,14 +372,14 @@ export function createApplyEngine(options) {
     if (missing.length) return { status: 'rejected', reason: 'selected-identity-missing', step: 2, missing }
 
     let mcpIncarnations
-    if (mcpRegistry) {
+    if (resolveMcpServers || mcpRegistry) {
       let current
-      try { current = await mcpRegistry.read() } catch (error) {
+      try { current = resolveMcpServers ? await resolveMcpServers() : await mcpRegistry.read() } catch (error) {
         return { status: 'rejected', reason: `mcp-registry-unavailable:${message(error)}`, step: 2 }
       }
       if (current.kind !== 'ok' && current.kind !== 'absent') return { status: 'rejected', reason: `mcp-registry-unavailable:${current.kind}`, step: 2 }
       const servers = current.kind === 'ok' ? current.servers : {}
-      const missingMcp = normalized.mcpServers.filter(identity => !servers[identity])
+      const missingMcp = normalized.mcpServers.filter(identity => !Object.hasOwn(servers, identity))
       if (missingMcp.length) return { status: 'rejected', reason: 'unregistered-mcp', step: 2, missing: missingMcp }
       mcpIncarnations = Object.fromEntries(normalized.mcpServers.map(identity => [identity, servers[identity].incarnation ?? null]))
     }

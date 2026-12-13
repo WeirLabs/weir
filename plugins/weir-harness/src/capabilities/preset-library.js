@@ -198,6 +198,15 @@ export const draftSelectionSets = spec => ({
   unresolvedRefs: Array.isArray(spec.unresolvedRefs) ? spec.unresolvedRefs : [],
 })
 
+// A raw Host row or old Classic identity must not become an authorization
+// for a future connector. Classic retains its existing draft semantics.
+export async function missingConnectorBindings(wiring, identities) {
+  if (!Array.isArray(identities) || !identities.length) return []
+  const record = await wiring.resolveMcpInventory?.()
+  if (record?.mcpMode !== 'connectors') return []
+  return identities.filter(id => typeof id !== 'string' || !Object.hasOwn(record.servers, id))
+}
+
 const message = error => (error instanceof Error ? error.message : String(error))
 
 /**
@@ -205,6 +214,7 @@ const message = error => (error instanceof Error ? error.message : String(error)
  * closure surface, injected explicitly:
  * @param {{
  *   openStore: () => any,
+ *   resolveMcpInventory?: () => Promise<any>,
  *   provider: any,
  *   inventory: (options: any) => Promise<any>,
  *   lifecycle: any,
@@ -251,6 +261,8 @@ export function createPresetVerbs(wiring) {
     if (effective.digest !== spec.expectedSelectionDigest || receipt.revision !== current.revision) {
       return { status: 'source-changed', revision: current.revision }
     }
+    const missingMcp = await missingConnectorBindings(wiring, effective.mcpServers)
+    if (missingMcp.length) return { status: 'source-unavailable', missing: missingMcp, reason: 'Configure missing servers in DSH Plugins -> Connectors.' }
     sets.skills.push(...selected)
     sets.mcpServers.push(...effective.mcpServers)
     return commit()
@@ -277,6 +289,10 @@ export function createPresetVerbs(wiring) {
       if (scopeError) return scopeError
       const workspaceKey = workspaceKeyOf(call.options)
       if (spec.scope === 'workspace' && !isSegment(workspaceKey)) return noWorkspaceError()
+      if (action !== 'preset-rename' && spec.from === 'draft') {
+        const missing = await missingConnectorBindings(wiring, spec.mcpServers)
+        if (missing.length) return { kind: 'error', text: JSON.stringify({ status: 'missing', missing }) }
+      }
       const library = createPresetLibrary({ store: wiring.openStore() })
       if (action === 'preset-rename' || action === 'preset-resave') {
         if (!isSegment(spec.presetId)) return { kind: 'error', text: `${action}: invalid presetId` }
@@ -332,6 +348,12 @@ export function createPresetVerbs(wiring) {
       const library = createPresetLibrary({ store: wiring.openStore() })
       const loaded = await library.load(spec.scope, spec.presetId, workspaceKey)
       if (loaded.kind !== 'ok') return { kind: 'success', text: JSON.stringify({ status: loaded.kind }) }
+      const selection = loaded.document.selection
+      const missing = await missingConnectorBindings(wiring, selection?.mcpServers)
+      if (missing.length) {
+        selection.mcpServers = selection.mcpServers.filter(id => !missing.includes(id))
+        selection.unresolvedRefs.push(...missing.map(identity => ({ kind: 'mcp', ref: { identity, label: identity } })))
+      }
       return { kind: 'success', text: JSON.stringify({ status: 'ok', revision: loaded.revision, document: loaded.document }) }
     } catch (cause) {
       return { kind: 'error', text: `capabilities preset-load failed: ${message(cause)}` }
@@ -386,15 +408,13 @@ export function createPresetVerbs(wiring) {
       // matched candidates' locators) and the managed registry (MCP labels).
       const inventoryResult = await wiring.inventory(call.options)
       const candidates = Array.isArray(inventoryResult?.candidates) ? inventoryResult.candidates : []
-      const registry = createMcpRegistry({ store: wiring.openStore() })
-      const record = await registry.read()
-      /** @type {Record<string, string>} */
-      const labels = {}
-      if (record.kind === 'ok') for (const entry of Object.values(record.servers)) labels[entry.identity] = entry.label
+      const record = await (wiring.resolveMcpInventory?.() ?? createMcpRegistry({ store: wiring.openStore() }).read())
+      const labels = new Map()
+      if (record.kind === 'ok') for (const [identity, entry] of Object.entries(record.servers)) labels.set(identity, entry.label)
       const source = /** @type {Record<string, unknown>} */ (loaded.document ?? {})
       const packed = await wiring.packPresetPackage({ name: source.name, selection: source.selection }, {
         candidates,
-        mcpLabels: identity => labels[identity],
+        mcpLabels: identity => labels.get(identity),
       })
       if (!packed.ok) return { kind: 'error', text: JSON.stringify({ status: 'rejected', reason: packed.reason }) }
       return { kind: 'success', text: JSON.stringify({ status: 'ok', format: 'package', document: packed.package }) }

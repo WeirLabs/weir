@@ -7,7 +7,7 @@
 // (an explicit empty set is a real, savable choice). The binding is the
 // workspace's stable identity (canonical root path). Save and clear go
 // through the group-2 CAS — a conflict never overwrites.
-import { workspaceKeyOf, draftSelectionSets, noWorkspaceError } from './preset-library.js'
+import { workspaceKeyOf, draftSelectionSets, noWorkspaceError, missingConnectorBindings } from './preset-library.js'
 import { resolveSkillNamesForSave } from './initial-selection.js'
 import { isSegment } from './store/paths.js'
 
@@ -76,6 +76,7 @@ const message = error => (error instanceof Error ? error.message : String(error)
  * The /capabilities default verb bodies. `wiring`:
  * @param {{
  *   openStore: () => any,
+ *   resolveMcpInventory?: () => Promise<any>,
  *   provider: any,
  *   inventory: (options: any) => Promise<any>,
  *   lifecycle: any,
@@ -138,6 +139,8 @@ export function createDefaultsVerbs(wiring) {
         return { kind: 'error', text: 'capabilities default-save: expectedRevision must be a non-negative integer' }
       }
       const sets = await selectionSetsOf(spec, call)
+      const missing = await missingConnectorBindings(wiring, sets.mcpServers)
+      if (missing.length) return { kind: 'error', text: JSON.stringify({ status: 'missing', missing }) }
       let skills = sets.skills
       if (spec.from === 'draft') {
         // The draft's wire shape is name strings: resolve them to exact

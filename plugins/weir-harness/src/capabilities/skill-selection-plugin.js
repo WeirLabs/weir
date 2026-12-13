@@ -27,6 +27,9 @@ import { createSessionDrainAdapter } from './mcp-drain.js'
 import { createSelectionNotifier } from './selection-notify.js'
 import { createMcpRegistry } from './mcp-registry.js'
 import { createMcpOperations } from './mcp-operations.js'
+import { CONNECTOR_INCARNATION, collectOfficialMcpServers, isConnectorsModeActive, previewLegacyMcpMigration, executeLegacyMcpMigration } from './connectors-mcp.js'
+import { createConnectorsMcpGate } from './connectors-mcp-gate.js'
+import { includeConditionalTools } from '../shared/conditional-tools.js'
 import { mcpDiagnostic } from './mcp-diagnostics.js'
 import { buildReceiptPayload, buildListPayload, buildConditionsPayload } from './read-payloads.js'
 import { feedCapabilityReadBridge, capabilityReadFeed, capabilityOwnership, createCapabilityMutationService, sameMutationOwner } from './capability-remote.js'
@@ -69,6 +72,13 @@ export function createSkillSelectionPlugin(dependencies = {}) {
     /** Task 6.5 initialization reports per session (manager surface). */
     let initialReports = new Map()
     let lifecycle = null
+    const isConnectorsMode = () => isConnectorsModeActive(ctx)
+    async function resolveMcpInventory() {
+      if (!isConnectorsMode()) return createMcpRegistry({ store: storeFor() }).read()
+      const names = collectOfficialMcpServers(ctx).keys()
+      const servers = Object.fromEntries([...names].map(identity => [identity, { identity, label: identity, incarnation: CONNECTOR_INCARNATION }]))
+      return { kind: 'ok', servers, enabled: [], mcpMode: 'connectors' }
+    }
     const scanPathRegistry = dependencies.skillScanPathRegistry ?? createSkillScanPathRegistry({
       store: openCapabilityStore({ profileContext: ctx.get?.('profileContext') }),
     })
@@ -170,7 +180,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           }
           let builtinIdentities = []
           let enabledMcpIdentities = []
-          const registry = await createMcpRegistry({ store }).read()
+          const registry = await resolveMcpInventory()
           if (registry.kind !== 'ok' && registry.kind !== 'absent') throw new Error(`MCP registry is ${registry.kind}`)
           const registryServers = registry.kind === 'ok' ? registry.servers : {}
           // Only a FULLY formed initial result may become a lifecycle snapshot:
@@ -187,9 +197,11 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           }
           const resolved = resolveInitialSelection({ defaultsRecord, builtinIdentities, enabledMcpIdentities })
           for (const identity of resolved.selection.mcpServers) {
-            if (!registryServers[identity]) resolved.missing.push({ kind: 'mcp', ref: identity, reason: 'configured default is not registered' })
+            if (!Object.hasOwn(registryServers, identity)) resolved.missing.push({ kind: 'mcp', ref: identity, reason: 'configured default is not registered' })
           }
-          resolved.selection.mcpIncarnations = Object.fromEntries(resolved.selection.mcpServers.filter(identity => registryServers[identity]).map(identity => [identity, registryServers[identity].incarnation ?? null]))
+          const registered = resolved.selection.mcpServers.filter(identity => Object.hasOwn(registryServers, identity))
+          if (registry.mcpMode === 'connectors') resolved.selection.mcpServers = registered
+          resolved.selection.mcpIncarnations = Object.fromEntries(registered.map(identity => [identity, registryServers[identity].incarnation ?? null]))
           // Workspace-default entries are reconciled against the live
           // inventory: name strings (the client draft's wire shape, written by
           // default-save from:'draft') bind by unique name, and identity-shaped
@@ -224,7 +236,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
                 captured: null,
               })
               if (docMasks.has(options.scope)) syncDocumentTools(options.scope)
-              ctx.get?.('weirMcpManager')?.syncSession?.(sessionId)
+              syncMcpSession(ctx, sessionId, connectorsGate)
             }
           }
           return resolved.selection.skills
@@ -279,6 +291,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
       // Registration errors must not break the preset either (e.g. duplicate row).
       error = cause instanceof Error ? cause.message : String(cause)
     }
+    const connectorsGate = createConnectorsMcpGate({ ctx, lifecycle, isConnectorsMode })
     // Gate @deepseek-ai/dsh-tool-document (`document_*`) per Agent so only
     // sessions that explicitly selected the official bundled `office` skill can
     // see or invoke document tools (blocks third-party same-name `office` and
@@ -355,8 +368,8 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         locateSession: session => session,
         inventory: (options) => inventory(options),
         provider,
-        mcpRegistry: createMcpRegistry({ store: storeFor() }),
-        ...applyEngineHooks({ ctx, lifecycle, notifier, audit }),
+        resolveMcpServers: resolveMcpInventory,
+        ...applyEngineHooks({ ctx, lifecycle, notifier, audit, connectorsGate }),
       })
       return sharedEngine
     }
@@ -402,15 +415,15 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         // status in the JSON payload, never a throw escaping the handler.
         const openStore = () => openCapabilityStore({ profileContext: ctx.get?.('profileContext') })
         const presetVerbs = createPresetVerbs({
-          openStore, provider, inventory, lifecycle,
+          openStore, provider, inventory, lifecycle, resolveMcpInventory,
           builders: { buildPresetsPayload, buildReceiptPayload },
           packPresetPackage,
         })
         const defaultsVerbs = createDefaultsVerbs({
-          openStore, provider, inventory, lifecycle,
+          openStore, provider, inventory, lifecycle, resolveMcpInventory,
           builders: { buildDefaultGetPayload },
         })
-        const packageVerbs = createPackageVerbs({ openStore, inventory, skillRootsFor, audit })
+        const packageVerbs = createPackageVerbs({ openStore, inventory, skillRootsFor, audit, resolveMcpInventory })
 
         /** receipt: thin shell over the shared builder (silent-capability-reads 2.1). */
         const receiptVerb = async (_spec, { options }) => {
@@ -458,6 +471,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
               const rawInventory = await inventory(options)
               const rawCandidates = Array.isArray(rawInventory?.candidates) ? rawInventory.candidates : []
               return { kind: 'success', text: JSON.stringify({
+                ...payload,
                 skills: rawCandidates.map(candidate => ({
                   name: candidate?.name,
                   description: candidate?.description ?? '',
@@ -467,7 +481,6 @@ export function createSkillSelectionPlugin(dependencies = {}) {
                   conflict: Boolean(candidate?.conflict),
                   identity: candidate?.identity ?? null,
                 })),
-                mcpServers: payload.mcpServers,
                 selectionError: { error: status.error, reason: status.reason ?? null, hint: status.hint ?? null },
               }) }
             }
@@ -681,6 +694,40 @@ export function createSkillSelectionPlugin(dependencies = {}) {
     } catch (cause) {
       ctx.logger?.warn?.(`selection notification pre-step registration failed: ${cause instanceof Error ? cause.message : String(cause)}`)
     }
+    function mcpOperations(session, options = {}) {
+      const registry = createMcpRegistry({ store: storeFor() })
+      const manager = ctx.get?.('weirMcpManager')
+      const credentials = ctx.get?.('credentials')
+      const connectors = isConnectorsMode()
+      const assertOwner = async phase => {
+        await options.assertOwner?.(phase)
+        if (connectors !== isConnectorsMode()) throw Object.assign(new Error('MCP mode changed'), { code: 'owner-changed' })
+      }
+      if (!connectors) return createMcpOperations({ registry, manager, credentials, audit, session, assertOwner })
+      const unsupported = async () => ({ status: 'unsupported', saved: false, error: {
+        code: 'connectors-mode-active', message: 'Official DSH Connectors mode is active; manage MCP servers in DSH Plugins -> Connectors.',
+      } })
+      const services = { registry, credentials, mcpManager: ctx.get('mcpManager'), configEditor: ctx.get('configEditor') }
+      const preview = async request => {
+        if (request?.action !== 'migratePreview') return unsupported()
+        await assertOwner('migrate-preview')
+        const result = await (manager?.previewMigration?.() ?? previewLegacyMcpMigration(services))
+        await assertOwner('migrate-preview-result')
+        return result
+      }
+      const execute = async request => {
+        if (request?.action !== 'migrateExecute') return preview(request)
+        await assertOwner('migrate-execute')
+        const input = { identities: request.identities, assertOwner }
+        const result = await (manager?.executeMigration?.(input) ?? executeLegacyMcpMigration({ ...services, ...input }))
+        try { await assertOwner('migrate-result') } catch {
+          return { ...result, status: 'owner-changed', ownerChanged: true }
+        }
+        return result
+      }
+      return { preview, execute, executeBatch: unsupported, add: unsupported, edit: unsupported, remove: unsupported,
+        restart: unsupported, test: unsupported, setDefault: unsupported, recover: unsupported, installFromAgent: unsupported }
+    }
     const face = {
       provider,
       inventory,
@@ -693,14 +740,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
       clearFailure: options => provider?.clearFailure(options),
       /** Shared Apply entry (group 12 manager UI commits here). */
       applySelection: (session, request, options) => engineFor().apply(session, request, options),
-      mcpOperations: (session, options = {}) => createMcpOperations({
-        registry: createMcpRegistry({ store: storeFor() }),
-        manager: ctx.get?.('weirMcpManager'),
-        credentials: ctx.get?.('credentials'),
-        audit,
-        session,
-        assertOwner: options.assertOwner,
-      }),
+      mcpOperations,
       /** 12.4 diagnostics: whether a removal notice is queued for a session. */
       hasPendingNotification: sessionId => notifier.has(sessionId),
     }
@@ -734,7 +774,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
     // disables install without affecting inert preview or manual management.
     try {
       const tools = ctx.get?.('tools')
-      if (tools?.register) {
+      if (tools?.include || tools?.register) {
         const sessionQuery = () => ctx.get?.('sessionQuery')
         // Two retained revisions of this preset may feed the bridge at once;
         // the owner is resolved per session through the agent's own revision.
@@ -751,6 +791,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           } finally { lease[Symbol.dispose]() }
         }
         const tool = createMcpInstallTool({
+          isConnectorsMode,
           operationsFor: session => face.mcpOperations(session),
           mutate: (sessionId, request) => mutations.mutate(sessionId, request),
           captureOwnership,
@@ -759,13 +800,23 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           userQuestions: () => ctx.get?.('userQuestions'),
           isLiveRoot: agent => Boolean(agent && ctx.get?.('agents')?.get?.(agent.id) === agent),
         })
-        if (typeof ctx.effect === 'function') ctx.effect(() => tools.register(tool), 'weir-mcp-install-tool')
-        else tools.register(tool)
+        if (tools.include) {
+          includeConditionalTools(ctx, [tool], () => !isConnectorsMode(), { tools, checkMode: false })
+        } else if (!isConnectorsMode()) {
+          if (typeof ctx.effect === 'function') ctx.effect(() => tools.register(tool), 'weir-mcp-install-tool')
+          else tools.register(tool)
+        }
       }
     } catch (cause) {
       ctx.logger?.warn?.(`MCP install tool registration failed: ${cause instanceof Error ? cause.message : String(cause)}`)
     }
   }
+}
+
+function syncMcpSession(ctx, sessionId, connectorsGate) {
+  const manager = ctx.get?.('weirMcpManager')
+  if (manager?.syncSession) manager.syncSession(sessionId)
+  else if (isConnectorsModeActive(ctx)) connectorsGate?.notifyChange()
 }
 
 /**
@@ -782,9 +833,9 @@ export function createSkillSelectionPlugin(dependencies = {}) {
  * (durable-pending-notice D2): `onAccepted` receives the accepted revision and
  * `queueSync` throws on a failed write, which the engine degrades — never an
  * exception into the Apply result.
- * @param {{ ctx: any, lifecycle: any, audit?: (session: { id?: string } | null, type: string, data?: unknown) => void, notifier: { queueSync(sessionId: string, delta: { added: string[], removed: string[] }, info?: { revision?: number }): unknown } }} deps
+ * @param {{ ctx: any, lifecycle: any, connectorsGate?: { notifyChange: () => void }, audit?: (session: { id?: string } | null, type: string, data?: unknown) => void, notifier: { queueSync(sessionId: string, delta: { added: string[], removed: string[] }, info?: { revision?: number }): unknown } }} deps
  */
-export function applyEngineHooks({ ctx, lifecycle, notifier, audit = createAudit(ctx) }) {
+export function applyEngineHooks({ ctx, lifecycle, notifier, connectorsGate, audit = createAudit(ctx) }) {
   return {
     // The manager's (agent, server)-keyed drain is the only real in-flight
     // ledger (mcp-admission enter/exit at handoff). The engine is shared
@@ -799,7 +850,7 @@ export function applyEngineHooks({ ctx, lifecycle, notifier, audit = createAudit
       // current live agent after lifecycle publication and before the engine's
       // provider invalidation/fence release; thrown failures retain the
       // engine's existing snapshot-publication-degraded semantics.
-      ctx.get?.('weirMcpManager')?.syncSession?.(sessionId)
+      syncMcpSession(ctx, sessionId, connectorsGate)
     },
     onAccepted: (sessionId, delta, info) => notifier.queueSync(sessionId, delta, info),
     // The Apply-path convergence emission (5.2 parity with agent/created):

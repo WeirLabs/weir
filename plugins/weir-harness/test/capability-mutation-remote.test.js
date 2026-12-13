@@ -38,6 +38,17 @@ function fixture() {
   return { state, faces, unregister, observeSession, service }
 }
 
+test('existing mutate endpoint routes migration preview separately from execution', async () => {
+  const f = fixture()
+  try {
+    const preview = { action: 'migratePreview' }
+    const execute = { action: 'migrateExecute', identities: ['docs'] }
+    await f.service.mutate('s1', preview)
+    await f.service.mutate('s1', execute)
+    expect(f.state.calls).toEqual([['preview', preview], ['execute', execute]])
+  } finally { f.unregister() }
+})
+
 test('mutation preview is log-silent and secret-free; Apply during probe is not an owner change', async () => {
   const f = fixture()
   try {

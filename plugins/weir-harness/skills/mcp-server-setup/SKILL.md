@@ -10,9 +10,22 @@ metadata:
 Use this workflow for genuine requests to install, add, or configure a new MCP
 server. It is not a tool-repair or general MCP discussion workflow.
 
-## Boundaries
+## Choose the workflow from the current session's tool catalog
 
-- Weir supports `stdio` and `streamable-http` only. Do not propose legacy SSE,
+- **`mcp_install` absent — Official Connectors mode:** Guide the user to
+  **DSH Plugins -> Connectors** to add or enable the server and authenticate
+  there, or use the official plugin-management workflow when available and
+  authorized. Never ask for secrets in chat. After DSH shows a connection,
+  return to Weir's capability manager, **Select** the server for this session
+  and **Apply**. A global connection alone does not grant session access.
+  Do not use private Weir setup commands or follow the Classic steps below.
+- **`mcp_install` present — Classic Weir mode:** Follow the steps below:
+  credential-safe preview, Host confirmation, strict discovery, then separate
+  Select and Apply. Delegated callers must refer setup to the parent.
+
+## Classic mode boundaries
+
+- Classic Weir supports `stdio` and `streamable-http` only. Do not propose legacy SSE,
   OAuth flows, a marketplace, or adoption of an unmanaged server.
 - Never ask the user to paste a token, password, private endpoint, or other
   secret into chat. Use an existing DSH credential reference such as
