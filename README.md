@@ -1,7 +1,7 @@
 ![Weir — Orchestrator preset for DeepSeek Harness](docs/assets/readme-hero.svg)
 
 <p>
-  <img src="https://img.shields.io/badge/版本-2.7.6-0a0a0b?labelColor=1c1d20&color=ccff00" alt="版本">
+  <img src="https://img.shields.io/badge/版本-3.0.0-0a0a0b?labelColor=1c1d20&color=ccff00" alt="版本">
   <img src="https://img.shields.io/badge/许可-MIT-0a0a0b?labelColor=1c1d20&color=ccff00" alt="许可 MIT">
   <img src="https://img.shields.io/badge/宿主-DeepSeek%20Harness-0a0a0b?labelColor=1c1d20&color=ecece6" alt="宿主">
 </p>
@@ -93,11 +93,11 @@ Weir 会话只显示**已启用**的技能与 MCP server，由右侧栏 **Capabi
 
 ## 安装与更新
 
-**前置要求**：当前开发主线面向 DeepSeek Harness `>=0.3.0-rc.1 <0.4.0-0`（安装时自动校验，不匹配会被拒绝并提示）。仍在 DSH 0.2.2 线的用户请安装最后一个支持版本 **2.7.6**（`weir-harness@2.7.6`）；DSH 0.2.1 线请安装 **2.1.3**；DSH 0.2.0 线请安装 **1.2.1**。逐版本支持范围见 [版本兼容性矩阵](docs/compatibility.md)。
+**前置要求**：Weir **3.0.0** 首次支持 DSH **0.3.0 RC 1**，安装时自动校验宿主版本 `>=0.3.0-rc.1 <0.4.0-0`。仍在使用 DSH **0.2.2 RC 5** 的用户请安装最后一个兼容版本 `weir-harness@2.7.6`。DSH 0.2.1 线请安装 **2.1.3**；DSH 0.2.0 线请安装 **1.2.1**。逐版本支持范围见 [版本兼容性矩阵](docs/compatibility.md)。
 
 **已安装 Weir？** 打开桌面的**插件管理**，在 `weir-harness` 的版本列表里选新版，点**更新**并确认，不用卸载或打开终端。如果提示需要重启，新版已经安装；正常退出并重新打开 DeepSeek Harness 即可。如果提示「更新失败，已恢复到 …」，表示这次没有更新成功，当前仍是旧版。
 
-**首次安装**：在同一面板点击**添加插件**，输入 `weir-harness@2.7.6` 并点击**安装**。也可用终端执行 `dsh plugin --profile <profile> add weir-harness@2.7.6`。
+**首次安装**：在同一面板点击**添加插件**，输入 `weir-harness@3.0.0` 并点击**安装**。也可用终端执行 `dsh plugin --profile <profile> add weir-harness@3.0.0`。
 
 安装成功后：
 
