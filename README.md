@@ -75,7 +75,7 @@ flowchart LR
 |---|---|
 | `deep-work` | 证据驱动的端到端完成，不以「看起来对了」为完成 |
 | `research` | 并行检索代码、文档与网络，产出带引用的综述 |
-| `mcp-server-setup` | 经典模式通过 AI 生成 MCP 安装计划并经确认探测安装；连接器模式引导前往官方 Connectors 配置后再按会话启用 |
+| `mcp-server-setup` | 经典模式与官方连接器模式一体化安装：内置第一方连接器优先引导官方卡片，自定义 MCP 经凭据零明文预览、Host 确认与探测直装，再按会话启用 |
 | `review-work` | 完工把关：实际验证，再审目标覆盖、代码质量与安全 |
 | `debugging` | 先复现、排序假设、用最低成本实验定位根因 |
 | `git-master` | 原子提交、rebase、squash、bisect、历史考古 |
@@ -89,7 +89,7 @@ Weir 会话只显示**已启用**的技能与 MCP server，由右侧栏 **Capabi
 
 **自定义模式**：在同一会话切换只读审查或调试，或从 `/` 菜单把常用技能固定到后续对话，不必每轮重新选择。→ [自定义模式](docs/features/custom-modes.md)
 
-**MCP server 管理（双模适配 DSH 0.3 连接器）**：未启用官方「连接器（Connectors）」插件时，完整保留 Weir 自管能力（在 Capabilities 面板添加、编辑、测试、重启或删除 `stdio` / `streamable-http` server，支持粘贴 JSON、凭据引用、批量预览、**Defer tool definitions** 与主 Orchestrator `mcp_install`），并提示可启用官方连接器迁移；启用官方连接器插件后自动切至官方单源模式，Weir 专注按会话勾选与应用（新会话默认不勾选，含按需加载工具与系统提示词/资源隔离），并提供**保留本地原配置不删的一键迁移工具**（关闭连接器即可随时无损回退）。→ [MCP server 管理](docs/features/mcp-server-management.md)
+**MCP server 管理（双模适配 DSH 0.3 连接器）**：未启用官方「连接器（Connectors）」插件时，完整保留 Weir 自管能力（在 Capabilities 面板添加、编辑、测试、重启或删除 `stdio` / `streamable-http` server，支持粘贴 JSON、凭据引用、批量预览、**Defer tool definitions** 与主 Orchestrator `mcp_install`），并提示可启用官方连接器迁移；启用官方连接器插件后自动切至官方单源模式，Weir 专注按会话勾选与应用（新会话默认不勾选，含按需加载工具与系统提示词/资源隔离），支持通过 `/mcp-server-setup` + `mcp_install` 直接将自定义 MCP 凭据安全安装为官方连接器行（探测失败自动回滚），并提供**保留本地原配置不删的一键迁移工具**（关闭连接器即可随时无损回退）。→ [MCP server 管理](docs/features/mcp-server-management.md)
 
 ## 安装与更新
 

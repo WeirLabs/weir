@@ -9,7 +9,7 @@
 
 ### Added
 
-- [MCP server 管理](docs/features/mcp-server-management.md) / [会话能力管理器](docs/features/session-capability-manager.md)：新增 **DSH 0.3 官方连接器（Connectors）单源双模切换与非破坏性一键迁移**——当官方实验性连接器插件未启用时保留 100% 经典 Weir MCP 管理并在 MCP 页签顶部展示开启与迁移引导；当官方连接器插件激活（`ctx.get('connectors') && ctx.get('mcpManager')`）时自动卸载 Weir 自管进程、隐藏私有增删改与 `mcp_install`、单源消费官方 `mcpManager` / Connectors 服务器清单（新会话无工作区默认时默认不勾选），在 `weir` 与 `weir-creative` 预设作用域内提供工具/按需加载器与已加载工具/系统提示词/共享资源四面会话级门控（不影响普通预设），并提供两阶段脱敏预览的一键迁移工具将旧版 Weir 服务器以 `${credential:...}` 模板复制到官方 `@deepseek-ai/dsh-mcp-manager/server` 行且**绝不删除**本地 Weir 注册表与凭据，关闭连接器插件即可瞬间无损回退。
+- [MCP server 管理](docs/features/mcp-server-management.md) / [会话能力管理器](docs/features/session-capability-manager.md)：新增 **DSH 0.3 官方连接器（Connectors）单源双模切换、双模 `mcp_install` 与非破坏性一键迁移**——当官方实验性连接器插件未启用时保留 100% 经典 Weir MCP 管理并在 MCP 页签顶部展示开启与迁移引导；当官方连接器插件激活（`ctx.get('connectors') && ctx.get('mcpManager')`）时自动卸载 Weir 自管进程、收起面板私有增删改入口、单源消费官方 `mcpManager` / Connectors 服务器清单（新会话无工作区默认时默认不勾选），在 `weir` 与 `weir-creative` 预设作用域内提供工具/按需加载器与已加载工具/系统提示词/共享资源四面会话级门控（不影响普通预设）；主 Orchestrator 的 `/mcp-server-setup` 与 `mcp_install` 双模适配，在连接器模式下对自定义 `stdio` / `streamable-http` 服务器经凭据零明文预览与 Host 确认后直接写入官方 `@deepseek-ai/dsh-mcp-manager/server` 行并执行 `mcpManager.probe` 严测（失败自动回滚，绝不触碰本地旧注册表）；并提供两阶段脱敏预览的一键迁移工具将旧版 Weir 服务器以 `${credential:...}` 模板复制到官方行且**绝不删除**本地 Weir 注册表与凭据，关闭连接器插件即可瞬间无损回退。
 
 ### Changed
 
@@ -21,6 +21,7 @@
 ### Fixed
 
 - 修复 `scripts/dump-session.mjs` 在 Node 24.22+ 上解码多帧 zstd 会话日志时的单帧切片边界，避免尾随帧字节导致解压跳过。
+- [会话能力管理器](docs/features/session-capability-manager.md)：修复重启恢复或 `skills/change` 触发 `sourceChanged()` 与能力回执读取（`fresh()`）并发交错时，`skill-selection-provider` 因 stale-epoch 返回 `complete: false` 导致输入框能力徽章永久停留黄色 `技能 ? · MCP ?` 的竞态缺陷。
 
 ## [2.7.6] - 2026-12-12
 
