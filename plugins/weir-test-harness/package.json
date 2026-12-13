@@ -15,6 +15,7 @@
     "./skill-selection": "./src/skill-selection.js",
     "./cold-session-probe": "./src/cold-session-probe.js",
     "./lifecycle-probe": "./src/lifecycle-probe.js",
+    "./mcp-connectors-probe": "./src/mcp-connectors-probe.js",
     "./mcp-probe": "./src/mcp-probe.js",
     "./mcp-management-probe": "./src/mcp-management-probe.js",
     "./preset-probe": "./src/preset-probe.js",
