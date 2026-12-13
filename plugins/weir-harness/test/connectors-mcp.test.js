@@ -88,7 +88,34 @@ test('migration refuses sensitive literal arguments, unsupported interpolation a
     ...args.map(() => ['manual-required', 'sensitive-arg-requires-manual-setup']),
     ['manual-required', 'sensitive-url-requires-manual-setup'],
   ])
-  await executeLegacyMcpMigration(services)
+  await executeLegacyMcpMigration({ ...services, expectedDigest: preview.digest })
+  assert.deepEqual(writes.map(row => row.config.args), [safe.client.args])
+  assert.doesNotMatch(JSON.stringify([preview, writes]), /private-/)
+})
+
+// A legacy row can only cross into official config when every plain argument is
+// safe on its own: no secret literal, no secret-named assignment and no value
+// behind a standalone secret flag.
+test('migration refuses plaintext secret arguments and unterminated placeholders', async () => {
+  const secrets = [['--password=private-pass'], ['--token', 'private-token'], ['--api-key', 'private-key'],
+    ['--header=Bearer private-bearer'], ['eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJwcml2YXRlIn0.c2lnbmF0dXJl'],
+    ['--endpoint=${credential:PRIVATE'], ['client_secret=private-client']]
+  const legacy = secrets.map((args, index) => {
+    const entry = stdio(`plain${index}`)
+    entry.client.args = ['--host=localhost', ...args]
+    return entry
+  })
+  const safe = stdio('safe-args')
+  safe.client.args = ['--port=8080', 'FOO=bar', '-y', '--stdio', '@example/mcp']
+  const writes = []
+  const services = { registry: memoryRegistry(...legacy, safe), configEditor: { insert: row => writes.push(row) } }
+  const preview = await previewLegacyMcpMigration(services)
+  assert.deepEqual(preview.items.map(item => [item.disposition, item.reason ?? null]), [
+    ...secrets.map(() => ['manual-required', 'sensitive-arg-requires-manual-setup']), ['migratable', null],
+  ])
+  assert.equal(preview.summary.manualRequired, secrets.length)
+  const executed = await executeLegacyMcpMigration({ ...services, expectedDigest: preview.digest })
+  assert.equal(executed.status, 'migrated')
   assert.deepEqual(writes.map(row => row.config.args), [safe.client.args])
   assert.doesNotMatch(JSON.stringify([preview, writes]), /private-/)
 })
@@ -112,7 +139,7 @@ test('legacy sensitive URLs are staged and invalid argument references never wri
   const preview = await previewLegacyMcpMigration(services)
   assert.equal(preview.summary.manualRequired, 2)
   assert.equal(preview.items[1].redactedConfig.url, '[redacted]')
-  const executed = await executeLegacyMcpMigration(services)
+  const executed = await executeLegacyMcpMigration({ ...services, expectedDigest: preview.digest })
   assert.equal(executed.status, 'migrated')
   assert.equal(executed.legacyPreserved, true)
   assert.equal(writes.length, 1)
@@ -149,7 +176,7 @@ test('migration translates refs without resolving them, stages legacy values onl
   assert.equal(preview.items[1].hasLegacyPlaintext, true)
   assert.equal(writes.length + staged.size, 0)
   assert.equal((await previewLegacyMcpMigration({ ...services, credentials: null })).summary.manualRequired, 3)
-  const outcome = await executeLegacyMcpMigration(services)
+  const outcome = await executeLegacyMcpMigration({ ...services, expectedDigest: preview.digest })
   assert.deepEqual(outcome.results.map(item => item.status), ['migrated', 'migrated', 'skipped-existing', 'skipped-existing'])
   assert.equal(outcome.status, 'migrated')
   assert.equal(outcome.saved, true)
@@ -185,12 +212,30 @@ test('confirmation binds all reviewed rows and writes only selected migratable i
   second.client.command = 'different'
   assert.deepEqual(await confirm(), { status: 'preview-changed', saved: false, results: [], legacyPreserved: true,
     summary: { migrated: 0, failed: 0, skippedExisting: 0 },
-    error: { code: 'preview-changed', message: 'Migration preview is stale; review a fresh preview before confirming.' } })
+    error: { code: 'preview-changed', message: 'Migration requires a current preview digest; review a fresh preview before confirming.' } })
   assert.equal(writes.length + staged.length, 0)
   second.client.command = 'node'
   assert.deepEqual((await confirm()).results.map(item => item.identity), ['first'])
   assert.deepEqual(writes, ['first'])
   assert.equal(staged.length, 1)
+})
+
+// A confirmation without a reviewed digest is not a confirmation: it never
+// reaches a credential or configEditor write.
+test('execution refuses a missing or stale preview digest without writing', async () => {
+  const writes = [], staged = []
+  const services = { registry: memoryRegistry(stdio('one'), stdio('two')),
+    credentials: { set: (key, value) => staged.push([key, value]) }, configEditor: { insert: row => writes.push(row) } }
+  const { digest } = await previewLegacyMcpMigration(services)
+  const refused = { status: 'preview-changed', saved: false, results: [], legacyPreserved: true,
+    summary: { migrated: 0, failed: 0, skippedExisting: 0 },
+    error: { code: 'preview-changed', message: 'Migration requires a current preview digest; review a fresh preview before confirming.' } }
+  assert.deepEqual(await executeLegacyMcpMigration(services), refused)
+  assert.deepEqual(await executeLegacyMcpMigration({ ...services, expectedDigest: 'a'.repeat(64) }), refused)
+  assert.deepEqual(await executeLegacyMcpMigration({ ...services, expectedDigest: 'stale' }), refused)
+  assert.equal(writes.length + staged.length, 0)
+  assert.equal((await executeLegacyMcpMigration({ ...services, expectedDigest: digest })).status, 'migrated')
+  assert.equal(writes.length, 2)
 })
 
 test('execution rechecks conflicts between items, respects allowlist and does not echo editor errors', async () => {
@@ -202,7 +247,8 @@ test('execution rechecks conflicts between items, respects allowlist and does no
       if (inserts.length > 1) throw Error('private-error')
     } } }
   assert.equal((await previewLegacyMcpMigration({ registry })).summary.manualRequired, 4)
-  const result = await executeLegacyMcpMigration({ ...services, identities: ['one', 'two', 'four'] })
+  const { digest } = await previewLegacyMcpMigration(services)
+  const result = await executeLegacyMcpMigration({ ...services, expectedDigest: digest, identities: ['one', 'two', 'four'] })
   assert.deepEqual(inserts, ['one', 'four'])
   assert.deepEqual(result.results.map(item => item.status), ['migrated', 'skipped-existing', 'failed'])
   assert.doesNotMatch(JSON.stringify(result), /private-error/)
@@ -213,12 +259,14 @@ test('execution rechecks conflicts between items, respects allowlist and does no
 })
 
 test('execution reports nothing-to-migrate and failed statuses instead of guesses', async () => {
-  const empty = await executeLegacyMcpMigration({ registry: memoryRegistry() })
-  assert.deepEqual(empty, { status: 'nothing-to-migrate', saved: false, results: [], legacyPreserved: true,
+  const empty = { registry: memoryRegistry() }
+  const nothing = await executeLegacyMcpMigration({ ...empty, expectedDigest: (await previewLegacyMcpMigration(empty)).digest })
+  assert.deepEqual(nothing, { status: 'nothing-to-migrate', saved: false, results: [], legacyPreserved: true,
     summary: { migrated: 0, failed: 0, skippedExisting: 0 } })
   const registry = memoryRegistry(stdio('one'), stdio('two'))
   const configEditor = { configuration: () => [], insert: async () => { throw Error('private-error') } }
-  const allFailed = await executeLegacyMcpMigration({ registry, configEditor })
+  const failing = { registry, configEditor }
+  const allFailed = await executeLegacyMcpMigration({ ...failing, expectedDigest: (await previewLegacyMcpMigration(failing)).digest })
   assert.equal(allFailed.status, 'failed')
   assert.equal(allFailed.saved, false)
   assert.equal(allFailed.legacyPreserved, true)
@@ -392,17 +440,18 @@ test('Connectors mutation face refuses Classic actions and rechecks owner before
     assert.equal((await operations.execute({ action })).error.code, 'connectors-mode-active')
   }
   assert.equal((await operations.executeBatch({})).status, 'unsupported')
-  assert.equal((await operations.preview({ action: 'migratePreview' })).summary.migratable, 1)
+  const preview = await operations.preview({ action: 'migratePreview' })
+  assert.equal(preview.summary.migratable, 1)
   assert.equal((await operations.execute({ action: 'migrateExecute', expectedDigest: 'stale' })).status, 'preview-changed')
   assert.equal(inserts.length, 0)
   stale = true
-  const changed = await operations.execute({ action: 'migrateExecute' })
+  const changed = await operations.execute({ action: 'migrateExecute', expectedDigest: preview.digest })
   assert.equal(changed.results[0].reason, 'owner-changed')
   assert.equal(changed.status, 'failed')
   assert.equal(changed.legacyPreserved, true)
   assert.equal(inserts.length, 0)
   stale = false
-  const done = await operations.execute({ action: 'migrateExecute' })
+  const done = await operations.execute({ action: 'migrateExecute', expectedDigest: preview.digest })
   assert.equal(done.results[0].status, 'migrated')
   assert.equal(done.status, 'migrated')
   assert.equal(inserts.length, 1)

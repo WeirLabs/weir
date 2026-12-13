@@ -87,6 +87,21 @@ export async function projectConnectorsMcpInventory({ ctx, registry, listRows = 
 
 const template = ({ ref, prefix = '' }) => `${prefix}\${credential:${ref}}`
 const conflict = ({ servers, rowIds }, item) => servers.has(item.serverName) || rowIds.has(item.targetRowId)
+// Only a complete credential placeholder may reach official config verbatim.
+// Everything else that is recognizable as a secret — an unterminated or
+// malformed `${`, a Bearer/JWT/authorization literal, a secret-named
+// assignment, or the value of a standalone secret flag — stays manual setup.
+const unsafePlaceholder = /\$\{(?!credential:[A-Za-z_][A-Za-z0-9_]*\})/
+const secretLiteral = /\bBearer\s+\S|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b|\b(?:proxy-)?authorization\s*:\s*\S/i
+const secretNames = 'api[-_]?key|access[-_]?token|refresh[-_]?token|auth[-_]?token|token|password|passwd|secret|client[-_]?secret'
+const secretFlag = new RegExp(`^--?(?:${secretNames})$`, 'i')
+const secretAssignment = new RegExp(`(?:^|[^A-Za-z0-9])-*(?:${secretNames})\\s*=`, 'i')
+const sensitiveArg = (arg, previous) => {
+  if (sanitizeMcpConfigText(arg) !== arg || unsafePlaceholder.test(arg) || secretLiteral.test(arg)) return true
+  const assignment = secretAssignment.exec(arg)
+  if (assignment && !credentialTemplate.test(arg.slice(assignment.index + assignment[0].length))) return true
+  return typeof previous === 'string' && secretFlag.test(previous) && !credentialTemplate.test(arg)
+}
 
 // Use the same validation and secret classification as the UI. The private
 // staging list is never attached to a preview or serialized into a profile.
@@ -117,8 +132,7 @@ function translate(raw, serverName, transport) {
     config.command = client.command
     config.args = client.args.map((arg, index) => {
       if (secretRefs.args?.[index] || secretValues?.args?.[index]) return field('args', index, arg)
-      const tokens = arg.match(/\$\{[^}]*\}/g) ?? []
-      if (sanitizeMcpConfigText(arg) !== arg || tokens.some(token => !credentialTemplate.test(token))) {
+      if (sensitiveArg(arg, client.args[index - 1])) {
         throw Object.assign(new TypeError('sensitive or unsupported argument'), { migrationReason: 'sensitive-arg-requires-manual-setup' })
       }
       return arg
@@ -129,7 +143,7 @@ function translate(raw, serverName, transport) {
     if (secretRefs.args || secretRefs.env) throw new TypeError('unsupported references')
     config.url = field('url', null, input.url)
     if (!config.url) throw new TypeError('missing URL')
-    if (!credentialTemplate.test(config.url) && sanitizeMcpConfigText(config.url) !== config.url) {
+    if (!credentialTemplate.test(config.url) && (unsafePlaceholder.test(config.url) || sanitizeMcpConfigText(config.url) !== config.url)) {
       throw Object.assign(new TypeError('sensitive URL'), { migrationReason: 'sensitive-url-requires-manual-setup' })
     }
     config.headers = dictionary('headers')
@@ -194,10 +208,12 @@ export async function executeLegacyMcpMigration(services) {
   const { identities, expectedDigest, credentials, configEditor, assertOwner } = services
   if (identities !== undefined && !Array.isArray(identities)) throw new TypeError('identities must be an array')
   const { items, pending, digest } = await migrationPlan(services)
-  if (expectedDigest !== undefined && digest !== expectedDigest) {
+  // Confirmation must bind the exact preview the owner reviewed. A missing or
+  // stale digest never reaches a credential or configEditor write.
+  if (typeof expectedDigest !== 'string' || !/^[a-f0-9]{64}$/.test(expectedDigest) || digest !== expectedDigest) {
     return { status: 'preview-changed', saved: false, results: [], legacyPreserved: true,
       summary: { migrated: 0, failed: 0, skippedExisting: 0 },
-      error: { code: 'preview-changed', message: 'Migration preview is stale; review a fresh preview before confirming.' } }
+      error: { code: 'preview-changed', message: 'Migration requires a current preview digest; review a fresh preview before confirming.' } }
   }
   const results = []
   const inserted = new Set()
