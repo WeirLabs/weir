@@ -89,13 +89,18 @@ function installTool(ctx) {
         const preview = await operations.preview({ action: 'migratePreview' })
         const previewInserts = inserts.length
         const untouched = before.equals(readFileSync(registry))
+        // Negative live checks: missing and stale preview digests must be refused
+        // with zero configuration writes before confirmed execution runs.
+        const missingDigest = await operations.execute({ action: 'migrateExecute' })
+        const staleDigest = await operations.execute({ action: 'migrateExecute', expectedDigest: '0'.repeat(64) })
+        const refusedInserts = inserts.length
         // Confirmation binds the reviewed preview: without its digest the host
         // refuses to write. No identity allowlist here — the executor drops rows
         // outside it, which would hide the skipped-existing conflict below.
         const result = await operations.execute({ action: 'migrateExecute', expectedDigest: preview.digest })
         const after = await manager.list()
         const reflected = after.managed.find(server => server.identity === 'legacy_srv')?.source
-        record({ ...entry, preview, previewInserts, result, inserts, reflected,
+        record({ ...entry, preview, previewInserts, missingDigest, staleDigest, refusedInserts, result, inserts, reflected,
           preserved: untouched && before.equals(readFileSync(registry)) })
         return { status: result.status }
       }

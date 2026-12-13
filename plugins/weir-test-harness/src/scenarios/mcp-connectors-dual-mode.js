@@ -122,6 +122,9 @@ function assert(run) {
   check('preview is read-only and distinguishes the existing official name', preview?.status === 'preview' && migration.previewInserts === 0
     && legacy?.disposition === 'migratable' && legacy.redactedConfig.env.IT_TOKEN === template
     && conflict?.disposition === 'already-exists', JSON.stringify(preview))
+  check('missing and stale migration digests are refused with zero writes', migration?.missingDigest?.status === 'preview-changed'
+    && migration?.staleDigest?.status === 'preview-changed' && migration?.missingDigest?.saved === false
+    && migration?.staleDigest?.saved === false && migration?.refusedInserts === 0, JSON.stringify({ missing: migration?.missingDigest, stale: migration?.staleDigest, inserts: migration?.refusedInserts }))
   const result = migration?.result
   check('confirmed migration copies only legacy_srv and skips the conflict', migrated?.lastTool.includes('migrate:migrated')
     && result?.status === 'migrated' && result.legacyPreserved === true && migration.reflected === 'custom'
