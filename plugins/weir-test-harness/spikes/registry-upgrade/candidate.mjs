@@ -208,12 +208,12 @@ async function verifyPanel({ evaluate, until, click, buttons, save, screenshot, 
 }
 
 export async function probeCandidate(options) {
-  const { rpc, save, workspace, dshHome, seed, assertIdentity, restarted, sessionFacts } = options
-  const oldId = seed.history?.sessionId
+  const { rpc, save, workspace, dshHome, seed, assertIdentity, restarted, sessionFacts, fresh } = options
+  const oldId = fresh ? undefined : seed.history?.sessionId
   let freshId
   const failures = []
   const checks = {}
-  for (const [name, run] of [
+  const upgradeChecks = [
     ['history', () => verifyCandidateHistory(options)],
     ['preservation', async () => {
       const after = await preferences(rpc)
@@ -224,16 +224,19 @@ export async function probeCandidate(options) {
       assert.equal(after.preset.user.selectedDefault, seed.preset.user.selectedDefault)
       assert.deepEqual(after.defaults, seed.defaults)
     }],
+  ]
+  for (const [name, run] of [
+    ...(fresh ? [] : upgradeChecks),
     ['sessions', async () => {
-      const created = await rpc('session/create', { request: { cwd: workspace, agentPreset: 'weir' } })
+      const created = await rpc('session/create', { request: { cwd: workspace, agentPreset: 'weir' } }, 'rpc-created.json')
       save('candidate-created.json', { oldId, created })
       assert(created.sessionId && created.sessionId !== oldId && created.agentPreset === 'weir')
       freshId = created.sessionId
     }],
     ['capabilities', async () => {
       assert(freshId, 'Not covered: no fresh Weir session')
-      const receipt = await rpc('weirCapabilities/receipt', { sessionId: freshId })
-      const listing = await rpc('weirCapabilities/list', { sessionId: freshId })
+      const receipt = await rpc('weirCapabilities/receipt', { sessionId: freshId }, 'rpc-receipt.json')
+      const listing = await rpc('weirCapabilities/list', { sessionId: freshId }, 'rpc-listing.json')
       save('candidate-capabilities.json', { sessionId: freshId, receipt, listing })
       assertUsefulReceipt(receipt)
       const [row] = listing.skills.filter(item => item.name === marker)
@@ -252,7 +255,7 @@ export async function probeCandidate(options) {
   save('candidate-final.json', { identity, sessions })
   assert(sessions.every(item => !item.running), 'The probe must not run a model turn')
   if (freshId) assert(sessions.some(item => item.sessionId === freshId && item.agentAvailable && item.preset === 'weir'), 'Fresh Weir session lost')
-  if (seed.history) {
+  if (!fresh && seed.history) {
     const retained = assertHistory(sessions, seed.history)
     if (!restarted) assert(retained.agentAvailable, 'The original mounted session was lost')
   }

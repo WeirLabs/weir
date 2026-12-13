@@ -65,21 +65,21 @@ function checkCheckpoint(point, version, pin, { profile }) {
   assert([identity?.host?.pid, identity?.main?.pid].every(pid => Number.isInteger(pid) && pid > 0) && text(identity.targetId) && identity.document?.origin === 'dsh-app://app', 'Missing Desktop/Host identity')
 }
 
-function historyRpc(read, suffix, method) {
-  const { request, response, at } = read(`rpc-history-${suffix}.json`)
+function nativeRpc(read, suffix, method) {
+  const { request, response, at } = read(`rpc-${suffix}.json`)
   const body = response?.body
   assert(request?.type === 'client-request' && request.method === method && text(request.rpcId) &&
     response?.status === 200 && body?.type === 'server-response' && body.rpcId === request.rpcId &&
-    body.result?.ok === true && Number.isFinite(at), `Missing successful native ${method} history RPC (${suffix})`)
+    body.result?.ok === true && Number.isFinite(at), `Missing successful native ${method} RPC (${suffix})`)
   return { args: request.payload?.args, value: body.result.value, at, rpcId: request.rpcId }
 }
 
 function checkHistory(read, history, updateAt) {
   const { sessionId, title, events } = history
-  const command = historyRpc(read, 'command', 'commands/execute')
-  const rename = historyRpc(read, 'rename', 'session/rename')
-  const before = historyRpc(read, 'before', 'session/events')
-  const after = historyRpc(read, 'after', 'session/events')
+  const command = nativeRpc(read, 'history-command', 'commands/execute')
+  const rename = nativeRpc(read, 'history-rename', 'session/rename')
+  const before = nativeRpc(read, 'history-before', 'session/events')
+  const after = nativeRpc(read, 'history-after', 'session/events')
   const commandId = command.value?.commandId
   const result = command.value?.result
   const renameSeq = rename.value?.seq
@@ -135,12 +135,76 @@ function checkPreservation(read, seed) {
   }
 }
 
-function checkLeg(read, { version, digest, sources }) {
+function checkTarget(target, run, digest) {
+  assert(target?.url === `${run.registry}${PACKAGE}/-/${PACKAGE}-${run.to}.tgz` && /^sha512-[A-Za-z0-9+/]{86}==$/.test(target.integrity), 'Missing pinned target tarball')
+  assert.equal(payloadDigest(target.files), digest, 'Stale package contents: installed tarball does not match the release payload')
+}
+
+function checkFreshInstall(read, file, run, digest) {
+  const { mode, to, profile, version, workspace } = run
+  const root = dirname(file('run.json'))
+  assert(mode === 'fresh' && run.from === undefined && version === '0.3.0-rc.1', 'Expected a fresh installation on DSH 0.3.0-rc.1')
+  assert(run.dshHome === join(root, 'dsh') && profile === join(root, 'dsh/profiles/desktop') && workspace === join(root, 'workspace'), 'Wrong isolated fresh profile')
+  const empty = read('fresh-profile.json')
+  assert.deepEqual(empty.dependencies, {}, 'Expected empty initial dependencies')
+  assert.deepEqual(empty.dsh.profile.bundles, ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'], 'Expected a clean Desktop profile')
+  const install = read('baseline-cli.json')
+  const cli = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
+  assert.deepEqual(read('cli-version.json'), { cli, cliVersion: version }, 'Wrong native CLI version')
+  assert(install.cli === cli && install.exitCode === 0 && install.error === undefined, 'Native CLI install failed')
+  assert.deepEqual(install.args, ['plugin', '--profile', 'desktop', 'add', `${PACKAGE}@${to}`], 'Wrong native CLI installation target')
+  const { source, target } = read('pinned-packages.json')
+  assert.equal(source, undefined, 'Unexpected predecessor in fresh proof')
+  checkTarget(target, run, digest)
+  const archive = readFileSync(file(`pinned/${to}/${PACKAGE}.tgz`))
+  assert.equal(`sha512-${createHash('sha512').update(archive).digest('base64')}`, target.integrity, 'Pinned candidate archive SRI mismatch')
+  const lock = readFileSync(file('dsh/profiles/desktop/pnpm-lock.yaml'), 'utf8')
+  assert(lock.includes(`\n  ${PACKAGE}@${to}:\n    resolution: {integrity: ${target.integrity}}\n`), 'Installed pnpm lock does not match candidate SRI')
+  const point = read('before.json')
+  checkCheckpoint(point, to, target, run)
+  const { main, host, hostListener, hostPort } = point.identity
+  assert(host.ppid === main.pid && host.command.includes(`/dsh-desktop-host/lib/index.js `) && host.command.includes(` ${profile} `) &&
+    main.command.includes(`--user-data-dir=${join(root, 'userData')} `) && hostListener.pid === host.pid && hostListener.address === `127.0.0.1:${hostPort}`,
+  'Host does not belong to the isolated Desktop')
+  const cleanup = read('cleanup.json')
+  assert(cleanup.remaining.length === 0 && cleanup.cdpListeners.length === 0 && cleanup.leaseSocketRemains === false &&
+    cleanup.hostListeners.some(row => row.port === hostPort) && cleanup.hostListeners.every(row => row.listeners.length === 0), 'Incomplete isolated Desktop cleanup')
+  const inventory = nativeRpc(read, 'bundles', 'pluginManager/listBundles')
+  assert.deepEqual(inventory.args, {})
+  assert(inventory.value.some(row => row.name === '@deepseek-ai/dsh-base' && row.version === version && row.enabled === true && row.availability === 'installation'), 'Wrong running Desktop Host version')
+  assert.equal(point.list.source, `${PACKAGE}@${to}`, 'Expected exact registry selection')
+  assert.deepEqual(inventory.value.filter(row => row.name === PACKAGE), [point.list], 'Host inventory differs from installed checkpoint')
+  const verdict = read('verdict.json')
+  assert(verdict.mode === mode && verdict.candidateProbe === true && verdict.verdict === 'fresh-verified', 'Missing successful fresh verdict')
+  const sessions = read('session.json')
+  assert(sessions.mode === mode && sessions.created === null && sessions.before.every(row => row.running === false && !/^weir(?:$|-)/.test(row.preset)), 'Unexpected predecessor session')
+  const { created, oldId } = read('candidate-created.json')
+  const create = nativeRpc(read, 'created', 'session/create')
+  assert.deepEqual(create.args, { request: { cwd: workspace, agentPreset: 'weir' } }, 'Wrong fresh session request')
+  assert.deepEqual(create.value, created, 'Wrong fresh session response')
+  assert(oldId === undefined && !sessions.before.some(row => row.sessionId === created.sessionId), 'Reused predecessor session')
+  const final = read('candidate-final.json')
+  assert.deepEqual(final.identity, point.identity, 'Fresh readback changed Host or window')
+  assert(final.sessions.every(row => row.running === false), 'Unexpected running session')
+  const { checks, restarted } = read('candidate-checks.json')
+  assert(restarted === false && ['sessions', 'capabilities', 'panel'].every(key => checks?.[key] === 'passed'), 'Incomplete fresh readback checks')
+  checkReadback(read, run, point, target, created, oldId, final)
+  const capabilities = read('candidate-capabilities.json')
+  for (const [key, method] of [['receipt', 'weirCapabilities/receipt'], ['listing', 'weirCapabilities/list']]) {
+    const rpc = nativeRpc(read, key, method)
+    assert.deepEqual(rpc.args, { sessionId: created.sessionId }, `Wrong ${method} session`)
+    assert.deepEqual(rpc.value, capabilities[key], `Wrong ${method} readback`)
+  }
+  return { mode, integrity: target.integrity }
+}
+function checkLeg(read, file, { version, digest, sources, fresh }) {
   const run = read('run.json')
   const { mode, from, to } = run
-  assert(['mounted', 'idle'].includes(mode) && sources.includes(from) && to === version, 'Wrong source, target, or mode')
+  assert.equal(to, version, 'Wrong target version')
   assert(run.candidateProbe === true && text(run.version) && isAbsolute(run.profile), 'Expected a stock Desktop candidate probe in an isolated profile')
   assert(/^http:\/\/127\.0\.0\.1:\d+\/$/.test(run.registry), 'Candidate registry must be on loopback')
+  if (fresh) return checkFreshInstall(read, file, run, digest)
+  assert(['mounted', 'idle'].includes(mode) && sources.includes(from), 'Wrong source, target, or mode')
   const rpc = read('native-rpc.json')
   const args = rpc.request?.payload?.args
   const answer = rpc.response?.result
@@ -162,8 +226,7 @@ function checkLeg(read, { version, digest, sources }) {
   const { source, target } = read('pinned-packages.json')
   assert(source?.url === `${run.registry}${PACKAGE}/-/${PACKAGE}-${from}.tgz` && /^sha512-[A-Za-z0-9+/]{86}==$/.test(source.integrity), 'Missing pinned published source tarball')
   if (Object.hasOwn(PUBLIC_PINS, from)) assert.equal(source.integrity, PUBLIC_PINS[from], 'Source is not the public npm artifact')
-  assert(target?.url === `${run.registry}${PACKAGE}/-/${PACKAGE}-${to}.tgz` && /^sha512-[A-Za-z0-9+/]{86}==$/.test(target.integrity), 'Missing pinned target tarball')
-  assert.equal(payloadDigest(target.files), digest, 'Stale package contents: installed tarball does not match the release payload')
+  checkTarget(target, run, digest)
   const before = read('before.json')
   const after = read('after.json')
   checkCheckpoint(before, from, source, run)
@@ -207,6 +270,11 @@ function checkLeg(read, { version, digest, sources }) {
   } else {
     assert(mounted.length === 0 && !oldId && sessions.created === null, 'Idle control had a mounted Weir session')
   }
+  checkReadback(read, run, verified, target, created, oldId, final)
+  return { mode, from, integrity: target.integrity }
+}
+
+function checkReadback(read, run, verified, target, created, oldId, final) {
   assert(text(created?.sessionId) && created.sessionId !== oldId && created.agentPreset === 'weir' && final.sessions.some(row => row.sessionId === created.sessionId && row.agentAvailable === true && row.preset === 'weir'), 'Missing fresh Weir session on verified Host')
   const { sessionId, receipt, listing } = read('candidate-capabilities.json')
   const skillRoot = join(verified.disk.directory, 'skills')
@@ -226,7 +294,6 @@ function checkLeg(read, { version, digest, sources }) {
     network.finished?.requestId === network.requestId && text(network.requestId) && !network.failed &&
     hex(receivedDigest) && receivedDigest === expected?.servedDigest && expected.digest === target.files['lib/client.taste-page.js'],
   'Missing target UI panel or matching served asset readback')
-  return { mode, from, integrity: target.integrity }
 }
 
 export function requireUpgradeEvidence(matrixPath, { version, previous, product, manifest }) {
@@ -235,6 +302,10 @@ export function requireUpgradeEvidence(matrixPath, { version, previous, product,
   assert.equal(matrix?.version, version, 'Stale evidence version: matrix must name the requested release')
   assert(Array.isArray(matrix.legs) && matrix.legs.length > 0, 'Missing native Desktop legs')
   const root = realpathSync(dirname(matrixPath))
+  // Only this release crosses the incompatible DSH baseline. Never select
+  // fresh acceptance from an environment flag or a mode supplied by evidence.
+  const fresh = version === '3.0.0' && previous === '2.7.6'
+  if (fresh) assert.equal(matrix.legs.length, 1, 'Expected one native fresh installation leg')
   const sources = version === '2.7.5' ? ['2.7.3', '2.7.4'] : [previous]
   assert(sources.every(from => from !== version && /^\d+\.\d+\.\d+$/.test(from)), 'Expected a distinct published predecessor in the current release manifest')
   const digest = releasePayload(product, manifest)
@@ -245,7 +316,8 @@ export function requireUpgradeEvidence(matrixPath, { version, previous, product,
     requireBelow(root, leg)
     assert.equal(leg, join(dirname(leg), 'run.json'), 'Matrix legs must point to raw run.json receipts')
     try {
-      const proof = checkLeg(file => json(requireBelow(root, realpathSync(join(dirname(leg), file)))), { version, digest, sources })
+      const file = name => requireBelow(dirname(leg), realpathSync(join(dirname(leg), name)))
+      const proof = checkLeg(name => json(file(name)), file, { version, digest, sources, fresh })
       integrity ??= proof.integrity
       assert.equal(proof.integrity, integrity, 'Target tarball SRI does not match the other matrix legs')
       return proof
@@ -253,6 +325,7 @@ export function requireUpgradeEvidence(matrixPath, { version, previous, product,
       throw new Error(`Native Desktop leg ${path}: ${error.message}`, { cause: error })
     }
   })
+  if (fresh) return { digest, integrity, fresh: true }
   for (const from of sources) assert(legs.some(leg => leg.mode === 'mounted' && leg.from === from), `Missing mounted leg from ${from}`)
   assert(legs.some(leg => leg.mode === 'idle'), 'Missing idle control leg')
   return { digest, integrity }

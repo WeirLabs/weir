@@ -1,6 +1,12 @@
-# macOS Desktop 原生更新回归（OpenSpec 1.1）
+# macOS Desktop 原生安装与更新回归
 
-要求：macOS 图形会话、Node 24、网络可访问 npm，以及 `/Applications/DeepSeek Harness.app` **0.2.2-rc.5**。这是独立测试窗口，不替换用户的 Desktop。不要在测试窗口手动操作；两轮顺序执行。
+要求：macOS 图形会话、Node 24、`/Applications/DeepSeek Harness.app`（Weir 3.x 使用 **0.3.0-rc.1**；历史 2.x 回归使用 **0.2.2-rc.5**）。这是独立测试窗口，不替换用户的 Desktop。不要在测试窗口手动操作；各轮顺序执行。
+
+## 3.0.0 全新安装（仅 2.7.6 → 3.0.0）
+
+按[发布流程](../../../../docs/contributing/releasing.md)准备候选包、只读 loopback registry、版本、SRI 和 `WEIR_QA_ROOT`，运行 `node plugins/weir-test-harness/spikes/registry-upgrade/run.mjs fresh --candidate-probe`。该模式拒绝指定源包或预期结果，在全新隔离 profile 用原生 `dsh plugin --profile desktop add weir-harness@3.0.0` 安装后首次启动 Desktop，不点击更新、不复用旧会话。`before.json` 此时是已安装目标版的启动检查点。`rpc-bundles.json`、`rpc-created.json`、`rpc-receipt.json` 和 `rpc-listing.json` 记录真实 Host 与新 Weir 会话；沿用下述能力、交互面板、资源字节和清理检查。仅成功后生成 `matrix.json`（单条 `run.json`），输出 `fresh: fresh-verified`。完整保留原目录，其他版本仍需升级矩阵。
+
+## 历史 2.7.3 → 2.7.4 更新回归（OpenSpec 1.1）
 
 从仓库或车道根目录运行：
 
@@ -24,7 +30,7 @@ node "$PWD/plugins/weir-test-harness/spikes/registry-upgrade/run.mjs" idle
 
 ## 证据
 
-脚本输出本轮绝对目录，位于本目录下的 `.qa/`（不入库）。2026-12-10 实测：`.qa/mounted-Hj16zK/` 与 `.qa/idle-Sppyx0/`。
+脚本输出本轮绝对目录，默认位于本目录下的 `.qa/`（不入库）；`WEIR_QA_ROOT` 可指定独立的绝对父目录。2026-12-10 实测：`.qa/mounted-Hj16zK/` 与 `.qa/idle-Sppyx0/`。
 
 - `before.png`、`confirm.png`、`outcome.png`、`after.png`：原生面板及结果；对应 JSON 记录界面原文。`before.json`、`after.json` 同时包含插件列表、磁盘 manifest 和 Host/窗口身份。
 - `clicks.json`：定位、鼠标移动/按下/释放的数据包、DOM 的 trusted 点击收据。`session.json`：活跃 Agent / 预设和轮次状态。

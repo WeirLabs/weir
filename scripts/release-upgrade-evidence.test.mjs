@@ -70,6 +70,10 @@ const seedPreferences = {
   defaults: ['minimal'],
 }
 
+const wire = (method, args, value, rpcId = method, at = 1) => ({
+  request: { type: 'client-request', method, rpcId, payload: { args } },
+  response: { status: 200, body: { type: 'server-response', rpcId, result: { ok: true, value } } }, at,
+})
 function mountedHistory(row) {
   const { sessionId, title } = row
   const commandId = `${sessionId}:command`
@@ -81,10 +85,6 @@ function mountedHistory(row) {
     ['session/title', { title, source: { kind: 'user' }, messageSeqs: [] }],
   ].map(([type, data], i) => ({ type: 'event', event: { type, data, seq: i + 1, time: i + 1 } })) }
   const request = { address: { kind: 'session', sessionId }, throughSeq: 3, maxMessages: 1 }
-  const wire = (method, args, value, rpcId, at) => ({
-    request: { type: 'client-request', method, rpcId, payload: { args } },
-    response: { status: 200, body: { type: 'server-response', rpcId, result: { ok: true, value } } }, at,
-  })
   return {
     'candidate-seed': { ...seedPreferences, history: { sessionId, title, preset: 'weir', events } },
     'candidate-history': { ...row, events },
@@ -188,6 +188,109 @@ test('later releases use the currently published predecessor plus idle control',
   assert.equal(check().integrity, targetIntegrity)
 })
 
+function freshFixture(t) {
+  const version = '3.0.0'
+  const fixture = matrixFixture(t, version, '2.7.6')
+  const { root, installed, put, load } = fixture
+  const dir = join(root, 'fresh')
+  const dshHome = join(dir, 'dsh'), workspace = join(dir, 'workspace')
+  const profile = join(dshHome, 'profiles/desktop')
+  const cli = '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh'
+  const cliVersion = '0.3.0-rc.1'
+  const archive = join(dir, 'pinned', version)
+  mkdirSync(archive, { recursive: true })
+  mkdirSync(profile, { recursive: true })
+  const [pack] = JSON.parse(execFileSync('npm', [
+    'pack', '.', '--pack-destination', archive, '--ignore-scripts', '--json', '--offline', '--workspaces=false', '--logs-max=0', '--update-notifier=false',
+  ], { cwd: installed, encoding: 'utf8' }))
+  cpSync(join(archive, pack.filename), join(archive, 'weir-harness.tgz'))
+  writeFileSync(join(profile, 'pnpm-lock.yaml'), `packages:\n  weir-harness@${version}:\n    resolution: {integrity: ${pack.integrity}}\n`)
+  const { target } = load('idle/pinned-packages.json')
+  target.integrity = pack.integrity
+  const point = load('idle/after.json')
+  point.disk.directory = join(profile, 'node_modules/weir-harness')
+  point.disk.package.integrity = target.integrity
+  point.isolation.profile.path = profile
+  point.list.source = `weir-harness@${version}`
+  point.identity.main.command = `Desktop --user-data-dir=${join(dir, 'userData')} --lang=en-US`
+  point.identity.host.ppid = point.identity.main.pid
+  point.identity.host.command = `Desktop /dsh-desktop-host/lib/index.js ${profile} runtime`
+  point.identity.hostPort = 50100
+  point.identity.hostListener = { pid: point.identity.host.pid, address: '127.0.0.1:50100' }
+  const { created } = load('idle/candidate-created.json')
+  const { sessionId } = created
+  const { receipt, listing } = load('idle/candidate-capabilities.json')
+  receipt.effective.skillIdentities[0].root = join(point.disk.directory, 'skills')
+  listing.skills[0].identity.root = join(dshHome, 'skills')
+  const base = { name: '@deepseek-ai/dsh-base', version: cliVersion, availability: 'installation', enabled: true }
+  put('matrix.json', { version, legs: ['fresh/run.json'] })
+  for (const [name, value] of Object.entries({
+    run: { mode: 'fresh', to: version, version: cliVersion, candidateProbe: true, registry: load('idle/run.json').registry, dshHome, profile, workspace },
+    'fresh-profile': { dependencies: {}, dsh: { profile: { bundles: [base.name, '@deepseek-ai/dsh-web-app'] } } },
+    'cli-version': { cli, cliVersion },
+    'baseline-cli': { cli, args: ['plugin', '--profile', 'desktop', 'add', point.list.source], exitCode: 0 },
+    'pinned-packages': { target }, before: point,
+    'rpc-bundles': wire('pluginManager/listBundles', {}, [base, point.list]),
+    'rpc-created': wire('session/create', { request: { cwd: workspace, agentPreset: 'weir' } }, created),
+    'rpc-receipt': wire('weirCapabilities/receipt', { sessionId }, receipt),
+    'rpc-listing': wire('weirCapabilities/list', { sessionId }, listing),
+    session: { mode: 'fresh', before: [], created: null },
+    'candidate-created': { created }, 'candidate-capabilities': { sessionId, receipt, listing },
+    'candidate-checks': { restarted: false, checks: { sessions: 'passed', capabilities: 'passed', panel: 'passed' } },
+    'candidate-final': { ...load('idle/candidate-final.json'), identity: point.identity }, 'candidate-panel': load('idle/candidate-panel.json'),
+    cleanup: { remaining: [], cdpListeners: [], leaseSocketRemains: false, hostListeners: [{ port: 50100, listeners: [] }] },
+    'candidate-panel-network': load('idle/candidate-panel-network.json'),
+    verdict: { mode: 'fresh', candidateProbe: true, verdict: 'fresh-verified' },
+  })) put(`fresh/${name}.json`, value)
+  return { ...fixture, integrity: pack.integrity }
+}
+
+test('only the 2.7.6 → 3.0.0 boundary accepts the RC1 fresh install, never a substitute upgrade or idle control', t => {
+  const { check, matrixPath, product, integrity, installed, put } = freshFixture(t)
+  assert.deepEqual(check(), { digest: payloadDigest(fileProof(installed)), integrity, fresh: true })
+  const verify = (version, previous) => requireUpgradeEvidence(matrixPath, { version, previous, product, manifest: manifest(version) })
+  assert.throws(() => verify('3.0.0', '2.7.5'), /Wrong source, target, or mode/)
+  put('matrix.json', { version: '3.0.1', legs: ['fresh/run.json'] })
+  assert.throws(() => verify('3.0.1', '3.0.0'), /Wrong target version/)
+  put('matrix.json', { version: '3.0.0', legs: ['idle/run.json'] })
+  assert.throws(check, /fresh installation/)
+  put('matrix.json', { version: '3.0.0', legs: ['fresh/run.json', 'idle/run.json'] })
+  assert.throws(check, /one native fresh installation/)
+})
+
+test('fresh install gate rejects stale packages and degraded or contradictory native evidence', t => {
+  const { root, check, change, load, put } = freshFixture(t)
+  for (const [file, mutate, reason] of [
+    ['run', o => { o.version = '0.2.2-rc.5' }, /DSH 0.3.0-rc.1/],
+    ['run', o => { o.from = '2.7.6' }, /fresh installation/],
+    ['fresh-profile', o => { o.dependencies['weir-harness'] = '2.7.6' }, /empty initial/],
+    ['cli-version', o => { o.cliVersion = '0.2.2' }, /native CLI version/],
+    ['baseline-cli', o => { o.exitCode = 1 }, /CLI install failed/],
+    ['baseline-cli', o => { o.args.pop() }, /installation target/],
+    ['pinned-packages', o => { o.target.files['README.md'] = sha256('stale') }, /Stale package contents/],
+    ['pinned-packages', o => { o.target.integrity = targetIntegrity }, /archive SRI/],
+    ['before', o => { o.disk.package.integrity = targetIntegrity }, /Disk package integrity/],
+    ['before', o => { o.list.enabled = false }, /Host list/],
+    ['before', o => { o.identity.host.ppid++ }, /isolated Desktop/],
+    ['cleanup', o => { o.remaining.push({ pid: 12 }) }, /Desktop cleanup/],
+    ['rpc-bundles', o => { o.response.body.result.value[0].version = '0.2.2' }, /running Desktop Host/],
+    ['rpc-created', o => { o.request.payload.args.request.agentPreset = 'standard' }, /session request/],
+    ['candidate-final', o => { o.identity.host.pid++ }, /changed Host/],
+    ['candidate-capabilities', o => { o.receipt.warnings.push('degraded') }, /degraded fresh-session/],
+    ['rpc-receipt', o => { o.response.body.result.value.status = 'failed' }, /receipt readback/],
+    ['rpc-listing', o => { o.request.payload.args.sessionId = 'wrong' }, /list session/],
+    ['candidate-panel-network', o => { o.cached = true }, /matching served asset/],
+    ['verdict', o => { o.verdict = 'applied' }, /fresh verdict/],
+  ]) {
+    const path = `fresh/${file}.json`
+    const original = load(path)
+    change(path, mutate)
+    assert.throws(check, reason, path)
+    put(path, original)
+  }
+  writeFileSync(join(root, 'fresh/dsh/profiles/desktop/pnpm-lock.yaml'), 'packages: {}')
+  assert.throws(check, /pnpm lock/)
+})
 test('rejects corrupted, degraded, or incomplete proof with the exact leg diagnostic', (t) => {
   const { check, load, put, change, product, root } = matrixFixture(t)
   const native = object => object.response.result.value
