@@ -1,5 +1,5 @@
 import { describe, expect, it } from './helpers.js'
-import { PassThrough } from 'node:stream'
+import { PassThrough, Writable } from 'node:stream'
 import { createLspClient, handshake, shutdownClient } from '../src/lsp/client.js'
 import { pathToUri, uriToPath } from '../src/lsp/uri.js'
 import { DEFAULT_SERVERS, buildRegistry, displayInstallCommand, familyForLanguageId, installSpecFor, languageIdForFile, serverForPlatform } from '../src/lsp/registry.js'
@@ -112,6 +112,15 @@ describe('lsp client framing', () => {
     const sent = stdin.read()?.toString() ?? ''
     expect(sent).toContain('"method":"shutdown"')
     expect(sent).toContain('"method":"exit"')
+  })
+
+  it('handles asynchronous stdin EPIPE after the exit notification', async () => {
+    const error = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })
+    const stdin = new Writable({ write(_chunk, _encoding, done) { setImmediate(done, error) } })
+    const client = createLspClient({ stdin, stdout: new PassThrough() })
+    client.notify('exit')
+    await new Promise(resolve => stdin.once('close', resolve))
+    expect(stdin.errored).toBe(error)
   })
 })
 

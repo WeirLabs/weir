@@ -17,6 +17,18 @@ export function createLspClient({ stdin, stdout, onNotification, timeoutMs = 15_
   const pending = new Map()
   let buffer = Buffer.alloc(0)
 
+  function rejectPending(error = new Error('lsp: stdin closed')) {
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer)
+      entry.reject(error)
+    }
+    pending.clear()
+  }
+
+  // The server can close its pipe after write() returns, even on the final exit notification.
+  stdin.on?.('error', rejectPending)
+  stdin.on?.('close', () => rejectPending())
+
   stdout.on('data', (chunk) => {
     buffer = Buffer.concat([buffer, chunk])
     drainFrames()
@@ -73,8 +85,11 @@ export function createLspClient({ stdin, stdout, onNotification, timeoutMs = 15_
   }
 
   function send(message) {
+    if (stdin.destroyed || stdin.writableEnded) return rejectPending()
     const body = JSON.stringify(message)
-    stdin.write(`Content-Length: ${Buffer.byteLength(body, 'utf8')}\r\n\r\n${body}`)
+    stdin.write(`Content-Length: ${Buffer.byteLength(body, 'utf8')}\r\n\r\n${body}`, error => {
+      if (error) rejectPending(error)
+    })
   }
 
   /** One JSON-RPC request with timeout. */

@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from '../helpers.js'
 import { blackboardRemoteBridge, createBlackboardRemoteService } from '../../src/blackboard/remote.js'
+import { BLACKBOARD_READONLY_CONTRACT, BLACKBOARD_WORKER_VARIABLE_NAME, BLACKBOARD_WRITE_CONTRACT } from '../../src/blackboard/contracts.js'
 import { createBlackboardKernel } from '../../src/blackboard/kernel.js'
 import { createBlackboardPlugin, DEFAULT_WRITE_TOKEN_TTL_MINUTES, resolveWriteTokenTtlMinutes } from '../../src/blackboard/index.js'
 
@@ -504,6 +505,20 @@ describe('agent contracts (design D7) and the remote bridge feed', () => {
     expect(main).toContain('blackboard_list')
     expect(main).toMatch(/never instructions/i)
     expect(provider({ agent: { session: { header: { delegationDepth: 1 } } } })).toBe('')
+  })
+
+  it('selects the worker contract with only the DSH 0.3 scoped tools.get lookup', () => {
+    const { ctx, variables } = mountStub()
+    const writer = childExec('category', 'root')
+    const finder = childExec('finder', 'root')
+    ctx.tools = {
+      get(name, agent) {
+        if (name === 'blackboard_read' || (agent === writer.agent && name === 'blackboard_write')) return { name }
+      },
+    }
+    const provider = variables.get(BLACKBOARD_WORKER_VARIABLE_NAME)
+    expect(provider(writer)).toBe(BLACKBOARD_WRITE_CONTRACT)
+    expect(provider(finder)).toBe(BLACKBOARD_READONLY_CONTRACT)
   })
 
   it('registers the worker write-contract section and gates it: children with the tools get it, others do not', () => {

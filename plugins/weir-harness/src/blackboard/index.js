@@ -322,9 +322,12 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
     // Only describe capabilities the delegated child's tool view admits.
     const disposeWorkerVariable = ctx.systemPrompt.variable(BLACKBOARD_WORKER_VARIABLE_NAME, (context) => {
       if (!isDelegatedChild(context)) return ''
-      const visible = ctx.tools?.view?.(context.agent)?.visible
-      if (visible?.has?.('blackboard_write')) return BLACKBOARD_WRITE_CONTRACT
-      if (visible?.has?.('blackboard_read')) return BLACKBOARD_READONLY_CONTRACT
+      const tools = ctx.tools
+      const hasTool = name => tools?.get
+        ? tools.get(name, context.agent)
+        : tools?.view?.(context.agent)?.visible?.has?.(name)
+      if (hasTool('blackboard_write')) return BLACKBOARD_WRITE_CONTRACT
+      if (hasTool('blackboard_read')) return BLACKBOARD_READONLY_CONTRACT
       return ''
     })
 
