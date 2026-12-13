@@ -137,6 +137,8 @@
             disabled: !!js process.platform !== 'win32'
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: false
           # Weir's managed writers require the stock observation/CAS guard even
           # though DSH 0.2.2 leaves the profile-level policy disabled.
           - id: fs-observation-policy
@@ -291,6 +293,8 @@
             config:
               fetch: true
               searchTimeoutMs: 60000
+          - id: tool-document
+            name: '@deepseek-ai/dsh-tool-document'
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
           - id: tool-plugin-manager
@@ -309,7 +313,7 @@
       config:
         id: weir-creative
         name: Weir 创造模式
-        description: Weir creative mode — the full Weir harness fused with the DSH creative mode for debugging and experimenting with DSH itself — runtime inspection (cordis_inspect_*), persistent plugin management, and the installed DSH development documentation skill.
+        description: Weir creative mode — the full Weir harness fused with the DSH creative mode for debugging and experimenting with DSH itself — runtime inspection (cordis_inspect), persistent plugin management, and the installed DSH development documentation skill.
         order: 6
         plugins:
           - id: persona
@@ -340,6 +344,8 @@
             disabled: !!js process.platform !== 'win32'
           - id: tool-fs
             name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: false
           # Weir's managed writers require the stock observation/CAS guard even
           # though DSH 0.2.2 leaves the profile-level policy disabled.
           - id: fs-observation-policy
@@ -479,6 +485,8 @@
           # Creative delta 1: read-only Cordis runtime inspection tools.
           - id: tool-cordis
             name: '@deepseek-ai/dsh-tool-cordis'
+          - id: tool-document
+            name: '@deepseek-ai/dsh-tool-document'
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
           # Creative delta 2: persistent plugin management, enabled under a

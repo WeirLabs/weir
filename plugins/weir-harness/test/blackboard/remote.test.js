@@ -400,11 +400,11 @@ describe('module bridge feed (multi-mount ownership: two live mounts, one servin
 describe('host-layer apply (inert without typert, bound + registered with it)', () => {
   it('stays inert with a warning when typert is missing or lacks register', async () => {
     const warnings = []
-    remoteApply({ get: () => { throw new Error('no typert service') }, logger: { warn: (text) => warnings.push(text) }, root: { reflect: { provide() {} } } })
+    remoteApply({ get: () => { throw new Error('no typert service') }, logger: { warn: (text) => warnings.push(text) }, reflect: { provide() {} } })
     expect(warnings).toHaveLength(1)
     expect(warnings[0]).toMatch(/typert service lookup failed/)
     const missing = []
-    remoteApply({ get: () => ({}), logger: { warn: (text) => missing.push(text) }, root: { reflect: { provide() {} } } })
+    remoteApply({ get: () => ({}), logger: { warn: (text) => missing.push(text) }, reflect: { provide() {} } })
     expect(missing).toHaveLength(1)
     expect(missing[0]).toMatch(/typert service is unavailable/)
   })
@@ -416,7 +416,7 @@ describe('host-layer apply (inert without typert, bound + registered with it)', 
       register: (contribution) => { registrations.push(contribution) },
       local: { get: () => undefined },
     }
-    remoteApply({ get: (name) => (name === 'typert' ? typert : undefined), logger: { warn() {} }, root: { reflect: { provide: (key, service) => provided.set(key, service) } } })
+    remoteApply({ get: (name) => (name === 'typert' ? typert : undefined), logger: { warn() {} }, reflect: { provide: (key, service) => provided.set(key, service) } })
     expect(registrations).toHaveLength(1)
     const service = provided.get(BLACKBOARD_REMOTE_SERVICE_KEY)
     expect(service).toBeTruthy()
@@ -432,7 +432,7 @@ describe('host-layer apply (inert without typert, bound + registered with it)', 
       register: () => { throw new Error('duplicate package face') },
       local: { get: (endpoint) => (endpoint === `${BLACKBOARD_REMOTE_NAMESPACE}/list` ? {} : undefined) },
     }
-    remoteApply({ get: () => typert, logger: { warn: (text) => warnings.push(text) }, root: { reflect: { provide() {} } } })
+    remoteApply({ get: () => typert, logger: { warn: (text) => warnings.push(text) }, reflect: { provide() {} } })
     expect(warnings).toHaveLength(0)
   })
 })

@@ -18,7 +18,7 @@ export function apply(ctx) {
   if (!service) {
     service = createTasteRemoteService({ broker: () => ctx.get('weirTasteBroker'), ensureRegistered })
     service.typertRemote = Object.freeze({ service, serviceKey: TASTE_REMOTE_SERVICE_KEY, namespace: TASTE_REMOTE_NAMESPACE })
-    ctx.root.reflect.provide(TASTE_REMOTE_SERVICE_KEY, Object.freeze(service))
+    ctx.reflect.provide(TASTE_REMOTE_SERVICE_KEY, Object.freeze(service))
   }
   ensureRegistered()
   return service

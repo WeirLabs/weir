@@ -98,10 +98,10 @@ export function apply(ctx) {
     catch (cause) { if (!complete()) ctx.logger?.warn?.(`Modes remote registration failed: ${message(cause)}`) }
     return complete()
   }
-  if (!ctx.root.get(serviceKey)) {
-    const service = createModesRemote({ sessionQuery: () => ctx.root.get('sessionQuery'), agents: () => ctx.root.get('agents'), agentPresets: () => ctx.root.get('agentPresets') })
+  if (!ctx.get(serviceKey)) {
+    const service = createModesRemote({ sessionQuery: () => ctx.get('sessionQuery'), agents: () => ctx.get('agents'), agentPresets: () => ctx.get('agentPresets') })
     service.typertRemote = Object.freeze({ service, serviceKey, namespace })
-    ctx.root.reflect.provide(serviceKey, Object.freeze(service))
+    ctx.reflect.provide(serviceKey, Object.freeze(service))
   }
   register()
   const off = typert.local.subscribe?.(() => {

@@ -94,7 +94,7 @@ test('remote registers all 39 methods with bare JSON args and no agent lookup', 
     for (const item of contribution.invocations) endpoints.set(`${item.namespace}/${item.method}`, item)
   } }
   services.set('typert', typert)
-  const ctx = { get: name => { assert.notEqual(name, 'agents'); return services.get(name) }, root: { reflect: { provide: (name, value) => services.set(name, value) } } }
+  const ctx = { get: name => { assert.notEqual(name, 'agents'); return services.get(name) }, reflect: { provide: (name, value) => services.set(name, value) } }
   const service = applyRemote(ctx)
   assert.equal(applyRemote(ctx), service)
   assert.equal(registration.length, 1)

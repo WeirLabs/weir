@@ -38,7 +38,7 @@ describe('weir-creative-guide', () => {
   it('covers every creative tooling domain', () => {
     const required = [
       // Runtime inspection: list-then-query order, read-only semantics.
-      'cordis_inspect_list', 'cordis_inspect_query', 'read-only',
+      'cordis_inspect', 'query:', 'read-only',
       // Plugin management discipline.
       'plugin_manager', 'set_bundle', 'install_bundle', 'version exemption',
       // The installed DSH documentation skill and the references it gates.

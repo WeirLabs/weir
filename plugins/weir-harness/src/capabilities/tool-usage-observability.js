@@ -4,7 +4,7 @@ const COMMITTED_SESSION_EVENT = ['session', 'event'].join('/')
 const observers = new WeakMap()
 
 export function mountToolUsageObservability({ ctx, audit }) {
-  const root = ctx.root ?? ctx
+  const root = ctx[Symbol.for('cordis.root')] ?? ctx.root ?? ctx
   let observer = observers.get(root)
   if (!observer) {
     const audits = new Map()

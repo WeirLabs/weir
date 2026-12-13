@@ -16,7 +16,7 @@ This preset fuses the Weir harness with DeepSeek Harness's creative tooling for 
 
 ## Inspect before you write
 
-Call \`cordis_inspect_list\` first to enumerate the Host and Client Inspect Providers, then \`cordis_inspect_query\` with the exact platform, provider, and method from that listing — the input must satisfy the method's schema. Inspect methods are read-only: they never invoke business services and never mutate the runtime. Use them to read exact Service methods, Event modes, plugin Config schemas, Tool schemas, theme tokens, and live Slot trees before writing or configuring a plugin. Do not guess names.
+Call \`cordis_inspect\` without a \`query\` first to list every Host and Client Inspect Provider, then call \`cordis_inspect\` with \`query: { platform, provider, method, input? }\` using the exact names and input schema from that listing. Inspect methods are read-only: they never invoke business services and never mutate the runtime. Use them to read exact Service methods, Event modes, plugin Config schemas, Tool schemas, theme tokens, and live Slot trees before writing or configuring a plugin. Do not guess names.
 
 ## Manage plugins deliberately
 

@@ -463,7 +463,7 @@ export function apply(ctx) {
       namespace: BLACKBOARD_REMOTE_NAMESPACE,
     })
     Object.freeze(service)
-    ctx.root.reflect.provide(BLACKBOARD_REMOTE_SERVICE_KEY, service)
+    ctx.reflect.provide(BLACKBOARD_REMOTE_SERVICE_KEY, service)
     ensureRegistered()
   } catch (cause) {
     warn(`weir blackboard remote: setup failed (${cause instanceof Error ? cause.message : String(cause)}); the board panel stays unavailable`)

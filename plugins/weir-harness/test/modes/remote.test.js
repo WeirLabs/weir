@@ -43,8 +43,8 @@ test('registers a distinct Host contribution and frozen typert binding', () => {
   ])
   const services = new Map(), endpoints = new Map()
   const typert = { local: endpoints, register({ invocations }) { for (const row of invocations) endpoints.set(`${row.namespace}/${row.method}`, row) } }
-  const root = { get: name => services.get(name), reflect: { provide: (name, service) => services.set(name, service) } }
-  apply({ root, get: () => typert, effect: fn => fn() })
+  const ctx = { get: name => name === 'typert' ? typert : services.get(name), reflect: { provide: (name, service) => services.set(name, service) }, effect: fn => fn() }
+  apply(ctx)
   const remote = services.get('weirModesRemote')
   assert.ok(Object.isFrozen(remote.typertRemote))
   assert.deepEqual(remote.typertRemote, { namespace: 'weirModes', serviceKey: 'weirModesRemote', service: remote })
