@@ -14,12 +14,12 @@ function candidate(scope) {
 }
 const user = candidate('user')
 const project = candidate('project')
-function setup({ selected = [user.identity], inventory, readSelection, invalidate = () => {} } = {}) {
+function setup({ selected = [user.identity], inventory, readSelection, readFile, invalidate = () => {} } = {}) {
   let scans = 0
   const provider = createSkillSelectionProvider({
     control: { invalidate }, readSelection: readSelection ?? (async () => selected),
     inventory: inventory ?? (async () => { scans++; return { complete: true, candidates: [project, user] } }),
-    fs: { realpath: async path => path, readFile: async path => text(path.includes('/user/') ? 'user' : 'project') },
+    fs: { realpath: async path => path, readFile: readFile ?? (async path => text(path.includes('/user/') ? 'user' : 'project')) },
   })
   return { provider, scans: () => scans }
 }
@@ -280,6 +280,30 @@ test('an in-flight read is revoked before publication when a removal lands mid-r
   expect(await pending).toBeUndefined() // revoked: no content published
   // After the removal, not-handed-off reads never touch the fs either.
   expect(await provider.get(selected)).toBeUndefined()
+})
+
+test('a rejected stale skill read cannot invalidate the replacement selection', async () => {
+  const entered = Promise.withResolvers()
+  const read = Promise.withResolvers()
+  let invalidations = 0
+  const { provider, scans } = setup({
+    invalidate() { invalidations++ },
+    readFile() { entered.resolve(); return read.promise },
+  })
+  const selected = (await provider.list()).candidates[0]
+  const pending = provider.get(selected)
+  await entered.promise
+  provider.acceptSelection([project.identity])
+  const replacement = await provider.list()
+  expect(replacement.complete).toBe(true)
+  expect(replacement.candidates.map(c => c.identity)).toEqual([project.identity])
+
+  read.reject(new Error('old skill unavailable'))
+  expect(await pending).toBeUndefined()
+  expect(provider.status().error).toBe(null)
+  expect(invalidations).toBe(1)
+  expect(await provider.list()).toEqual(replacement)
+  expect(scans()).toBe(2)
 })
 
 test('an in-flight read is revoked by a superseding Apply even when the skill stays selected', async () => {
