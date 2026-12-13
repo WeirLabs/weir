@@ -13,7 +13,7 @@ export function mcpIncarnationMatches(snapshot, identity, entry) {
   return entry.incarnation == null
 }
 
-function acceptedSnapshot(lifecycle, agent, { parentFallback = false } = {}) {
+export function acceptedSnapshot(lifecycle, agent, { parentFallback = false } = {}) {
   const sessionId = agent?.session?.id
   if (typeof sessionId !== 'string' || sessionId.length === 0) return null
   let snapshot = lifecycle.snapshotFor(sessionId)

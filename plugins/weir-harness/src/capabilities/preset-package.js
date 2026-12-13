@@ -505,12 +505,14 @@ export async function packPresetPackage(input, deps = {}) {
  * The /capabilities preset-import verb body. `wiring`:
  * @param {{
  *   openStore: () => any,
+ *   resolveMcpInventory?: () => Promise<any>,
  *   inventory: (options: any) => Promise<any>,
  *   skillRootsFor: (options: any) => Promise<any>,
  *   audit: (session: any, type: string, data?: unknown) => void,
  * }} wiring
  */
 export function createPackageVerbs(wiring) {
+  const resolveMcpInventory = store => wiring.resolveMcpInventory?.() ?? createMcpRegistry({ store }).read()
   /**
    * D6 version-2 package import (tasks 6.2/6.3). Phase one (dryRun:true) is
    * a read-only summary — the exact install targets, file counts, unresolved
@@ -539,8 +541,7 @@ export function createPackageVerbs(wiring) {
     // configured, the builtin names it actually has, and the D6 install roots
     // (project = this workspace, user = user root) via the existing
     // skill-inventory root resolution.
-    const registry = createMcpRegistry({ store })
-    const record = await registry.read()
+    const record = await resolveMcpInventory(store)
     const localMcpIdentities = record.kind === 'ok' ? Object.keys(record.servers) : []
     const bound = bindPackageSelection(pkg, { localMcpIdentities })
     const inventoryResult = await wiring.inventory(call.options)
@@ -669,8 +670,7 @@ export function createPackageVerbs(wiring) {
       if (!isSegment(presetId)) return { kind: 'error', text: 'capabilities preset-import: presetId must be a valid store segment' }
       const name = typeof spec.name === 'string' && spec.name.length ? spec.name : /** @type {Record<string, unknown>} */ (spec.document).name
       const store = wiring.openStore()
-      const registry = createMcpRegistry({ store })
-      const record = await registry.read()
+      const record = await resolveMcpInventory(store)
       const localMcpIdentities = record.kind === 'ok' ? Object.keys(record.servers) : []
       const selection = /** @type {Record<string, unknown>} */ (/** @type {Record<string, unknown>} */ (spec.document).selection ?? {})
       const bound = bindImportedSelection(selection, { localMcpIdentities })

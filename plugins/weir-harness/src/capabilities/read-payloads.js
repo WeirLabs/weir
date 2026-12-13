@@ -103,6 +103,12 @@ export async function buildListPayload(deps, options) {
     mcpUnavailable: listing.unavailable ?? null,
     mcpCapabilities: listing.capabilities ?? null,
     mcpRegistryRevision: Number.isSafeInteger(listing.registryRevision) ? listing.registryRevision : 0,
+    // A composition without an MCP manager has no management mode. Keep
+    // that skills-only wire contract unchanged on both command and remote.
+    ...(deps.mcpManager ? {
+      mcpMode: listing.mcpMode ?? 'classic',
+      mcpLegacyMigration: listing.legacyMigration ?? null,
+    } : {}),
   }
 }
 

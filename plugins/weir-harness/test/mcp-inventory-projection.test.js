@@ -20,7 +20,7 @@ const MANAGED_KEYS = [
   'lastMount', 'lastTest', 'startErrors', 'liveReconnect', 'processExit',
   'stderr', 'readOnly', 'config', 'fingerprint',
 ]
-const PAYLOAD_KEYS = ['skills', 'mcpServers', 'mcpWarnings', 'mcpUnavailable', 'mcpCapabilities', 'mcpRegistryRevision']
+const PAYLOAD_KEYS = ['skills', 'mcpServers', 'mcpWarnings', 'mcpUnavailable', 'mcpCapabilities', 'mcpRegistryRevision', 'mcpMode', 'mcpLegacyMigration']
 const fingerprintOf = entry => createHash('sha256').update(JSON.stringify(entry)).digest('hex')
 
 function serverEntry(identity, { secret = false } = {}) {
@@ -261,7 +261,8 @@ test('REAL manager.list → payload → shipped client preserves mixed rows and 
   f.face.publicNames.set('mcp__docs__read', { identity: 'docs', generation: 1 })
 
   const listing = await f.face.list()
-  expect(Object.keys(listing)).toEqual(['managed', 'unmanaged', 'warnings', 'registryRevision', 'capabilities'])
+  expect(Object.keys(listing)).toEqual(['managed', 'unmanaged', 'warnings', 'registryRevision', 'capabilities', 'mcpMode'])
+  expect(listing.mcpMode).toBe('classic')
   expect(listing.managed.map(row => row.identity)).toEqual(['docs', 'degraded'])
   expect(listing.unmanaged).toEqual([{ serverName: 'host-public', state: 'unmanaged', readOnly: true }])
   expect(listing.warnings).toEqual([{ code: 'default-missing', identity: 'missing' }])
@@ -319,6 +320,8 @@ test('REAL manager.list → payload → shipped client preserves mixed rows and 
   expect(payload.mcpUnavailable).toBeNull()
   expect(payload.mcpCapabilities).toEqual({ credentials: true, ephemeral: false })
   expect(payload.mcpRegistryRevision).toBe(41)
+  expect(payload.mcpMode).toBe('classic')
+  expect(payload.mcpLegacyMigration).toBe(null)
   expect(partition.mcpManaged.map(row => row.state)).toEqual(['mounted', 'degraded'])
   expect(partition.mcpUnmanaged).toEqual([{ serverName: 'host-public', state: 'unmanaged', readOnly: true }])
   expect(clientModel.mcpStateOf(partition.mcpManaged[0])).toBe('mounted')
@@ -382,23 +385,26 @@ test('absent and corrupt registries stay distinct through payload and client par
   const f = await managerFixture({ current: { kind: 'absent' }, entries: [], rows: [residueRow('orphan'), hostRow()] })
   const capabilities = { credentials: true, ephemeral: false }
   const unmanaged = [{ serverName: 'host-public', state: 'unmanaged', readOnly: true }]
-  expect(await f.face.list()).toEqual({ managed: [], unmanaged, warnings: [], registryRevision: 0, capabilities })
+  expect(await f.face.list()).toEqual({ managed: [], unmanaged, warnings: [], registryRevision: 0, capabilities, mcpMode: 'classic' })
   let { payload, partition } = await f.read()
   expect(Object.keys(payload)).toEqual(PAYLOAD_KEYS)
   expect(payload).toEqual({
     skills: [], mcpServers: unmanaged, mcpWarnings: [], mcpUnavailable: null,
     mcpCapabilities: capabilities, mcpRegistryRevision: 0,
+    mcpMode: 'classic', mcpLegacyMigration: null,
   })
   expect(partition).toEqual({ skills: [], mcpManaged: [], mcpUnmanaged: unmanaged })
 
   f.state.current = { kind: 'corrupt' }
   expect(await f.face.list()).toEqual({
     managed: [], unmanaged, unavailable: { status: 'corrupt' }, registryRevision: 0, capabilities,
+    mcpMode: 'classic',
   })
   ;({ payload, partition } = await f.read())
   expect(payload).toEqual({
     skills: [], mcpServers: unmanaged, mcpWarnings: [], mcpUnavailable: { status: 'corrupt' },
     mcpCapabilities: capabilities, mcpRegistryRevision: 0,
+    mcpMode: 'classic', mcpLegacyMigration: null,
   })
   expect(partition).toEqual({ skills: [], mcpManaged: [], mcpUnmanaged: unmanaged })
   f.dispose()

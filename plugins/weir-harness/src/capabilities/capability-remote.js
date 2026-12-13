@@ -327,7 +327,9 @@ export function createCapabilityMutationService(dependencies = {}) {
       const operations = first.faces.mcpOperations({ id: sessionId, header: { cwd: first.owner.cwd } }, { assertOwner })
       let result
       try {
-        result = batch ? await operations.executeBatch(request) : request?.action === 'preview' ? await operations.preview(request) : await operations.execute(request)
+        if (batch) result = await operations.executeBatch(request)
+        else if (request?.action === 'preview' || request?.action === 'migratePreview') result = await operations.preview(request)
+        else result = await operations.execute(request)
       } catch (cause) {
         result = { status: cause?.code === 'owner-changed' ? 'owner-changed' : 'validation-failed', saved: false, error: mcpDiagnostic(cause, { code: cause?.code ?? 'validation-failed' }) }
       }

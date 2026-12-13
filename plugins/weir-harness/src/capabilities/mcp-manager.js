@@ -16,6 +16,8 @@ import { materializeMcpClientConfig } from './mcp-credentials.js'
 import { hasMcpSecrets, redactMcpEntry, fingerprintMcpEntry } from './mcp-config.js'
 import { createMcpProcessAdapter } from './mcp-process.js'
 import { mcpDiagnostic, sanitizeMcpText } from './mcp-diagnostics.js'
+import { isConnectorsModeActive, projectConnectorsMcpInventory, previewLegacyMcpMigration, executeLegacyMcpMigration } from './connectors-mcp.js'
+import { createPresetInvalidation } from './preset-invalidation.js'
 
 const message = error => (error instanceof Error ? error.message : String(error))
 const now = () => Date.now()
@@ -34,6 +36,8 @@ export function createMcpManager(dependencies = {}) {
     const profileContext = ctx.get?.('profileContext')
     const store = dependencies.store ?? openCapabilityStore({ profileContext })
     const registry = dependencies.registry ?? createMcpRegistry({ store })
+    const isConnectorsMode = dependencies.isConnectorsMode ?? (() => isConnectorsModeActive(ctx))
+    const mounting = new Set()
     let defaultLifecycleActive = true
     const lifecycle = dependencies.lifecycle ?? {
       snapshotFor(sessionId) {
@@ -181,6 +185,10 @@ export function createMcpManager(dependencies = {}) {
     const syncIdentity = identity => reconcileAgents((_name, owner) => identityOf(owner) === identity)
 
     function syncSession(sessionId) {
+      if (isConnectorsMode()) {
+        ctx.emit?.('tools/change')
+        return
+      }
       let agent
       if (typeof agentsService?.get === 'function') agent = agentsService.get(sessionId)
       else agent = [...seenAgents].find(candidate => candidate?.session?.id === sessionId)
@@ -289,9 +297,9 @@ export function createMcpManager(dependencies = {}) {
       const release = registerMcpFacadeBridge(groupId, {
         host, identity, generation,
         ...(deferLoading === true ? { deferLoading: true } : {}),
-        admit: agent => gate.permit(agent, identity, generation),
-        assertPermit: gate.assertPermit,
-        isEnabledFor: agent => gate.enabledFor(agent, identity),
+        admit: agent => gateFace.permit(agent, identity, generation),
+        assertPermit: gateFace.assertPermit,
+        isEnabledFor: agent => gateFace.enabledFor(agent, identity),
         drain,
         onRegister: (name, captureRollback, definition) => registerPublicName(name, identity, generation, captureRollback, record, definition),
         onUnregister: name => unregisterPublicName(name, identity, generation, record),
@@ -363,6 +371,10 @@ export function createMcpManager(dependencies = {}) {
     }
     async function reconcileFenced(identity, entry, token) {
       try {
+        if (isConnectorsMode()) {
+          abortOperation(token)
+          return { status: 'unsupported', identity, saved: false }
+        }
         const current = await registry.read()
         const registered = current.kind === 'ok' ? current.servers[identity] : null
         if (!registered || registered.generation !== entry.generation || (registered.incarnation ?? null) !== (entry.incarnation ?? null)) {
@@ -385,6 +397,8 @@ export function createMcpManager(dependencies = {}) {
           afterCleanup()
         }
         const prepared = await prepare(entry)
+        if (isConnectorsMode()) throw Object.assign(new Error('Classic MCP mounting is paused'), { code: 'unsupported' })
+        mounting.add(identity)
         let attempt = null
         const result = await mount.mount({
           identity,
@@ -430,7 +444,7 @@ export function createMcpManager(dependencies = {}) {
         startErrors.push({ identity, reason: diagnostic.message })
         onError(`mcp-mount-${status}:${identity}`, cause)
         return { status, identity, generation: entry.generation, incarnation: entry.incarnation ?? null, saved: true, error: diagnostic, mount: { state: cleanupStatus ?? 'degraded' }, next: { action: cleanupStatus ? 'recover-residue' : 'retry-or-edit' } }
-      }
+      } finally { mounting.delete(identity) }
     }
 
     function removeRuntime(identity, suppliedToken = null) {
@@ -460,9 +474,11 @@ export function createMcpManager(dependencies = {}) {
     }
 
     async function probe(entry, { targetIdentity = entry.identity } = {}) {
+      if (isConnectorsMode()) return { status: 'unsupported', identity: targetIdentity }
       let attempt = null
       try {
         const prepared = await prepare(entry)
+        if (isConnectorsMode()) return { status: 'unsupported', identity: targetIdentity }
         const result = await mount.probe({
           identity: undefined,
           generation: 0,
@@ -492,7 +508,18 @@ export function createMcpManager(dependencies = {}) {
     }
 
     let started = false
-    async function start() {
+    let lastMode = isConnectorsMode()
+    let transition = Promise.resolve()
+    // Keep the outer lifecycle queue separate from both per-identity FIFOs.
+    // A pause waits for startup and queues behind any in-progress CRUD mount.
+    function schedule(operation) {
+      const result = transition.then(operation)
+      transition = result.catch(cause => onError('mcp-mode-transition-failed', cause))
+      return result
+    }
+    function start() { return schedule(startClassic) }
+    async function startClassic() {
+      if (isConnectorsMode() || !defaultLifecycleActive) return { mounted: 0, skipped: 'connectors-mode' }
       if (started) return { mounted: mount.mounted.size, alreadyStarted: true }
       started = true
       const swept = await mount.sweepResidue(listEntryIds())
@@ -508,13 +535,39 @@ export function createMcpManager(dependencies = {}) {
       }
       let mountedCount = 0
       for (const entry of Object.values(current.servers)) {
+        if (isConnectorsMode() || !defaultLifecycleActive) break
         const result = await reconcileOne(entry.identity, entry)
         if (result.status === 'mounted') mountedCount += 1
         else if (result.status !== 'saved-degraded') startErrors.push({ identity: entry.identity, reason: result.status })
       }
       return { mounted: mountedCount }
-
     }
+    function pauseForConnectors() {
+      return schedule(async () => {
+        started = false
+        const ids = new Set([...mount.mounted.keys(), ...mounting])
+        const results = await Promise.all([...ids].map(id => removeRuntime(id)))
+        for (const result of results) if (!result.removed) onError(`mcp-pause-${result.status}:${result.identity}`)
+        return { mounted: mount.mounted.size, results }
+      })
+    }
+    function resumeClassic() { return start() }
+    const invalidation = createPresetInvalidation({ emit: (...args) => ctx.emit?.(...args), projections: () => ctx.get?.('sessionProjections') })
+    function syncMode() {
+      if (!defaultLifecycleActive) return transition
+      const active = isConnectorsMode()
+      if (lastMode === active) return transition
+      lastMode = active
+      if (active) pauseForConnectors()
+      else resumeClassic()
+      ctx.emit?.('tools/change')
+      for (const agent of seenAgents) invalidation.agentCreated({ agent })
+      return transition
+    }
+    ctx.on?.('plugin-manager/changed', syncMode)
+    ctx.on?.('internal/service', name => {
+      if (name === 'connectors' || name === 'mcpManager') return syncMode()
+    })
     const healthy = (identity, state = runtime.snapshot(identity)) => state?.phase === 'mounted' && mount.mounted.has(identity)
       && (mount.mounted.get(identity)?.state ?? 'mounted') === 'mounted'
 
@@ -615,6 +668,7 @@ export function createMcpManager(dependencies = {}) {
      */
     async function recoverResidue({ identity = null, assertOwner = null } = {}) {
       const current = await registry.read()
+      if (isConnectorsMode()) return { status: 'unsupported', results: [] }
       if (current.kind !== 'ok' && current.kind !== 'absent') return { status: 'unavailable', skipped: current.kind, results: [] }
       const servers = current.kind === 'ok' ? current.servers : {}
       const orphans = listEntryIds().filter(isMcpResidueId).map(residueIdentity).filter(id => id && !servers[id])
@@ -637,6 +691,7 @@ export function createMcpManager(dependencies = {}) {
     }
 
     async function adopt(entry) {
+      if (isConnectorsMode()) return { status: 'unsupported', saved: false }
       const holder = hostRowHoldingReservation(listRows(), entry.client?.serverName ?? entry.transport?.serverName ?? entry.identity)
       if (holder) return { status: 'conflict', reason: `host row "${holder.id ?? entry.identity}" still holds the serverName reservation — disable it in the host configuration; the managed client mounts afterwards. Until then the server stays unmanaged.` }
       return serialize(entry.identity, async () => {
@@ -644,6 +699,7 @@ export function createMcpManager(dependencies = {}) {
         try {
           const current = await registry.read()
           const revision = current.kind === 'ok' ? current.revision : 0
+          if (isConnectorsMode()) { abortOperation(token); return { status: 'unsupported', saved: false } }
           const registered = await registry.register(entry, revision)
           if (registered.status !== 'committed') { abortOperation(token); return { status: 'registry-failed', result: registered.status } }
           const latest = await registry.read()
@@ -680,18 +736,35 @@ export function createMcpManager(dependencies = {}) {
       holdsReservation: hostRowHoldingReservation,
       redactEntry: redactMcpEntry, fingerprintEntry: fingerprintMcpEntry,
     })
-    const list = () => inventory.list()
+    async function list() {
+      await syncMode()
+      if (isConnectorsMode()) return projectConnectorsMcpInventory({
+        ctx, registry, listRows, isResidue: isMcpResidueId, groupPrefix: MCP_GROUP_PREFIX, ownership, credentials: credentialsFor(),
+      })
+      return { ...await inventory.list(), mcpMode: 'classic' }
+    }
+    const migrationServices = () => ({ registry, mcpManager: ctx.get?.('mcpManager'), configEditor: ctx.get?.('configEditor'), credentials: credentialsFor() })
 
     const gateFace = {
-      admit: (agent, identity, generation) => gate.admit(agent, identity, generation),
-      permit: (agent, identity, generation) => gate.permit(agent, identity, generation),
-      assertPermit: gate.assertPermit,
-      enabledFor: (agent, identity) => gate.enabledFor(agent, identity),
+      admit: (agent, identity, generation) => isConnectorsMode() ? Promise.resolve(false) : gate.admit(agent, identity, generation),
+      permit: (agent, identity, generation) => isConnectorsMode() ? Promise.resolve(null) : gate.permit(agent, identity, generation),
+      assertPermit: value => !isConnectorsMode() && gate.assertPermit(value),
+      enabledFor: (agent, identity) => !isConnectorsMode() && gate.enabledFor(agent, identity),
       drain,
     }
     try { ctx.reflect?.provide?.('weirMcpGate', gateFace) } catch { /* older row */ }
     const face = {
       start, startErrors, adopt, gate: gateFace, drain, registry, runtime,
+      mcpMode: () => isConnectorsMode() ? 'connectors' : 'classic', pauseForConnectors, resumeClassic,
+      previewMigration: () => previewLegacyMcpMigration(migrationServices()),
+      async executeMigration({ identities, assertOwner } = {}) {
+        await syncMode()
+        if (!isConnectorsMode() || mount.mounted.size) return { status: 'unsupported', saved: false, results: [] }
+        return executeLegacyMcpMigration({ ...migrationServices(), identities, assertOwner: async phase => {
+          await assertOwner?.(phase)
+          if (!defaultLifecycleActive || !isConnectorsMode()) throw Object.assign(new Error('MCP mode changed'), { code: 'owner-changed' })
+        } })
+      },
       recoverResidue,
       list, syncSession,
       publicNames,

@@ -338,6 +338,31 @@ test('the existing selection row registers mcp_install without a new package exp
   expect(registered.some(tool => tool.name === 'mcp_install')).toBe(true)
 })
 
+test('Connectors hides mcp_install dynamically and direct calls refuse without any effects', async () => {
+  let inclusion
+  const services = { tools: { include(view) { inclusion = view; return () => {} } }, mcpManager: {}, connectors: {} }
+  const ctx = { skills: { registerProvider() {} }, get: key => services[key], on() {}, effect: run => run() }
+  createSkillSelectionPlugin()(ctx)
+  const agent = { session: { id: 'test' } }
+  expect(inclusion.getAll(agent)).toEqual([])
+  delete services.connectors
+  expect(inclusion.get('mcp_install', agent).name).toBe('mcp_install')
+  services.connectors = {}
+  expect(inclusion.get('mcp_install', agent)).toBe(undefined)
+  let effects = 0
+  const effect = () => { effects++ }
+  const tool = createMcpInstallTool({ isConnectorsMode: () => true, operationsFor: effect,
+    captureOwnership: effect, userQuestions: effect, mutate: effect, describeExecution: effect })
+  for (const action of ['preview', 'install']) {
+    const result = await tool.execute({ action, plan: plan() }, { agent })
+    expect(result.status).toBe('unsupported')
+    expect(result.saved).toBe(false)
+    expect(result.error.code).toBe('CONNECTORS_MODE_ACTIVE')
+    expect(result.next.action).toBe('use-dsh-connectors')
+  }
+  expect(effects).toBe(0)
+})
+
 test('the confirmation card shows the exact non-secret argv and the plan digest stays stable', async () => {
   const h = harness()
   const argvPlan = { ...plan(), args: ['--port=8080', 'FOO=bar', { ref: 'MCP_CLI_TOKEN' }] }

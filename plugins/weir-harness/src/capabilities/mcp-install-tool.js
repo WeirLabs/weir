@@ -186,6 +186,11 @@ export function createMcpInstallTool(dependencies) {
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
     async execute(args, exec) {
+      if (dependencies.isConnectorsMode?.() === true) {
+        return failure('unsupported', 'CONNECTORS_MODE_ACTIVE', 'Official DSH Connectors mode is active; configure MCP servers in DSH Plugins -> Connectors, then Select and Apply them in Weir.', {
+          next: { action: 'use-dsh-connectors' },
+        })
+      }
       const agent = exec?.agent
       const session = agent?.session
       if (delegated(agent)) return delegatedResult()
