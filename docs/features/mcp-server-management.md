@@ -1,14 +1,24 @@
 # MCP server 管理
 
-> 在一个管理面里安全地添加、编辑、探测、重启、删除和导入 MCP server，同时保持「安装」「本会话启用」「新会话默认启用」彼此独立。
+> 按 DSH 官方「连接器（Connectors）」插件启用状态自动实行单源双模切换：未启用时保留完整 Weir 自管 MCP 体系并引导迁移；启用后切换至官方连接器单源，Weir 专注会话级启用/禁用与可逆一键迁移。
 
 ## 概述
 
-Weir 的 MCP 管理面以注册表为唯一配置权威，覆盖官方 `stdio` 与 `streamable-http` 两种 transport。面板、用户命令和 AI 安装共用同一组 Host operations；只有真实 strict mount 才算成功，fiber ready、进程启动或工具 schema 存在都不能冒充连接健康。
+Weir 在 DSH 0.3 上提供**单源双模** MCP 管理体验，依据运行时官方连接器服务是否激活（`ctx.get('connectors') && ctx.get('mcpManager')`）自动切换，并在插件开闭时动态平滑过渡：
 
-管理操作不静默扩大权限：安装不会自动 Select、Apply 或设置默认值。每个注册还有独立 `incarnation` 与递增 `generation`，用于区分「同一个逻辑 server 的编辑/重启」与「删除后重新创建的另一个注册」。
+- **经典 Weir 模式（官方连接器插件未启用）**：保留完整的 Weir 自有 MCP 注册表与严格挂载体系，覆盖官方 `stdio` 与 `streamable-http` 两种 transport，面板、用户命令与主 Orchestrator 的 `mcp_install` 共用同一组 Host operations；同时在 MCP 页签顶部展示迁移引导横幅，提示用户可启用官方连接器并一键迁移。
+- **官方连接器单源模式（官方连接器插件已启用）**：Weir 自动卸载自有注册表中的 MCP 进程、停用私有增删改/JSON 导入与 `mcp_install`，完全以官方 `mcpManager` / Connectors 服务器作为唯一库存来源；Weir 仅负责**会话级启用与禁用**（Select + Apply，新建会话无工作区默认时默认不勾选）及预设/默认绑定，并提供**一键非破坏性迁移**将旧版 Weir MCP 服务器复制到官方 `@deepseek-ai/dsh-mcp-manager/server` 行，**绝不删除**本地 Weir 注册表与凭据（关闭连接器插件即可瞬间无损回退至经典模式）。
 
+两种模式下管理操作均不静默扩大权限：安装或迁移不会自动 Select、Apply 或改写任何会话选择。经典模式中每个注册带有独立 `incarnation` 与递增 `generation`，用于区分「同一个逻辑 server 的编辑/重启」与「删除后重新创建的另一个注册」；连接器模式中官方服务器以固定 `incarnation: 'dsh-connectors'` 参与快照核验。
 ## 用户可见行为
+
+### 双模切换与一键非破坏性迁移（DSH 0.3 Connectors）
+
+- **经典模式引导横幅**：未启用官方连接器插件时，MCP 页签顶部显示通知横幅，引导用户前往「插件 → 实验性插件 → 连接器」开启官方 Connectors，其余 Add/Edit/Test/Restart/Remove/JSON 导入与 `mcp_install` 全部照常工作。
+- **官方连接器单源视图**：启用官方连接器插件后，Weir 自动停止自有 MCP 进程并隐藏 `+ Add`、`Paste JSON`、`Edit`/`Restart`/`Enable-Disable default`/`Recover`/`Remove` 及 `mcp_install`；列表展示每个官方连接器或自定义 MCP 服务器的来源标签（`Connector` / `Custom MCP`）、实时宿主状态（`Connected · N tools` / `Needs authorization` / `Needs credentials` / `Disabled in Connectors` / `Connecting…` / `Reconnecting…` / `Failed`）及会话启用复选框。全局配置、OAuth 登录、探测与删除统一引导至 DSH「插件 → 连接器」。
+- **四面会话级隔离（仅作用于 `weir` 与 `weir-creative` 预设）**：新会话无工作区保存默认时 MCP 默认空集（`[]`），须显式勾选并 Apply 才会对本会话暴露。对未启用服务器，Weir 通过预设级 `ToolRegistry` root（`ctx.tools.setRoot`）、`ctx.tools.guard` 与 `system-prompt/assemble` 同步隐藏普通工具与 `toolLoading: 'on-demand'` 按需加载器及 Agent 本层已加载工具、阻断工具与共享资源调用（`list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource`），并过滤 `mcp:<server>` / `mcp:<server>:tools` / `mcp-resource-servers` 提示词段落；普通非 Weir 预设不受任何影响。
+- **两阶段一键非破坏性迁移**：连接器模式下若本地 Weir 注册表存在已保存服务器，MCP 页签展示迁移入口：先执行零副作用脱敏预览（分类为 `Ready to migrate` / `Already in DSH (skipped)` / `Manual setup required`），用户确认后将可迁移项逐条写入官方 `@deepseek-ai/dsh-mcp-manager/server` 行（`id: mcp-server-<serverName>`），直接将 Weir `secretRefs` 转写为 `${credential:...}` 模板（遗留明文先暂存为独立凭据再写模板，不写明文进配置、不覆盖已有官方条目）。迁移**绝不删除或改写**本地 Weir 注册表文件与旧凭据；日后关闭实验性连接器插件，Weir 会自动切回经典模式并原样恢复原有本地 MCP 配置。
+- **AI 安装指引自动分流**：经典模式下 `mcp-server-setup` 技能引导主 Orchestrator 调用 `mcp_install` 预览并走 Host 确认；连接器模式下 `mcp_install` 从模型工具目录隐藏且直接调用返回 `CONNECTORS_MODE_ACTIVE` 拒绝，`mcp-server-setup` 自动引导用户到 DSH 官方连接器页面配置后再回 Weir 会话 Select + Apply。
 
 ### 生命周期与真实库存
 

@@ -4,7 +4,7 @@
 
 ## 概述
 
-本特性把 Weir 会话的 Skill 与 MCP 配置收敛为一份**显式的已选集合**：编辑先进入草稿，确认（Apply）后才生效并持久化；持久化由 Weir 自管的带锁侧文件承担，不依赖宿主 storage 的跨进程保证。Skill 侧保持官方形状（宿主注册表 + stock `tool-skill`），MCP 侧由 Weir 作为唯一挂载入口（managed/unmanaged 区分）。
+本特性把 Weir 会话的 Skill 与 MCP 配置收敛为一份**显式的已选集合**：编辑先进入草稿，确认（Apply）后才生效并持久化；持久化由 Weir 自管的带锁侧文件承担，不依赖宿主 storage 的跨进程保证。Skill 侧保持官方形状（宿主注册表 + stock `tool-skill`）；MCP 侧按 DSH 官方连接器插件启用状态实行单源双模——未启用时由 Weir 独占挂载（managed/unmanaged 区分），启用后由官方 `mcpManager` / Connectors 独占连接、Weir 专注会话级门控与启用/禁用。
 
 当前实施进度：**全部任务组已交付**。存储层、选择 provider、Apply 事务、生命周期、MCP 会话级关闭、预设库与工作区默认值、管理界面（右侧栏 Capabilities 面板 + Badge 入口）与打包导出/两阶段导入均已落地（最后两者经 OpenSpec 变更 `capability-manager-ux`）；自定义 Skill 扫描路径（OpenSpec 变更 `add-custom-skill-scan-paths`）随后落地，Skill 发现根可由用户在 Skills 视图按 Profile 增删；该入口再经 OpenSpec 变更 `compact-skill-path-management` 从常驻卡片收敛为工具栏 folder 图标 + 按需浮层（纯客户端呈现变更，注册表、选择与 Apply 语义不变；该变更的真实 GUI 验收已完成，右侧栏面板与 composer 弹层两种外壳都经过实况验收，证据见下文「真实 GUI 证据」两条）；焦点呈现再经 OpenSpec 变更 `capability-toolbar-click-focus` 改为按输入方式区分（鼠标/触控点击不留外框、键盘导航保留可见焦点，纯客户端呈现变更；该变更的真实 GUI 验收已完成，鼠标点击与 Tab／Shift+Tab 导航均已验证，证据见下文「输入方式焦点」）。
 
@@ -161,6 +161,8 @@ Weir 是自身所管理 MCP server 的唯一挂载入口：用户经 Weir 配置
 | 工具 schema | **按 live agent 实时收敛**：manager 为每个实际 agent × public tool name 维护独立 deny；初次发现、late registration、动态注销/重注册与 runtime phase 变化都会差分同步。已接受 Apply 在响应前同步当前 agent：enable 撤销 deny、disable 增加 deny，因此同一 agent 的后续模型请求会按当前 accepted set 增删 schema，无需重建 agent；其他会话不被这次 Apply 改动。保证边界是后续模型请求的 per-agent 可见性，不把 Host 全局工具表的瞬时状态当作授权；历史消息与 remembered tool name 不清除，旧名调用仍由 execution admission 拒绝 |
 | 宿主直接配置／ACP／其他预设挂载的 server | **不提供任何保证**：一律显示为 **unmanaged**，管理器不提供关闭开关、不声称已关闭、不计入关闭统计 |
 
+
+**官方连接器单源模式（`dual-mode-connectors-mcp`）**：当 DSH 0.3 实验性官方连接器插件激活（`ctx.get('connectors') && ctx.get('mcpManager')`）时，Weir 自动卸载自有 MCP 组并切入官方连接器单源模式：新会话无工作区默认时 MCP 基线固定为空集（`[]`），避免全局开启的连接器自动污染所有 Weir 会话；[connectors-mcp-gate.js](<../../plugins/weir-harness/src/capabilities/connectors-mcp-gate.js>) 在 `weir` 与 `weir-creative` 预设作用域内通过 `ctx.tools.setRoot`（同时覆写继承层工具、`on-demand` `load_tools` 以及 `McpToolLoader` 注册到 Agent 本层的已加载工具）、`ctx.tools.guard`（拦截未启用服务器工具与共享 `list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource` 的 `args.server`）以及 `system-prompt/assemble`（过滤 `mcp:<server>` / `mcp:<server>:tools` / `mcp-resource-servers`）实现四面会话级隔离，对非 Weir 预设零干扰。Apply、工作区默认与便携预设（v1/v2）均针对当前活跃模式的受控库存校验和绑定 MCP 标识；本地 Weir MCP 注册表原样保留，关闭连接器插件即可瞬时恢复经典模式。完整迁移与 UI 契约见 [MCP server 管理](mcp-server-management.md)。
 **软化条款（如实记录）**：准入基于 Weir 注册层派生的 configured identity 与 registration generation（重连以同 identity 的新 generation 续接，同名不同 identity 不继承授权），范围限于 Weir 管理的 server；宿主发布的权威身份/generation 与 SDK 最终准入是未授权的后续依赖。`tools/pre-execute` 只作额外早拒，唯一防线是包装定义的最后一刻校验。资源请求的排空围栏依赖 manager 注入的 drain（facade 构造参数）：未挂 manager 行的组合没有受管 server 与资源面，该排空保证在那类组合中属 **unsupported**（准入保持仅 admit 行为），不被沉默声称。
   完整替换生命周期、registration incarnation、strict readiness、异步 disposal 与 secret containment 见 [MCP server 管理](mcp-server-management.md)：edit/restart 保留 incarnation，remove/re-add 强制重新 Apply，替换期间新旧 generation 都在 readiness 前拒绝。
 
