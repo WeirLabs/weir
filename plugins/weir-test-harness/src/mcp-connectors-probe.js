@@ -56,7 +56,7 @@ export function apply(ctx, config) {
 }
 
 function installTool(ctx) {
-  const inserts = [], removals = [], approvals = []
+  const inserts = [], rows = [], removals = [], approvals = []
   const registrations = new Map()
   ctx.on('user-questions/request', async ({ questions }, next) => {
     const [card] = questions
@@ -65,22 +65,27 @@ function installTool(ctx) {
     return { answers: [{ id: card.id, selected: ['Install MCP server'] }] }
   })
   ctx.reflect.provide('configEditor', {
-    configuration: () => inserts.map(options => ({ entry: { id: options.id, disabled: false, options }, inserted: true })),
+    // RC1 keeps one Loader entry per inserted row; identity is what authorizes removal.
+    configuration: () => rows,
     async insert(options) {
       const { serverName, ...registration } = options.config
       // Direct installs must exercise the real RC1 registration and probe. Leave
       // migration as a copy-only spy to test Classic fallback in this same boot.
       if (serverName !== 'legacy_srv') registrations.set(options.id, ctx.mcpManager.register(serverName, registration))
-      inserts.push(structuredClone(options))
+      const stored = structuredClone(options)
+      inserts.push(stored)
+      rows.push({ entry: { id: options.id, disabled: false, options: stored }, inserted: true })
     },
     async remove(entry) {
-      const index = inserts.indexOf(entry.options)
+      const index = rows.findIndex(item => item.entry === entry)
       if (index < 0) throw Error('Not an inserted row')
-      await registrations.get(entry.id)?.()
-      registrations.delete(entry.id)
-      inserts.splice(index, 1)
-      removals.push(entry.id)
-    },
+      const { id, options } = rows[index].entry
+      await registrations.get(id)?.()
+      registrations.delete(id)
+      inserts.splice(inserts.indexOf(options), 1)
+      rows.splice(index, 1)
+      removals.push(id)
+    }
   })
   const registry = join(IT_ROOT, 'home', 'weir', 'profiles', 'weir-it', 'capabilities', 'mcp', 'registry.json')
   const original = readFileSync(registry)
