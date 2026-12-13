@@ -1,0 +1,113 @@
+// Headless has no Connectors UI. Supply its service lifetime and editor boundary,
+// but let RC1 own both clients, resource tools, prompt sections and tool loading.
+import { randomUUID } from 'node:crypto'
+import { appendFileSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { skillSelectionFor } from '../../weir-harness/src/capabilities/skill-selection-plugin.js'
+import { readJsonl } from './jsonl.js'
+import { IT_ROOT } from './mock-kit.js'
+
+export const name = 'weir-it-mcp-connectors-probe'
+export const inject = ['tools', 'agentPresets', 'mcpManager', 'credentials']
+const servers = ['official_eager', 'official_ondemand']
+const log = join(IT_ROOT, 'ws', 'connectors-server.jsonl')
+const record = entry => appendFileSync(join(IT_ROOT, 'ws', 'connectors-report.jsonl'), JSON.stringify(entry) + '\n')
+
+export function apply(ctx, config) {
+  if (process.env.WEIR_IT_MCP_CONNECTORS !== '1') return
+  if (config?.scoped) return installTool(ctx)
+  // Only dispose this Cordis effect on rollback, not the real global manager.
+  const disable = ctx.reflect.provide('connectors', { disable: () => disable() })
+  for (const server of servers) {
+    ctx.mcpManager.register(server, {
+      transport: 'stdio', command: process.execPath,
+      args: [fileURLToPath(new URL('./mock-mcp-server.mjs', import.meta.url)), server],
+      env: { WEIR_IT_MCP_LOG: log, WEIR_IT_MCP_ORIGIN: 'official' },
+      toolLoading: server === 'official_eager' ? 'eager' : 'on-demand',
+    })
+  }
+  ctx.on('agent/created', async ({ agent }) => {
+    // Settle both clients before the first request so a slow connection cannot
+    // masquerade as successful default-off gating.
+    const pending = await ctx.mcpManager.whenSettled(AbortSignal.timeout(15000))
+    if (pending.length) throw new Error(`Official MCP startup timed out: ${pending.join(', ')}`)
+    await ctx.credentials.set('WEIR_MCP_IT_LOG', log)
+    await ctx.credentials.set('WEIR_MCP_IT_TOKEN', process.env.WEIR_IT_MCP_CANARY)
+    // RC1 already provides a Host configEditor. Scope the spy to the same
+    // capabilities realm as the production rows, never writing the profile.
+    const unregister = await ctx.agentPresets.register({ id: 'weir', plugins: [
+      {
+        id: 'capabilities', name: 'cordis:group', group: true,
+        isolate: { weirMcpGate: true, weirMcpManager: true, configEditor: true },
+        config: [
+          { id: 'connectors-control', name: 'weir-test-harness/mcp-connectors-probe', config: { scoped: true } },
+          { id: 'weir-skill-selection', name: 'weir-test-harness/skill-selection', config: {
+            readPresetId: 'weir', machineId: 'weir-it-machine', includeDefaultRoots: false,
+          } },
+          { id: 'weir-mcp-manager', name: 'weir-harness/mcp-manager' },
+        ],
+      },
+    ] })
+    ctx.on('dispose', unregister)
+    await ctx.agentPresets.select(agent, 'weir')
+  })
+}
+
+function installTool(ctx) {
+  const inserts = []
+  ctx.reflect.provide('configEditor', {
+    configuration: () => inserts.map(options => ({ entry: { id: options.id, disabled: false, options }, inserted: true })),
+    insert: async options => { inserts.push(structuredClone(options)) },
+  })
+  const registry = join(IT_ROOT, 'home', 'weir', 'profiles', 'weir-it', 'capabilities', 'mcp', 'registry.json')
+  const original = readFileSync(registry)
+  ctx.tools.register({
+    name: 'mcp_connectors_probe', description: 'Drive session selection, migration and Connectors plugin disposal in the integration fixture.',
+    parameters: { type: 'object', properties: { op: { type: 'string', enum: ['enable', 'revoke', 'migrate', 'disable'] } }, required: ['op'] },
+    output: { schema: { type: 'object' }, render: ({ op }, value) => [{ type: 'text', text: `${op}:${value.status}` }] },
+    async execute({ op }, { agent }) {
+      const sessionId = agent.session.id
+      const cwd = agent.session.header.cwd
+      const selection = skillSelectionFor(agent.ctx)
+      const manager = ctx.get('weirMcpManager')
+      const current = selection.lifecycle.snapshotFor(sessionId)
+      const entry = { op, sessionId, mode: manager.mcpMode(), mounted: manager.mounted.size,
+        revision: current.revision, accepted: current.mcpServers }
+      if (op === 'disable') {
+        const logLength = readJsonl(log).length
+        await ctx.get('connectors').disable() // emits internal/service
+        // list awaits the manager's transition queue. Never call start/resume here.
+        await manager.list()
+        record({ op, sessionId, logLength, mode: manager.mcpMode(), mounted: [...manager.mounted.keys()],
+          preserved: original.equals(readFileSync(registry)), errors: manager.startErrors })
+        return { status: manager.mcpMode() }
+      }
+      if (op === 'migrate') {
+        const operations = selection.mcpOperations(agent.session)
+        const before = readFileSync(registry)
+        const preview = await operations.preview({ action: 'migratePreview' })
+        const previewInserts = inserts.length
+        const untouched = before.equals(readFileSync(registry))
+        const result = await operations.execute({ action: 'migrateExecute' })
+        const after = await manager.list()
+        const reflected = after.managed.find(server => server.identity === 'legacy_srv')?.source
+        record({ ...entry, preview, previewInserts, result, inserts, reflected,
+          preserved: untouched && before.equals(readFileSync(registry)) })
+        return { status: result.status }
+      }
+      if (op === 'enable') {
+        const listing = await manager.list()
+        entry.managed = Object.fromEntries(listing.managed.map(server => [server.identity, server.connectorStatus]))
+        entry.source = selection.initialReport(sessionId)?.source
+        entry.preset = ctx.agentPresets.composedPreset(agent.ctx)
+      }
+      record(entry)
+      const outcome = await selection.applySelection({ sessionId, cwd, presetId: 'weir' }, {
+        requestId: randomUUID(), expectedRevision: current.revision,
+        selection: { skills: current.skills, mcpServers: op === 'enable' ? servers : [] }, unresolved: [],
+      }, { cwd, scope: agent })
+      return { status: outcome.status }
+    },
+  })
+}

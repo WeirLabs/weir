@@ -40,7 +40,7 @@
 - insert:
     - id: weir-it-credentials
       name: '@deepseek-ai/dsh-credentials-local'
-      disabled: !!js process.env.WEIR_IT_MCP_MANAGEMENT !== '1'
+      disabled: !!js "process.env.WEIR_IT_MCP_MANAGEMENT !== '1' && process.env.WEIR_IT_MCP_CONNECTORS !== '1'"
       config:
         path: !!js process.env.WEIR_IT_ROOT + '/home/credentials.yaml'
     # Desktop/web archive provider, only for the durable blackboard probe.
@@ -51,7 +51,7 @@
       name: 'weir-test-harness/mock-llm'
     - id: weir-skill-selection
       name: 'weir-test-harness/skill-selection'
-      disabled: !!js "Boolean(process.env.WEIR_IT_SKILL_COMPOSITION || process.env.WEIR_IT_CAPABILITY_REMOTE || process.env.WEIR_IT_CAPABILITY_DUAL || process.env.WEIR_IT_APPLY_TX || process.env.WEIR_IT_COLD_SESSION || process.env.WEIR_IT_LIFECYCLE || process.env.WEIR_IT_MCP || process.env.WEIR_IT_MCP_MANAGEMENT || process.env.WEIR_IT_PRESET || process.env.WEIR_IT_PRESET_SURFACE || process.env.WEIR_IT_CUSTOM_SKILL_PATHS)"
+      disabled: !!js "Boolean(process.env.WEIR_IT_SKILL_COMPOSITION || process.env.WEIR_IT_CAPABILITY_REMOTE || process.env.WEIR_IT_CAPABILITY_DUAL || process.env.WEIR_IT_APPLY_TX || process.env.WEIR_IT_COLD_SESSION || process.env.WEIR_IT_LIFECYCLE || process.env.WEIR_IT_MCP_CONNECTORS === '1' || process.env.WEIR_IT_MCP || process.env.WEIR_IT_MCP_MANAGEMENT || process.env.WEIR_IT_PRESET || process.env.WEIR_IT_PRESET_SURFACE || process.env.WEIR_IT_CUSTOM_SKILL_PATHS)"
       config:
         readPresetId: weir
     - id: weir-it-tool-skill
@@ -88,6 +88,7 @@
       config:
         - id: weir-mcp-manager
           name: 'weir-harness/mcp-manager'
+          disabled: !!js process.env.WEIR_IT_MCP_CONNECTORS === '1'
           config:
             startupTimeoutMs: !!js Number(process.env.WEIR_IT_MCP_STARTUP_TIMEOUT_MS || 15000)
         - id: weir-it-mcp-probe
@@ -99,6 +100,14 @@
           disabled: !!js process.env.WEIR_IT_MCP_MANAGEMENT !== '1'
           config:
             enabled: !!js process.env.WEIR_IT_MCP_MANAGEMENT === '1'
+    # Connectors uses a real scoped Weir capabilities group instead of the
+    # host-level manager and selection rows. The official fleet stays global.
+    - id: weir-it-official-mcp-manager
+      name: '@deepseek-ai/dsh-mcp-manager'
+      disabled: !!js process.env.WEIR_IT_MCP_CONNECTORS !== '1'
+    - id: weir-it-mcp-connectors-probe
+      name: 'weir-test-harness/mcp-connectors-probe'
+      disabled: !!js process.env.WEIR_IT_MCP_CONNECTORS !== '1'
     - id: weir-it-preset-probe
       name: 'weir-test-harness/preset-probe'
       config:
