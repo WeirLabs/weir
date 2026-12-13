@@ -651,6 +651,30 @@ window.__ModuleLoader__.load({
 			return MCP_STATES.has(server?.state) ? server.state : "unknown";
 		}
 
+		function mcpModeOf(listing) {
+			return listing?.mcpMode === "connectors" ? "connectors" : "classic";
+		}
+
+		const CONNECTOR_STATUS = {
+			connected: ["success", "statusConnected"],
+			disabled: ["muted", "statusDisabled"],
+			"waiting-authorization": ["warn", "statusWaitingAuth"],
+			"waiting-credentials": ["warn", "statusWaitingCreds"],
+			connecting: ["muted", "statusConnecting"],
+			reconnecting: ["warn", "statusReconnecting"],
+			failed: ["danger", "statusFailed"],
+			closed: ["danger", "statusFailed"],
+			unknown: ["muted", "statusUnknown"],
+		};
+		function mcpConnectorStatusOf(server) {
+			const state = server?.connectorStatus ?? server?.state;
+			const key = state === "mounted" ? "connected" : state === "degraded" ? "failed"
+				: Object.hasOwn(CONNECTOR_STATUS, state) ? state : "unknown";
+			const [tone, label] = CONNECTOR_STATUS[key];
+			const labelKey = `capability.mcp.${label}`;
+			return { key, tone, labelKey, fallback: mcpDictionaries.en[labelKey] };
+		}
+
 		function mcpListingAfterRead(current, incoming) {
 			if (incoming && incoming.error !== true) return incoming;
 			return current ? { ...current, stale: true, refreshError: true } : { error: true };
@@ -1417,6 +1441,93 @@ window.__ModuleLoader__.load({
 			},
 		};
 
+		// Additive locale slice merged with the original capability and panel
+		// dictionaries by both shells. Keep the baseline key set stable.
+		const mcpDictionaries = {
+			en: {
+				"capability.mcp.classicBannerTitle": "Try the official Connectors plugin in DSH 0.3",
+				"capability.mcp.classicBannerBody": "Enable it under Plugins → Experimental → Connectors to migrate your Weir MCP servers in one click. Weir will still let you turn servers on or off for each session.",
+				"capability.mcp.connectorsGuideTitle": "Official Connectors mode is active",
+				"capability.mcp.connectorsGuideBody": "Select or clear servers here, then click Apply to update this session. For global settings, OAuth sign-in, testing, or removal, go to DSH Plugins → Connectors.",
+				"capability.mcp.groupConnectors": "Official Connectors",
+				"capability.mcp.connectorsEmpty": "No official servers configured yet. Add one in DSH Plugins → Connectors, then refresh here.",
+				"capability.mcp.sourceConnector": "Connector",
+				"capability.mcp.sourceCustom": "Custom MCP",
+				"capability.mcp.statusConnected": "Connected",
+				"capability.mcp.statusDisabled": "Disabled in Connectors",
+				"capability.mcp.statusWaitingAuth": "Needs authorization",
+				"capability.mcp.statusWaitingCreds": "Needs credentials",
+				"capability.mcp.statusConnecting": "Connecting…",
+				"capability.mcp.statusReconnecting": "Reconnecting…",
+				"capability.mcp.statusFailed": "Failed",
+				"capability.mcp.statusUnknown": "Status unknown",
+				"capability.mcp.connectorOneTool": "1 tool",
+				"capability.mcp.connectorTools": "{count} tools",
+				"capability.mcp.disabledInConnectorsHint": "Globally disabled in DSH Connectors. Your session selection will take effect once you enable it there.",
+				"capability.mcp.migrateBannerTitle": "Local Weir MCP servers: {count} saved · {ready} ready to migrate",
+				"capability.mcp.migrateBannerBody": "Migration copies servers to DSH Connectors without deleting local Weir configurations or credentials. Disable Connectors to restore them immediately.",
+				"capability.mcp.migratePreviewButton": "Migrate legacy Weir servers…",
+				"capability.mcp.migrateDialogTitle": "Review migration to DSH Connectors",
+				"capability.mcp.migrateDialogNote": "Only ready servers will be copied. Existing DSH servers won’t be overwritten. Your local Weir configurations and credentials will stay intact.",
+				"capability.mcp.migrateConfirmButton": "Confirm migration",
+				"capability.mcp.migrateDispMigratable": "Ready to migrate",
+				"capability.mcp.migrateDispExists": "Already in DSH (skipped)",
+				"capability.mcp.migrateDispManual": "Manual setup required",
+				"capability.mcp.migrateRefs": "Credential references: {count}",
+				"capability.mcp.migrateUnavailable": "Automatic migration is unavailable. Set up servers in DSH Plugins → Connectors.",
+				"capability.mcp.migrateNone": "No servers are ready to migrate.",
+				"capability.mcp.migrateResults": "Migration results",
+				"capability.mcp.migrateDoneSummary": "{migrated} migrated · {skipped} skipped · {failed} failed",
+				"capability.mcp.migrateMigrated": "Migrated",
+				"capability.mcp.migrateItemFailed": "Failed",
+				"capability.mcp.migratePreservedNote": "Your local Weir configurations and credentials were preserved. Disable Connectors to restore them immediately.",
+				"capability.mcp.migratePreviewFailed": "Could not load the migration preview. Refresh and try again.",
+				"capability.mcp.migrateFailed": "Migration failed.",
+				"capability.mcp.migrateUnconfirmed": "Could not confirm the migration result. Check DSH Connectors before trying again.",
+			},
+			zh: {
+				"capability.mcp.classicBannerTitle": "试试 DSH 0.3 的官方「连接器」插件",
+				"capability.mcp.classicBannerBody": "前往「插件 → 实验性插件 → 连接器」启用后，即可一键迁移现有的 Weir MCP 服务器。你仍可在 Weir 中按会话启用或停用服务器。",
+				"capability.mcp.connectorsGuideTitle": "已启用官方连接器模式",
+				"capability.mcp.connectorsGuideBody": "在这里勾选或取消勾选服务器，再点「应用」，仅对当前会话生效。如需修改全局配置、通过 OAuth 登录、测试或移除服务器，请前往 DSH「插件 → 连接器」。",
+				"capability.mcp.groupConnectors": "官方连接器",
+				"capability.mcp.connectorsEmpty": "官方连接器中暂无服务器。请前往 DSH「插件 → 连接器」添加，然后回到这里刷新。",
+				"capability.mcp.sourceConnector": "连接器",
+				"capability.mcp.sourceCustom": "自定义 MCP",
+				"capability.mcp.statusConnected": "已连接",
+				"capability.mcp.statusDisabled": "已在连接器中停用",
+				"capability.mcp.statusWaitingAuth": "需要授权",
+				"capability.mcp.statusWaitingCreds": "需要凭据",
+				"capability.mcp.statusConnecting": "正在连接…",
+				"capability.mcp.statusReconnecting": "正在重连…",
+				"capability.mcp.statusFailed": "连接失败",
+				"capability.mcp.statusUnknown": "状态未知",
+				"capability.mcp.connectorOneTool": "1 个工具",
+				"capability.mcp.connectorTools": "{count} 个工具",
+				"capability.mcp.disabledInConnectorsHint": "此服务器已在 DSH 连接器中全局停用。可先保存会话选择，在连接器中启用后即生效。",
+				"capability.mcp.migrateBannerTitle": "本地已保存 {count} 个 Weir MCP 服务器 · {ready} 个可迁移",
+				"capability.mcp.migrateBannerBody": "迁移只会将服务器配置复制到 DSH 连接器，不会删除 Weir 的本地配置或凭据。关闭连接器即可立即恢复原配置。",
+				"capability.mcp.migratePreviewButton": "迁移旧版 Weir 服务器…",
+				"capability.mcp.migrateDialogTitle": "预览迁移到 DSH 连接器的服务器",
+				"capability.mcp.migrateDialogNote": "仅复制可迁移的服务器，不会覆盖 DSH 中已有的服务器。Weir 的本地配置和凭据将原样保留。",
+				"capability.mcp.migrateConfirmButton": "确认迁移",
+				"capability.mcp.migrateDispMigratable": "可迁移",
+				"capability.mcp.migrateDispExists": "DSH 中已存在（跳过）",
+				"capability.mcp.migrateDispManual": "需手动配置",
+				"capability.mcp.migrateRefs": "凭据引用：{count} 个",
+				"capability.mcp.migrateUnavailable": "暂时无法自动迁移。请前往 DSH「插件 → 连接器」手动配置服务器。",
+				"capability.mcp.migrateNone": "暂无可迁移的服务器。",
+				"capability.mcp.migrateResults": "迁移结果",
+				"capability.mcp.migrateDoneSummary": "已迁移 {migrated} 个 · 跳过 {skipped} 个 · 失败 {failed} 个",
+				"capability.mcp.migrateMigrated": "已迁移",
+				"capability.mcp.migrateItemFailed": "迁移失败",
+				"capability.mcp.migratePreservedNote": "Weir 的本地配置和凭据已原样保留。关闭连接器即可立即恢复原配置。",
+				"capability.mcp.migratePreviewFailed": "无法加载迁移预览。请刷新后重试。",
+				"capability.mcp.migrateFailed": "迁移失败。",
+				"capability.mcp.migrateUnconfirmed": "暂时无法确认迁移结果。请先检查 DSH 连接器中的服务器，再决定是否重试。",
+			},
+		};
+		exports.mcpDictionaries = mcpDictionaries;
 		exports.dictionaries = dictionaries;
 		exports.skillIdentityKeyOf = skillIdentityKeyOf;
 		exports.skillEntryKeyOf = skillEntryKeyOf;
@@ -1440,6 +1551,8 @@ window.__ModuleLoader__.load({
 		exports.draftDiffOf = draftDiffOf;
 		exports.mcpAddErrorsOf = mcpAddErrorsOf;
 		exports.mcpStateOf = mcpStateOf;
+		exports.mcpModeOf = mcpModeOf;
+		exports.mcpConnectorStatusOf = mcpConnectorStatusOf;
 		exports.mcpListingAfterRead = mcpListingAfterRead;
 		exports.mcpEditorFromServer = mcpEditorFromServer;
 		exports.mcpConfigFromEditor = mcpConfigFromEditor;
