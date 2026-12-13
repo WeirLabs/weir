@@ -19,8 +19,10 @@ function loadModel() {
 function makeReactStub(counts) {
   const reactState = []
   let hookCursor = 0
+  let cleanup
   let effectRan = false
   return {
+    unmount() { cleanup?.() },
     reset() { reactState.length = 0; effectRan = false },
     begin() { hookCursor = 0 },
     useState(initial) {
@@ -29,7 +31,7 @@ function makeReactStub(counts) {
       if (!(at in reactState)) reactState[at] = [initial, (next) => { reactState[at][0] = typeof next === 'function' ? next(reactState[at][0]) : next }]
       return reactState[at]
     },
-    useEffect(fn) { counts.useEffect += 1; if (!effectRan) { effectRan = true; fn() } return undefined },
+    useEffect(fn) { counts.useEffect += 1; if (!effectRan) { effectRan = true; cleanup = fn() } return undefined },
     useCallback(fn) { return fn },
     useRef(initial) {
       const at = hookCursor++
@@ -84,6 +86,43 @@ test('the panel keeps an identical hook count across loading, loaded and MCP vie
   const hookCounts = renders.map(render => `${render.useState}/${render.useEffect}`)
   expect(new Set(hookCounts).size).toBe(1)
   expect(hookCounts[0]).toBe('11/3')
+})
+
+test('open MCP panel refreshes on matching session frames and can Apply a same-name Classic selection', async () => {
+  const react = makeReactStub({ useState: 0, useEffect: 0 })
+  const { exports } = await loadClientChunk('lib/client.capability-manager.js', requireStubFor(react))
+  let notify, stopped = false, listings = 0, receipts = 0, applied
+  let mode = 'classic', stamp = 'classic-id'
+  const props = { sessionId: 's1', model: loadModel(), t: (_, fallback) => fallback, McpManagerView: () => null,
+    subscribeFrames(fn) { notify = fn; return () => { stopped = true } },
+    fetchListing: async () => { listings++; return { skills: [], mcpMode: mode, mcpServers: [{ identity: 'docs', state: 'mounted' }] } },
+    fetchReceipt: async () => { receipts++; return { status: 'applied', revision: 1, effective: { skills: [], mcpServers: ['docs'], mcpIncarnations: { docs: stamp } } } },
+    applySelection: async (_, request) => { applied = request; stamp = 'dsh-connectors'; return { status: 'applied', revision: 2 } },
+  }
+  const render = () => { react.begin(); return exports.CapabilityManagerPanel(props) }
+  const apply = tree => findAll(tree, node => node.children === 'Apply')[0]
+  const flush = () => new Promise(resolve => setTimeout(resolve, 0))
+  render()
+  await flush()
+  render().children[0].children[1].onClick()
+  expect(apply(render()).disabled).toBe(true)
+  mode = 'connectors'
+  notify({ sessionId: 'other' })
+  expect([listings, receipts]).toEqual([1, 1])
+  notify({ sessionId: 's1' })
+  await flush()
+  expect([listings, receipts]).toEqual([2, 2])
+  const tree = render()
+  const view = findAll(tree, node => node.managed)[0]
+  expect(view.listing.mcpMode).toBe('connectors')
+  expect(view.receipt.effective.mcpIncarnations.docs).toBe('classic-id')
+  expect(apply(tree).disabled).toBe(false)
+  apply(tree).onClick()
+  await flush()
+  expect(applied.mcpServers).toEqual(['docs'])
+  expect(apply(render()).disabled).toBe(true)
+  react.unmount()
+  expect(stopped).toBe(true)
 })
 
 // Visual polish (capabilities-panel-visual-polish): additive structural

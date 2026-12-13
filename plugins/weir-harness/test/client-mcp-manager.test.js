@@ -450,7 +450,7 @@ const migrateButton = 'Migrate legacy Weir servers…'
 const legacy = { count: 4, migratableCount: 2, alreadyExistsCount: 1, manualRequiredCount: 1 }
 const migrationListing = { mcpMode: 'connectors', mcpLegacyMigration: legacy }
 const migrationPreview = {
-  status: 'preview', available: true, summary: { total: 4, migratable: 2, alreadyExists: 1, manualRequired: 1 },
+  status: 'preview', available: true, digest: 'c'.repeat(64), summary: { total: 4, migratable: 2, alreadyExists: 1, manualRequired: 1 },
   items: [
     { identity: 'old-docs', serverName: 'docs', label: 'Documentation', transport: 'stdio', disposition: 'migratable', credentialRefs: ['PRIVATE_REF', 'ANOTHER_REF'] },
     { identity: 'cloud', serverName: 'cloud', transport: 'streamable-http', disposition: 'already-exists' },
@@ -515,6 +515,23 @@ test('Connectors shows only Refresh and session checkboxes, live badges, sources
   expect(f.calls.refresh).toBe(1)
   expect(f.calls.mutate).toEqual([])
   expect(f.calls.apply).toEqual([])
+})
+
+test('Connectors lets users clear stale Classic selections and flags same-name servers until applied', async () => {
+  const f = await fixture({ listing: { mcpMode: 'connectors', mcpWarnings: ['text warning', { code: 'fallback-code' },
+    { code: 'classic-shutdown-incomplete', message: 'Shutdown incomplete' }] } }).init()
+  f.props.draft.mcpServers.push('old-server')
+  f.props.receipt = { effective: { mcpIncarnations: { docs: 'old-incarnation' } } }
+  const tree = f.render()
+  for (const label of ['old-server', 'Needs Apply', 'Shutdown incomplete', 'fallback-code', 'text warning']) expect(textOf(tree)).toContain(label)
+  expect(textOf(tree)).not.toContain('[object Object]')
+  click(tree, 'Remove from draft')
+  expect(f.calls.toggle).toEqual([['mcpServers', 'old-server']])
+  expect(f.calls.mutate).toEqual([])
+  f.props.draft.mcpServers = ['docs']
+  f.props.receipt.effective.mcpIncarnations.docs = 'dsh-connectors'
+  expect(textOf(f.render())).not.toContain('Needs Apply')
+  expect(buttons(f.render(), 'Remove from draft')).toHaveLength(0)
 })
 
 test('Connectors empty state and migration eligibility depend on the official list and positive legacy count only', async () => {
@@ -592,7 +609,7 @@ test('migration previews only safe fields, waits for confirmation, refreshes and
     { identity: 'notes', serverName: 'notes', status: 'failed', reason: 'insert failed' },
   ] })
   await saving
-  expect(requests).toEqual([['s1', { action: 'migratePreview' }], ['s1', { action: 'migrateExecute' }]])
+  expect(requests).toEqual([['s1', { action: 'migratePreview' }], ['s1', { action: 'migrateExecute', expectedDigest: migrationPreview.digest, identities: ['old-docs', 'notes'] }]])
   expect(f.calls.refresh).toBe(1)
   expect(f.calls.toggle).toEqual([])
   expect(f.calls.apply).toEqual([])
@@ -606,8 +623,24 @@ test('migration previews only safe fields, waits for confirmation, refreshes and
   expect(dialogOf(f.render())).toBeUndefined()
 })
 
+test('stale migration confirmation displays localized review guidance and never offers a second submit', async () => {
+  const f = await fixture({ listing: migrationListing,
+    preview: () => ({ ...migrationPreview, items: [migrationPreview.items[0], { ...migrationPreview.items[2], reason: 'sensitive-arg-requires-manual-setup' }] }),
+    mutate: () => ({ status: 'preview-changed', error: { message: 'raw host diagnostic' }, results: [] }),
+  }).init()
+  await buttons(f.render(), migrateButton)[0].onClick()
+  expect(textOf(dialogOf(f.render()))).toContain('sensitive or unsupported argument')
+  await buttons(dialogOf(f.render()), 'Confirm migration')[0].onClick()
+  const result = dialogOf(f.render())
+  expect(textOf(result)).toContain('Refresh and review a new preview')
+  expect(textOf(result)).not.toContain('raw host diagnostic')
+  expect(buttons(result, 'Confirm migration')).toHaveLength(0)
+  f.props.t = (key, fallback) => model.mcpDictionaries.zh[key] ?? fallback
+  expect(textOf(dialogOf(f.render()))).toContain('重新预览')
+})
+
 test('unavailable or empty migration previews never execute; Escape and Cancel dismiss without writes', async () => {
-  for (const changes of [{ available: false }, { summary: { migratable: 0 } }]) {
+  for (const changes of [{ available: false }, { summary: { migratable: 0 } }, { digest: undefined }]) {
     const f = await fixture({ listing: migrationListing, preview: () => ({ ...migrationPreview, ...changes }) }).init()
     await buttons(f.render(), migrateButton)[0].onClick()
     const dialog = dialogOf(f.render())

@@ -13,7 +13,7 @@ import { buildListPayload } from '../src/capabilities/read-payloads.js'
 import { createMcpRegistry } from '../src/capabilities/mcp-registry.js'
 import { createMcpManager } from '../src/capabilities/mcp-manager.js'
 import { mcpFacadeBridgeFor } from '../src/capabilities/mcp-facade-plugin.js'
-import { createSkillSelectionPlugin, skillSelectionFor } from '../src/capabilities/skill-selection-plugin.js'
+import { createSkillSelectionPlugin, skillSelectionFor, inject } from '../src/capabilities/skill-selection-plugin.js'
 
 const context = services => ({ get: name => services[name] })
 const row = (id, name, config, disabled = false) => ({ entry: { disabled, options: { id, name, config } } })
@@ -21,6 +21,10 @@ const connected = name => ({ name, configured: true, status: { state: 'connected
 const stdio = identity => ({ identity, label: identity, owner: { kind: 'global', key: 'installation' },
   transport: { kind: 'stdio', ref: 'cmd:node' }, client: { command: 'node', transport: 'stdio', serverName: identity } })
 const memoryRegistry = (...entries) => ({ read: async () => ({ kind: 'ok', servers: Object.fromEntries(entries.map(entry => [entry.identity, entry])) }) })
+
+test('the selection row requires tools before installing its MCP registry gate', () => {
+  assert.ok(inject.includes('tools'))
+})
 
 test('only the conjunction of both live services selects Connectors', () => {
   for (const connectors of [undefined, {}]) for (const mcpManager of [undefined, {}]) {
@@ -63,6 +67,39 @@ test('inventory joins live registrations, dictionary keys and disabled rows with
   assert.deepEqual(payload.mcpLegacyMigration, listing.legacyMigration)
   assert.doesNotMatch(JSON.stringify([listing, [...servers]]), /private-/)
   assert.equal((await projectConnectorsMcpInventory({ ctx, registry: memoryRegistry() })).legacyMigration, null)
+})
+
+test('migration refuses sensitive literal arguments, unsupported interpolation and sensitive URL prefixes', async () => {
+  const args = ['--url=https://private-user@example.com', 'https://example.com/?k=private-query',
+    'wss://example.com/#private-hash', '${credential:OK}:${credential:invalid-name}', '${env:private-env}']
+  const unsafe = args.map((arg, i) => {
+    const entry = stdio(`unsafe${i}`)
+    entry.client.args = ['--port=8080', arg]
+    return entry
+  })
+  const web = { identity: 'web', client: { transport: 'streamable-http' },
+    secretRefs: { url: { ref: 'ENDPOINT', prefix: 'https://private-user@example.com/' } } }
+  const safe = stdio('safe')
+  safe.client.args = ['--port=8080', '--tokens=${credential:ONE}:${credential:_TWO2}']
+  const writes = []
+  const services = { registry: memoryRegistry(...unsafe, web, safe), configEditor: { insert: row => writes.push(row) } }
+  const preview = await previewLegacyMcpMigration(services)
+  assert.deepEqual(preview.items.slice(0, -1).map(item => [item.disposition, item.reason]), [
+    ...args.map(() => ['manual-required', 'sensitive-arg-requires-manual-setup']),
+    ['manual-required', 'sensitive-url-requires-manual-setup'],
+  ])
+  await executeLegacyMcpMigration(services)
+  assert.deepEqual(writes.map(row => row.config.args), [safe.client.args])
+  assert.doesNotMatch(JSON.stringify([preview, writes]), /private-/)
+})
+
+test('inventory masks literal configuration secrets without treating credential templates as secrets', () => {
+  const ctx = context({
+    mcpManager: { list: () => [{ name: 'web', status: { state: 'failed', lastError: 'private-value ${credential:TOKEN}' } }] },
+    configEditor: { configuration: () => [row('web', OFFICIAL_SERVER_ROW_NAME, { serverName: 'web',
+      env: { KEY: 'private-value' }, headers: { Token: '${credential:TOKEN}' } })] },
+  })
+  assert.equal(collectOfficialMcpServers(ctx).get('web').statusDetail, '[redacted] ${credential:TOKEN}')
 })
 
 test('legacy sensitive URLs are staged and invalid argument references never write', async () => {
@@ -134,6 +171,28 @@ test('migration translates refs without resolving them, stages legacy values onl
   assert.deepEqual(await registry.read(), original)
 })
 
+test('confirmation binds all reviewed rows and writes only selected migratable identities', async () => {
+  const first = stdio('first'), second = stdio('second')
+  first.client.env = { TOKEN: 'private-env' }
+  const writes = [], staged = []
+  const services = { registry: memoryRegistry(first, second, stdio('existing'), stdio('bad.name')),
+    mcpManager: { list: () => [connected('existing')] }, credentials: { set: key => staged.push(key) },
+    configEditor: { insert: row => writes.push(row.config.serverName) } }
+  const { digest } = await previewLegacyMcpMigration(services)
+  assert.match(digest, /^[0-9a-f]{64}$/)
+  assert.equal((await previewLegacyMcpMigration(services)).digest, digest)
+  const confirm = () => executeLegacyMcpMigration({ ...services, expectedDigest: digest, identities: ['first', 'existing', 'bad.name'] })
+  second.client.command = 'different'
+  assert.deepEqual(await confirm(), { status: 'preview-changed', saved: false, results: [], legacyPreserved: true,
+    summary: { migrated: 0, failed: 0, skippedExisting: 0 },
+    error: { code: 'preview-changed', message: 'Migration preview is stale; review a fresh preview before confirming.' } })
+  assert.equal(writes.length + staged.length, 0)
+  second.client.command = 'node'
+  assert.deepEqual((await confirm()).results.map(item => item.identity), ['first'])
+  assert.deepEqual(writes, ['first'])
+  assert.equal(staged.length, 1)
+})
+
 test('execution rechecks conflicts between items, respects allowlist and does not echo editor errors', async () => {
   const registry = memoryRegistry(...['one', 'two', 'three', 'four'].map(stdio))
   const inserts = []
@@ -202,6 +261,7 @@ test('mode changes unmount exact Classic bridges and resume original registratio
   services.connectors = {}
   await listeners.get('plugin-manager/changed')()
   assert.equal(face.mcpMode(), 'connectors')
+  assert.equal((await face.executeMigration({ expectedDigest: 'stale' })).status, 'preview-changed')
   assert.equal(face.publicNames.size + mounted.size, 0)
   assert.ok(!mcpFacadeBridgeFor('weir-mcp-local'))
   assert.deepEqual(await face.start(), { mounted: 0, skipped: 'connectors-mode' })
@@ -214,6 +274,32 @@ test('mode changes unmount exact Classic bridges and resume original registratio
   assert.equal(face.publicNames.size, 2)
   assert.deepEqual(calls, ['+local', '+other', '-local', '-other', '+local', '+other'])
   assert.deepEqual(events, ['tools/change', 'tools/change'])
+})
+
+test('Connectors lists warn while Classic shutdown fails and retry until it succeeds', async t => {
+  const services = { mcpManager: { list: () => [] } }
+  const ctx = { ...context(services), reflect: { provide: (name, face) => { services[name] = face } } }
+  const mounted = new Map()
+  let attempts = 0
+  const mount = { mounted, sweepResidue: async () => [], async unmount(id) {
+    if (++attempts < 3) return { status: 'cleanup-unknown' }
+    mounted.delete(id)
+    return { status: 'cleaned' }
+  } }
+  t.after(createMcpManager({ registry: memoryRegistry(), mount })(ctx))
+  const face = services.weirMcpManager
+  await face.start()
+  mounted.set('legacy', { generation: 1 })
+  services.connectors = {}
+  for (let i = 1; i <= 2; i++) {
+    const listing = await face.list()
+    assert.equal(listing.warnings[0]?.code, 'classic-shutdown-incomplete')
+    assert.equal(attempts, i)
+    assert.equal(mounted.size, 1)
+  }
+  assert.deepEqual((await face.list()).warnings, [])
+  assert.equal(mounted.size, 0)
+  assert.equal(attempts, 3)
 })
 
 async function selectionFixture() {
@@ -269,14 +355,29 @@ test('portable presets bind only official names, export logical labels and never
   const target = { scope: 'global', presetId: 'shared' }
   const document = { version: 1, ...target, name: 'Shared', selection: { skills: [], unresolvedRefs: [],
     mcpServers: [{ identity: 'official', label: 'Foreign' }, { identity: 'local', label: 'Classic' }] } }
-  assert.deepEqual((await call('preset-import', { scope: 'global', document })).bound, { mcpServers: 1, unresolvedRefs: 1 })
+  const original = await call('preset-import', { scope: 'global', document })
+  assert.deepEqual(original.bound, { mcpServers: 1, unresolvedRefs: 1 })
+  assert.equal(original.unresolved[0].configureAction, 'dsh-connectors')
   assert.deepEqual((await call('preset-load', target)).document.selection.mcpServers, ['official'])
   const packed = await call('preset-export', target)
   assert.deepEqual(packed.document.selection.mcpServers, [{ identity: 'official', label: 'official' }])
   const imported = await call('preset-import', { scope: 'global', presetId: 'copy', name: 'Copy', document: packed.document })
   assert.deepEqual(imported.bound, { mcpServers: 1, unresolvedRefs: 1 })
   services.mcpManager.list = () => []
-  assert.deepEqual((await call('preset-load', target)).document.selection.mcpServers, [])
+  assert.equal(imported.unresolved[0].configureAction, 'dsh-connectors')
+  assert.equal(Object.hasOwn(packed.document.selection.unresolvedRefs[0], 'configureAction'), false)
+  const preview = await call('preset-import', { scope: 'global', document: packed.document, dryRun: true })
+  assert.deepEqual(preview.unresolved.map(entry => entry.configureAction), ['dsh-connectors', 'dsh-connectors'])
+  const { selection } = (await call('preset-load', target)).document
+  assert.deepEqual(selection.mcpServers, [])
+  assert.deepEqual(selection.unresolvedRefs.map(entry => entry.configureAction), ['dsh-connectors', 'dsh-connectors'])
+  await call('preset-save', { scope: 'global', name: 'Resaved', from: 'draft', ...selection })
+  const resaved = await call('preset-export', { scope: 'global', presetId: 'resaved' })
+  assert.equal(resaved.document.selection.unresolvedRefs.length, 2)
+  assert.ok(resaved.document.selection.unresolvedRefs.every(ref => !Object.hasOwn(ref, 'configureAction')))
+  delete services.connectors
+  const classic = await call('preset-load', target)
+  assert.equal(classic.document.selection.unresolvedRefs.find(item => item.ref.identity === 'official')?.configureAction, 'weir-mcp')
   assert.equal(inserts.length, 0)
 })
 
@@ -292,6 +393,8 @@ test('Connectors mutation face refuses Classic actions and rechecks owner before
   }
   assert.equal((await operations.executeBatch({})).status, 'unsupported')
   assert.equal((await operations.preview({ action: 'migratePreview' })).summary.migratable, 1)
+  assert.equal((await operations.execute({ action: 'migrateExecute', expectedDigest: 'stale' })).status, 'preview-changed')
+  assert.equal(inserts.length, 0)
   stale = true
   const changed = await operations.execute({ action: 'migrateExecute' })
   assert.equal(changed.results[0].reason, 'owner-changed')

@@ -967,7 +967,7 @@ window.__ModuleLoader__.load({
 				try {
 					const receipt = await props.fetchReceipt(props.sessionId);
 					if (request === receiptRequest.current) {
-						setReceiptState(model.badgeStateOf(receipt, null));
+						setReceiptState({ ...model.badgeStateOf(receipt, null), receipt });
 						setDraft(current => model.draftAfterRefresh(current, receipt));
 					}
 					return receipt;
@@ -982,16 +982,13 @@ window.__ModuleLoader__.load({
 			const refreshListing = async () => {
 				if (typeof props.fetchListing !== "function") return null;
 				const request = ++listingRequest.current;
-				try {
-					const data = await props.fetchListing(props.sessionId);
-					const folded = model.mcpListingAfterRead(listing, data ?? { error: true });
-					if (request === listingRequest.current) setListing(folded);
-					return folded;
-				} catch {
-					const folded = model.mcpListingAfterRead(listing, { error: true });
-					if (request === listingRequest.current) setListing(folded);
-					return folded;
-				}
+				let data;
+				try { data = await props.fetchListing(props.sessionId); }
+				catch { data = null; }
+				// Frame callbacks outlive the render that subscribed. Fold against live state.
+				const fold = current => model.mcpListingAfterRead(current, data ?? { error: true });
+				if (request === listingRequest.current) setListing(fold);
+				return fold(listing);
 			};
 			const refreshAll = async () => {
 				const [freshListing] = await Promise.all([refreshListing(), refreshReceipt()]);
@@ -1005,7 +1002,13 @@ window.__ModuleLoader__.load({
 				if (typeof props.fetchConditions === "function") {
 					props.fetchConditions(props.sessionId).then((data) => { if (alive) setConditions(data); }).catch(() => {});
 				}
-				return () => { alive = false; ++receiptRequest.current; ++listingRequest.current; };
+				const unsubscribe = props.subscribeFrames?.(frame => {
+					if (alive && model.frameRefreshesSession(frame, props.sessionId)) void refreshAll();
+				});
+				return () => {
+					alive = false; ++receiptRequest.current; ++listingRequest.current;
+					if (typeof unsubscribe === "function") unsubscribe();
+				};
 			}, [props.sessionId]);
 			react.useEffect(() => {
 				if (tab !== "skills" || !props.loadModePin || pin) return;
@@ -1024,9 +1027,12 @@ window.__ModuleLoader__.load({
 			const toggle = (kind, name) => {
 				if (draft && commit?.phase !== "submitting") { setDraft(model.draftToggle(draft, kind, name)); setCommit(null); }
 			};
+			// Rebinding a Classic selection can change its incarnation without changing its name.
+			const needsApply = draft?.dirty || (model.mcpModeOf(listing) === "connectors" && listing.mcpServers?.some(server =>
+				server.state !== "unmanaged" && draft?.mcpServers.includes(server.identity) && model.mcpNeedsApply(receiptState?.receipt, server.identity)));
 			const applyDraft = () => {
 				const check = model.skillDraftConflicts(draft, listing);
-				if (applying.current || !draft || !draft.dirty || (draft.unknownBaseline && !draft.overwriteConfirmed) || check.selected.length || check.unresolved.some(item => item.state === "ambiguous") || typeof props.applySelection !== "function") return;
+				if (applying.current || !draft || !needsApply || (draft.unknownBaseline && !draft.overwriteConfirmed) || check.selected.length || check.unresolved.some(item => item.state === "ambiguous") || typeof props.applySelection !== "function") return;
 				applying.current = true;
 				const requestId = crypto.randomUUID();
 				setCommit({ phase: "submitting", requestId });
@@ -1221,7 +1227,7 @@ window.__ModuleLoader__.load({
 						const content = react_jsx_runtime.jsx(props.McpManagerView, {
 							sessionId: props.sessionId, model, t, listing,
 							managed: partition.mcpManaged, unmanaged: partition.mcpUnmanaged,
-							draft, toggle, selectionDisabled, refreshAll,
+							draft, receipt: receiptState?.receipt, toggle, selectionDisabled, refreshAll,
 							mcpPreview: props.mcpPreview, mcpMutate: props.mcpMutate, mcpBatch: props.mcpBatch,
 						});
 						return typeof props.McpManagerBoundary === "function"
@@ -1256,7 +1262,7 @@ window.__ModuleLoader__.load({
 					diff.mcpRemoved > 0 ? { added: false, text: t("capability.diff.removeMcp", "−{n} MCP").replace("{n}", String(diff.mcpRemoved)) } : null
 				].filter(Boolean)
 				: null;
-			const applyDisabled = !draft || !draft.dirty || (draft.unknownBaseline && !draft.overwriteConfirmed) || commit?.phase === "submitting" || check.selected.length > 0 || ambiguous.length > 0;
+			const applyDisabled = !draft || !needsApply || (draft.unknownBaseline && !draft.overwriteConfirmed) || commit?.phase === "submitting" || check.selected.length > 0 || ambiguous.length > 0;
 			// Session state summary (sidebar header only): the APPLIED counts,
 			// same template the composer Badge renders.
 			const appliedSummary = receiptState?.known

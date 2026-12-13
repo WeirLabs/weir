@@ -509,6 +509,7 @@ export function createMcpManager(dependencies = {}) {
 
     let started = false
     let lastMode = isConnectorsMode()
+    let pauseFailed = false
     let transition = Promise.resolve()
     // Keep the outer lifecycle queue separate from both per-identity FIFOs.
     // A pause waits for startup and queues behind any in-progress CRUD mount.
@@ -543,10 +544,13 @@ export function createMcpManager(dependencies = {}) {
       return { mounted: mountedCount }
     }
     function pauseForConnectors() {
+      pauseFailed = false
       return schedule(async () => {
         started = false
         const ids = new Set([...mount.mounted.keys(), ...mounting])
-        const results = await Promise.all([...ids].map(id => removeRuntime(id)))
+        let results
+        try { results = await Promise.all([...ids].map(id => removeRuntime(id))) }
+        finally { pauseFailed = mount.mounted.size > 0 }
         for (const result of results) if (!result.removed) onError(`mcp-pause-${result.status}:${result.identity}`)
         return { mounted: mount.mounted.size, results }
       })
@@ -556,7 +560,11 @@ export function createMcpManager(dependencies = {}) {
     function syncMode() {
       if (!defaultLifecycleActive) return transition
       const active = isConnectorsMode()
-      if (lastMode === active) return transition
+      if (lastMode === active) {
+        // A listing may retry cleanup, but must not invalidate itself again.
+        if (active && pauseFailed) pauseForConnectors()
+        return transition
+      }
       lastMode = active
       if (active) pauseForConnectors()
       else resumeClassic()
@@ -738,9 +746,14 @@ export function createMcpManager(dependencies = {}) {
     })
     async function list() {
       await syncMode()
-      if (isConnectorsMode()) return projectConnectorsMcpInventory({
-        ctx, registry, listRows, isResidue: isMcpResidueId, groupPrefix: MCP_GROUP_PREFIX, ownership, credentials: credentialsFor(),
-      })
+      if (isConnectorsMode()) {
+        const listing = await projectConnectorsMcpInventory({
+          ctx, registry, listRows, isResidue: isMcpResidueId, groupPrefix: MCP_GROUP_PREFIX, ownership, credentials: credentialsFor(),
+        })
+        if (mount.mounted.size) listing.warnings.push({ code: 'classic-shutdown-incomplete',
+          message: 'Some Classic MCP servers may still be running. Refresh to retry shutdown before migrating.' })
+        return listing
+      }
       return { ...await inventory.list(), mcpMode: 'classic' }
     }
     const migrationServices = () => ({ registry, mcpManager: ctx.get?.('mcpManager'), configEditor: ctx.get?.('configEditor'), credentials: credentialsFor() })
@@ -757,11 +770,11 @@ export function createMcpManager(dependencies = {}) {
       start, startErrors, adopt, gate: gateFace, drain, registry, runtime,
       mcpMode: () => isConnectorsMode() ? 'connectors' : 'classic', pauseForConnectors, resumeClassic,
       previewMigration: () => previewLegacyMcpMigration(migrationServices()),
-      async executeMigration({ identities, assertOwner } = {}) {
+      async executeMigration({ identities, expectedDigest, assertOwner } = {}) {
         await syncMode()
         if (!isConnectorsMode() || mount.mounted.size) return { status: 'unsupported', saved: false, results: [],
           summary: { migrated: 0, skippedExisting: 0, failed: 0 }, legacyPreserved: true }
-        return executeLegacyMcpMigration({ ...migrationServices(), identities, assertOwner: async phase => {
+        return executeLegacyMcpMigration({ ...migrationServices(), identities, expectedDigest, assertOwner: async phase => {
           await assertOwner?.(phase)
           if (!defaultLifecycleActive || !isConnectorsMode()) throw Object.assign(new Error('MCP mode changed'), { code: 'owner-changed' })
         } })

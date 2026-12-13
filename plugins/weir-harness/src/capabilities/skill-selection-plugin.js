@@ -29,7 +29,6 @@ import { createMcpRegistry } from './mcp-registry.js'
 import { createMcpOperations } from './mcp-operations.js'
 import { CONNECTOR_INCARNATION, collectOfficialMcpServers, isConnectorsModeActive, previewLegacyMcpMigration, executeLegacyMcpMigration } from './connectors-mcp.js'
 import { createConnectorsMcpGate } from './connectors-mcp-gate.js'
-import { includeConditionalTools } from '../shared/conditional-tools.js'
 import { mcpDiagnostic } from './mcp-diagnostics.js'
 import { buildReceiptPayload, buildListPayload, buildConditionsPayload } from './read-payloads.js'
 import { feedCapabilityReadBridge, capabilityReadFeed, capabilityOwnership, createCapabilityMutationService, sameMutationOwner } from './capability-remote.js'
@@ -718,7 +717,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
       const execute = async request => {
         if (request?.action !== 'migrateExecute') return preview(request)
         await assertOwner('migrate-execute')
-        const input = { identities: request.identities, assertOwner }
+        const input = { identities: request.identities, expectedDigest: request.expectedDigest, assertOwner }
         const result = await (manager?.executeMigration?.(input) ?? executeLegacyMcpMigration({ ...services, ...input }))
         try { await assertOwner('migrate-result') } catch {
           return { ...result, status: 'owner-changed', ownerChanged: true }
@@ -801,7 +800,13 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           isLiveRoot: agent => Boolean(agent && ctx.get?.('agents')?.get?.(agent.id) === agent),
         })
         if (tools.include) {
-          includeConditionalTools(ctx, [tool], () => !isConnectorsMode(), { tools, checkMode: false })
+          // Keep the original definition so retained calls receive its explicit mode refusal.
+          const include = () => tools.include({
+            get: (name, agent) => name === tool.name && agent?.session && !isConnectorsMode() ? tool : undefined,
+            getAll: agent => agent?.session && !isConnectorsMode() ? [tool] : [],
+          })
+          if (typeof ctx.effect === 'function') ctx.effect(include, 'weir-mcp-install-tool')
+          else include()
         } else if (!isConnectorsMode()) {
           if (typeof ctx.effect === 'function') ctx.effect(() => tools.register(tool), 'weir-mcp-install-tool')
           else tools.register(tool)
@@ -970,5 +975,5 @@ export function persistedSessionCwd(home, sessionId) {
 }
 
 export const name = 'weir-skill-selection'
-export const inject = ['skills']
+export const inject = ['skills', 'tools']
 export const apply = createSkillSelectionPlugin()

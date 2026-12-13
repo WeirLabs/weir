@@ -30,6 +30,7 @@ function fixture({ fallback = false } = {}) {
     get() { assert.fail('recursive tool lookup') }, getAll() { assert.fail('recursive tool enumeration') },
   }
   const ctx = { tools, get: name => services[name], emit: event => events.push(event), on: (name, fn) => listeners.set(name, fn) }
+  if (!fallback) ctx[Symbol('dsh.scope')] = {}
   const gate = createConnectorsMcpGate({ ctx, lifecycle: { snapshotFor: id => selections.get(id) } })
   const assemble = async (context, sections) => {
     const result = { sections }
@@ -38,6 +39,19 @@ function fixture({ fallback = false } = {}) {
   }
   return { root, guard, gate, assemble, services, events, own, registrations, selections }
 }
+
+test('headless gate reserves the root for a later native registry; preset gates select their own root', () => {
+  const calls = []
+  const tools = { setHosts: () => calls.push('hosts'), setRoot: () => calls.push('root') }
+  const scope = Symbol('dsh.scope')
+  createConnectorsMcpGate({ ctx: { tools } })
+  createConnectorsMcpGate({ ctx: { tools, [scope]: undefined } })
+  assert.deepEqual(calls, ['hosts', 'hosts'])
+  createConnectorsMcpGate({ ctx: { tools, [scope]: {} } })
+  createConnectorsMcpGate({ ctx: Object.create({ tools, [scope]: {} }) })
+  createConnectorsMcpGate({ ctx: { tools: { setRoot: tools.setRoot } } })
+  assert.deepEqual(calls.slice(2), ['root', 'root', 'root'])
+})
 
 test('preset root preserves exact definitions and isolates live snapshots, including blocked and Classic incarnations', () => {
   const { root, guard, gate, events, selections } = fixture()

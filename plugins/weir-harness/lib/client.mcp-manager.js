@@ -65,6 +65,7 @@ window.__ModuleLoader__.load({
 			const managed = props.managed ?? [];
 			const unmanaged = props.unmanaged ?? [];
 			const connectors = model.mcpModeOf(listing) === "connectors";
+			const staleSelections = connectors ? (props.draft?.mcpServers ?? []).filter(id => !managed.some(server => server.identity === id)) : [];
 			const legacy = connectors ? listing.mcpLegacyMigration : null;
 			const copy = (name) => {
 				const key = `capability.mcp.${name}`;
@@ -276,6 +277,7 @@ window.__ModuleLoader__.load({
 				} finally { setPending(null); }
 			};
 			const canMigrate = migrating && pending === null && !confirmation.result && confirmation.preview.available === true
+				&& Boolean(confirmation.preview.digest)
 				&& confirmation.preview.summary?.migratable > 0 && confirmation.preview.items.some(item => item.disposition === "migratable")
 				&& typeof props.mcpMutate === "function";
 			const executeMigration = async () => {
@@ -283,7 +285,10 @@ window.__ModuleLoader__.load({
 				setPending("migrateExecute");
 				let result;
 				try {
-					result = await props.mcpMutate(props.sessionId, { action: "migrateExecute" });
+					result = await props.mcpMutate(props.sessionId, {
+						action: "migrateExecute", expectedDigest: confirmation.preview.digest,
+						identities: confirmation.preview.items.filter(item => item.disposition === "migratable").map(item => item.identity),
+					});
 				} catch { /* A lost reply does not mean nothing was copied. Re-read below. */ }
 				setConfirmation(current => current === confirmation ? { ...current, result: result ?? { status: "unconfirmed" } } : current);
 				try { await refresh(); }
@@ -546,6 +551,7 @@ window.__ModuleLoader__.load({
 						react_jsx_runtime.jsx("strong", { style: S.name, children: server.label || server.identity }),
 						tag(server.source === "connector" ? copy("sourceConnector") : copy("sourceCustom")),
 						tag(label, hue),
+						selected && model.mcpNeedsApply(props.receipt, server.identity) ? tag(copy("needsApply"), WARN) : null,
 						selected ? tag(t("capability.mcp.selected", "selected")) : null,
 					] }),
 					react_jsx_runtime.jsx("span", { style: S.meta, children: details.filter(Boolean).join(" · ") }),
@@ -612,7 +618,10 @@ window.__ModuleLoader__.load({
 				const name = item.serverName || item.identity;
 				const details = [item.label !== name ? item.label : null, item.transport];
 				if (item.credentialRefs?.length) details.push(copy("migrateRefs").replace("{count}", String(item.credentialRefs.length)));
-				if (item.reason) details.push(item.reason);
+				if (item.reason) {
+					const key = `reason.${item.reason}`;
+					details.push(model.mcpDictionaries.en[`capability.mcp.${key}`] ? copy(key) : item.reason);
+				}
 				const badge = () => {
 					switch (item.status ?? item.disposition) {
 						case "migratable": return tag(copy("migrateDispMigratable"), SUCCESS);
@@ -636,6 +645,8 @@ window.__ModuleLoader__.load({
 				const items = result ? result.results ?? [] : preview.items;
 				const busy = pending !== null;
 				const message = () => {
+					if (result?.status === "preview-changed" || (!result && preview.available && !preview.digest)) return copy("migratePreviewChanged");
+					if (result?.status === "owner-changed") return copy("reason.owner-changed");
 					if (result?.error?.message) return result.error.message;
 					if (!result) return !preview.available ? copy("migrateUnavailable") : !preview.summary?.migratable ? copy("migrateNone") : null;
 					switch (result.status) {
@@ -679,7 +690,14 @@ window.__ModuleLoader__.load({
 					listing.stale ? tag(t("capability.mcp.stale", "stale — last good inventory"), WARN) : null,
 				] }),
 				listing.mcpUnavailable ? react_jsx_runtime.jsx("div", { role: "alert", style: S.error, children: t("capability.mcp.unavailableRegistry", "MCP registry unavailable: {status}. Last-good rows, when present, are stale.").replace("{status}", listing.mcpUnavailable.status ?? "unknown") }) : null,
-				(listing.mcpWarnings ?? []).map((warning, index) => react_jsx_runtime.jsx("span", { style: S.warning, children: String(warning) }, index)),
+				(listing.mcpWarnings ?? []).map((warning, index) => react_jsx_runtime.jsx("span", { style: S.warning, children: typeof warning === "string" ? warning : warning?.message ?? warning?.code ?? String(warning) }, index)),
+				staleSelections.length ? react_jsx_runtime.jsxs("div", { role: "alert", style: S.card, children: [
+					react_jsx_runtime.jsx("span", { style: S.warning, children: copy("staleSelections") }),
+					...staleSelections.map(id => react_jsx_runtime.jsxs("div", { style: S.row, children: [
+						react_jsx_runtime.jsx("strong", { style: S.name, children: id }),
+						button(copy("removeFromDraft"), { disabled: props.selectionDisabled || pending !== null, onClick: () => props.toggle("mcpServers", id) }),
+					] }, id)),
+				] }) : null,
 				legacy?.count > 0 ? react_jsx_runtime.jsxs("div", { style: S.card, children: [
 					react_jsx_runtime.jsx("strong", { style: S.name, children: copy("migrateBannerTitle").replace("{count}", String(legacy.count)).replace("{ready}", String(legacy.migratableCount)) }),
 					react_jsx_runtime.jsx("span", { style: S.meta, children: copy("migrateBannerBody") }),
