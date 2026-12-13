@@ -64,6 +64,12 @@ window.__ModuleLoader__.load({
 			const listing = props.listing ?? {};
 			const managed = props.managed ?? [];
 			const unmanaged = props.unmanaged ?? [];
+			const connectors = model.mcpModeOf(listing) === "connectors";
+			const legacy = connectors ? listing.mcpLegacyMigration : null;
+			const copy = (name) => {
+				const key = `capability.mcp.${name}`;
+				return t(key, model.mcpDictionaries.en[key]);
+			};
 			const [editor, setEditor] = react.useState(null);
 			const [confirmation, setConfirmation] = react.useState(null);
 			const [notice, setNotice] = react.useState(null);
@@ -71,11 +77,29 @@ window.__ModuleLoader__.load({
 			const origins = react.useRef({});
 			const cancelButton = react.useRef(null);
 			const confirmButton = react.useRef(null);
-			react.useEffect(() => { if (confirmation) cancelButton.current?.focus?.(); }, [confirmation]);
+			const migrationDialog = react.useRef(null);
+			const mode = react.useRef({ connectors });
+			const migrating = connectors && confirmation?.kind === "migration";
+			react.useEffect(() => {
+				// Never carry a Classic editor or a pending approval across a mode switch.
+				if (mode.current.connectors === connectors) return;
+				mode.current = { connectors };
+				setEditor(null);
+				setConfirmation(null);
+				setNotice(null);
+			}, [connectors]);
+			react.useEffect(() => {
+				const dialog = migrationDialog.current;
+				if (!migrating || !dialog) return;
+				dialog.showModal();
+				return () => dialog.close();
+			}, [migrating]);
+			react.useEffect(() => { if (confirmation && !pending) cancelButton.current?.focus?.(); }, [confirmation, pending]);
 
 			const originRef = (id) => (element) => { if (element) origins.current[id] = element; };
 			const closeConfirmation = (restore = true) => {
 				const origin = confirmation?.origin;
+				migrationDialog.current?.close();
 				setConfirmation(null);
 				if (restore && origin) origins.current[origin]?.focus?.();
 			};
@@ -94,6 +118,8 @@ window.__ModuleLoader__.load({
 				return result?.listing ?? null;
 			};
 			const resultError = (result, fallback) => result?.error?.message ?? result?.error?.code ?? result?.status ?? fallback;
+			// Discard late Classic editor callbacks after switching inventories.
+			const finishEditor = update => setEditor(current => current?.busy ? update(current) : current);
 			const clearSecrets = (draft) => ({
 				...draft,
 				url: draft.urlAction === "replace" && model.mcpSensitiveUrl(draft.url) ? "" : draft.url,
@@ -138,7 +164,7 @@ window.__ModuleLoader__.load({
 					setEditor(current => current?.kind !== "form" ? current : response?.status === "preview"
 						? { ...current, busy: false, preview: { response, config, secretBearing: model.mcpEditorHasSecrets(current.draft) }, result: null }
 						: { ...current, busy: false, result: response ?? { status: "validation-failed" }, preview: null });
-				} catch (cause) { setEditor(current => ({ ...current, busy: false, result: { status: "call-failed", error: { message: String(cause) } }, preview: null })); }
+				} catch (cause) { finishEditor(current => ({ ...current, busy: false, result: { status: "call-failed", error: { message: String(cause) } }, preview: null })); }
 			};
 
 			const executeForm = async (namespaceConfirmed = false) => {
@@ -159,13 +185,13 @@ window.__ModuleLoader__.load({
 						confirmNamespaceChange: namespaceConfirmed,
 					});
 					if (result?.status === "mounted") { setNotice(result); setEditor(null); await refresh(); return; }
-					setEditor(current => ({
+					finishEditor(current => ({
 						...current, busy: false, result,
 						preview: ["revision-conflict", "conflict", "owner-changed", "indeterminate"].includes(result?.status) ? null : current.preview,
 						draft: clearSecrets(current.draft),
 					}));
 					if (result?.saved) await refresh();
-				} catch (cause) { setEditor(current => ({ ...current, busy: false, result: { status: "call-failed", error: { message: String(cause) } }, draft: clearSecrets(current.draft) })); }
+				} catch (cause) { finishEditor(current => ({ ...current, busy: false, result: { status: "call-failed", error: { message: String(cause) } }, draft: clearSecrets(current.draft) })); }
 			};
 
 			const testForm = async () => {
@@ -177,8 +203,8 @@ window.__ModuleLoader__.load({
 						action: "test", mode: editor.draft.mode, identity: editor.draft.identity, config,
 						expectedRevision: response.registryRevision, targetFingerprint: response.targets?.[0]?.fingerprint ?? null,
 					});
-					setEditor(current => ({ ...current, busy: false, result, draft: clearSecrets(current.draft) }));
-				} catch (cause) { setEditor(current => ({ ...current, busy: false, result: { status: "call-failed", error: { message: String(cause) } }, draft: clearSecrets(current.draft) })); }
+					finishEditor(current => ({ ...current, busy: false, result, draft: clearSecrets(current.draft) }));
+				} catch (cause) { finishEditor(current => ({ ...current, busy: false, result: { status: "call-failed", error: { message: String(cause) } }, draft: clearSecrets(current.draft) })); }
 			};
 
 			const previewJson = async () => {
@@ -191,7 +217,7 @@ window.__ModuleLoader__.load({
 					setEditor(current => current?.kind !== "json" ? current : response?.status === "preview"
 						? { ...current, busy: false, preview: { response, secretBearing: model.mcpDocumentHasSecrets(current.text) || model.mcpPreviewHasSecrets(response) }, result: null }
 						: { ...current, busy: false, preview: null, result: response });
-				} catch (cause) { setEditor(current => ({ ...current, busy: false, preview: null, result: { status: "call-failed", error: { message: String(cause) } } })); }
+				} catch (cause) { finishEditor(current => ({ ...current, busy: false, preview: null, result: { status: "call-failed", error: { message: String(cause) } } })); }
 			};
 			const executeJson = async () => {
 				if (!editor?.preview || editor.busy || typeof props.mcpBatch !== "function") return;
@@ -202,10 +228,10 @@ window.__ModuleLoader__.load({
 				setEditor(current => ({ ...current, busy: true, result: null }));
 				try {
 					const result = await props.mcpBatch(props.sessionId, { mode: "add", document: editor.text, surface: "ui" });
-					setEditor(current => ({ ...current, busy: false, result, preview: null }));
+					finishEditor(current => ({ ...current, busy: false, result, preview: null }));
 					if (result?.status === "mounted") { setNotice(result); setEditor(null); }
 					await refresh();
-				} catch (cause) { setEditor(current => ({ ...current, busy: false, result: { status: "call-failed", error: { message: String(cause) } }, preview: null })); }
+				} catch (cause) { finishEditor(current => ({ ...current, busy: false, result: { status: "call-failed", error: { message: String(cause) } }, preview: null })); }
 			};
 			const retryItem = async (item) => {
 				if (item.saved) {
@@ -232,6 +258,35 @@ window.__ModuleLoader__.load({
 					setNotice(result);
 					await refresh();
 				} catch (cause) { setNotice({ status: "call-failed", error: { message: String(cause) } }); }
+				finally { setPending(null); }
+			};
+			const previewMigration = async () => {
+				if (!legacy?.count || pending || typeof props.mcpPreview !== "function") return;
+				const source = mode.current;
+				setPending("migratePreview");
+				setNotice(null);
+				try {
+					const preview = await props.mcpPreview(props.sessionId, { action: "migratePreview" });
+					if (mode.current !== source) return;
+					if (preview?.status === "preview" && Array.isArray(preview.items)) {
+						setConfirmation({ kind: "migration", origin: "migrate", preview });
+					} else setNotice({ migrationError: preview?.error?.message ?? copy("migratePreviewFailed") });
+				} catch {
+					if (mode.current === source) setNotice({ migrationError: copy("migratePreviewFailed") });
+				} finally { setPending(null); }
+			};
+			const canMigrate = migrating && pending === null && !confirmation.result && confirmation.preview.available === true
+				&& confirmation.preview.summary?.migratable > 0 && confirmation.preview.items.some(item => item.disposition === "migratable")
+				&& typeof props.mcpMutate === "function";
+			const executeMigration = async () => {
+				if (!canMigrate) return;
+				setPending("migrateExecute");
+				let result;
+				try {
+					result = await props.mcpMutate(props.sessionId, { action: "migrateExecute" });
+				} catch { /* A lost reply does not mean nothing was copied. Re-read below. */ }
+				setConfirmation(current => current === confirmation ? { ...current, result: result ?? { status: "unconfirmed" } } : current);
+				try { await refresh(); }
 				finally { setPending(null); }
 			};
 			const confirmAction = async () => {
@@ -470,9 +525,36 @@ window.__ModuleLoader__.load({
 				] });
 			};
 
+			const sessionCheckbox = (identity, selected) => react_jsx_runtime.jsx("input", {
+				type: "checkbox", checked: selected, disabled: props.selectionDisabled || pending !== null,
+				"aria-label": t("capability.mcp.selectSession", "Select {identity} for this session").replace("{identity}", identity),
+				onChange: () => props.toggle("mcpServers", identity),
+			});
+			const connectorRow = (server, selected) => {
+				const status = model.mcpConnectorStatusOf(server);
+				const hue = { success: SUCCESS, warn: WARN, danger: DANGER, muted: MUTED }[status.tone];
+				const count = server.discovery?.toolCount;
+				let label = t(status.labelKey, status.fallback);
+				if (status.key === "connected" && count != null) {
+					label += ` · ${count === 1 ? copy("connectorOneTool") : copy("connectorTools").replace("{count}", String(count))}`;
+				}
+				const details = [server.serverName ?? server.identity, server.transport, server.statusDetail];
+				if (status.key === "disabled") details.push(copy("disabledInConnectorsHint"));
+				return react_jsx_runtime.jsxs("div", { style: S.card, children: [
+					react_jsx_runtime.jsxs("div", { style: S.row, children: [
+						sessionCheckbox(server.identity, selected),
+						react_jsx_runtime.jsx("strong", { style: S.name, children: server.label || server.identity }),
+						tag(server.source === "connector" ? copy("sourceConnector") : copy("sourceCustom")),
+						tag(label, hue),
+						selected ? tag(t("capability.mcp.selected", "selected")) : null,
+					] }),
+					react_jsx_runtime.jsx("span", { style: S.meta, children: details.filter(Boolean).join(" · ") }),
+				] }, server.identity);
+			};
 			const serverRow = (server) => {
 				const identity = server.identity;
 				const selected = props.draft?.mcpServers?.includes(identity) === true;
+				if (connectors) return connectorRow(server, selected);
 				const state = model.mcpStateOf(server);
 				const discovery = server.discovery?.toolCount;
 				// Row lifecycle actions stay disabled while an editor action (Preview/
@@ -483,11 +565,7 @@ window.__ModuleLoader__.load({
 				const residue = state === "cleanup-failed" || state === "cleanup-unknown" || server.lastMount?.diagnostic?.recovery?.action === "recover-residue";
 				return react_jsx_runtime.jsxs("div", { style: S.card, children: [
 					react_jsx_runtime.jsxs("div", { style: S.row, children: [
-						react_jsx_runtime.jsx("input", {
-							type: "checkbox", checked: selected, disabled: props.selectionDisabled || pending !== null,
-							"aria-label": t("capability.mcp.selectSession", "Select {identity} for this session").replace("{identity}", identity),
-							onChange: () => props.toggle("mcpServers", identity),
-						}),
+						sessionCheckbox(identity, selected),
 						react_jsx_runtime.jsx("strong", { style: S.name, children: server.label ?? identity }),
 						tag(state, state === "mounted" ? SUCCESS : state === "degraded" || state === "conflict" ? DANGER : undefined),
 						server.defaultEnabled ? tag(t("capability.mcp.default", "default")) : null,
@@ -514,7 +592,7 @@ window.__ModuleLoader__.load({
 				] }, identity);
 			};
 
-			const dialog = confirmation ? react_jsx_runtime.jsx("div", { style: S.dialogShade, children: react_jsx_runtime.jsxs("div", {
+			const dialog = confirmation && !connectors && confirmation.kind !== "migration" ? react_jsx_runtime.jsx("div", { style: S.dialogShade, children: react_jsx_runtime.jsxs("div", {
 				role: "dialog", "aria-modal": "true", "aria-labelledby": "weir-mcp-confirm-title", style: S.dialog, onKeyDown: confirmationKeys,
 				children: [
 					react_jsx_runtime.jsx("strong", { id: "weir-mcp-confirm-title", style: S.name, children: confirmation.kind === "remove" ? t("capability.mcp.removeTitle", "Remove MCP server?") : confirmation.kind === "namespace" ? t("capability.mcp.namespaceTitle", "Change public namespace?") : t("capability.mcp.batchTitle", "Install this MCP batch?") }),
@@ -530,24 +608,96 @@ window.__ModuleLoader__.load({
 				],
 			}) }) : null;
 
+			const migrationItem = (item) => {
+				const name = item.serverName || item.identity;
+				const details = [item.label !== name ? item.label : null, item.transport];
+				if (item.credentialRefs?.length) details.push(copy("migrateRefs").replace("{count}", String(item.credentialRefs.length)));
+				if (item.reason) details.push(item.reason);
+				const badge = () => {
+					switch (item.status ?? item.disposition) {
+						case "migratable": return tag(copy("migrateDispMigratable"), SUCCESS);
+						case "already-exists":
+						case "skipped-existing": return tag(copy("migrateDispExists"));
+						case "manual-required": return tag(copy("migrateDispManual"), WARN);
+						case "migrated": return tag(copy("migrateMigrated"), SUCCESS);
+						default: return tag(copy("migrateItemFailed"), DANGER);
+					}
+				};
+				return react_jsx_runtime.jsxs("div", { style: S.card, children: [
+					react_jsx_runtime.jsxs("div", { style: S.row, children: [
+						react_jsx_runtime.jsx("strong", { style: S.name, children: name }), badge(),
+					] }),
+					react_jsx_runtime.jsx("span", { style: S.meta, children: details.filter(Boolean).join(" · ") }),
+				] }, item.identity);
+			};
+			const migrationView = () => {
+				const { preview, result } = confirmation;
+				const summary = result?.summary;
+				const items = result ? result.results ?? [] : preview.items;
+				const busy = pending !== null;
+				const message = () => {
+					if (result?.error?.message) return result.error.message;
+					if (!result) return !preview.available ? copy("migrateUnavailable") : !preview.summary?.migratable ? copy("migrateNone") : null;
+					switch (result.status) {
+						case "migrated": case "partial": return null;
+						case "nothing-to-migrate": return copy("migrateNone");
+						case "unsupported": return copy("migrateUnavailable");
+						case "failed": return copy("migrateFailed");
+						default: return copy("migrateUnconfirmed");
+					}
+				};
+				const warning = message();
+				return react_jsx_runtime.jsxs("dialog", {
+					ref: migrationDialog, role: "dialog", "aria-modal": "true", "aria-labelledby": "weir-mcp-migration-title", "aria-busy": busy,
+					style: { ...S.dialog, boxSizing: "border-box", margin: "auto", maxWidth: "min(460px, 92vw)", maxHeight: "85vh", overflowY: "auto" },
+					onCancel: event => { event.preventDefault(); if (!busy) closeConfirmation(); },
+					children: [
+						react_jsx_runtime.jsx("strong", { id: "weir-mcp-migration-title", style: S.name, children: result ? copy("migrateResults") : copy("migrateDialogTitle") }),
+						!result ? react_jsx_runtime.jsx("span", { style: S.meta, children: copy("migrateDialogNote") }) : null,
+						summary ? react_jsx_runtime.jsx("span", { role: "status", style: S.name, children: copy("migrateDoneSummary")
+							.replace("{migrated}", String(summary.migrated)).replace("{skipped}", String(summary.skippedExisting)).replace("{failed}", String(summary.failed)) }) : null,
+						warning ? react_jsx_runtime.jsx("span", { role: "alert", style: { ...S.meta, color: WARN }, children: warning }) : null,
+						react_jsx_runtime.jsx("div", { style: { overflowY: "auto", minHeight: items.length ? "64px" : 0 }, children: items.map(migrationItem) }),
+						result?.legacyPreserved === true ? react_jsx_runtime.jsx("span", { style: S.meta, children: copy("migratePreservedNote") }) : null,
+						react_jsx_runtime.jsxs("div", { style: { ...S.toolbar, justifyContent: "flex-end" }, children: [
+							busy ? react_jsx_runtime.jsx("span", { role: "status", style: S.meta, children: t("capability.mcp.pending", "Pending…") }) : null,
+							button(result ? t("capability.close", "Close") : t("capability.mcp.cancel", "Cancel"), { ref: cancelButton, disabled: busy, onClick: () => closeConfirmation() }),
+							!result ? button(copy("migrateConfirmButton"), { primary: true, disabled: !canMigrate, onClick: executeMigration }) : null,
+						] }),
+					],
+				});
+			};
 			return react_jsx_runtime.jsxs("div", { style: S.view, children: [
+				react_jsx_runtime.jsxs("div", { role: "note", style: { ...S.card, borderInlineStart: `2px solid ${ACCENT}` }, children: [
+					react_jsx_runtime.jsx("strong", { style: S.name, children: connectors ? copy("connectorsGuideTitle") : copy("classicBannerTitle") }),
+					react_jsx_runtime.jsx("span", { style: S.meta, children: connectors ? copy("connectorsGuideBody") : copy("classicBannerBody") }),
+				] }),
 				react_jsx_runtime.jsxs("div", { style: S.toolbar, children: [
-					button(t("capability.mcp.add", "+ Add managed MCP server"), { disabled: editor !== null, onClick: () => openForm(null) }),
-					button(t("capability.mcp.pasteJson", "Paste JSON"), { disabled: editor !== null, onClick: () => openJson() }),
+					!connectors ? button(t("capability.mcp.add", "+ Add managed MCP server"), { disabled: editor !== null, onClick: () => openForm(null) }) : null,
+					!connectors ? button(t("capability.mcp.pasteJson", "Paste JSON"), { disabled: editor !== null, onClick: () => openJson() }) : null,
 					button(t("capability.mcp.refresh", "Refresh"), { disabled: pending !== null, onClick: refresh }),
 					listing.stale ? tag(t("capability.mcp.stale", "stale — last good inventory"), WARN) : null,
 				] }),
 				listing.mcpUnavailable ? react_jsx_runtime.jsx("div", { role: "alert", style: S.error, children: t("capability.mcp.unavailableRegistry", "MCP registry unavailable: {status}. Last-good rows, when present, are stale.").replace("{status}", listing.mcpUnavailable.status ?? "unknown") }) : null,
 				(listing.mcpWarnings ?? []).map((warning, index) => react_jsx_runtime.jsx("span", { style: S.warning, children: String(warning) }, index)),
-				notice ? resultView(notice) : null,
-				editor?.kind === "form" ? formEditor() : editor?.kind === "json" ? jsonEditor() : null,
+				legacy?.count > 0 ? react_jsx_runtime.jsxs("div", { style: S.card, children: [
+					react_jsx_runtime.jsx("strong", { style: S.name, children: copy("migrateBannerTitle").replace("{count}", String(legacy.count)).replace("{ready}", String(legacy.migratableCount)) }),
+					react_jsx_runtime.jsx("span", { style: S.meta, children: copy("migrateBannerBody") }),
+					react_jsx_runtime.jsxs("div", { style: S.toolbar, children: [
+						button(copy("migratePreviewButton"), { ref: originRef("migrate"), disabled: pending !== null || typeof props.mcpPreview !== "function", onClick: previewMigration }),
+						pending === "migratePreview" ? react_jsx_runtime.jsx("span", { role: "status", style: S.meta, children: t("capability.mcp.pending", "Pending…") }) : null,
+					] }),
+				] }) : null,
+				notice?.migrationError && connectors ? react_jsx_runtime.jsx("div", { role: "alert", style: S.error, children: notice.migrationError }) : null,
+				!connectors && notice && !notice.migrationError ? resultView(notice) : null,
+				!connectors && editor?.kind === "form" ? formEditor() : !connectors && editor?.kind === "json" ? jsonEditor() : null,
 				managed.length > 0 ? react_jsx_runtime.jsxs("div", { style: S.card, children: [
 					react_jsx_runtime.jsxs("div", { style: S.row, children: [
-						react_jsx_runtime.jsx("strong", { style: S.name, children: t("capability.mcp.groupManaged", "Weir managed") }),
+						react_jsx_runtime.jsx("strong", { style: S.name, children: connectors ? copy("groupConnectors") : t("capability.mcp.groupManaged", "Weir managed") }),
 						tag(String(managed.length)),
 					] }),
 					...managed.map(serverRow),
-				] }) : null,
+				] }) : connectors && !listing.mcpUnavailable ? react_jsx_runtime.jsx("span", { style: S.meta, children: copy("connectorsEmpty") }) : null,
 				unmanaged.length > 0 ? react_jsx_runtime.jsxs("div", { style: S.card, children: [
 					react_jsx_runtime.jsxs("div", { style: S.row, children: [
 						react_jsx_runtime.jsx("strong", { style: S.name, children: t("capability.mcp.groupUnmanaged", "Unmanaged") }),
@@ -559,8 +709,8 @@ window.__ModuleLoader__.load({
 						react_jsx_runtime.jsx("span", { style: S.meta, children: t("capability.mcp.unmanagedHint", "Configured outside Weir; read-only in this iteration.") }),
 					] }, server.serverName ?? "unknown")),
 				] }) : null,
-				managed.length === 0 && unmanaged.length === 0 && !listing.mcpUnavailable ? react_jsx_runtime.jsx("span", { style: S.meta, children: t("capability.mcp.none", "No MCP servers configured.") }) : null,
-				dialog,
+				!connectors && managed.length === 0 && unmanaged.length === 0 && !listing.mcpUnavailable ? react_jsx_runtime.jsx("span", { style: S.meta, children: t("capability.mcp.none", "No MCP servers configured.") }) : null,
+				migrating ? migrationView() : dialog,
 			] });
 		}
 

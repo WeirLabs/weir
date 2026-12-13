@@ -624,3 +624,53 @@ test('path revisions never enter selection CAS and path-only refreshes preserve 
   expect(selected.has(model.skillEntryKeyOf(discovered))).toBe(false)
   expect(rows[1].selected).toBe(false)
 })
+
+test('MCP defaults to Classic unless the listing explicitly names Connectors', () => {
+  for (const listing of [undefined, null, {}, { mcpMode: 'classic' }, { mcpMode: 'future', mcpLegacyMigration: { count: 1 } }]) {
+    expect(model.mcpModeOf(listing)).toBe('classic')
+  }
+  expect(model.mcpModeOf({ mcpMode: 'connectors' })).toBe('connectors')
+})
+
+test('connector badges prefer live state, translate projected states and never infer a connection from unknown data', () => {
+  for (const [key, tone, label, fallback] of [
+    ['connected', 'success', 'statusConnected', 'Connected'],
+    ['disabled', 'muted', 'statusDisabled', 'Disabled in Connectors'],
+    ['waiting-authorization', 'warn', 'statusWaitingAuth', 'Needs authorization'],
+    ['waiting-credentials', 'warn', 'statusWaitingCreds', 'Needs credentials'],
+    ['connecting', 'muted', 'statusConnecting', 'Connecting…'],
+    ['reconnecting', 'warn', 'statusReconnecting', 'Reconnecting…'],
+    ['failed', 'danger', 'statusFailed', 'Failed'],
+    ['closed', 'danger', 'statusFailed', 'Failed'],
+  ]) {
+    const badge = { key, tone, labelKey: `capability.mcp.${label}`, fallback }
+    expect(model.mcpConnectorStatusOf({ connectorStatus: key, state: 'mounted' })).toEqual(badge)
+    expect(model.mcpConnectorStatusOf({ state: key })).toEqual(badge)
+  }
+  expect(model.mcpConnectorStatusOf({ state: 'mounted' }).key).toBe('connected')
+  expect(model.mcpConnectorStatusOf({ state: 'degraded' }).key).toBe('failed')
+  for (const row of [null, {}, { connectorStatus: 'future', state: 'mounted' }, { state: 'constructor' }]) {
+    expect(model.mcpConnectorStatusOf(row)).toMatchObject({ key: 'unknown', tone: 'muted' })
+  }
+})
+
+test('the MCP locale slice covers both guides, server badges and all migration messages in English and Chinese', () => {
+  const { dictionaries, mcpDictionaries: { en, zh } } = loadModel()
+  const keys = [
+    'classicBannerTitle', 'classicBannerBody', 'connectorsGuideTitle', 'connectorsGuideBody', 'groupConnectors',
+    'connectorsEmpty', 'sourceConnector', 'sourceCustom', 'statusConnected', 'statusDisabled', 'statusWaitingAuth',
+    'statusWaitingCreds', 'statusConnecting', 'statusReconnecting', 'statusFailed', 'statusUnknown', 'connectorOneTool',
+    'connectorTools', 'disabledInConnectorsHint', 'migrateBannerTitle', 'migrateBannerBody', 'migratePreviewButton',
+    'migrateDialogTitle', 'migrateDialogNote', 'migrateConfirmButton', 'migrateDispMigratable', 'migrateDispExists',
+    'migrateDispManual', 'migrateRefs', 'migrateUnavailable', 'migrateNone', 'migrateResults', 'migrateDoneSummary',
+    'migrateMigrated', 'migrateItemFailed', 'migratePreservedNote', 'migratePreviewFailed', 'migrateFailed', 'migrateUnconfirmed',
+  ].map(name => `capability.mcp.${name}`).sort()
+  expect(Object.keys(en).sort()).toEqual(keys)
+  expect(Object.keys(zh).sort()).toEqual(keys)
+  for (const key of keys) {
+    expect(dictionaries.en[key], `no baseline collision: ${key}`).toBeUndefined()
+    expect(en[key], key).toMatch(/[a-z]/i)
+    expect(zh[key], key).toMatch(/\p{Script=Han}/u)
+    expect(zh[key].match(/\{\w+\}/g)?.sort(), key).toEqual(en[key].match(/\{\w+\}/g)?.sort())
+  }
+})

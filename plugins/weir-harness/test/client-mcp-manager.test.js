@@ -443,3 +443,227 @@ test('a row with residue offers Recover through the shared mutation; a healthy r
   expect(findAll(f.render(), node => node.role === 'status')).toHaveLength(1)
   expect(f.calls.refresh).toBeGreaterThan(0)
 })
+
+const textOf = tree => findAll(tree, node => typeof node.children === 'string').map(node => node.children).join('\n')
+const dialogOf = tree => findAll(tree, node => node.role === 'dialog')[0]
+const migrateButton = 'Migrate legacy Weir servers…'
+const legacy = { count: 4, migratableCount: 2, alreadyExistsCount: 1, manualRequiredCount: 1 }
+const migrationListing = { mcpMode: 'connectors', mcpLegacyMigration: legacy }
+const migrationPreview = {
+  status: 'preview', available: true, summary: { total: 4, migratable: 2, alreadyExists: 1, manualRequired: 1 },
+  items: [
+    { identity: 'old-docs', serverName: 'docs', label: 'Documentation', transport: 'stdio', disposition: 'migratable', credentialRefs: ['PRIVATE_REF', 'ANOTHER_REF'] },
+    { identity: 'cloud', serverName: 'cloud', transport: 'streamable-http', disposition: 'already-exists' },
+    { identity: 'legacy', serverName: 'legacy', transport: 'unknown', disposition: 'manual-required', reason: 'unsupported-transport' },
+    { identity: 'notes', serverName: 'notes', transport: 'stdio', disposition: 'migratable' },
+  ],
+}
+
+test('Classic banner points to the experimental plugin and keeps management, editing and JSON paste intact', async () => {
+  const f = await fixture({ listing: { mcpMode: 'classic', mcpLegacyMigration: legacy }, server: { state: 'cleanup-failed' } }).init()
+  f.props.managed.push(server({ identity: 'other', defaultEnabled: false }))
+  const tree = f.render()
+  expect(tree.children[0].role).toBe('note')
+  for (const text of ['DSH 0.3', 'Plugins → Experimental → Connectors', 'one click', 'each session']) expect(textOf(tree.children[0])).toContain(text)
+  for (const label of ['+ Add managed MCP server', 'Paste JSON', 'Refresh', 'Edit', 'Restart', 'Disable default', 'Enable default', 'Remove', 'Recover']) {
+    expect(buttons(tree, label).length, label).toBeGreaterThan(0)
+  }
+  expect(buttons(tree, migrateButton)).toHaveLength(0)
+  click(tree, 'Edit')
+  expect(input(f.render(), 'public server name').value).toBe('docs-public')
+  click(f.render(), 'Cancel')
+  click(f.render(), 'Paste JSON')
+  expect(textareas(f.render())).toHaveLength(1)
+  expect(buttons(f.render(), 'Preview')).toHaveLength(1)
+})
+
+test('Connectors shows only Refresh and session checkboxes, live badges, sources and unmanaged rows', async () => {
+  const f = await fixture({ listing: { mcpMode: 'connectors', stale: true } }).init()
+  const rows = [
+    ['docs', 'connected', 'connector', 8], ['cloud', 'waiting-authorization', 'custom'], ['local', 'disabled', 'config'],
+    ['mail', 'waiting-credentials'], ['stream', 'connecting'], ['slow', 'reconnecting'], ['down', 'failed'],
+    ['empty', 'connected', 'custom', 0], ['single', 'connected', 'custom', 1], ['unknown-count', 'connected'],
+  ].map(([identity, connectorStatus, source = 'custom', toolCount = null]) => ({
+    identity, serverName: identity, label: `${identity} label`, transport: 'stdio', connectorStatus, source,
+    state: 'mounted', readOnly: true, managedBy: 'dsh-connectors', discovery: { toolCount },
+    statusDetail: identity === 'cloud' ? 'Sign in first' : null,
+  }))
+  const listing = { ...f.props.listing, mcpServers: [...rows, ...f.props.unmanaged] }
+  const partition = model.partitionManagerListing(listing)
+  Object.assign(f.props, { listing, managed: partition.mcpManaged, unmanaged: partition.mcpUnmanaged })
+  const tree = f.render()
+  expect(findAll(tree, node => node.__type === 'button').map(node => node.children)).toEqual(['Refresh'])
+  for (const label of ['Official Connectors mode', 'Apply', 'OAuth sign-in', 'DSH Plugins → Connectors', 'stale — last good inventory',
+    'docs label', 'Connector', 'Custom MCP', 'cloud · stdio · Sign in first', 'Globally disabled in DSH Connectors', 'once you enable it there', 'host-gamma']) {
+    expect(textOf(tree)).toContain(label)
+  }
+  for (const badge of ['Official Connectors', '10', 'Connected · 8 tools', 'Connected · 0 tools', 'Connected · 1 tool', 'Connected',
+    'Needs authorization', 'Needs credentials', 'Disabled in Connectors', 'Connecting…', 'Reconnecting…', 'Failed', 'selected', 'Unmanaged']) {
+    expect(findAll(tree, node => node.children === badge), badge).toHaveLength(1)
+  }
+  expect(findAll(tree, node => node.children === 'Custom MCP')).toHaveLength(9)
+  expect(findAll(tree, node => node.type === 'checkbox')).toHaveLength(rows.length)
+  expect(input(tree, 'Select docs for this session').checked).toBe(true)
+  const globalOff = input(tree, 'Select local for this session')
+  expect(globalOff.checked).toBe(false)
+  expect(globalOff.disabled).toBe(false)
+  globalOff.onChange()
+  expect(f.calls.toggle).toEqual([['mcpServers', 'local']])
+  f.props.selectionDisabled = true
+  expect(input(f.render(), 'Select docs for this session').disabled).toBe(true)
+  click(tree, 'Refresh')
+  expect(f.calls.refresh).toBe(1)
+  expect(f.calls.mutate).toEqual([])
+  expect(f.calls.apply).toEqual([])
+})
+
+test('Connectors empty state and migration eligibility depend on the official list and positive legacy count only', async () => {
+  const f = await fixture({ empty: true, listing: { mcpMode: 'connectors' } }).init()
+  for (const migration of [null, { count: 0 }, undefined]) {
+    f.props.listing.mcpLegacyMigration = migration
+    const tree = f.render()
+    expect(textOf(tree)).toContain('No official servers configured yet. Add one in DSH Plugins → Connectors')
+    expect(textOf(tree)).toContain('host-gamma')
+    expect(buttons(tree, migrateButton)).toHaveLength(0)
+    expect(findAll(tree, node => node.type === 'checkbox')).toHaveLength(0)
+  }
+  f.props.listing.mcpLegacyMigration = legacy
+  f.props.t = (key, fallback) => model.mcpDictionaries.zh[key] ?? model.dictionaries.zh[key] ?? fallback
+  const zh = f.render()
+  expect(textOf(zh)).toContain('已启用官方连接器模式')
+  expect(textOf(zh)).toContain('本地已保存 4 个 Weir MCP 服务器 · 2 个可迁移')
+  expect(buttons(zh, '迁移旧版 Weir 服务器…')).toHaveLength(1)
+})
+
+test('mode switches discard inactive editors and approvals, even with Classic recovery metadata', async () => {
+  for (const action of ['Edit', 'Paste JSON', 'Remove']) {
+    const f = await fixture({ server: { state: 'cleanup-unknown' } }).init()
+    click(f.render(), action)
+    f.props.listing.mcpMode = 'connectors'
+    const tree = f.render()
+    expect(findAll(tree, node => node.__type === 'button').map(node => node.children)).toEqual(['Refresh'])
+    expect(textareas(tree)).toHaveLength(0)
+    expect(input(tree, 'public server name')).toBeUndefined()
+    expect(dialogOf(tree)).toBeUndefined()
+    f.props.listing.mcpMode = 'classic'
+    const restored = f.render()
+    expect(buttons(restored, 'Recover')).toHaveLength(1)
+    expect(buttons(restored, 'Paste JSON')[0].disabled).toBe(false)
+    expect(dialogOf(restored)).toBeUndefined()
+    expect(f.calls.mutate).toEqual([])
+  }
+})
+
+test('migration previews only safe fields, waits for confirmation, refreshes and reports every returned outcome', async () => {
+  const f = await fixture({ listing: migrationListing }).init()
+  const requests = []
+  const preview = Promise.withResolvers(), execute = Promise.withResolvers()
+  f.props.mcpPreview = (sid, request) => { requests.push([sid, { ...request }]); return preview.promise }
+  f.props.mcpMutate = (sid, request) => { requests.push([sid, { ...request }]); return execute.promise }
+  const tree = f.render()
+  expect(textOf(tree)).toContain('4 saved · 2 ready to migrate')
+  expect(textOf(tree)).toContain('without deleting local Weir configurations or credentials')
+  expect(textOf(tree)).toContain('Disable Connectors to restore them immediately')
+  expect(requests).toEqual([])
+  const opening = buttons(tree, migrateButton)[0].onClick()
+  expect(buttons(f.render(), migrateButton)[0].disabled).toBe(true)
+  expect(input(f.render(), 'Select docs for this session').disabled).toBe(true)
+  preview.resolve(migrationPreview)
+  await opening
+  expect(requests).toEqual([['s1', { action: 'migratePreview' }]])
+  expect(f.calls.refresh).toBe(0)
+  const dialog = dialogOf(f.render())
+  expect(dialog['aria-modal']).toBe('true')
+  for (const text of ['docs', 'Documentation', 'cloud', 'legacy', 'notes', 'stdio', 'streamable-http', 'Ready to migrate',
+    'Already in DSH (skipped)', 'Manual setup required', 'unsupported-transport', 'Credential references: 2', 'credentials will stay intact']) {
+    expect(textOf(dialog)).toContain(text)
+  }
+  expect(JSON.stringify(dialog)).not.toContain('PRIVATE_REF')
+  const confirm = buttons(dialog, 'Confirm migration')[0]
+  expect(confirm.disabled).toBe(false)
+  const saving = confirm.onClick()
+  const busy = dialogOf(f.render())
+  expect(buttons(busy, 'Confirm migration')[0].disabled).toBe(true)
+  busy.onCancel({ preventDefault() {} })
+  expect(dialogOf(f.render())).toBeTruthy()
+  execute.resolve({ status: 'partial', legacyPreserved: true, summary: { migrated: 1, skippedExisting: 1, failed: 1 }, results: [
+    { identity: 'old-docs', serverName: 'docs', status: 'migrated' },
+    { identity: 'cloud', serverName: 'cloud', status: 'skipped-existing' },
+    { identity: 'notes', serverName: 'notes', status: 'failed', reason: 'insert failed' },
+  ] })
+  await saving
+  expect(requests).toEqual([['s1', { action: 'migratePreview' }], ['s1', { action: 'migrateExecute' }]])
+  expect(f.calls.refresh).toBe(1)
+  expect(f.calls.toggle).toEqual([])
+  expect(f.calls.apply).toEqual([])
+  f.props.listing.mcpLegacyMigration = null
+  const result = dialogOf(f.render())
+  for (const text of ['1 migrated · 1 skipped · 1 failed', 'docs\nMigrated', 'cloud\nAlready in DSH (skipped)', 'notes\nFailed\ninsert failed', 'credentials were preserved']) {
+    expect(textOf(result)).toContain(text)
+  }
+  expect(buttons(result, 'Confirm migration')).toHaveLength(0)
+  click(result, 'Close')
+  expect(dialogOf(f.render())).toBeUndefined()
+})
+
+test('unavailable or empty migration previews never execute; Escape and Cancel dismiss without writes', async () => {
+  for (const changes of [{ available: false }, { summary: { migratable: 0 } }]) {
+    const f = await fixture({ listing: migrationListing, preview: () => ({ ...migrationPreview, ...changes }) }).init()
+    await buttons(f.render(), migrateButton)[0].onClick()
+    const dialog = dialogOf(f.render())
+    const confirm = buttons(dialog, 'Confirm migration')[0]
+    expect(confirm.disabled).toBe(true)
+    await confirm.onClick()
+    if (changes.summary) click(dialog, 'Cancel')
+    else dialog.onCancel({ preventDefault() {} })
+    expect(dialogOf(f.render())).toBeUndefined()
+    expect(f.calls.mutate).toEqual([])
+    expect(f.calls.refresh).toBe(0)
+  }
+})
+
+test('migration handles preview refusal and uncertain execution without asserting success or preservation', async () => {
+  const f = await fixture({ listing: migrationListing, preview: () => ({ status: 'unsupported', error: { message: 'Not available' } }) }).init()
+  await buttons(f.render(), migrateButton)[0].onClick()
+  expect(dialogOf(f.render())).toBeUndefined()
+  expect(textOf(f.render())).toContain('Not available')
+  expect(f.calls.mutate).toEqual([])
+  f.props.mcpPreview = async () => migrationPreview
+  f.props.mcpMutate = async () => { throw new Error('reply lost') }
+  await buttons(f.render(), migrateButton)[0].onClick()
+  await buttons(dialogOf(f.render()), 'Confirm migration')[0].onClick()
+  const result = dialogOf(f.render())
+  expect(textOf(result)).toContain('Could not confirm the migration result')
+  expect(textOf(result)).not.toContain('credentials were preserved')
+  expect(f.calls.refresh).toBe(1)
+})
+
+test('a late preview cannot open a dialog after disabling and re-enabling Connectors', async () => {
+  const preview = Promise.withResolvers()
+  const f = await fixture({ listing: migrationListing, preview: () => preview.promise }).init()
+  const opening = buttons(f.render(), migrateButton)[0].onClick()
+  f.props.listing.mcpMode = 'classic'
+  expect(buttons(f.render(), migrateButton)).toHaveLength(0)
+  f.props.listing.mcpMode = 'connectors'
+  f.render()
+  preview.resolve(migrationPreview)
+  await opening
+  expect(dialogOf(f.render())).toBeUndefined()
+  expect(buttons(f.render(), migrateButton)[0].disabled).toBe(false)
+  expect(f.calls.mutate).toEqual([])
+})
+
+test('a Classic test finishing after a switch cannot revive its editor or crash the Connectors view', async () => {
+  const probe = Promise.withResolvers()
+  const f = await fixture({ mutate: () => probe.promise }).init()
+  click(f.render(), 'Edit')
+  await buttons(f.render(), 'Preview')[0].onClick()
+  const running = buttons(f.render(), 'Test')[0].onClick()
+  f.props.listing.mcpMode = 'connectors'
+  expect(buttons(f.render(), 'Test')).toHaveLength(0)
+  probe.resolve({ status: 'mounted', probe: true })
+  await running
+  expect(input(f.render(), 'public server name')).toBeUndefined()
+  f.props.listing.mcpMode = 'classic'
+  expect(buttons(f.render(), 'Paste JSON')[0].disabled).toBe(false)
+})
