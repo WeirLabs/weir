@@ -196,13 +196,13 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
     const merged = childToolFilter(filter, known)
     const deny = Array.isArray(merged.deny) && known ? merged.deny.filter((name) => known.has(name)) : merged.deny
     const allow = Array.isArray(merged.allow) && known
-      ? merged.allow.filter((name) => !READONLY_BLACKBOARD_TOOLS.includes(name) || known.has(name))
+      ? merged.allow.filter((name) => known.has(name))
       : merged.allow
     if (allow === undefined && !deny?.length) return
     tools.restrict({ ...(allow !== undefined ? { allow } : {}), ...(deny?.length ? { deny } : {}) })
   }
 
-  /** Resolve the child scope's restrictable tool names (undefined when unavailable). */
+  /** Resolve the child scope's inherited/restrictable tool names (undefined when unavailable). */
   function restrictableNamesOf(agent) {
     try {
       const tools = agent?.ctx?.tools
@@ -210,9 +210,11 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       if (view?.restrictableNames instanceof Set) return view.restrictableNames
       if (typeof tools?.getAll === 'function') {
         const names = new Set()
-        for (const def of tools.getAll(agent) ?? []) if (def?.name) names.add(def.name)
+        // Unscoped view carries global registrations; parent scope (when nested
+        // inside a preset) carries preset-layer registrations inherited by child.
         for (const def of tools.getAll(undefined) ?? []) if (def?.name) names.add(def.name)
-        if (names.size > 0) return names
+        for (const def of tools.getAll(agent) ?? []) if (def?.name) names.add(def.name)
+        return names
       }
     } catch {
       // view()/getAll() failures fall back to the composition view

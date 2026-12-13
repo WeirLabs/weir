@@ -402,6 +402,12 @@ function spawnBackground({ item, target, prompt: blocks }, binding, deps, exec, 
           // The lane is checked BEFORE the job settles, so the built-in
           // settlement notice already carries the lane outcome and next step.
           const laneOutcome = await settleLane(binding, result.id, deps, parent)
+          if (result.status !== 'completed') {
+            return {
+              status: result.status === 'aborted' || abort.signal.aborted ? 'killed' : 'failed',
+              detail: result.text || `child ended with status "${result.status}"`,
+            }
+          }
           return {
             status: 'completed',
             result: laneOutcome ? `${result.text}\n\n${laneOutcome.notice}` : result.text,

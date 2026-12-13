@@ -352,8 +352,10 @@ export function createGroupCoordinator(deps, config = {}) {
 
   function scheduleRetry(childId, delay) {
     deps.onAudit?.(`child ${children.get(childId)?.name}: retry in ${delay}ms`)
-    deps.schedule(delay, () =>
-      Promise.resolve()
+    deps.schedule(delay, () => {
+      const current = children.get(childId)
+      if (!current || current.status !== 'running') return
+      return Promise.resolve()
         .then(() => deps.sendTo(childId, RETRY_MESSAGE))
         .catch((error) => {
           const child = children.get(childId)
@@ -362,7 +364,7 @@ export function createGroupCoordinator(deps, config = {}) {
             settle(child, 'blocked', `Retry delivery failed: ${String(error?.message ?? error)}`)
           }
         })
-    )
+    })
   }
 
   /** resume_agent: blocked → running with resume context. */

@@ -1,5 +1,6 @@
 import { CONTEXT_TRACKER_KEY } from '../context-guard/tracker-key.js'
 import { readStatusDetail, readStatusProbe } from './bridge.js'
+import { liveProjection } from '../shared/session-state.js'
 
 /**
  * @typedef {{ get?: (key: string) => any }} Host
@@ -157,7 +158,7 @@ export async function snapshotSession(ctx, sessionId, options = {}) {
   if (session) {
     const { isWeir, presetId, phase, rootStatus, activeChildrenCount, blockedChildrenCount, children, target, state, todoDriver, context } = readLive(ctx, session, sessionId, options)
     const mode = isWeir ? readStatusProbe('modes', target) : null
-    const todos = isWeir ? todoProgress(optional(() => ctx.get?.('sessionProjections')?.stateOf?.(session, 'todos')), () => session.snapshotEvents?.()) : null
+    const todos = isWeir ? todoProgress(optional(() => liveProjection(ctx.get?.('sessionProjections'), session, 'todos')), () => session.snapshotEvents?.()) : null
     const [worktree, blackboard] = isWeir
       ? await Promise.all([readStatusDetail('worktree', target), readStatusDetail('blackboard', target)]) : [null, null]
     return { sessionId, isWeir, presetId, live: true, phase, rootStatus, activeChildrenCount, blockedChildrenCount, children,

@@ -67,6 +67,7 @@
 import { isSegment } from './store/paths.js'
 import { openCapabilityStore } from './store/store.js'
 import { skillIdentityKey } from './skill-identity.js'
+import { peekForkSource } from '../shared/fork-provenance.js'
 
 /** origin marker of a captured inherited snapshot payload. */
 export const INHERITED_ORIGIN = 'inherited'
@@ -404,7 +405,7 @@ export function createLifecycleSnapshots(options = {}) {
         // does NOT throw — the session is created and runs BLOCKED like an
         // unreadable root record (6.4), never a full-discovery fallback. A
         // parentSession equal to the session id is no parent (defensive).
-        const parentSessionId = session.header?.parentSession
+        const parentSessionId = session.header?.parentSession ?? (session.header?.isSeeded === true ? peekForkSource(sessionId) : undefined)
         if (own === null && typeof parentSessionId === 'string' && parentSessionId.length > 0 && parentSessionId !== sessionId) {
           // The fork inherits the source's EFFECTIVE set: accepted, else
           // inherited, else the already-resolved initial snapshot. Only a

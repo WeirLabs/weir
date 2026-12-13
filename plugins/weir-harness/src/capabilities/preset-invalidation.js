@@ -22,6 +22,7 @@
 export const PRESET_SELECTED_EVENT = 'agent-preset/selected'
 
 const text = value => typeof value === 'string' && value.length > 0
+import { liveProjection } from '../shared/session-state.js'
 
 /**
  * Emit the invalidation broadcast with validated arguments. Returns whether
@@ -72,7 +73,7 @@ export function createPresetInvalidation({ emit, projections = () => undefined, 
         // Root sessions only: subagents (delegationDepth > 0) never re-emit.
         if ((session.header?.delegationDepth ?? 0) !== 0) return false
         // The session's ACTUAL preset id from the live projection — never a constant.
-        const presetId = projections()?.stateOf(session, 'agentPreset')
+        const presetId = liveProjection(projections(), session, 'agentPreset')
         return emitPresetSelected(emit, session.id, presetId, warn)
       } catch (error) {
         warn(`preset invalidation listener failed: ${error instanceof Error ? error.message : String(error)}`)

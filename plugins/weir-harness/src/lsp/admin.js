@@ -205,7 +205,7 @@ export function wireLspAdmin(ctx, getServers) {
   return () => off()
 }
 
-function apply(ctx, config = {}) {
+const apply = (ctx, config = {}) => {
   return registerLspAdminEndpoints(ctx, config)
 }
 

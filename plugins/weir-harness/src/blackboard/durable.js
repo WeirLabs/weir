@@ -2,7 +2,7 @@
 // A single process owner serializes durable mutations AND volatile arbitration.
 // Candidate kernels have no timers/listeners with external effects; publication
 // happens only after the storage transaction commits. No async snapshot saving.
-import { AsyncLocalStorage } from 'node:async_hooks'
+import { installForkProvenance as installSharedForkProvenance, takeForkSource } from '../shared/fork-provenance.js'
 import { createBlackboardKernel } from './kernel.js'
 import { createBlackboardStorage, sessionId } from './storage.js'
 
@@ -201,120 +201,7 @@ export function createRuntimeMount(ctx, runtime) {
  * @returns {() => void}
  */
 export function installForkProvenance(ctx, runtime) {
-  const state = runtime.forkProvenance ??= { holders: 0, release: undefined, warned: false }
-  runtime.forkSources ??= new Map()
-  state.holders += 1
-  const warnOnce = (message) => {
-    if (state.warned) return
-    state.warned = true
-    ctx.logger?.warn?.(message)
-  }
-  let disposed = false
-  let offScope = () => {}
-  try {
-    const off = ctx.inject?.(['sessionController', 'agents'], scope => {
-      if (disposed) return undefined
-      const controller = scope.sessionController
-      const agents = scope.agents
-      const fork = controller?.fork
-      const create = agents?.create
-      if (typeof fork !== 'function' || typeof create !== 'function') {
-        warnOnce('blackboard fork provenance unavailable: the host Session Controller exposes no callable fork')
-        return undefined
-      }
-      if (state.release !== undefined) return undefined
-      const ownFork = Object.prototype.hasOwnProperty.call(controller, 'fork')
-      const sink = new AsyncLocalStorage()
-      // The create patch is reference-counted across in-flight forks and chains to
-      // whatever it displaced, so another wrapper (a probe, a host decoration)
-      // installed before the fork still runs and is restored afterwards.
-      //
-      // Restore is keyed on `installed`, never on identity: host service method
-      // reads return a fresh traceable Proxy each time (createShadowMethod), so
-      // `agents.create === createCapturing` is false even while our patch is the
-      // value the host holds. Such a guard never restores; the next fork then
-      // records its own wrapper as the displaced create and the chain collapses
-      // into synchronous self-recursion. Corollary for other plugins: never
-      // install or replace a third-party wrapper inside a fork window — the
-      // window restores the value it displaced and preserves no patch it did not
-      // make.
-      //
-      // Own-ness decides HOW to restore, because writing the captured shadow back
-      // is itself a new layer: on a host Service `create` lives on the prototype,
-      // so `Object.hasOwn(agents, 'create')` is false and the window deletes its
-      // own property, exposing the prototype method again. Only a pre-existing own
-      // wrapper (another plugin's patch) is written back. The fork wrapper follows
-      // the same rule from the own-ness captured at install: on a host Service
-      // `sessionController.fork` is a prototype method, so a remount reuses the
-      // slot instead of nesting a second closure.
-      let inFlight = 0
-      let installed = false
-      let displacedCreate
-      let displacedOwn = false
-      // Both unship sites (window close and disposer) restore the same way:
-      // own-ness, never identity.
-      const restoreCreate = () => {
-        if (displacedOwn) agents.create = displacedCreate
-        else delete agents.create
-      }
-      /** @this {any} */
-      const createCapturing = async function createCapturing(options, ...rest) {
-        const store = sink.getStore()
-        if (store !== undefined && typeof options?.sessionId === 'string' && options.sessionId.length > 0) runtime.forkSources.set(options.sessionId, store.sourceId)
-        return displacedCreate.call(this, options, ...rest)
-      }
-      /** @this {any} */
-      const forkCapturing = async function forkCapturing(request, ...rest) {
-        const sourceId = typeof request?.sessionId === 'string' && request.sessionId.length > 0 ? request.sessionId : undefined
-        if (sourceId === undefined) return fork.call(this, request, ...rest)
-        if (inFlight === 0) {
-          if (!installed) {
-            displacedOwn = Object.prototype.hasOwnProperty.call(agents, 'create')
-            displacedCreate = agents.create
-            installed = true
-          }
-          agents.create = createCapturing
-        }
-        inFlight += 1
-        try {
-          return await sink.run({ sourceId }, () => fork.call(this, request, ...rest))
-        } catch (error) {
-          // Provenance is best-effort; the fork outcome belongs to the host.
-          warnOnce(`blackboard fork provenance failed: ${String(error)}`)
-          throw error
-        } finally {
-          inFlight -= 1
-          if (inFlight === 0 && installed) {
-            restoreCreate()
-            installed = false
-          }
-        }
-      }
-      controller.fork = forkCapturing
-      state.release = () => {
-        // Unship the fork wrapper from the own-ness captured at install — never by
-        // comparing with forkCapturing, which a host Service shadow can never match.
-        if (ownFork) controller.fork = fork
-        else delete controller.fork
-        if (installed) {
-          restoreCreate()
-          installed = false
-        }
-        state.release = undefined
-      }
-      return undefined
-    })
-    offScope = typeof off === 'function' ? off : () => {}
-  } catch (error) {
-    warnOnce(`blackboard fork provenance unavailable: ${String(error)}`)
-  }
-  return () => {
-    if (disposed) return
-    disposed = true
-    state.holders = Math.max(0, state.holders - 1)
-    if (state.holders === 0) state.release?.()
-    try { offScope() } catch { /* disposal is best-effort */ }
-  }
+  return installSharedForkProvenance(ctx, runtime)
 }
 
 /**
@@ -364,10 +251,11 @@ export async function resolveDurableRoot(ctx, agent, runtime, mount = undefined)
       // keeps it idempotent across restarts. Best-effort: a failed seed never
       // blocks board availability.
       const legacyParent = header.parentSession
-      const captured = runtime.forkSources?.get(id)
-      // The capture is one-shot: consume it whatever the outcome below.
-      if (captured !== undefined) runtime.forkSources?.delete(id)
-      // A captured source only counts for a genuinely seeded Session: a
+      const captured = takeForkSource(id) ?? (() => {
+        const fromRuntime = runtime.forkSources?.get(id)
+        if (fromRuntime !== undefined) runtime.forkSources?.delete(id)
+        return fromRuntime
+      })()
       // non-seeded header cannot be a fork, so a stale mapping seeds nothing.
       const parentId = typeof legacyParent === 'string' && legacyParent.length > 0
         ? legacyParent

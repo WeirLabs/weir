@@ -8,13 +8,14 @@ import { AUDIT_TYPES, createAudit } from '../shared/audit.js'
 import { userTextMessage } from '../shared/user-message.js'
 import { injectOrWarn, isGenuineUserMessage, overlayConfig } from '../shared/runtime-messages.js'
 import { registerStatusProbe } from '../status/bridge.js'
+import { liveProjection } from '../shared/session-state.js'
 
 const name = 'weir-todo-driver'
 const inject = ['tools', 'agents']
 
 const STOP_CONTINUATION_DESCRIPTION = `Stop the todo continuation driver for this session. Call this ONLY when remaining todos are genuinely blocked: a decision only the user can make, a missing credential or permission, or repeated identical failures. Provide the concrete reason. Continuation stays off until the user's next message.`
 
-function apply(ctx, config = {}) {
+const apply = (ctx, config = {}) => {
   const audit = createAudit(ctx)
   // Settings overlay (absent service = no-op): todoDriver section wins over row config.
   const opts = overlayConfig(ctx, 'todoDriver', config, { defaults: DEFAULTS })
@@ -36,13 +37,15 @@ function apply(ctx, config = {}) {
   }
 
   function remainingTodos(session) {
+    // RC1 clears todos on turn/start and reports stopped reducers via meta.
+    // Never fall back to scanning historical todo/write events when a projection
+    // registry exists.
     const projections = ctx.get('sessionProjections')
     if (projections) {
-      const todos = projections.stateOf(session, 'todos')
-      if (Array.isArray(todos)) return todos.filter((todo) => todo.status !== 'completed').map((todo) => todo.content)
+      const todos = liveProjection(projections, session, 'todos')
+      return Array.isArray(todos) ? todos.filter((todo) => todo.status !== 'completed').map((todo) => todo.content) : []
     }
-    // Fallback: replay the last todo/write event from the in-memory log.
-    const events = session.snapshotEvents()
+    const events = session.snapshotEvents?.() ?? []
     for (let index = events.length - 1; index >= 0; index--) {
       const event = events[index]
       if (event.type === 'todo/write' && Array.isArray(event.data?.todos)) {
@@ -73,12 +76,27 @@ function apply(ctx, config = {}) {
 
   const modeBlocks = agent => agent && ctx.get?.('weirModes')?.todoDriverEnabledFor(agent) === false
   const compactionBlocks = (agent) => agent && ctx.get?.('weirCompactionCoordinator')?.blocksContinuation(agent) === true
+  function inboxHasPendingUserInput(agent) {
+    try {
+      const queues = [agent?.inbox?.nextTurn, agent?.inbox?.nextStep]
+      for (const queue of queues) {
+        if (!Array.isArray(queue)) continue
+        for (const message of queue) {
+          if (isGenuineUserMessage(message)) return true
+        }
+      }
+      return false
+    } catch {
+      return false
+    }
+  }
+
   /** Delayed followup continuation for the provider-error path. */
   function scheduleRetry(session, delayMs) {
     const fire = () => {
       cancelTimer(session.id)
       const agent = ctx.agents.get(session.id)
-      if (!agent || modeBlocks(agent)) return
+      if (!agent || modeBlocks(agent) || inboxHasPendingUserInput(agent)) return
       const remaining = remainingTodos(session)
       if (remaining.length === 0) return
       if (!stateOf(session.id).armed) return

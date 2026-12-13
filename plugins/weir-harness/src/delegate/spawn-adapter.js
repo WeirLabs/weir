@@ -123,7 +123,7 @@ export async function spawnGuardedChild(assignment, lane, deps) {
       ...(typeof assignment.name === 'string' && assignment.name.trim().length > 0 ? { name: assignment.name } : {}),
       childId,
       ...activationRequest,
-      request: activationRequest,
+      // RC1 uses flat activation fields (prompt, parent, agentOptions, maxDepth)
       signal: assignment.signal,
       delivery: lane.delivery,
     })

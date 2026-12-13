@@ -1,5 +1,6 @@
 // Host reads for either delivery path; no model tools, log scans or recovery.
 // Optional evidence has a short budget and cannot hold up the native step.
+import { liveProjection } from '../shared/session-state.js'
 export async function readHandoffEvidence(ctx, agent, signal) {
   const { session } = agent
   const deadline = AbortSignal.timeout(2500)
@@ -26,8 +27,8 @@ async function optionalRead(signal, read) {
 export function finishHandoffEvidence(ctx, agent, tracker, evidence = {}) {
   const { session } = agent
   const state = tracker.stateOf(session)
-  const projections = ctx.sessionProjections.snapshot(session, ['todos', 'subagentCatalog']).values
-  const catalog = projections.subagentCatalog ?? []
+  const todos = liveProjection(ctx.sessionProjections, session, 'todos')
+  const catalog = liveProjection(ctx.sessionProjections, session, 'subagentCatalog') ?? []
   const supervision = ctx.get?.('weirSupervisionEvidence')
   const counts = new Map()
   for (const { id } of catalog) counts.set(id, (counts.get(id) ?? 0) + 1)
@@ -47,7 +48,7 @@ export function finishHandoffEvidence(ctx, agent, tracker, evidence = {}) {
   }
   return {
     // DSH's todos wire is the list itself, or null before a write in this turn.
-    todos: Array.isArray(projections.todos) ? projections.todos : undefined,
+    todos: Array.isArray(todos) ? todos : undefined,
     modifiedPaths: state.modifiedPaths, readPaths: state.readPaths, children,
     lanes: ctx.get?.('weirWorktreeLanes') === evidence.worktree && Array.isArray(evidence.lanes) ? evidence.lanes : [],
     blackboardEntries: ctx.get?.('weirBlackboard') === evidence.board && Array.isArray(evidence.listed?.entries) ? evidence.listed.entries : [],

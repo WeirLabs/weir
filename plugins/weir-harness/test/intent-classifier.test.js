@@ -218,17 +218,18 @@ describe('intent-gate with a semantic classifier', () => {
     expect(llm.calls).toHaveLength(1)
   })
 
-  it('semantic think hit raises the reasoning effort', async () => {
+  it('semantic think hit records request-effort-unavailable suppression cleanly on DSH 0.3', async () => {
     const llm = fakeLlm('think')
     const ctx = fakeCtx(llm)
     apply(ctx, { classifier: 'llm', classifierProvider: 'mock', classifierModel: 'mock-1' })
     const agent = agentOf([])
-    await ctx.handlers['agent/pre-step'](
+    const res = await ctx.handlers['agent/pre-step'](
       { agent, messages: [promptMessage('reason very carefully about this proof')], turn: 3, step: 1 },
       async () => ({ kind: 'enter', messages: [] }),
     )
-    const raised = await ctx.handlers['agent/request']({ agent, turn: 3, step: 1 }, async () => ({}))
-    expect(raised.reasoningEffort).toBe('high')
+    expect(res.messages).toHaveLength(0)
+    const hit = ctx.emitted.find((e) => e.type === 'weir/intent-hit')
+    expect(hit?.record.data).toEqual({ intent: 'think', first: false, suppressed: 'request-effort-unavailable' })
   })
 
   it('classifier fallback passes the prompt through and records the audit', async () => {

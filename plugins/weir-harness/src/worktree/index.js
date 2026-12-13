@@ -24,6 +24,7 @@ import { LANES_CONTEXT_NAME, LANES_CONTEXT_ORDER, LANES_SECTION_NAME, LANES_SECT
 import { DEFAULT_WATCH_TIMEOUT_MINUTES } from './watches.js'
 import { APPROVE_MODES, WORKTREE_PROJECTION_KEY, foldWorktreeState, initialWorktreeState, worktreeStateSchema, worktreeView, worktreeViewSchema } from './projection.js'
 import { isTerminalStatus, parseTerminalStatus, readAuditTail, readChildFinalText } from '../shared/terminal-evidence.js'
+import { liveProjection } from '../shared/session-state.js'
 
 const name = 'weir-worktree'
 // subprocess is a host-plane service every composition mounts; it is a hard
@@ -70,7 +71,7 @@ export function worktreeSettings(config, section) {
 }
 
 /** @param {any} ctx @param {any} [config] */
-function apply(ctx, config = {}) {
+const apply = (ctx, config = {}) => {
   const audit = createAudit(ctx)
   const settings = ctx.get?.('weirSettings')
   const settingsNow = () => worktreeSettings(config, settings?.get?.('worktree'))
@@ -82,7 +83,7 @@ function apply(ctx, config = {}) {
   /** @param {any} session @returns {string | null | undefined} */
   const sessionApproveOf = (session) => {
     try {
-      return projections?.stateOf?.(session, WORKTREE_PROJECTION_KEY)?.approve
+      return liveProjection(projections, session, WORKTREE_PROJECTION_KEY)?.approve
     } catch {
       return undefined
     }
@@ -115,7 +116,7 @@ function apply(ctx, config = {}) {
     ask: createAsk(ctx),
     notify: (sessionId, text) => deliver(ctx, audit, sessionId, text),
     audit: (kind, data, root, sessionId) => audit({ id: sessionId ?? null, header: { cwd: root } }, `${AUDIT_TYPES.worktree}/${kind}`, data, { root }),
-    modeOf: (session) => projections?.stateOf?.(session, WORKTREE_PROJECTION_KEY)?.mode === true,
+    modeOf: (session) => liveProjection(projections, session, WORKTREE_PROJECTION_KEY)?.mode === true,
     approveModeOf: (session) => resolveApproveMode(sessionApproveOf(session), globalApprove()),
     approveModeSourceOf: (session) => (APPROVE_MODES.includes(sessionApproveOf(session)) ? 'session' : 'global'),
     approveGlobal: globalApprove,

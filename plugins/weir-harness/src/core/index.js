@@ -11,7 +11,7 @@ const inject = ['systemPrompt']
  * @param {object} ctx - Cordis plugin context (preset scope).
  * @returns {() => void} the section registration disposer.
  */
-function apply(ctx) {
+const apply = (ctx) => {
   // The section text is a STATIC bare variable reference; the suppression
   // for delegated children rides the variable provider, which DSH evaluates
   // at every prompt assembly — a function-valued section text proved fragile

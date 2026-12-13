@@ -50,7 +50,7 @@ function restrictableToolNames(tools) {
   return undefined
 }
 
-function apply(ctx, config = {}) {
+const apply = (ctx, config = {}) => {
   const audit = createAudit(ctx)
   // Live settings overlay (absent service = no-op). Sections are re-resolved at
   // every consumption point by the overlay module: the service recomputes on

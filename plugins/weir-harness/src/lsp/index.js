@@ -11,6 +11,7 @@ import { buildRegistry } from './registry.js'
 import { resolveExecutable as extendedResolveExecutable } from '../process/index.js'
 import { createLspTools } from './tools.js'
 import { includeConditionalTools } from '../shared/conditional-tools.js'
+import { liveProjection } from '../shared/session-state.js'
 
 const name = 'weir-lsp'
 const inject = ['tools', 'subprocess', 'fs']
@@ -55,7 +56,7 @@ export function foldLspState(state, event) {
   return state
 }
 
-function apply(ctx, config = {}) {
+const apply = (ctx, config = {}) => {
   // Settings overlay wins over the row config; the settings service is
   // re-resolved and read at every evaluation so volatile commits propagate
   // live (the service recomputes sections from the mutated config).
@@ -121,7 +122,7 @@ function apply(ctx, config = {}) {
   /** Restore the session's folded state into this agent (cold resume sync). */
   function syncAgent(agent) {
     const projections = ctx.get?.('sessionProjections')
-    const state = projections?.stateOf(agent.session, LSP_PROJECTION_KEY)
+    const state = liveProjection(projections, agent.session, LSP_PROJECTION_KEY)
     if (state?.enabled === true) enableFor(agent)
   }
 

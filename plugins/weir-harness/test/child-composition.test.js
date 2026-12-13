@@ -103,12 +103,12 @@ describe('child-composition fresh spawn', () => {
     expect(deny.every((name) => KNOWN.has(name))).toBe(true)
   })
 
-  it('intersects only optional blackboard read tools with the child catalog', () => {
+  it('intersects allowlists with the child catalog so unmounted tools never make RC1 restrict() throw', () => {
     const { composition, handlers } = mount()
     for (const [known, expected] of [
-      [new Set(['read']), ['read', 'missing_core']],
-      [new Set(['read', 'blackboard_read']), ['read', 'missing_core', 'blackboard_read']],
-      [new Set(['read', 'blackboard_list', 'blackboard_read']), ['read', 'missing_core', 'blackboard_list', 'blackboard_read']],
+      [new Set(['read']), ['read']],
+      [new Set(['read', 'blackboard_read']), ['read', 'blackboard_read']],
+      [new Set(['read', 'blackboard_list', 'blackboard_read']), ['read', 'blackboard_list', 'blackboard_read']],
     ]) {
       const { agent, applied } = fakeAgent({ toolsKnown: known })
       composition.beginSpawn({ childId: agent.id, persona: '', toolFilter: { allow: ['read', 'missing_core', 'blackboard_list', 'blackboard_read'] } })
@@ -172,7 +172,7 @@ describe('child-composition cold resume', () => {
     const profile = { home: root, name: 'it' }
     const file = join(cwd, '.weir', 'audit.jsonl')
     const authority = join(root, 'weir', 'profiles', 'it', 'delegate-children', 'child-1.json')
-    const fresh = () => fakeAgent({ header: { cwd, agentPreset: 'weir' } })
+    const fresh = (opts = {}) => fakeAgent({ header: { cwd, agentPreset: 'weir' }, ...opts })
     const boot = (deps = {}) => mount({ shellName: 'bash', replayStore: createChildReplayStore(profile), ...deps })
     function spawn(spec, deps = {}) {
       const live = boot({ audit: createAudit({ emit() {} }), ...deps })
@@ -254,7 +254,7 @@ describe('child-composition cold resume', () => {
     const f = fixture(t)
     const agents = { research: { tools: ['read', 'web_fetch'] } }
     f.spawn({ target: { kind: 'agent', name: 'research' }, readOnly: true, toolFilter: { allow: ['web_fetch'] } })
-    const { agent, applied } = f.fresh()
+    const { agent, applied } = f.fresh({ toolsKnown: new Set([...KNOWN, 'web_fetch']) })
     resume(f.boot({ agents }), agent)
     assert.deepEqual(applied.restrictions, [{ allow: ['web_fetch'] }])
   })

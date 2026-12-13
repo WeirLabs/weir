@@ -37,7 +37,7 @@ function latestUserText(messages) {
   return undefined
 }
 
-function apply(ctx, config = {}, dependencies = {}) {
+const apply = (ctx, config = {}, dependencies = {}) => {
   const audit = createAudit(ctx)
   const rowConfig = config
   const nestKeys = { jev: { endpoint: 'jevEndpoint', model: 'jevModel', apiKeyEnv: 'jevApiKeyEnv' } }
@@ -122,13 +122,10 @@ function apply(ctx, config = {}, dependencies = {}) {
     const injections = []
     for (const intent of hits) {
       if (intent.injection.kind === 'effort') {
-        let turns = effortTurns.get(sessionId)
-        if (!turns) {
-          turns = new Set()
-          effortTurns.set(sessionId, turns)
-        }
-        turns.add(turn)
-        record(ctx, agent, intent, true)
+        // DSH 0.3 RC1 fixes reasoningEffort before agent/pre-step and rejects
+        // effort changes in agent/request (see dsh-rc1-contracts.md §1).
+        // Suppress cleanly instead of crashing the turn.
+        record(ctx, agent, intent, false, { suppressed: 'request-effort-unavailable' })
         continue
       }
       if (intent.injection.kind === 'skill-pointer') {
@@ -161,14 +158,7 @@ function apply(ctx, config = {}, dependencies = {}) {
     return { ...downstream, messages: [...(downstream.messages ?? []), ...injections] }
   })
 
-  ctx.on('agent/request', async ({ agent, turn }, next) => {
-    const configOut = await next()
-    const turns = effortTurns.get(agent.id)
-    if (!turns || !turns.has(turn)) return configOut
-    const hit = intents.find((intent) => intent.injection.kind === 'effort')
-    if (!hit) return configOut
-    return { ...configOut, reasoningEffort: hit.injection.reasoningEffort }
-  })
+  // agent/request effort override removed for DSH 0.3 RC1 (rejected by AgentLoop).
 
   // Cold-safe durable audit of intent hits (never session.append — see
   // src/shared/audit.js for the hard contract).

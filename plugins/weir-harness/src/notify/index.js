@@ -10,6 +10,7 @@
 // Plain ESM, ctx-only.
 import { basename } from 'node:path'
 import { isGenuineUserMessage, overlayConfig } from '../shared/runtime-messages.js'
+import { liveProjection } from '../shared/session-state.js'
 import { childIdForJob, collectChildren, isWeirPreset, presetOf, rootIdOf } from '../status/aggregator.js'
 import { onSupervisionSettled, onWorktreeQuestionSettled } from '../status/bridge.js'
 import { wireStatusEndpoints } from '../status/endpoint.js'
@@ -161,7 +162,7 @@ export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer,
   /** The session's title, else its workspace folder name. @param {any} session */
   function labelOf(session) {
     try {
-      const title = ctx.get?.('sessionProjections')?.stateOf?.(session, 'title')
+      const title = liveProjection(ctx.get?.('sessionProjections'), session, 'title')
       if (typeof title === 'string' && title.trim().length > 0) return title
     } catch {
       // a title is decoration; fall through to the workspace name
@@ -472,7 +473,7 @@ export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer,
  * @param {object} [config]
  * @param {{ platform?: string }} [options] - test seam; cordis calls (ctx, config) only
  */
-function apply(ctx, config = {}, { platform = process.platform } = {}) {
+const apply = (ctx, config = {}, { platform = process.platform } = {}) => {
   const notifier = createNotifier({ platform, logger: ctx.logger })
   if (!notifier.supported) ctx.logger?.warn?.(`notify: system notifications are not supported on platform "${platform}"`)
   // The page delivers (as DeepSeek Harness) where it can also confirm; on the

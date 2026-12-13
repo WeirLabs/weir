@@ -342,24 +342,19 @@ describe('intent-gate plugin', () => {
     expect(ctx.emitted.filter((e) => e.type === 'weir/intent-hit')).toHaveLength(0)
   })
 
-  it('raises reasoning effort for the think intent in the same turn', async () => {
+  it('suppresses think effort override cleanly on DSH 0.3 without crashing the turn', async () => {
     const ctx = fakeCtx()
     apply(ctx, {})
     const agent = fakeAgent([])
-    await ctx.handlers['agent/pre-step'](
+    const res = await ctx.handlers['agent/pre-step'](
       { agent, messages: [promptMessage('ultrathink this design')], turn: 7, step: 1 },
       async () => ({ kind: 'enter', messages: [] }),
     )
-    const raised = await ctx.handlers['agent/request'](
-      { agent, turn: 7, step: 1 },
-      async () => ({ provider: 'deepseek', model: 'deepseek-chat' }),
-    )
-    expect(raised.reasoningEffort).toBe('high')
-    const untouched = await ctx.handlers['agent/request'](
-      { agent, turn: 8, step: 1 },
-      async () => ({ provider: 'deepseek', model: 'deepseek-chat' }),
-    )
-    expect(untouched.reasoningEffort).toBeUndefined()
+    expect(res.messages).toHaveLength(0)
+    expect(ctx.handlers['agent/request']).toBeUndefined()
+    const hits = ctx.emitted.filter((e) => e.type === 'weir/intent-hit')
+    expect(hits).toHaveLength(1)
+    expect(hits[0].record.data).toEqual({ intent: 'think', first: false, suppressed: 'request-effort-unavailable' })
   })
 
   it('injects the MCP setup pointer once with cold-safe audit and reminders', async () => {

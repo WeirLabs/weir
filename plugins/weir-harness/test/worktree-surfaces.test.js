@@ -611,7 +611,7 @@ describe('delegate lane binding', () => {
     const { tool, spawned } = delegateWith({ lanes })
     const value = await tool.execute({ category: 'quick', prompt: 'TASK: x', worktree: 'a-001' }, exec)
     expect(spawned[0].label).toBe('quick · lane:a-001')
-    expect(spawned[0].request.prompt.at(-1).text).toContain('<lane id="a-001">')
+    expect(spawned[0].prompt.at(-1).text).toContain('<lane id="a-001">')
     expect(lanes.log).toEqual([['bind', 'a-001', false], ['commit', 'child-1'], ['settled', 'child-1', { silent: true }]])
     expect(value.results[0].lane.notice).toContain('worktree_land')
     expect(tool.output.render({}, value)[0].text).toContain('[worktree] lane a-001 landable')
@@ -718,7 +718,7 @@ describe('delegate lane binding', () => {
     const persona = child.applied.sections.find((section) => section.name === 'deployment:persona-prefix')
     expect(persona.text).toContain('Terminal status contract')
     expect(child.applied.restrictions[0].deny).toContain('send_message')
-    expect(spec.request.prompt.at(-1).text).toContain('<lane id="a-001">')
+    expect(spec.prompt.at(-1).text).toContain('<lane id="a-001">')
     expect(lanes.log).toEqual([['bind', 'a-001', false], ['commit', 'child-1']])
     // Registered: resume_agent / terminate_agent / supervised_status find the member.
     expect(coordinator.memberOf('child-1')?.group).toBe('lane:a-001')
@@ -759,7 +759,7 @@ describe('delegate lane binding', () => {
     expect(value.supervised).toBe(true)
     expect(value.implicit).toBeUndefined()
     expect(value.group).toBe('crew')
-    expect(continued[0].request.prompt.at(-1).text).toContain('<lane id="a-001">')
+    expect(continued[0].prompt.at(-1).text).toContain('<lane id="a-001">')
     expect(lanes.log).toEqual([['bind', 'a-001', false], ['commit', 'child-1']])
   })
 

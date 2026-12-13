@@ -137,7 +137,7 @@ function isSandboxDenial(error) {
   return String(error?.message ?? '').includes('[sandbox: file access denied under')
 }
 
-function apply(ctx, config = {}) {
+const apply = (ctx, config = {}) => {
   // The injection seam (unit tests, embedders): an explicit client wins and
   // creates no singleton. Read BEFORE the settings overlay so a settings value
   // can never shadow it. Default: the process-wide client (D11), resolved on

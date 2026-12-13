@@ -623,8 +623,7 @@ describe('delegate continuable mode', () => {
     expect(spec.label).toBe('alpha')
     expect(spec.name).toBe('alpha')
     expect(spec.delivery).toBe('parent')
-    expect('label' in spec.request).toBe(false)
-    expect('signal' in spec.request).toBe(false)
+    expect('request' in spec).toBe(false)
     expect(spec.maxDepth).toBe(1)
     // worker + continuation contracts land as the child persona section;
     // NEVER the supervised terminal-status contract

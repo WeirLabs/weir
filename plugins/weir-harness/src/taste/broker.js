@@ -17,6 +17,7 @@ import { TasteAutoAnswerStore } from './store/auto-answer.js'
 import { buildRecentSummary, evaluateAutoAnswer, retrieveRelevantTaste } from './auto-answer/evaluator.js'
 import { GraceCardCoordinator } from './auto-answer/grace-card.js'
 import { resolveTasteModelRoute, withTasteDeadline } from './sidecar.js'
+import { observeRequestRoute } from '../shared/session-state.js'
 
 export const TASTE_DEFAULTS = Object.freeze({
   tasteLearningEnabled: true, tasteAutoAnswerDefault: true, tasteHotMaxEntries: DEFAULT_HOT_MAX_ENTRIES,
@@ -107,8 +108,7 @@ export class TasteBroker {
   async recordGraceOverride(input) {
     if (!input.sessionRoute && this.config().tasteLearningEnabled && this.llm?.stream) {
       try {
-        const sessionRoute = await this.sessionQuery?.inspectSession?.(input.sessionId,
-          session => session.requestHeader?.()?.config ?? session.requestContext?.(), this.#lifetime.signal)
+        const sessionRoute = await observeRequestRoute(this.sessionQuery, input.sessionId, this.#lifetime.signal)
         input = { ...input, sessionRoute }
       } catch { /* A configured sidecar route can still handle a cold correction. */ }
     }
