@@ -89,7 +89,10 @@ function installTool(ctx) {
         const preview = await operations.preview({ action: 'migratePreview' })
         const previewInserts = inserts.length
         const untouched = before.equals(readFileSync(registry))
-        const result = await operations.execute({ action: 'migrateExecute' })
+        // Confirmation binds the reviewed preview: without its digest the host
+        // refuses to write. No identity allowlist here — the executor drops rows
+        // outside it, which would hide the skipped-existing conflict below.
+        const result = await operations.execute({ action: 'migrateExecute', expectedDigest: preview.digest })
         const after = await manager.list()
         const reflected = after.managed.find(server => server.identity === 'legacy_srv')?.source
         record({ ...entry, preview, previewInserts, result, inserts, reflected,
