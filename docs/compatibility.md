@@ -6,7 +6,8 @@
 
 | Weir 版本 | 支持的 DSH 版本 | 状态 | 备注 |
 |---|---|---|---|
-| **2.7.6** | `0.2.2-rc.5`（`>=0.2.2-rc.1 <0.3.0`，`engines.dsh` + `peerDependencies` 双声明） | **当前版本** | 旧工具输出遮蔽改为按预计净收益选择，长上下文优先保护缓存，修复失效指针回查。macOS arm64 官方桌面从 `2.7.5` 更新实测：已有 Weir 会话时按提示重启，旧会话记录和用户设置保留；空闲时立即生效。两种路径的新会话与面板均可用，DSH 支持边界不变。 |
+| **Unreleased** | `0.3.0-rc.1`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明；`<0.4.0-0` 排除 `0.4.0` 预发布；Node `^24.22.3 \|\| >=26.13.1`） | **自本线起需要 DSH ≥ 0.3.0-rc.1** | 全面适配 DSH 0.3 运行时：按会话条件工具包含（`tools.include`）、自定义模式工具目录同步（`tools.getAll` + `tools/change`）、锚点编辑收紧 `apply_patch`（`applyPatch: false` + 执行守卫）、宿主统一 `office` 技能与 `document_*` 工具逐会话门控、创造模式单一 `cordis_inspect` 检查工具、Host 远程服务发布（`ctx.reflect.provide`）、热/冷会话投影读取（`getProjections` / `observeSession`）与普通 Fork 溯源（`createFromData`），以及 RC1 上 `think` 请求级推理提档的安全抑制（`suppressed: 'request-effort-unavailable'`）；DSH 0.2.2 线用户请留在 Weir `2.7.6`。 |
+| **2.7.6** | `0.2.2-rc.5`（`>=0.2.2-rc.1 <0.3.0`，`engines.dsh` + `peerDependencies` 双声明） | **DSH 0.2.2 线的最后支持版本** | 旧工具输出遮蔽改为按预计净收益选择，长上下文优先保护缓存，修复失效指针回查。macOS arm64 官方桌面从 `2.7.5` 更新实测：已有 Weir 会话时按提示重启，旧会话记录和用户设置保留；空闲时立即生效。两种路径的新会话与面板均可用；DSH 0.3.0-rc.1 起请升级至下一主线版本。 |
 | **2.7.5** | `0.2.2-rc.5`（`>=0.2.2-rc.1 <0.3.0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | macOS arm64 官方桌面实测：从 `2.7.3` 和 `2.7.4` 保留旧会话点更新，均未回滚；按提示重启后仍是 `2.7.5`，原会话记录和用户设置保留。空闲 `2.7.3` 更新立即生效，新会话与面板可用。静态、单元与 1011 项集成检查通过；DSH 支持边界不变。 |
 | **2.7.4** | `0.2.2-rc.5`（`>=0.2.2-rc.1 <0.3.0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 新增旧工具输出遮蔽的用户侧可见性与连续遮蔽行自动分组折叠、专用 `reread_observation` 回读工具卡及会话状态浮层累计遮蔽指标；会话状态入口收敛为输入框下方常驻状态气泡与浮层；冻结 Tier 1 核心品味卡系统提示词前缀以保护供应商 Prompt Cache；DSH 支持边界不变。 |
 | **2.7.3** | `0.2.2-rc.5`（`>=0.2.2-rc.1 <0.3.0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 新增 Weir 编排感知完成通知、Windows DeepSeek Harness 品牌化通知、会话编排状态面板与输入框下方状态气泡（本地秒级计时 + 侧边栏运行态同步），并统一自动代答底部气泡样式；DSH 支持边界不变。 |

@@ -7,6 +7,17 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING：宿主兼容下限抬升至 DSH 0.3**：`engines.dsh` 与 `peerDependencies["@deepseek-ai/dsh"]` 更新为 `>=0.3.0-rc.1 <0.4.0-0`（`<0.4.0-0` 排除 `0.4.0` 预发布；见 [版本兼容性矩阵](docs/compatibility.md)）。**`2.7.6` 是 DSH `0.2.2` 线的最后支持版本。**
+- **DSH 0.3 运行时适配**：[预设打包](docs/features/preset-packaging.md)、[自定义模式](docs/features/custom-modes.md)、[锚点编辑](docs/features/hashline-edit.md) 与委托链路全面对齐 DSH 0.3——逐会话工具注册迁至 `tools.include`（`src/shared/conditional-tools.js`），模式工具遮蔽改为基于 `tools.getAll` 与 `tools/change` 重同步；两个预设显式设置 `tool-fs` 的 `applyPatch: false` 并对 `apply_patch` 加装拒绝与执行守卫；创造模式使用指引更新为单一 `cordis_inspect` 工具并移除已删除的 `@deepseek-ai/dsh-tool-cordis/host` 测试挂载；Host 侧远程服务改由 `ctx.reflect.provide` 发布；实时与冷读会话状态统一改走 `sessionProjections.getProjections` 与 `sessionQuery.observeSession`（含显式租约释放）；子代理激活与工具白名单求交对齐 RC1 继承视图，普通会话 Fork 溯源补齐 `sessionController.fork` + `agents.createFromData`。
+- [会话能力管理器](docs/features/session-capability-manager.md)：宿主内置 Office 能力适配为 DSH 0.3 统一的 `office` 技能与 `@deepseek-ai/dsh-tool-document`（`document_render`、`document_convert`、`document_recalculate`）逐会话准入与遮蔽，仅在当前会话显式启用官方 `office` 技能时放行文档工具。
+- [意图门](docs/features/intent-gate.md)：DSH 0.3 RC1 在进入 `agent/pre-step` 前已冻结当次请求的 `modelSelection` 并拒绝在 `agent/request` 中改写 `reasoningEffort`；`think` 意图命中时安全抑制单步提档并记录冷安全审计 `suppressed: 'request-effort-unavailable'`，不中断回合，其余指令与技能指针注入保持不变。
+
+### Fixed
+
+- 修复 `scripts/dump-session.mjs` 在 Node 24.22+ 上解码多帧 zstd 会话日志时的单帧切片边界，避免尾随帧字节导致解压跳过。
+
 ## [2.7.6] - 2026-12-12
 
 ### Changed
