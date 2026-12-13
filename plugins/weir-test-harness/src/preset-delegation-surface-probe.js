@@ -12,7 +12,7 @@ export function apply(ctx) {
     if ((agent.session.header.delegationDepth ?? 0) > 0) return
     if (selectedRoot) return
     selectedRoot = true
-    const hostTools = ctx.tools.schemas().map(tool => tool.name)
+    const hostTools = (ctx.tools.schemas ? ctx.tools.schemas() : ctx.tools.getAll()).map(tool => tool.name)
     await ctx.agentPresets.select(agent, preset)
     appendFileSync(process.env.WEIR_IT_TRACE, JSON.stringify({
       kind: 'production-preset-selected', preset: ctx.agentPresets.composedPreset(agent.ctx), session: agent.id,

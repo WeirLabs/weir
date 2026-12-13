@@ -1,11 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { checkFreshRoot, compare, methods } from '../src/dual-preset-web-qa.mjs'
 
 test('refuses an existing QA root (including an unknown file)', t => {
-  const parent = mkdtempSync(join(process.cwd(), 'dual-web-root-check-'))
+  const harnessRoot = fileURLToPath(new URL('..', import.meta.url))
+  const parent = mkdtempSync(join(harnessRoot, 'dual-web-root-check-'))
   t.after(() => { assert.equal(realpathSync.native(parent), parent); rmSync(parent, { recursive: true }) })
   const fresh = join(parent, 'fresh')
   assert.equal(checkFreshRoot(fresh), fresh)

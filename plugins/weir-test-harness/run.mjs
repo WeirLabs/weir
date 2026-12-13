@@ -238,10 +238,9 @@ async function runProductionPreset(scenario, preset, probe, extraRows = []) {
   const disabled = ['tool-subagent', 'tool-subagent-fork', 'workflow-ptc', 'tool-workflow', 'tool-subagent-control', 'tool-subagent-list-agents', 'weir-notify']
   const patch = disabled.map(id => ({ id, disabled: true }))
   patch.push({ id: 'agent-default-model', config: { provider: 'mock', model: 'mock-1' } })
+  patch.push({ id: 'agent-preset-registry', disabled: false, config: { default: preset } })
   patch.push({ insert: [
     { id: 'cordis-host-runner', name: '@deepseek-ai/dsh-cordis-host-runner' },
-    { id: 'cordis-inspect-providers', name: '@deepseek-ai/dsh-tool-cordis/host' },
-    { id: 'weir-it-agent-presets', name: '@deepseek-ai/dsh-agent-preset-registry', config: { default: preset } },
     { id: 'weir-it-mock-llm', name: 'weir-test-harness/mock-llm' },
     { id: 'weir-it-event-tap', name: 'weir-test-harness/event-tap' },
     { id: 'weir-it-production-probe', name: join(HERE, 'src', probe) },

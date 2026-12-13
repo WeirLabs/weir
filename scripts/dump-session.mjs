@@ -28,9 +28,11 @@ for (let i = 0; i + 4 <= buf.length; i++) {
 }
 const parts = []
 let skipped = 0
-for (const off of offsets) {
+for (let idx = 0; idx < offsets.length; idx++) {
+  const start = offsets[idx]
+  const end = idx + 1 < offsets.length ? offsets[idx + 1] : buf.length
   try {
-    parts.push(zlib.zstdDecompressSync(buf.subarray(off)).toString('utf8'))
+    parts.push(zlib.zstdDecompressSync(buf.subarray(start, end)).toString('utf8'))
   } catch {
     skipped++
   }

@@ -10,6 +10,9 @@
 # DSH 0.2.2 disables this by default; Weir's managed write requires it.
 - id: fs-observation-policy
   disabled: false
+- id: tool-fs
+  config:
+    applyPatch: false
 # Mirror Weir's pull-only compact notices and bounded wakeups.
 - id: tool-jobs
   config:
@@ -29,6 +32,10 @@
   config:
     mode: workspace-write
     workspaceRoot: !!js (process.env.WEIR_IT_ROOT ?? '/Users/young/.weir-it') + '/outside'
+- id: agent-preset-registry
+  disabled: !!js "!(process.env.WEIR_IT_SKILL_COMPOSITION || process.env.WEIR_IT_COLD_SESSION || process.env.WEIR_IT_CAPABILITY_REMOTE || process.env.WEIR_IT_CAPABILITY_DUAL || process.env.WEIR_IT_MCP_MANAGEMENT || process.env.WEIR_IT_CUSTOM_SKILL_PATHS || process.env.WEIR_IT_NOTIFY_ORCHESTRATION === '1' || process.env.WEIR_IT_BLACKBOARD_FORK === '1')"
+  config:
+    default: !!js "(process.env.WEIR_IT_NOTIFY_ORCHESTRATION === '1' || process.env.WEIR_IT_BLACKBOARD_FORK === '1') ? 'weir' : 'weir-it-selection'"
 - insert:
     - id: weir-it-credentials
       name: '@deepseek-ai/dsh-credentials-local'
@@ -49,16 +56,9 @@
     - id: weir-it-tool-skill
       name: '@deepseek-ai/dsh-tool-skill'
       disabled: !!js "Boolean(process.env.WEIR_IT_SKILL_COMPOSITION || process.env.WEIR_IT_CUSTOM_SKILL_PATHS)"
-    - id: weir-it-agent-presets
-      name: '@deepseek-ai/dsh-agent-preset-registry'
-      disabled: !!js "!(process.env.WEIR_IT_SKILL_COMPOSITION || process.env.WEIR_IT_COLD_SESSION || process.env.WEIR_IT_CAPABILITY_REMOTE || process.env.WEIR_IT_CAPABILITY_DUAL || process.env.WEIR_IT_MCP_MANAGEMENT || process.env.WEIR_IT_CUSTOM_SKILL_PATHS || process.env.WEIR_IT_NOTIFY_ORCHESTRATION === '1')"
-      config:
-        default: !!js "process.env.WEIR_IT_NOTIFY_ORCHESTRATION === '1' ? 'weir' : 'weir-it-selection'"
-    # Headless normally has no preset. Select a real Weir identity for the
-    # orchestration gate while retaining the integration profile's tool mounts.
     - id: weir-it-notify-preset
       name: '@deepseek-ai/dsh-agent-preset'
-      disabled: !!js process.env.WEIR_IT_NOTIFY_ORCHESTRATION !== '1'
+      disabled: !!js "process.env.WEIR_IT_NOTIFY_ORCHESTRATION !== '1' && process.env.WEIR_IT_BLACKBOARD_FORK !== '1'"
       config:
         id: weir
         plugins: []
@@ -127,9 +127,6 @@
     - id: weir-it-office
       name: '@deepseek-ai/dsh-skill-office'
       disabled: !!js "process.env.WEIR_IT_SKILL_COMPOSITION !== 'OFFICE'"
-      config:
-        node: !!js process.env.WEIR_IT_NODE
-        cli: !!js process.env.WEIR_IT_OFFICE_CLI
     # Mirror the profile-level settings row: exercises the weirSettings
     # service path headlessly (it supplies the classifier route — the semantic
     # scenario only passes when the overlay actually delivers these values).

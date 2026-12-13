@@ -33,7 +33,10 @@ export function apply(ctx) {
       const wasLive = Boolean(ctx.agents.get(coldId))
       using lease = await ctx.sessionQuery.observeSession(coldId, { projectionMode: 'none' })
       const surface = await ctx.sessionQuery.readSurface(coldId)
-      const tokens = await ctx.sessionQuery.inspectSession(coldId, session => meter.measure(session).totalTokens)
+      const tokens = surface.events.reduce((sum, event) => {
+        const msg = event?.data?.message
+        return msg ? sum + meter.estimateMessage(msg) : sum
+      }, 0)
       tap('cold', coldId, { pid: process.pid, source: lease.source, wasLive, enabled: options().observationMaskingEnabled,
         eventCount: lease.events.length, eventHash: digest(lease.events), surfaceHash: digest(surface.events), tokens,
         surface: surface.events.map(e => e.seq) })
