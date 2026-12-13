@@ -5,6 +5,7 @@ import { parseSkillText } from './frontmatter.js'
 import { classifySelectionFailure } from './selection-status.js'
 
 export const SELECTION_PROVIDER = 'weir-selected'
+const MAX_EPOCH_RETRIES = 4
 const message = error => error instanceof Error ? error.message : String(error)
 
 /** Validate explicit identities, never names. Conflicts reject the entire Apply. */
@@ -66,43 +67,44 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
     if (state.note) return { candidates: denials(), complete: false }
     if (state.result) return state.result
     if (state.pending) return state.pending
-    const epoch = state.epoch
+    // Keep all readers on one promise across skills/change and Apply. Never
+    // publish a stale snapshot (or its failure) into the replacement epoch.
     state.pending = (async () => {
-      try {
-        const selection = validateSkillSelection(state.selected ?? await readSelection(state.options))
-        state.conflicts = selection.conflicts
-        if (selection.conflicts.length) throw new Error('Selected skill names conflict; explicit resolution is required')
-        if (!selection.identities.length) {
+      for (let retry = 0; retry <= MAX_EPOCH_RETRIES && !disposed && !state.note; retry++) {
+        const epoch = state.epoch
+        try {
+          const selection = validateSkillSelection(state.selected ?? await readSelection(state.options))
+          if (epoch !== state.epoch || disposed) continue
+          state.conflicts = selection.conflicts
+          if (selection.conflicts.length) throw new Error('Selected skill names conflict; explicit resolution is required')
+          const snapshot = selection.identities.length
+            ? await inventory(state.options, state.snapshot) : { complete: true, candidates: [] }
+          if (epoch !== state.epoch || disposed) continue
+          if (selection.identities.length) state.snapshot = snapshot
+          const selected = new Set(selection.identities.map(skillIdentityKey))
+          const matches = snapshot.candidates.filter(candidate => candidate.status === 'parsed' && selected.has(skillIdentityKey(candidate.identity)))
+          // Missing, ambiguous or stale inventory cannot authorize a substitute.
+          if (!snapshot.complete || matches.length !== selected.size || new Set(matches.map(c => skillIdentityKey(c.identity))).size !== matches.length) {
+            throw new Error('Selected skill inventory is missing, ambiguous or incomplete')
+          }
+          // The candidates this provider returns ARE the session's effective
+          // selection (denial placeholders aside) — stamp the flag explicitly so
+          // the /capabilities receipt and manager rows can tell a selected match
+          // from an office denial placeholder (which never carries it).
+          const candidates = [...matches.map(candidate => ({ ...candidate, provider: SELECTION_PROVIDER, selected: true })),
+            ...denials().filter(candidate => !matches.some(match => match.name === candidate.name))]
           state.error = null
           state.failure = null
-          if (epoch !== state.epoch) return { candidates: denials(), complete: false }
-          state.result = { candidates: denials(), complete: true }
+          state.result = { candidates, complete: true }
           return state.result
+        } catch (error) {
+          if (epoch !== state.epoch || disposed) continue
+          state.error = message(error)
+          state.failure = classifySelectionFailure(error)
+          break
         }
-        const snapshot = await inventory(state.options, state.snapshot)
-        state.snapshot = snapshot
-        const selected = new Set(selection.identities.map(skillIdentityKey))
-        const matches = snapshot.candidates.filter(candidate => candidate.status === 'parsed' && selected.has(skillIdentityKey(candidate.identity)))
-        // Missing, ambiguous or stale inventory cannot authorize a substitute.
-        if (!snapshot.complete || matches.length !== selected.size || new Set(matches.map(c => skillIdentityKey(c.identity))).size !== matches.length) {
-          throw new Error('Selected skill inventory is missing, ambiguous or incomplete')
-        }
-        // The candidates this provider returns ARE the session's effective
-        // selection (denial placeholders aside) — stamp the flag explicitly so
-        // the /capabilities receipt and manager rows can tell a selected match
-        // from an office denial placeholder (which never carries it).
-        const candidates = [...matches.map(candidate => ({ ...candidate, provider: SELECTION_PROVIDER, selected: true })),
-          ...denials().filter(candidate => !matches.some(match => match.name === candidate.name))]
-        state.error = null
-        state.failure = null
-        if (epoch !== state.epoch) return { candidates: denials(), complete: false }
-        state.result = { candidates, complete: true }
-        return state.result
-      } catch (error) {
-        state.error = message(error)
-        state.failure = classifySelectionFailure(error)
-        return { candidates: denials(), complete: false }
       }
+      return { candidates: denials(), complete: false }
     })().finally(() => { state.pending = null })
     return state.pending
   }
