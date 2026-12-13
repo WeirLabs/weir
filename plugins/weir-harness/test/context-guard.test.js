@@ -169,8 +169,25 @@ describe('context-guard plugin', () => {
         assert.deepEqual(deps, ['weirSettings'])
         return effect({ weirSettings })
       },
-      tools: { register: (tool, registration) => { registered.push(tool); toolOptions.set(tool.name, registration) },
-        get: name => registered.findLast(tool => tool.name === name) },
+      tools: {
+        register: (tool, registration) => { registered.push(tool); toolOptions.set(tool.name, registration) },
+        include: (registry) => {
+          toolOptions.set('reread_observation', { when: ({ agent: target }) => Boolean(registry.get('reread_observation', target)) })
+          const def = registry.get('reread_observation', agent)
+          const proxy = { name: 'reread_observation', _registry: registry, execute: (args, exec) => {
+            const current = registry.get('reread_observation', exec?.agent)
+            if (!current) return Promise.reject(new Error('Tool "reread_observation" is not available for this session.'))
+            return current.execute(args, exec)
+          } }
+          registered.push(def ?? proxy)
+          return () => {}
+        },
+        get: (name, scope) => {
+          const hit = registered.findLast(tool => tool.name === name)
+          if (hit?._registry) return hit._registry.get(name, scope ?? agent)
+          return hit
+        },
+      },
       agents: { get: (id) => agents.get(id) },
       tokenMeter: { estimateMessage: price, measure(current) {
         assert.equal(current, session)
@@ -731,7 +748,7 @@ describe('context-guard plugin', () => {
       assert.deepEqual(status().masking, { ...summary, enabled: false })
       assert.deepEqual(await reread.execute({ seq: shell.seq }, exec), { content: shell.data.message.content })
       await assert.rejects(reread.execute({ seq: anchor.seq }, exec), /not a masked observation/i)
-      await assert.rejects(reread.execute({ seq: shell.seq }, { ...exec, agent: { ...h.agent } }), /owning session/i)
+      await assert.rejects(reread.execute({ seq: shell.seq }, { ...exec, agent: { ...h.agent } }), /owning session|not available/i)
       await assert.rejects(reread.execute({ seq: 1_000_000 }, exec), /not a masked observation/i)
       assert.equal(h.session.seq, beforeEnable + 4, 'readback neither executes tools nor appends to the log')
       const shellPointer = h.events.at(-1).seq
@@ -772,29 +789,27 @@ describe('context-guard plugin', () => {
       const reader = h.ctx.tools.get('reread_observation')
       const visible = () => h.toolOptions.get(reader.name).when(exec)
       const read = seq => reader.execute({ seq }, exec)
-      assert.equal(await visible(), true)
-      assert.deepEqual(h.released, h.reads, 'admission releases a successful observation')
-      observe = async lease => { await h.event('step/end', { turn: 3, step: 1 }); return lease }
-      assert.equal(await visible(), false, 'a lease captured before the session advances cannot admit the reader')
-      assert.deepEqual(h.released, h.reads, 'admission releases the stale observation too')
-      observe = lease => { lease[Symbol.dispose](); return undefined }
-      assert.equal(await visible(), false, 'missing lease cannot admit the reader')
-      observe = lease => lease
+      assert.equal(visible(), true)
       assert.deepEqual(await read(a.seq), { content: a.data.message.content }, 'reread the original, not the native trim')
+      assert.deepEqual(h.released, h.reads, 'readback releases its observation lease')
+      observe = async lease => { await h.event('step/end', { turn: 3, step: 1 }); return lease }
+      await assert.rejects(read(a.seq), /could not verify the owning session/)
+      assert.deepEqual(h.released, h.reads, 'failed readback releases the stale observation too')
+      observe = lease => { lease[Symbol.dispose](); return undefined }
+      await assert.rejects(read(a.seq), /could not verify the owning session/)
+      observe = lease => lease
       projectedSeq = pointerA.seq
       await assert.rejects(read(a.seq), /not a masked observation/)
       projectedSeq = undefined
       await replace(pointerA, '[Weir masked observation] malformed')
       await assert.rejects(read(a.seq), /not a masked observation/)
       projectedSeq = pointerB.seq
-      assert.equal(await visible(), false, 'a pointer projected out of the last valid slot grants no admission')
+      await assert.rejects(read(b.seq), /not a masked observation/)
       projectedSeq = undefined
-      assert.equal(await visible(), true)
       assert.deepEqual(await read(b.seq), { content: b.data.message.content })
       // A canonical pointer copied into the other occurrence of the same call ID
       // grants nothing, even though both results still have old V3 mask flags.
       await replace(pointerB, pointerA.data.message.content[0].text)
-      assert.equal(await visible(), false)
       for (const seq of [a.seq, b.seq]) await assert.rejects(read(seq), /not a masked observation/)
       h.publishSettings({ observationMaskingEnabled: true })
       const reads = h.reads.length

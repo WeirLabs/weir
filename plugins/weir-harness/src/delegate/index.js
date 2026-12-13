@@ -39,6 +39,17 @@ const inject = ['tools', 'subagents', 'llm', 'skills', 'systemPrompt']
 // precedent as tool.js re-exporting supervisedToolFilter.
 export { readOnlyShellName } from './settings-overlay.js'
 
+function restrictableToolNames(tools) {
+  const view = tools?.view?.(undefined)
+  if (view?.restrictableNames instanceof Set) return view.restrictableNames
+  if (typeof tools?.getAll === 'function') {
+    const names = new Set()
+    for (const def of tools.getAll(undefined) ?? []) if (def?.name) names.add(def.name)
+    if (names.size > 0) return names
+  }
+  return undefined
+}
+
 function apply(ctx, config = {}) {
   const audit = createAudit(ctx)
   // Live settings overlay (absent service = no-op). Sections are re-resolved at
@@ -142,7 +153,7 @@ function apply(ctx, config = {}) {
       parent?.inject?.(userTextMessage(message, 'weir-supervision'))
     },
     logger: ctx.logger,
-    restrictableNames: () => ctx.tools.view?.(undefined)?.restrictableNames,
+    restrictableNames: () => restrictableToolNames(ctx.tools),
     // Feed the supervision catalog cross-check the same durable fact without a
     // file re-read (spawn-fact lane decides orphan resurrection).
     onSpawn: fact => mount.noteSpawnFact({ ...fact, jobId: jobScope.getStore() }),
@@ -168,7 +179,7 @@ function apply(ctx, config = {}) {
       // Live resolver (read per spawn): the composition's restrictable tool
       // names, so the child deny list names only tools this composition
       // actually registers (tools.restrict() rejects unknown deny names).
-      restrictableNames: () => ctx.tools.view?.(undefined)?.restrictableNames,
+      restrictableNames: () => restrictableToolNames(ctx.tools),
       composition,
     }),
   )

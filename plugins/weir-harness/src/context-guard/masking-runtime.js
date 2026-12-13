@@ -1,6 +1,7 @@
 import { alignedMeasurement, formatObservationPointer, matchesObservationPointer, OBSERVATION_READ_TOOL, selectObservationMasks } from './observation-masking.js'
 import { maskingInterval, reuseSteps, verifyMaskCooldown } from './masking-evidence.js'
 import { AUDIT_TYPES } from '../shared/audit.js'
+import { includeConditionalTools } from '../shared/conditional-tools.js'
 
 const isText = content => content?.length > 0 && content.every(block => block.type === 'text' && typeof block.text === 'string')
 const matchesResult = (event, seq, entry) => event?.seq === seq && event.type === 'tool/result' &&
@@ -32,7 +33,10 @@ export function maskingPolicy(options) {
 
 export function createObservationMasking(ctx, tracker, audit, isLive, readOptions) {
   const query = () => ctx.get?.('sessionQuery')
-  const readerAvailable = agent => typeof query()?.observeSession === 'function' && ctx.tools.get?.(OBSERVATION_READ_TOOL, agent) === readTool
+  let includedReader
+  const readerAvailable = agent => typeof query()?.observeSession === 'function' &&
+    Boolean(includedReader?.get(OBSERVATION_READ_TOOL, agent)) &&
+    ctx.tools.get?.(OBSERVATION_READ_TOOL, agent) === includedReader.get(OBSERVATION_READ_TOOL, agent)
 
   async function observe(session, signal) {
     return query().observeSession(session.id, { signal, projectionMode: 'none' })
@@ -158,15 +162,16 @@ export function createObservationMasking(ctx, tracker, audit, isLive, readOption
       } finally { lease?.[Symbol.dispose]() }
     },
   }
-  ctx.tools.register(readTool, { when: ({ agent, signal }) => {
+  const shouldExposeReader = (agent) => {
     if (!query()?.observeSession) return false
     const opts = readOptions()
     if (opts.enabled && maskingPolicy(opts)) return true
     if (!isLive(agent)) return false
     const session = agent.session
-    const candidates = Object.values(tracker.stateOf(session).surfaceResults).filter(entry => entry.masked)
-    return candidates.length > 0 && hasActivePointer(agent, session, candidates, signal)
-  } })
+    const active = new Set(session.surface?.nodes ?? [])
+    return Object.values(tracker.stateOf(session).surfaceResults).some(entry => entry.masked && active.has(entry.seq))
+  }
+  includedReader = includeConditionalTools(ctx, [readTool], shouldExposeReader)
 
   return { mask }
 }

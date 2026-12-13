@@ -30,7 +30,7 @@ test('/capabilities receipt and list unwrap provider.list candidates', { skip },
     const { mkdirSync, writeFileSync } = await import('node:fs')
     const officeRoot = join(root, 'office')
     const officeCandidates = []
-    for (const name of ['office-docx', 'office-pptx', 'office-xlsx']) {
+    for (const name of ['office']) {
       mkdirSync(join(officeRoot, name), { recursive: true })
       const locator = join(officeRoot, name, 'SKILL.md')
       writeFileSync(locator, `---\nname: ${name}\ndescription: office fixture\n---\n${name}\n`)
@@ -92,7 +92,7 @@ test('/capabilities receipt and list unwrap provider.list candidates', { skip },
     // Manager rows: the 11 baseline skills are selected; the 3 Office denial
     // placeholders list as unselected.
     expect(listingPayload.skills.filter(row => row.selected === true)).toHaveLength(11)
-    expect(listingPayload.skills.filter(row => row.selected !== true)).toHaveLength(3)
+    expect(listingPayload.skills.filter(row => row.selected !== true)).toHaveLength(1)
   } finally {
     host.restore()
   }

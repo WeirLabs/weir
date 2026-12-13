@@ -3,6 +3,7 @@ import { userTextMessage } from '../shared/user-message.js'
 import { TASTE_SECTION_NAME, TASTE_SECTION_ORDER, TASTE_VARIABLE_NAME } from './injection/prompt.js'
 import { createTasteTools, createRememberCommand } from './injection/tools.js'
 import { applyTasteAutoAnswerHook } from './auto-answer/hook.js'
+import { includeConditionalTools } from '../shared/conditional-tools.js'
 
 export const name = 'taste'
 export const inject = ['tools', 'systemPrompt']
@@ -18,11 +19,10 @@ export function apply(ctx) {
       return ''
     }
   })
-  for (const tool of createTasteTools(broker)) {
-    ctx.tools.register(tool, { when: ({ agent }) => !isDelegatedChild({ agent }) &&
-      agent?.session?.header?.origin !== 'subagent' &&
-      (tool.name === 'taste_remember' ? Boolean(broker()) : broker()?.config().tasteLearningEnabled === true) })
-  }
+  includeConditionalTools(ctx, createTasteTools(broker), (agent, toolName) =>
+    !isDelegatedChild({ agent }) &&
+    agent?.session?.header?.origin !== 'subagent' &&
+    (toolName === 'taste_remember' ? Boolean(broker()) : broker()?.config().tasteLearningEnabled === true))
   ctx.get?.('commands')?.register(createRememberCommand(broker))
   ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
     const decision = await next()

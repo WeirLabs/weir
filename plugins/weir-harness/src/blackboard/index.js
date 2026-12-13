@@ -25,6 +25,7 @@ import { feedBlackboardRemoteBridge } from './remote.js'
 import { DOCTRINE_SECTION_ORDER } from '../core/doctrine.js'
 import { AUDIT_TYPES } from '../shared/audit.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
+import { includeConditionalTools } from '../shared/conditional-tools.js'
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { trusted, decodeRecord } from './storage.js'
@@ -218,7 +219,7 @@ function registerTools(ctx, service, promotionArmed) {
       },
     }),
 
-    ctx.tools.register({
+    includeConditionalTools(ctx, [{
       name: 'blackboard_mark_promoted',
       description: `Mark one blackboard entry as promoted to a durable document after the user adjudicated its promotion. The entry becomes read-only: blackboard_apply, blackboard_write and blackboard_delete refuse it with an explicit promoted error, while its content and read/subscribe counts keep serving the session. destination is a closed enum: docs/spikes.md = verified runtime hard contracts; runtime-map = where-things-live layout knowledge; agents-pointer = a one-line pointer into AGENTS.md's knowledge map. Discarded entries are NOT marked. Only the conversation's main agent may mark (promotion decisions are adjudicated by the user, never by delegated children).`,
       parameters: {
@@ -240,7 +241,7 @@ function registerTools(ctx, service, promotionArmed) {
         }
         return { ...result, message: `Marked entry "${result.key}" promoted to ${result.destination}. The entry is now read-only on the board.` }
       },
-    }, { when: ({ agent }) => isRootPromotionTarget(agent) && promotionArmed.has(agent.id) }),
+    }], (agent) => isRootPromotionTarget(agent) && promotionArmed.has(agent.id)).dispose,
   ]
 }
 

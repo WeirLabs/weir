@@ -9,10 +9,10 @@ import { createSkillSelectionProvider } from '../src/capabilities/skill-selectio
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'weir-office-'))
   t.after(() => rm(root, { recursive: true, force: true }))
-  await mkdir(join(root, 'office-docx'))
-  const locator = join(root, 'office-docx/SKILL.md')
+  await mkdir(join(root, 'office'))
+  const locator = join(root, 'office/SKILL.md')
   await writeFile(locator, 'raw body')
-  const raw = { name: 'office-docx', description: 'Office', provider: 'dsh-office', source: 'bundled', rank: 600,
+  const raw = { name: 'office', description: 'Office', provider: 'dsh-office', source: 'bundled', rank: 600,
     invocation: { modelInvocable: true, userInvocable: true }, locator }
   const upstream = { list: async () => [raw], get: async () => ({ ...raw, content: 'body + validated runtime' }) }
   const providers = new Map([['dsh-office', { provider: upstream }]])
@@ -24,7 +24,7 @@ test('raw Office identity preserves the actual provider loader and runtime', asy
   const { adapter, providers } = await fixture(t)
   const inventory = await adapter({})
   const identity = inventory.candidates[0].identity
-  assert.equal(identity.name, 'office-docx')
+  assert.equal(identity.name, 'office')
   assert.equal(identity.portable, false)
   assert.deepEqual((await adapter({})).candidates[0].identity, identity)
   const provider = createSkillSelectionProvider({ control: { invalidate() {} }, readSelection: async () => [identity], inventory: adapter, denials: officeDenials })
@@ -34,14 +34,14 @@ test('raw Office identity preserves the actual provider loader and runtime', asy
   assert.equal(await provider.get(selected), undefined)
 })
 
-test('unselected, failed policy and failed discovery all retain three non-invocable shadows', async t => {
+test('unselected, failed policy and failed discovery all retain the non-invocable office shadow', async t => {
   const { adapter } = await fixture(t)
   const identity = (await adapter({})).candidates[0].identity
   for (const readSelection of [async () => [], async () => { throw new Error('policy unreadable') }, async () => [identity]]) {
     const provider = createSkillSelectionProvider({ control: { invalidate() {} }, readSelection,
       inventory: async () => { throw new Error('discovery unavailable') }, denials: officeDenials })
     const result = await provider.list()
-    assert.equal(result.candidates.length, 3)
+    assert.equal(result.candidates.length, 1)
     for (const candidate of result.candidates) {
       assert.deepEqual(candidate.invocation, { modelInvocable: false, userInvocable: false })
       assert.equal(await provider.get(candidate), undefined)
@@ -52,19 +52,15 @@ test('unselected, failed policy and failed discovery all retain three non-invoca
 test('unsupported registry and malformed raw candidates fail explicitly', async t => {
   await assert.rejects(createOfficeAdapter({}, 'machine')({}), /registry is unavailable/)
   const { adapter, upstream } = await fixture(t)
-  // A candidate claiming one of OUR names with a foreign shape still fails
-  // closed (the provider contract for the three skills Weir composes).
-  upstream.list = async () => [{ name: 'office-docx', provider: 'somebody-else', source: 'bundled', locator: '/tmp/x' }]
+  // A candidate claiming the unified office name with a foreign shape still fails closed.
+  upstream.list = async () => [{ name: 'office', provider: 'somebody-else', source: 'bundled', locator: '/tmp/x' }]
   await assert.rejects(adapter({}), /Unsupported Office provider candidate/)
 })
 
-test('foreign sibling Office skills are skipped, never an error (DSH 0.2.1)', async t => {
+test('retired or foreign sibling Office skills are skipped, never an error', async t => {
   const { adapter, upstream } = await fixture(t)
-  // 0.2.1's office provider also lists office / office-render /
-  // office-recalculate / office-export-pdf; Weir composes only the three
-  // authoring skills, so siblings must not break discovery.
   upstream.list = async () => [
-    { name: 'office', provider: 'dsh-office', source: 'bundled' },
+    { name: 'office-docx', provider: 'dsh-office', source: 'bundled' },
     { name: 'office-render', provider: 'dsh-office', source: 'bundled' },
   ]
   const inventory = await adapter({})
@@ -76,7 +72,7 @@ test('revocation during upstream load cannot publish a stale Office definition',
   const identity = (await adapter({})).candidates[0].identity
   let release
   const gate = new Promise(resolve => { release = resolve })
-  upstream.get = async () => { await gate; return { name: 'office-docx', content: 'stale' } }
+  upstream.get = async () => { await gate; return { name: 'office', content: 'stale' } }
   const provider = createSkillSelectionProvider({ control: { invalidate() {} }, readSelection: async () => [identity], inventory: adapter, denials: officeDenials })
   const selected = (await provider.list()).candidates.find(c => c.identity)
   const pending = provider.get(selected)

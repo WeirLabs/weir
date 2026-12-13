@@ -443,7 +443,7 @@ describe('hash_edit tool', () => {
     expect(typeof listeners['agent/created']).toBe('function')
     listeners['agent/created']({ agent: { ctx: { tools: { restrict: (filter) => restrictedBy.push(filter) } } } })
     // Both stock editors are denied — the managed `write` is what replaces them.
-    expect(restrictedBy).toEqual([{ deny: ['edit', 'write'] }])
+    expect(restrictedBy).toEqual([{ deny: ['edit', 'write', 'apply_patch'] }])
   })
 
   it('hideStockEdit skips agents whose view has no stock editor at all', () => {
@@ -489,7 +489,7 @@ describe('hash_edit tool', () => {
     const agent = { ctx: { tools: { restrict: (filter) => restrictedBy.push(filter) } } }
     listeners['agent/created']({ agent })
     expect(getScope).toBe(agent)
-    expect(restrictedBy).toEqual([{ deny: ['edit', 'write'] }])
+    expect(restrictedBy).toEqual([{ deny: ['edit', 'write', 'apply_patch'] }])
   })
   it('advertises the escalation fields only under a confining backend', () => {
     const plain = harness('x')

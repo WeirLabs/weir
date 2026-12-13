@@ -55,7 +55,7 @@ test('mount performs no policy reads and unreadable policy fails closed without 
   expect((await registered.list()).candidates.every(item => !item.invocation.modelInvocable && !item.invocation.userInvocable)).toBe(true)
   // Denial placeholders never carry the selected stamp.
   expect((await registered.list()).candidates.every(item => item.selected !== true)).toBe(true)
-  expect((await registered.list()).candidates).toHaveLength(3)
+  expect((await registered.list()).candidates).toHaveLength(1)
   expect(skillSelectionFor(ctx).status().error).toBe('policy denied')
 })
 

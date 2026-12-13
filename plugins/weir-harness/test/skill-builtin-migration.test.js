@@ -147,7 +147,7 @@ test('a non-equivalent builtin discovery fails closed with a visible reason, and
   })(ctx, { machineId: 'installation-a', dshHome: join(base, 'dsh'), agentsHome: join(base, 'agents'), weirBuiltinDir: join(base, 'builtin') })
   const listed = await registered().list()
   expect(listed.complete).toBe(false)
-  expect(listed.candidates).toHaveLength(3)
+  expect(listed.candidates).toHaveLength(1)
   expect(listed.candidates.every(candidate => !candidate.invocation.modelInvocable && !candidate.invocation.userInvocable)).toBe(true)
   const status = skillSelectionFor(ctx).status()
   expect(status.error).toContain('Weir builtin skill migration check failed')

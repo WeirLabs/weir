@@ -581,7 +581,7 @@ describe('settings overlays in modules', () => {
     } } }
     listeners['agent/created']({ agent })
     // Both stock editors are denied, and OUR `write` is installed behind them.
-    expect(restrictedBy).toEqual([{ deny: ['edit', 'write'] }])
+    expect(restrictedBy).toEqual([{ deny: ['edit', 'write', 'apply_patch'] }])
     expect(registered.map((definition) => definition.name)).toEqual(['write'])
   })
 })

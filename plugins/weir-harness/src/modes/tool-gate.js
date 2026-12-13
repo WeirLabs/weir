@@ -39,6 +39,34 @@ function guard(policy, execution) {
   return checkPwshCommand(command, { allow: FALLBACK_TABLES.robashPwshAllow, deny: FALLBACK_TABLES.robashPwshDeny, gitAllow: DEFAULT_ROBASH.gitAllow })
 }
 
+function discoverNames(tools, agent) {
+  const names = new Set()
+  if (typeof tools.view === 'function') {
+    const viewNames = tools.view(agent)?.restrictableNames ?? tools.view(undefined)?.restrictableNames
+    if (viewNames) for (const n of viewNames) names.add(n)
+  }
+  if (names.size === 0 && typeof tools.getAll === 'function') {
+    for (const def of tools.getAll(agent) ?? []) if (def?.name) names.add(def.name)
+    for (const def of tools.getAll(undefined) ?? []) if (def?.name) names.add(def.name)
+  }
+  return names
+}
+
+function applyRestrict(tools, agent, policy) {
+  const names = discoverNames(tools, agent)
+  for (const n of policy.tools.deny ?? []) names.add(n)
+  const deny = [...names].filter(name => name !== 'run_code' && deniesTool(policy, name))
+  if (policy.tools.allow) {
+    // Intersect allow against known names so unknown names don't make RC1
+    // tools.restrict() throw; guard() still enforces the exact policy on calls.
+    const allow = policy.tools.allow.filter(name => name !== 'run_code' && names.has(name) && !deniesTool(policy, name))
+    const filter = { allow, ...(deny.length ? { deny } : {}) }
+    return tools.restrict(filter)
+  }
+  if (!deny.length) return null
+  return tools.restrict({ deny })
+}
+
 export function createModeToolGate() {
   const registrations = new Map()
   return {
@@ -59,10 +87,16 @@ export function createModeToolGate() {
       }
       const tools = agent.ctx.tools
       current.offGuard ??= tools.guard(execution => guard(current.policy, execution))
-      // The exact agent view includes inherited preset registrations as well as globals.
-      const names = tools.view(agent)?.restrictableNames ?? tools.view(undefined)?.restrictableNames ?? []
-      const deny = [...names].filter(name => name !== 'run_code' && deniesTool(policy, name))
-      if (deny.length) current.offMask = tools.restrict({ deny })
+      current.offMask = applyRestrict(tools, agent, policy)
+    },
+    resync(agent) {
+      const current = registrations.get(agent)
+      if (!current?.policy || current.syncing) return
+      current.syncing = true
+      try {
+        current.offMask?.()
+        current.offMask = applyRestrict(agent.ctx.tools, agent, current.policy)
+      } finally { current.syncing = false }
     },
     detach(agent) {
       const current = registrations.get(agent)

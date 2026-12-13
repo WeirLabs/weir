@@ -189,20 +189,27 @@ test('warm and foreign writes leave no delta; a changed workspace changes the se
 })
 
 function mountTaste(broker) {
-  const registered = new Map(), sections = [], vars = new Map(), listeners = new Map()
+  const registered = new Map(), includes = [], sections = [], vars = new Map(), listeners = new Map()
   let command
   apply({
-    tools: { register: (tool, config) => registered.set(tool.name, { tool, config }) },
+    tools: {
+      register: (tool, config) => registered.set(tool.name, { tool, config }),
+      include: (source) => { includes.push(source); return () => {} },
+    },
     systemPrompt: { section: value => sections.push(value), variable: (name, fn) => vars.set(name, fn) },
     get: name => ({ weirTasteBroker: broker, commands: { register: value => { command = value } } })[name],
     on: (event, fn) => listeners.set(event, fn),
   })
-  return { registered, sections, render: vars.get(TASTE_VARIABLE_NAME), listeners, command }
+  const toolOf = (name, agent) => {
+    for (const src of includes) { const hit = src.get(name, agent); if (hit) return hit }
+    return registered.get(name)?.tool
+  }
+  return { registered, includes, toolOf, sections, render: vars.get(TASTE_VARIABLE_NAME), listeners, command }
 }
 
 test('scoped registration provides guarded tools, /remember and fresh-root-only initialization', async t => {
   const { broker, cwd, other, options } = createFixture(t)
-  const { registered, sections, render, listeners, command } = mountTaste(broker)
+  const { toolOf, sections, render, listeners, command } = mountTaste(broker)
   assert.deepEqual(sections, [{ name: 'weir:taste', order: 620, text: '{{weir_taste_card}}' }])
   assert.equal(render(context(cwd)), '')
   const root = context(cwd).agent
@@ -218,16 +225,16 @@ test('scoped registration provides guarded tools, /remember and fresh-root-only 
   options.tasteAutoAnswerDefault = false
   await startup({ agent: root, source: 'startup' })
   assert.equal(broker.entries.getSessionAutoAnswer(root.session.id).enabled, true)
-  const { tool: remember, config: rememberScope } = registered.get('taste_remember')
-  const { tool: recall, config: recallScope } = registered.get('taste_recall')
+  const remember = toolOf('taste_remember', root)
+  const recall = toolOf('taste_recall', root)
   for (const tool of [remember, recall]) {
     assert.equal(tool.parameters.type, 'object')
     assert.ok(Array.isArray(tool.parameters.required))
     assert.equal(typeof tool.parameters.properties, 'object')
   }
-  assert.equal(rememberScope.when({ agent: root }), true)
-  assert.equal(rememberScope.when({ agent: child }), false)
-  await assert.rejects(remember.execute(tuple, { agent: child }), { code: 'ROOT_SESSION_REQUIRED' })
+  assert.equal(Boolean(toolOf('taste_remember', root)), true)
+  assert.equal(Boolean(toolOf('taste_remember', child)), false)
+  await assert.rejects(remember.execute(tuple, { agent: child }), /not available|ROOT_SESSION_REQUIRED/)
   const first = await remember.execute({ ...tuple, scope: 'workspace' }, { agent: root })
   const second = await remember.execute({ ...tuple, scope: 'workspace', exceptions: ['Emergency work'] }, { agent: root })
   assert.equal(second.entryId, first.entryId)
@@ -241,7 +248,7 @@ test('scoped registration provides guarded tools, /remember and fresh-root-only 
   assert.equal((await command.handler({ agent: child, rawInput: 'No child write' })).kind, 'error')
   assert.equal(broker.entries.list({ query: '中文' })[0].userLocked, true)
   options.tasteLearningEnabled = false
-  assert.equal(recallScope.when({ agent: root }), false)
+  assert.equal(Boolean(toolOf('taste_recall', root)), false)
   assert.equal(render({ agent: root }), '')
 })
 
@@ -285,7 +292,7 @@ test('pre-step appends one native reminder after downstream messages and preserv
 
 test('taste_remember acknowledges only its own entry; /remember and concurrent external edits reach pre-step', async t => {
   const { broker, cwd, makeBroker } = createFixture(t)
-  const { registered, render, listeners, command } = mountTaste(broker)
+  const { toolOf, render, listeners, command } = mountTaste(broker)
   const external = makeBroker()
   try {
     const root = context(cwd)
@@ -293,7 +300,7 @@ test('taste_remember acknowledges only its own entry; /remember and concurrent e
     const frozen = render(root)
     const accepted = { kind: 'enter', messages: [] }
     const step = () => listeners.get('agent/pre-step')(root, async () => accepted)
-    const remember = registered.get('taste_remember').tool
+    const remember = toolOf('taste_remember', root.agent)
     const saved = await remember.execute(tuple, root)
     assert.equal(await step(), accepted, 'tool addition is already in history')
     await external.updateEntry({ entryId: initial.entryId, patch: { prefer: 'New external rule' } })

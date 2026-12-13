@@ -243,7 +243,7 @@ describe('managed write claims the path through the file lease', () => {
     expect(typeof create).toBe('function')
     create({ agent })
     // Deny FIRST — the inherited stock editors — then provide our own writer.
-    expect(agent.denies).toEqual([{ deny: ['edit', 'write'] }])
+    expect(agent.denies).toEqual([{ deny: ['edit', 'write', 'apply_patch'] }])
     expect([...agent.own.keys()]).toEqual(['write'])
     expect(agent.own.get('write')).not.toBe(stock.write)
     // The agent's effective `write` is the managed definition, not the stock one.

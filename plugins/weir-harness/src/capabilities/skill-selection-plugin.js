@@ -10,7 +10,7 @@ import { discoverSkillInventory, resolveSkillRoots } from './skill-inventory.js'
 import { createSkillScanPathRegistry } from './skill-scan-path-registry.js'
 import { createSkillSelectionProvider } from './skill-selection-provider.js'
 import { assertBuiltinSkillMigration } from './skill-builtin-migration.js'
-import { createOfficeAdapter, officeDenials } from './skill-office-adapter.js'
+import { createOfficeAdapter, DOCUMENT_TOOL_NAMES, officeDenials } from './skill-office-adapter.js'
 import { createPresetInvalidation, emitPresetSelected } from './preset-invalidation.js'
 import { createLifecycleSnapshots } from './lifecycle-snapshot.js'
 import { preloadLifecycleSnapshots } from './lifecycle-preload.js'
@@ -281,6 +281,39 @@ export function createSkillSelectionPlugin(dependencies = {}) {
       // Registration errors must not break the preset either (e.g. duplicate row).
       error = cause instanceof Error ? cause.message : String(cause)
     }
+    // Gate @deepseek-ai/dsh-tool-document (`document_*`) per Agent so only
+    // sessions that explicitly selected the official bundled `office` skill can
+    // see or invoke document tools (blocks third-party same-name `office` and
+    // enforces revocation after Apply).
+    const docMasks = new WeakMap()
+    const syncDocumentTools = (agent) => {
+      if (!agent?.session?.id || typeof agent.ctx?.tools?.restrict !== 'function') return
+      const snap = lifecycle?.snapshotFor?.(agent.session.id)
+      const selected = snap?.state === 'ready' && Array.isArray(snap.skills)
+        && snap.skills.some(skill => skill?.name === 'office' && skill?.scope === 'custom')
+      const current = docMasks.get(agent)
+      if (selected) {
+        if (current) { current(); docMasks.delete(agent) }
+      } else if (!current) {
+        docMasks.set(agent, agent.ctx.tools.restrict({ deny: [...DOCUMENT_TOOL_NAMES] }))
+      }
+    }
+    ctx.on?.('agent/created', ({ agent }) => { syncDocumentTools(agent) })
+    ctx.on?.('agent/disposed', ({ agent }) => { docMasks.get(agent)?.(); docMasks.delete(agent) })
+    ctx.on?.('skills/change', () => {
+      const agents = ctx.get?.('agents')
+      if (typeof agents?.list === 'function') {
+        for (const agent of agents.list()) syncDocumentTools(agent)
+      }
+    })
+    ctx.get?.('tools')?.guard?.((exec) => {
+      if (!DOCUMENT_TOOL_NAMES.includes(exec?.name)) return
+      const agent = exec?.agent
+      const snap = agent?.session?.id ? lifecycle?.snapshotFor?.(agent.session.id) : null
+      const selected = snap?.state === 'ready' && Array.isArray(snap.skills)
+        && snap.skills.some(skill => skill?.name === 'office' && skill?.scope === 'custom')
+      if (!selected) return `Tool "${exec.name}" requires the official bundled "office" skill to be selected for this session.`
+    })
     // Task 12.4: the shared apply engine and the model-facing removal
     // notifier. The engine's accepted deltas queue into the notifier; the
     // next safe request consumes them as a full UserMessage riding WITH that

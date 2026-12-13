@@ -205,10 +205,17 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
   /** Resolve the child scope's restrictable tool names (undefined when unavailable). */
   function restrictableNamesOf(agent) {
     try {
-      const view = agent?.ctx?.tools?.view?.(agent)
+      const tools = agent?.ctx?.tools
+      const view = tools?.view?.(agent)
       if (view?.restrictableNames instanceof Set) return view.restrictableNames
+      if (typeof tools?.getAll === 'function') {
+        const names = new Set()
+        for (const def of tools.getAll(agent) ?? []) if (def?.name) names.add(def.name)
+        for (const def of tools.getAll(undefined) ?? []) if (def?.name) names.add(def.name)
+        if (names.size > 0) return names
+      }
     } catch {
-      // view() failures fall back to the composition view
+      // view()/getAll() failures fall back to the composition view
     }
     return undefined
   }

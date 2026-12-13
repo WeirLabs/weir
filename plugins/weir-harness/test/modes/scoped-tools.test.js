@@ -7,22 +7,26 @@ import { apply as applyLsp } from '../../src/lsp/index.js'
 async function setup(t) {
   const services = new Map(), commands = new Map(), listeners = new Map(), effects = []
   let projection, state, changed, guard
-  const scoped = new Map(), masked = new Set()
+  const scoped = new Map(), includes = new Set(), masked = new Set()
   const inherited = new Map(['write', 'edit'].map(name => [name, { name }]))
   const agent = { id: 'root', session: {}, ctx: { tools: {
-    ...registry(scoped),
-    view: () => ({ restrictableNames: inherited.keys() }),
+    ...registry(scoped, includes),
+    getAll: () => [...inherited.values(), ...[...includes].flatMap(src => src.getAll(agent))],
     restrict({ deny }) {
       for (const name of deny) masked.add(name)
       return () => { for (const name of deny) masked.delete(name) }
     },
     guard(fn) { guard = fn; return () => { guard = undefined } },
   } } }
-  function registry(entries) {
+  function registry(entries, includeSet) {
     return {
       register(definition, options) {
         entries.set(definition.name, { definition, options })
         return () => entries.delete(definition.name)
+      },
+      include(source) {
+        includeSet.add(source)
+        return () => includeSet.delete(source)
       },
     }
   }
@@ -39,8 +43,14 @@ async function setup(t) {
     on(event, fn) { listeners.set(event, [...listeners.get(event) ?? [], fn]) },
     effect(fn) { effects.push(fn()) },
     tools: {
-      ...registry(new Map()),
-      get: name => scoped.get(name)?.definition ?? (masked.has(name) ? undefined : inherited.get(name)),
+      ...registry(new Map(), new Set()),
+      get: (name, scope) => {
+        for (const src of includes) {
+          const hit = src.get(name, scope ?? agent)
+          if (hit) return hit
+        }
+        return scoped.get(name)?.definition ?? (masked.has(name) ? undefined : inherited.get(name))
+      },
     },
     fs: {},
   }
@@ -61,7 +71,10 @@ async function setup(t) {
     assert.equal(result.kind, 'success', result.text)
     emit('command/done', { commandId, ...result })
   }
-  const visible = name => scoped.has(name) && (scoped.get(name).options?.when?.({ agent }) ?? true)
+  const visible = name => {
+    for (const src of includes) if (src.get(name, agent)) return true
+    return scoped.has(name) && (scoped.get(name).options?.when?.({ agent }) ?? true)
+  }
   const denied = name => guard?.({ agent, name }) !== undefined
   return { agent, command, visible, denied, modes: services.get('weirModes') }
 }

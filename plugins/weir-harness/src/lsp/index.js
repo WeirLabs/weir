@@ -10,6 +10,7 @@ import { createLspManager, LSP_DEFAULTS } from './manager.js'
 import { buildRegistry } from './registry.js'
 import { resolveExecutable as extendedResolveExecutable } from '../process/index.js'
 import { createLspTools } from './tools.js'
+import { includeConditionalTools } from '../shared/conditional-tools.js'
 
 const name = 'weir-lsp'
 const inject = ['tools', 'subprocess', 'fs']
@@ -100,17 +101,13 @@ function apply(ctx, config = {}) {
   function enableFor(agent) {
     if (enabled.has(agent.id)) return
     ensureManager()
-    const disposers = createLspTools({
-      manager,
+    const included = includeConditionalTools(
       ctx,
-      agent,
-    }).map((definition) => agent.ctx.tools.register(definition, {
-      when: ({ agent: stepAgent }) => {
-        const modes = ctx.get?.('weirModes')
-        return typeof modes?.toolAllowedFor === 'function' ? modes.toolAllowedFor(stepAgent ?? agent, definition.name) !== false : true
-      },
-    }))
-    enabled.set(agent.id, { disposers })
+      createLspTools({ manager, ctx, agent }),
+      (stepAgent) => stepAgent === agent && enabled.has(agent.id),
+      { tools: agent.ctx.tools },
+    )
+    enabled.set(agent.id, { disposers: [() => included.dispose()] })
   }
 
   async function disableFor(agent) {

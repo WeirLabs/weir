@@ -35,6 +35,24 @@ function mountStub({ settings = {}, sessions = new Map(), toolsView, kernel = cr
   const ctx = {
     tools: {
       register: (definition, options) => { registered.push(definition); conditions.set(definition.name, options?.when); return () => {} },
+      include: (registry) => {
+        const check = exec => Boolean(registry.get('blackboard_mark_promoted', exec?.agent))
+        conditions.set('blackboard_mark_promoted', check)
+        const base = registry.definitions?.find(d => d.name === 'blackboard_mark_promoted')
+        registered.push({
+          ...base,
+          name: 'blackboard_mark_promoted',
+          execute: (args, exec) => {
+            const def = registry.get('blackboard_mark_promoted', exec?.agent)
+            if (def) return def.execute(args, exec)
+            if (!exec?.agent?.id || (exec.agent.session?.header?.delegationDepth ?? 0) !== 0 || exec.agent.session?.header?.origin === 'subagent') {
+              return Promise.reject(new Error('blackboard_mark_promoted is reserved for the conversation main agent: promotion is adjudicated by the user, not by delegated children'))
+            }
+            return Promise.reject(new Error('blackboard_mark_promoted requires the user to request a promotion evaluation for this session'))
+          },
+        })
+        return () => {}
+      },
       view: toolsView ?? (() => ({ visible: new Set(['blackboard_list', 'blackboard_read', 'blackboard_apply', 'blackboard_write', 'blackboard_delete']) })),
     },
     on: (/** @type {string} */ name, /** @type {Function} */ fn) => { handlers.set(name, fn); return () => handlers.delete(name) },
