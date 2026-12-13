@@ -19,18 +19,20 @@ node scripts/release.mjs <X.Y.Z> [--dry-run] [--skip-it]
 ```
 
 - **前置**：工作树干净、`vX.Y.Z` tag 尚不存在；版本号必须是精确 `X.Y.Z`（不接受区间与 prerelease 版本号）。
-- **动作顺序**：原生 Desktop 升级证据预检 → 固化 CHANGELOG、bump manifest → 静态检查、单元测试、集成测试 → 提交（`chore: release vX.Y.Z`，只暂存 CHANGELOG 与 manifest）→ 轻量 tag → 输出 GitHub handoff。
+- **动作顺序**：原生 Desktop 证据预检 → 固化 CHANGELOG、bump manifest → 静态检查、单元测试、集成测试 → 提交（`chore: release vX.Y.Z`，只暂存 CHANGELOG 与 manifest）→ 轻量 tag → 输出 GitHub handoff。
 - **`--dry-run`**：全部计算与门禁照跑，但不写文件、不提交、不打 tag；完成文案只预告真实运行的 commit/tag 与 GitHub handoff。
 - **`--skip-it`**：仅跳过集成测试；不能跳过原生 Desktop 预检。打版前仍必须确保全量集成测试已实际运行并通过（见 [testing.md](testing.md)）。
 - **迁移兼容**：旧调用中的 `--no-publish` 仍被接受，但只发出弃用提示且不影响任何选项或步骤；新调用不要传该参数。
 
-### 2.1 原生 Desktop 升级证据
+### 2.1 原生 Desktop 证据
+
+默认要求完整升级矩阵。**只有当前 manifest 为 `2.7.6`、目标为 `3.0.0`** 时，要求一轮 DSH `0.3.0-rc.1` 原生全新安装与启动：旧包不支持新宿主，不能用旧宿主或升级回执代替。预检按版本对选择，不能用环境变量切换。两种路径共用打包步骤与 `WEIR_UPGRADE_EVIDENCE`。
 
 在与待发布代码一致的独立 checkout 中把 bundle manifest 的 `version` 改为目标版本（只改该字段，保留原字节格式），按发布流程装好依赖，再正常打包，不跳过 `prepack`。别在准备打版的干净工作树里改 manifest：
 
 ```sh
 # 从候选 checkout 的根目录执行；换成实际目标版本。
-export WEIR_QA_TO=2.7.5
+export WEIR_QA_TO=3.0.0
 node --input-type=module -e 'import { readFileSync, writeFileSync } from "node:fs"; import { bumpManifestVersion } from "./scripts/release.mjs"; const p = "plugins/weir-harness/package.json"; writeFileSync(p, bumpManifestVersion(readFileSync(p, "utf8"), process.env.WEIR_QA_TO))'
 export QA_PACK_DIR="$(mktemp -d)"
 (cd plugins/weir-harness && npm pack --pack-destination "$QA_PACK_DIR")
@@ -38,10 +40,10 @@ export QA_TARBALL="$QA_PACK_DIR/weir-harness-$WEIR_QA_TO.tgz"
 export WEIR_QA_TO_INTEGRITY="sha512-$(openssl dgst -sha512 -binary "$QA_TARBALL" | openssl base64 -A)"
 ```
 
-测试 registry 只监听 `127.0.0.1`，仅以 `GET`/`HEAD` 提供原样的公开源 tarball 和候选 tarball，不代理写操作。下列可直接在同一终端启动最小只读 registry；源包从公共 npm 读一次，可在控制台看到各版本的 integrity。候选的 metadata 取自刚打包的 manifest，`time` 中的候选时间取原始打包文件的实际 `mtime`，不回填旧日期，也不放宽 pnpm 或 registry 策略。后续版本把命令参数 `2.7.3 2.7.4` 改为当前发布 manifest 的版本。
+测试 registry 只监听 `127.0.0.1`，仅以 `GET`/`HEAD` 提供原样 tarball，不代理写操作。下列命令在同一终端启动最小只读 registry，候选的 metadata 取自刚打包的 manifest，`time` 中的候选时间取原始打包文件的实际 `mtime`，不回填旧日期，也不放宽 pnpm 或 registry 策略。`3.0.0` 不传源版本；普通升级在 `node --input-type=module -` 后追加当前发布 manifest 对应的公开源版本（历史目标 `2.7.5` 追加 `2.7.3 2.7.4`），从公共 npm 下载并校验源包。
 
 ```sh
-node --input-type=module - 2.7.3 2.7.4 <<'JS'
+node --input-type=module - <<'JS'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { readFileSync, statSync } from 'node:fs'
@@ -93,6 +95,21 @@ createServer((req, res) => {
 JS
 ```
 
+#### 2.1.1 仅 2.7.6 → 3.0.0：全新安装
+
+在另一终端从仓库根目录运行，使用独立于 checkout 的绝对证据目录：
+
+```sh
+export WEIR_QA_REGISTRY='http://127.0.0.1:<上一步的端口>/'
+export WEIR_QA_TO=3.0.0 WEIR_QA_TO_INTEGRITY='<上一步的候选 sha512-…>'
+export WEIR_QA_ROOT="$(mktemp -d)"
+unset WEIR_QA_EXPECT WEIR_QA_FROM WEIR_QA_FROM_INTEGRITY
+node plugins/weir-test-harness/spikes/registry-upgrade/run.mjs fresh --candidate-probe
+```
+
+只接受退出 `0`、`fresh-verified`。保留 `Evidence:` 指向的整个原始目录（包括 `pinned/` 和隔离 profile），不移动或修改文件。回到干净的发布 checkout，运行 `WEIR_UPGRADE_EVIDENCE=/absolute/path/to/fresh-xxxxxx/matrix.json node scripts/release.mjs 3.0.0 --dry-run`。预检核对空 profile、原生 CLI 精确安装与退出码、tarball SRI、pnpm 锁、已安装包清单、运行中 Host 的 `dsh-base` 版本和 Weir 启用状态、Desktop 版本显示，以及同一 Host 和窗口中新建 Weir 会话的原生能力回执、Skill marker 和可交互面板。此轮不声称验证了旧会话或设置迁移。
+
+#### 2.1.2 普通升级（以下以 2.7.5 为例）
 在另一终端从仓库根目录运行 [stock Desktop 探针](../../plugins/weir-test-harness/spikes/registry-upgrade/README.md)。它在独立 profile 中装源包，用原生 GUI 确认更新，并自动植入会话、设置和 inert Skill marker，用于回读；无需在 Desktop 里手工操作。逐条运行，不用 `WEIR_QA_EXPECT`：
 
 ```sh
@@ -143,6 +160,6 @@ manifest 契约（`files` 白名单、`prepack` 门禁、patch 行说明符）�
 ## 5. 打版前门禁
 
 - 静态检查、单元测试、集成测试全绿（矩阵见 [testing.md](testing.md)）；集成测试的运行环境与运行时覆盖见该文档 §4。
-- 原生 Desktop 升级矩阵通过，且与本次目标版本的打包文件一致（见 §2.1）。
+- 原生 Desktop 证据通过，且与本次目标版本的打包文件一致（见 §2.1）。
 - CHANGELOG 的 `[Unreleased]` 段落已写全（新增 / 修复 / 破坏性变更），格式见 [documentation.md](documentation.md)。
 - README 版本信息与 `docs/compatibility.md` 矩阵按 §4 更新完毕。

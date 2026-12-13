@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { isAbsolute, join } from 'node:path'
 import { connectCdp, waitFor } from '../taste/cdp.mjs'
 import { cli, contents, launchDesktop, redact, reservePort } from './desktop.mjs'
 import { candidateSnapshot, classifyCandidate, prepareCandidate, probeCandidate, seedCandidate } from './candidate.mjs'
@@ -11,13 +11,17 @@ import { checkPackage, pinPackage } from './package-proof.mjs'
 
 const mode = process.argv[2]
 const probe = process.argv[3] === '--candidate-probe'
-assert(process.argv.length === (probe ? 4 : 3) && ['mounted', 'idle'].includes(mode), 'Usage: node run.mjs mounted|idle [--candidate-probe]')
+const fresh = mode === 'fresh'
+assert(process.argv.length === (probe ? 4 : 3) && (['mounted', 'idle'].includes(mode) || fresh && probe), 'Usage: node run.mjs mounted|idle [--candidate-probe] or fresh --candidate-probe')
 assert.equal(process.platform, 'darwin')
-const from = process.env.WEIR_QA_FROM ?? '2.7.3'
+const from = fresh ? undefined : process.env.WEIR_QA_FROM ?? '2.7.3'
 const to = process.env.WEIR_QA_TO ?? '2.7.4'
 const expect = process.env.WEIR_QA_EXPECT ?? (mode === 'idle' ? 'applied' : 'rollback')
 assert(!probe || !process.env.WEIR_QA_EXPECT, 'WEIR_QA_EXPECT is for baseline diagnostics, not candidate acceptance')
-assert([from, to].every(version => /^\d+\.\d+\.\d+(?:-[\da-z.-]+)?$/i.test(version)) && from !== to, 'Use distinct exact versions')
+if (fresh) {
+  assert(to === '3.0.0' && !process.env.WEIR_QA_FROM && !process.env.WEIR_QA_FROM_INTEGRITY, 'Fresh QA requires 3.0.0 without a predecessor')
+} else assert([from, to].every(version => /^\d+\.\d+\.\d+(?:-[\da-z.-]+)?$/i.test(version)) && from !== to, 'Use distinct exact versions')
+const initial = fresh ? to : from
 assert(['rollback', 'applied'].includes(expect), 'Expected result must be rollback or applied')
 const registry = new URL(process.env.WEIR_QA_REGISTRY ?? 'https://registry.npmjs.org/')
 assert(registry.href === 'https://registry.npmjs.org/' || (registry.protocol === 'http:' && registry.hostname === '127.0.0.1' &&
@@ -29,10 +33,13 @@ const isolated = () => Object.fromEntries(Object.entries({ home, dshHome, userDa
 }))
 
 const version = execFileSync('/usr/libexec/PlistBuddy', ['-c', 'Print CFBundleShortVersionString', join(contents, 'Info.plist')], { encoding: 'utf8' }).trim()
-assert.equal(version, '0.2.2-rc.5', 'Wrong installed Desktop version')
-const base = join(import.meta.dirname, '.qa')
-mkdirSync(base, { mode: 0o700, recursive: true })
-assert.equal(realpathSync(base), base, 'Evidence path must stay inside fixture')
+assert.equal(version, Number(to.split('.')[0]) >= 3 ? '0.3.0-rc.1' : '0.2.2-rc.5', 'Wrong installed Desktop version')
+if (fresh) assert.equal(registry.hostname, '127.0.0.1', 'Use a private loopback candidate registry')
+const output = process.env.WEIR_QA_ROOT ?? join(import.meta.dirname, '.qa')
+assert(isAbsolute(output), 'Use an absolute QA output directory')
+mkdirSync(output, { mode: 0o700, recursive: true })
+const base = realpathSync(output)
+if (!process.env.WEIR_QA_ROOT) assert.equal(base, output, 'Evidence path must stay inside fixture')
 const root = mkdtempSync(join(base, `${mode}-`))
 const [home, dshHome, userData, workspace, tmp] = ['home', 'dsh', 'userData', 'workspace', 'tmp'].map(name => join(root, name))
 const profile = join(dshHome, 'profiles/desktop')
@@ -86,11 +93,18 @@ function prepare() {
   save('dsh/profiles/desktop/cordis.patch.yml', registry.hostname === '127.0.0.1' ? [{ id: 'plugin-manager', config: { registry: registry.href, fallbackRegistries: [] } }] : [])
   writeFileSync(join(profile, 'pnpm-workspace.yaml'), 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n')
   writeFileSync(join(profile, '.npmrc'), `registry=${registry.href}\n`)
-  const args = ['plugin', '--profile', 'desktop', 'add', `${pkg}@${from}`]
+  if (fresh) {
+    assert(!existsSync(join(profile, 'node_modules')), 'Expected an empty profile')
+    save('fresh-profile.json', json(join(profile, 'package.json')))
+    const cliVersion = execFileSync(cli, ['--version'], { cwd: workspace, env, encoding: 'utf8', timeout: 10_000 }).trim()
+    save('cli-version.json', { cli, cliVersion })
+    assert.equal(cliVersion, version, 'CLI and Desktop versions differ')
+  }
+  const args = ['plugin', '--profile', 'desktop', 'add', `${pkg}@${initial}`]
   const result = spawnSync(cli, args, { cwd: workspace, env, encoding: 'utf8', timeout: 90_000 })
   save('baseline-cli.json', { cli, args, exitCode: result.status, stdout: result.stdout, stderr: result.stderr, error: result.error?.message })
   assert.equal(result.status, 0, 'Baseline CLI install failed; see baseline-cli.json')
-  diskVersion(from)
+  diskVersion(initial)
 }
 
 function diskVersion(expected) {
@@ -139,7 +153,7 @@ async function rpc(method, args, evidenceName) {
 }
 const unwrap = body => body.type === 'server-response' ? body.result : body
 async function inventory() {
-  const bundles = (await rpc('pluginManager/listBundles', {})).filter(bundle => bundle.name === pkg)
+  const bundles = (await rpc('pluginManager/listBundles', {}, fresh ? 'rpc-bundles.json' : undefined)).filter(bundle => bundle.name === pkg)
   assert.equal(bundles.length, 1)
   return bundles[0]
 }
@@ -284,7 +298,7 @@ async function run() {
     assert(response.ok, `Could not read registry metadata: HTTP ${response.status}`)
     const metadata = await response.json()
     const pin = (version, integrity) => pinPackage({ root, registry, version, integrity, metadata })
-    pinnedSource = await pin(from, process.env.WEIR_QA_FROM_INTEGRITY)
+    if (!fresh) pinnedSource = await pin(from, process.env.WEIR_QA_FROM_INTEGRITY)
     pinnedTarget = await pin(to, process.env.WEIR_QA_TO_INTEGRITY)
     save('pinned-packages.json', { source: pinnedSource, target: pinnedTarget })
   }
@@ -292,9 +306,9 @@ async function run() {
   if (probe) isolation = isolated()
   await openDesktop(launch)
   const beforeList = await inventory()
-  checkBundle(beforeList, from)
-  const beforeDisk = diskVersion(from)
-  if (probe) beforeDisk.package = checkPackage(beforeDisk.directory, pinnedSource)
+  checkBundle(beforeList, initial)
+  const beforeDisk = diskVersion(initial)
+  if (probe) beforeDisk.package = checkPackage(beforeDisk.directory, fresh ? pinnedTarget : pinnedSource)
   let session = null
   if (mode === 'mounted') {
     const created = await rpc('session/create', { request: { cwd: workspace, agentPreset: 'weir' } })
@@ -309,13 +323,16 @@ async function run() {
   const mounted = sessionsBefore.filter(item => item.agentAvailable && /^weir(?:$|-)/.test(item.preset ?? ''))
   assert.deepEqual(mounted.map(item => item.sessionId), session ? [session.created.sessionId] : [], 'Expected exactly the chosen mounted Weir session (or none)')
   if (session) assert.equal(mounted[0].preset, 'weir')
-  const seed = probe && await seedCandidate(rpc, save, sessionFacts, session?.created.sessionId)
-  const preUpdateRevision = probe && candidateSnapshot(beforeDisk.directory).revision
+  const seed = probe && !fresh && await seedCandidate(rpc, save, sessionFacts, session?.created.sessionId)
+  const preUpdateRevision = probe && !fresh && candidateSnapshot(beforeDisk.directory).revision
   await click('stock Plugins panel', buttons, ['Plugins', '插件'])
   await click('installed Weir card', `${card} button[aria-describedby]`)
-  await click('expand available versions', `${detail} [data-plugin-versions] button[aria-expanded="false"]`)
-  const beforeText = await text(detail)
-  assert.match(await text(`${detail} [data-plugin-version="${from}"]`), /Installed|已安装/)
+  // A candidate-only registry has no alternative version to expand on RC1.
+  if (!fresh) {
+    await click('expand available versions', `${detail} [data-plugin-versions] button[aria-expanded="false"]`)
+    assert.match(await text(`${detail} [data-plugin-version="${initial}"]`), /Installed|已安装/)
+  }
+  const beforeText = await installedPanelText(initial)
   await screenshot('before')
   const identity = async () => {
     const owner = desktop.identity()
@@ -332,6 +349,18 @@ async function run() {
   save('before.json', { ui: beforeText, list: beforeList, disk: beforeDisk, identity: before, isolation })
   if (!probe) await request('Network.enable')
   const preUpdateResources = probe && await evaluate('performance.getEntriesByType("resource").map(entry => entry.name)')
+  const verify = async (verified, installed, restarted, resources) => {
+    const assertIdentity = async () => {
+      const current = await identity()
+      assert.deepEqual(current, verified, 'Verification window/document or Host changed')
+      assert.deepEqual(isolated(), isolation, 'Verification profile changed')
+      return current
+    }
+    await probeCandidate({ rpc, save, until, evaluate, request, screenshot, click, buttons, assertIdentity,
+      dshHome, sessionFacts, restarted, workspace, events: cdp.events, seed, installed, fresh,
+      preUpdateRevision, preUpdateResources: resources })
+  }
+  if (fresh) return verify(before, beforeDisk.directory, false, preUpdateResources)
   const updateEventsAt = cdp.events.length
   await click('stock exact-version Update', `${detail} [data-plugin-version="${to}"] button`, ['Update', '更新', `Update to ${to}`, `更新到 ${to}`])
   const confirmSelector = '[data-plugin-update="confirm"]'
@@ -391,16 +420,7 @@ async function run() {
       save('restarted.json', { ui: await installedPanelText(to), list, disk, identity: verified, isolation })
       await screenshot('restarted')
     }
-    const assertIdentity = async () => {
-      const current = await identity()
-      assert.deepEqual(current, verified, 'Verification window/document or Host changed')
-      assert.deepEqual(isolated(), isolation, 'Verification profile changed')
-      return current
-    }
-    await probeCandidate({ rpc, save, until, evaluate, request, screenshot, click, buttons, assertIdentity,
-      dshHome, sessionFacts, restarted, workspace, events: cdp.events, seed, installed: afterDisk.directory,
-      preUpdateRevision, preUpdateResources: resources })
-    return
+    return verify(verified, afterDisk.directory, restarted, resources)
   }
   assert.equal(afterDisk.version, expectedVersion)
   if (session) assert(sessionsAfter.some(item => item.sessionId === session.created.sessionId && item.agentAvailable && item.preset === 'weir'), 'The original mounted session was lost')
@@ -446,8 +466,9 @@ if (failure) {
   console.error(redact(failure.stack))
   process.exitCode = 2
 } else if (probe) {
-  const verdict = native === 'restart-required' ? 'restart-verified' : 'applied'
+  const verdict = fresh ? 'fresh-verified' : native === 'restart-required' ? 'restart-verified' : 'applied'
   save('verdict.json', { mode, verdict, candidateProbe: true, native, restartReason })
+  if (fresh) save('matrix.json', { version: to, legs: ['run.json'] })
   console.log(`${mode}: ${verdict}`)
 } else {
   const verdict = expect === 'rollback' ? 'product-rollback-reproduced' : 'applied'
