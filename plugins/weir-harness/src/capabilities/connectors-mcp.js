@@ -336,30 +336,51 @@ export async function executeConnectorsMcpInstall({ config, mcpManager, configEd
   if (!Object.values(capabilities).every(Boolean)) {
     return finish({ ...target, status: 'unsupported', error: mcpDiagnostic('Official install requires insert, remove and probe support.', { code: 'unsupported' }) })
   }
+  const rowConfig = preview.plan[0].config
+  const findRow = () => {
+    try {
+      return configEditor.configuration().find(({ entry }) => entry.id === targetRowId || entry.options?.id === targetRowId)
+    } catch { return null } // Unavailable readback cannot authorize removal.
+  }
   try {
-    await configEditor.insert({ id: targetRowId, name: OFFICIAL_SERVER_ROW_NAME, config: preview.plan[0].config })
+    await configEditor.insert({ id: targetRowId, name: OFFICIAL_SERVER_ROW_NAME, config: rowConfig })
   } catch {
     return finish({ ...target, status: 'indeterminate', error: mcpDiagnostic('Could not confirm official row insertion.', { code: 'indeterminate' }),
       next: { action: 'inspect-actual-state' } })
   }
+  // A row ID can be reused, and the same Loader entry can be edited in place.
+  const insertedItem = findRow()
+  const insertedEntry = insertedItem?.inserted === false ? null : insertedItem?.entry ?? null
+  const insertedFingerprint = fingerprintMcpEntry(rowConfig)
   let probe
   try { probe = await mcpManager.probe(serverName, { timeoutMs: 30000 }) } catch { /* also requires rollback */ }
   if (probe?.ok === true) {
     const names = probe.toolNames ?? []
-    return finish({ ...target, status: 'mounted', saved: true, incarnation: CONNECTOR_INCARNATION,
-      discovery: { toolCount: names.length, toolNamesPreview: names.slice(0, 20), truncated: Boolean(probe.truncated || names.length > 20) },
-      next: { action: 'select-and-apply' } })
+    const discovered = { ...target, saved: true, incarnation: CONNECTOR_INCARNATION,
+      discovery: { toolCount: names.length, toolNamesPreview: names.slice(0, 20), truncated: Boolean(probe.truncated || names.length > 20) } }
+    if (probe.closeConfirmed === false || typeof probe.cleanupError === 'string') {
+      const cleanupStatus = probe.closeConfirmed === false ? 'cleanup-unknown' : 'cleanup-failed'
+      return finish({ ...discovered, status: cleanupStatus,
+        error: mcpDiagnostic('Discovery succeeded, but probe cleanup did not confirm closure; inspect the server in DSH Plugins -> Connectors before enabling it.',
+          { code: cleanupStatus, action: 'inspect-in-dsh-connectors' }),
+        next: { action: 'inspect-in-dsh-connectors' } })
+    }
+    return finish({ ...discovered, status: 'mounted', next: { action: 'select-and-apply' } })
   }
   // Probe errors can include resolved credentials. Report only the known stage.
   const stage = ['connect', 'list'].includes(probe?.stage) ? ` during ${probe.stage}` : ''
+  const cleanupFailed = reason => finish({ ...target, status: 'cleanup-failed', saved: true, rolledBack: false,
+    error: mcpDiagnostic(`Probe failed${stage}; ${reason}`, { code: 'cleanup-failed', action: 'remove-row-in-dsh-connectors' }),
+    next: { action: 'remove-row-in-dsh-connectors' } })
   try {
-    const item = configEditor.configuration().find(({ entry }) => entry.id === targetRowId || entry.options?.id === targetRowId)
-    if (!item || item.inserted === false) throw new Error('Inserted row unavailable')
-    await configEditor.remove(item.entry)
+    const currentItem = findRow()
+    if (!insertedEntry || !currentItem || currentItem.inserted === false || currentItem.entry !== insertedEntry ||
+        fingerprintMcpEntry(currentItem.entry?.options?.config ?? null) !== insertedFingerprint) {
+      return cleanupFailed('the official row changed while probing, so automatic removal was skipped to avoid deleting a replacement.')
+    }
+    await configEditor.remove(insertedEntry)
   } catch {
-    return finish({ ...target, status: 'cleanup-failed', saved: true, rolledBack: false,
-      error: mcpDiagnostic(`Probe failed${stage}; could not remove the official row.`, { code: 'cleanup-failed', action: 'remove-row-in-dsh-connectors' }),
-      next: { action: 'remove-row-in-dsh-connectors' } })
+    return cleanupFailed('could not remove the official row.')
   }
   return finish({ ...target, status: 'probe-failed', rolledBack: true,
     error: mcpDiagnostic(`Probe failed${stage}; removed the official row.`, { code: 'probe-failed', action: 'fix-config-and-preview-again' }),
