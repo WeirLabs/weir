@@ -116,7 +116,7 @@ function memoryFacts(state, presetId, sessionId) {
 function visibility(ctx, agent, presetId) {
   const toolName = toolFor(presetId)
   const identity = identityFor(presetId)
-  const schemas = ctx.tools.schemas(agent)
+  const schemas = ctx.tools.schemas ? ctx.tools.schemas(agent) : ctx.tools.getAll(agent)
   const schema = schemas.find(tool => tool.name === toolName)
   const managed = typeof schema?.description === 'string' && schema.description.includes(`echo from ${identity} (managed)`)
   const placeholder = typeof schema?.description === 'string' && schema.description.includes(`UNMANAGED_PLACEHOLDER ${identity}`)
@@ -140,9 +140,7 @@ async function transitionCall(ctx, state, { agent, presetId, phase, marker, serv
   let thrown = null
   try {
     outcome = await ctx.tools.execute({
-      callId: randomUUID(),
-      name: toolName,
-      arguments: { text: marker },
+      calls: [{ type: 'tool-call', id: randomUUID(), name: toolName, arguments: JSON.stringify({ text: marker }) }],
       agent,
       signal: new AbortController().signal,
     })
@@ -403,37 +401,10 @@ export function apply(ctx) {
         }
 
         for (const presetId of NAMES) {
-          const agent = agents.get(presetId)
-          const toolName = toolFor(presetId)
-          const marker = `REVISION_ZERO_${orderId}_${presetId}`
-          const before = await rpcCount(serverLog)
-          const eventMarker = state.events.length
-          setPhase(orderId, `steady-state:tool:${presetId}`)
-          let outcome
-          let thrown = null
-          try {
-            outcome = await ctx.tools.execute({
-              callId: randomUUID(),
-              name: toolName,
-              arguments: { text: marker },
-              agent,
-              signal: new AbortController().signal,
-            })
-          } catch (error) { thrown = errorText(error) }
-          const after = await rpcCount(serverLog)
-          const matchingRpc = (await serverEntries(serverLog)).filter(entry => entry.method === 'tools/call' && JSON.stringify(entry.params ?? {}).includes(marker))
-          sessionReports.get(presetId).toolCall = {
-            toolName,
-            marker,
-            outcome: clone(outcome) ?? null,
-            thrown,
-            rpcBefore: before,
-            rpcAfter: after,
-            rpcDelta: after - before,
-            matchingRpc: clone(matchingRpc),
-            resultObserved: JSON.stringify(outcome ?? thrown ?? {}).includes(`RESULT server=${identityFor(presetId)}`),
-            lifecycleTags: lifecycleTags(state.events.slice(eventMarker), agent.id),
-          }
+          sessionReports.get(presetId).toolCall = await transitionCall(ctx, state, {
+            agent: agents.get(presetId), presetId, phase: `steady-state:tool:${presetId}`,
+            marker: `REVISION_ZERO_${orderId}_${presetId}`, serverLog,
+          })
         }
 
         report.apply = {

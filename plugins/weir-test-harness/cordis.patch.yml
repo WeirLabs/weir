@@ -33,7 +33,8 @@
     mode: workspace-write
     workspaceRoot: !!js (process.env.WEIR_IT_ROOT ?? '/Users/young/.weir-it') + '/outside'
 - id: agent-preset-registry
-  disabled: !!js "!(process.env.WEIR_IT_SKILL_COMPOSITION || process.env.WEIR_IT_COLD_SESSION || process.env.WEIR_IT_CAPABILITY_REMOTE || process.env.WEIR_IT_CAPABILITY_DUAL || process.env.WEIR_IT_MCP_MANAGEMENT || process.env.WEIR_IT_CUSTOM_SKILL_PATHS || process.env.WEIR_IT_NOTIFY_ORCHESTRATION === '1' || process.env.WEIR_IT_BLACKBOARD_FORK === '1')"
+  # RC1 headless needs the registry for every --session-id adoption.
+  disabled: false
   config:
     default: !!js "(process.env.WEIR_IT_NOTIFY_ORCHESTRATION === '1' || process.env.WEIR_IT_BLACKBOARD_FORK === '1') ? 'weir' : 'weir-it-selection'"
 - insert:

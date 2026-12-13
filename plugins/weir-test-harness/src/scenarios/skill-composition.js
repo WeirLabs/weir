@@ -34,27 +34,28 @@ export default ['OFF', 'LEAK', 'HOST', 'OFFICE', 'MIGRATION'].map(mode => ({
     run.check('first-run builtin migration check passes on the real bundle', report?.builtinMigration?.ok === true, JSON.stringify(report?.builtinMigration))
     const labeled = WEIR_BUILTIN_SKILLS.map(name => report?.inventory?.find(c => c.name === name))
     run.check('all 11 builtin skills keep the pre-migration name/source/rank labels', labeled.every(c => c && c.scope === 'weir-builtin' && c.source === 'custom' && c.rank === 300), JSON.stringify(labeled))
-    const selected = mode === 'OFFICE' ? 'office-docx' : 'selected-fixture'
-    const unselected = mode === 'OFFICE' ? 'office-pptx' : 'unselected-fixture'
+    // The recorded Office trace predates RC1's single bundled skill.
+    const legacyOffice = mode === 'OFFICE' && report?.officeVersion === undefined
+    const selected = legacyOffice ? 'office-docx' : mode === 'OFFICE' ? 'office' : 'selected-fixture'
+    const unselected = legacyOffice ? 'office-pptx' : 'unselected-fixture'
     const leaks = mode === 'LEAK' || mode === 'HOST'
     for (const surface of ['model', 'slash']) {
       run.check(`${surface}: selected is visible`, report?.live?.[surface]?.includes(selected), JSON.stringify(report?.live))
       for (const state of ['empty', 'live', 'cold', 'revoked']) run.check(`${state} ${surface}: unselected ${leaks ? 'leaks in control' : 'is denied'}`, report?.[state]?.[surface]?.includes(unselected) === leaks, JSON.stringify(report?.[state]))
     }
     run.check('selected loader succeeds', typeof report?.loads?.[selected]?.content === 'string', JSON.stringify(report?.loads))
-    run.check('unselected loader matches composition', leaks ? typeof report?.loads?.[unselected]?.content === 'string' : report?.loads?.[unselected]?.error?.includes(mode === 'OFFICE' ? 'not available for model invocation' : 'unknown or no longer available'), JSON.stringify(report?.loads))
+    run.check('unselected loader matches composition', leaks ? typeof report?.loads?.[unselected]?.content === 'string' : report?.loads?.[unselected]?.error?.includes(legacyOffice ? 'not available for model invocation' : 'unknown or no longer available'), JSON.stringify(report?.loads))
     run.check('real pre-step slash consumer respects selection', report?.consumer?.includes(selected) && report?.consumer?.includes(unselected) === leaks, JSON.stringify(report?.consumer))
     run.check('host-only filesystem visibility matches control', report?.global?.model?.includes('unselected-fixture') === (mode === 'HOST'), JSON.stringify(report?.global))
     run.check('catalog excludes unselected in OFF composition', leaks || (report?.catalog?.includes(selected) && !report.catalog.includes(unselected)), JSON.stringify(report?.catalog))
     if (mode === 'OFFICE') {
-      run.check('all raw host Office candidates are bundled inventory entries', ['office-docx', 'office-pptx', 'office-xlsx'].every(name => report?.inventory?.some(c => c.name === name && c.provider === 'dsh-office' && c.source === 'bundled')))
-      run.check('unselected Office shadow denies both invocation paths', ['office-pptx', 'office-xlsx'].every(name => report?.live?.all?.some(c => c.name === name && !c.invocation.modelInvocable && !c.invocation.userInvocable)))
-      // DSH 0.2.1 moved the LibreOffice runtime guidance onto NEW sibling
-      // bundled skills (office-render/-recalculate/-export-pdf) that Weir does
-      // not compose; the three authoring skills now load their own body only.
-      // The adapter contract this pins is therefore "the selected definition
-      // loads through the validated raw identity", not a vendor suffix that no
-      // longer ships in the composed skill set.
+      const bundled = report?.inventory?.filter(c => c.provider === 'dsh-office' && c.source === 'bundled').map(c => c.name).sort()
+      const expected = legacyOffice ? ['office-docx', 'office-pptx', 'office-xlsx'] : ['office']
+      run.check('all raw host Office candidates are bundled inventory entries', JSON.stringify(bundled) === JSON.stringify(expected), JSON.stringify(bundled))
+      const denied = (state, name) => report?.[state]?.all?.some(c => c.name === name && c.invocation.modelInvocable === false && c.invocation.userInvocable === false)
+      run.check('unselected Office shadow denies both invocation paths', legacyOffice
+        ? expected.slice(1).every(name => denied('live', name))
+        : denied('empty', selected) && denied('revoked', selected))
       run.check('selected Office definition loads its validated body', typeof report?.loads?.[selected]?.content === 'string' && report.loads[selected].content.length > 0, JSON.stringify(report?.loads?.[selected]))
     }
     run.check('no invalid preset diagnostic', !`${run.stdout} ${run.stderr}`.includes('agent-preset/invalid'))

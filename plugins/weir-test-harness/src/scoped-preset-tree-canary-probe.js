@@ -62,7 +62,7 @@ function treeFacts(record) {
     entries: typeof tree?.entries,
     resolve: typeof tree?.resolve,
     await: typeof tree?.await,
-    write: typeof tree?.write,
+    commit: typeof tree?.commit,
     store: typeof tree?.store,
   }
 }
@@ -112,6 +112,10 @@ async function runCanary(ctx) {
     }
   }
 
+  function clientSchemas(agent) {
+    return (ctx.tools.schemas ? ctx.tools.schemas(agent) : ctx.tools.getAll(agent))
+      .filter(schema => schema.name.startsWith(`mcp__${SERVER_NAME}__`))
+  }
   async function startClient(slot) {
     const tree = scopedPresetTreeCaptures.get(slot)?.tree
     if (!tree) throw new Error(`no scoped PresetTree captured for ${slot}`)
@@ -132,7 +136,7 @@ async function runCanary(ctx) {
     const entry = tree.resolve(CLIENT_ID)
     await entry.fiber?.await()
     const entries = [...tree.entries()].map(item => ({ id: item.id, name: item.options?.name, state: item.fiber?.state ?? null }))
-    const schemas = ctx.tools.schemas(agents.get(slot)).filter(schema => schema.name.startsWith(`mcp__${SERVER_NAME}__`))
+    const schemas = clientSchemas(agents.get(slot))
     report.clients[slot] = {
       id: CLIENT_ID,
       returnedId,
@@ -206,12 +210,8 @@ async function runCanary(ctx) {
       entriesDistinct: scopedPresetTreeCaptures.get('old')?.entry !== scopedPresetTreeCaptures.get('new')?.entry,
     }
     report.profileAfterMounts = await profileSnapshot()
-    for (const slot of SLOTS) {
-      const tree = scopedPresetTreeCaptures.get(slot).tree
-      tree.write()
-      report.trees[slot].writeCalled = true
-    }
-    report.profileAfterWrite = await profileSnapshot()
+    // RC1 reports each create/remove through the in-memory tree's commit(change).
+    // There is no separate write() step.
     await startClient('old')
     await startClient('new')
     report.profileAfterCreate = await profileSnapshot()
@@ -224,7 +224,7 @@ async function runCanary(ctx) {
       }]
     }))
     await removeClient('old')
-    report.clients.new.publicNamesAfterOldRemove = ctx.tools.schemas(agents.get('new')).filter(schema => schema.name.startsWith(`mcp__${SERVER_NAME}__`)).map(schema => schema.name)
+    report.clients.new.publicNamesAfterOldRemove = clientSchemas(agents.get('new')).map(schema => schema.name)
     await removeClient('new')
     report.profileAfterRemove = await profileSnapshot()
   } catch (error) {
@@ -244,7 +244,6 @@ async function runCanary(ctx) {
   report.profileWriteEvidence = {
     files: Object.keys(report.profileBefore ?? {}),
     stableAfterMounts: JSON.stringify(report.profileAfterMounts) === JSON.stringify(report.profileBefore),
-    stableAfterWrite: JSON.stringify(report.profileAfterWrite) === JSON.stringify(report.profileBefore),
     stableAfterCreate: JSON.stringify(report.profileAfterCreate) === JSON.stringify(report.profileBefore),
     stableAfterRemove: JSON.stringify(report.profileAfterRemove) === JSON.stringify(report.profileBefore),
     stableFinal: JSON.stringify(report.profileFinal) === JSON.stringify(report.profileBefore),

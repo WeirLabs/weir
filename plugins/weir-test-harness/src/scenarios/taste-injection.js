@@ -26,7 +26,7 @@ const childMarker = category => `TASTE_CHILD_${category.toUpperCase()}`
 
 // Native records expected from this fixture's root turns and delegated sessions.
 const nativeLogTypes = new Set([
-  'agent/inbox/spliced', 'approval/policy', 'permission/preset', 'sandbox/mode',
+  'agent/inbox/spliced', 'approval/policy', 'model/selection', 'permission/preset', 'sandbox/mode',
   'session', 'session/end-seed', 'session/title', 'session/title-llm-request', 'subagent/catalog', 'subagent/descriptor',
   'request/context', 'request/header', 'turn/start', 'turn/end', 'step/start', 'step/end',
   'system/message', 'developer/message', 'user/message', 'assistant/message', 'tool/call', 'tool/result',
@@ -91,12 +91,18 @@ function decide(_options, obs) {
 
 function observe(obs) {
   const system = systemMessages(obs).filter(Boolean).join('\n')
-  const card = system.match(/^# User Preferences & Taste \(Active\)\n[^\n]*(?:\n- [^\n]*)*/m)?.[0] ?? ''
+  // RC1 appends section replacements, including an explicit empty block when
+  // learning is disabled. Earlier instructions remain in the transcript.
+  const updates = obs.messages.filter(m => m.role === 'system').flatMap(m =>
+    (m.source?.sections ?? []).filter(section => section.name === 'weir:taste')
+      .map(section => ({ text: m.content[section.contentIndex]?.text, notice: section.noticeIndex?.some(i => m.content[i]?.text) })))
+  const latest = updates.at(-1)
   return {
     tasteChild: childOf(obs),
     tasteTurn: obs.messages.filter(m => m.role === 'user').map(blockText)
       .findLast(text => text.startsWith('TASTE_FOLLOW:') || text.startsWith('TASTE_DISABLED:')) ?? null,
-    tasteCard: card,
+    tasteCard: latest?.text,
+    tasteNotice: latest?.notice,
     tasteSlice: system.match(/<User_Taste_Slice>[^]*?<\/User_Taste_Slice>/)?.[0] ?? '',
     tasteProse: entries.filter(entry => system.includes(entry.prefer)).map(entry => entry.prefer),
     hasTasteHeading: system.includes('# User Preferences & Taste'),
@@ -182,7 +188,7 @@ function assert(run) {
   const followups = run.requests2.filter(r => r.tasteTurn?.startsWith(follow) && r.tools.includes('taste_recall'))
   const first = followups.find(r => r.tasteTurn.includes('first turn'))
   const second = followups.find(r => r.tasteTurn.includes('second turn'))
-  check('root Tier 1 system prompt includes the hot and auto preferences, not warm', Boolean(first?.tasteCard.startsWith(heading)) &&
+  check('root Tier 1 system prompt includes the hot and auto preferences, not warm', Boolean(first?.tasteCard?.startsWith(heading)) &&
     first.tasteCard.includes(entries[0].prefer) && first.tasteCard.includes(entries[1].prefer) && !first.tasteProse.includes(entries[2].prefer), first?.tasteCard)
   check('Tier 1 card is byte-identical across consecutive turns without a store change', Boolean(first?.tasteCard) && first.tasteCard === second?.tasteCard, second?.tasteCard)
   for (const [index, category] of ['visual', 'deep'].entries()) {
@@ -205,8 +211,8 @@ function assert(run) {
   check('root and both child durable session logs contain native turn events and no custom events', report.logs.length === 3 &&
     report.logs.every(log => log.types.includes('turn/end') && log.types.every(type => nativeLogTypes.has(type))), JSON.stringify(report.logs))
   const off = run.requests2.find(r => r.tasteTurn === disabled && r.tools.includes('taste_remember'))
-  check('disabled with populated store: no card, preference prose, or taste_recall on the actual request', Boolean(off?.tools.includes('taste_remember')) &&
-    !off.hasTasteHeading && off.tasteProse.length === 0 && !off.tools.includes('taste_recall'), JSON.stringify(off))
+  check('disabled with populated store: previous card is superseded by an empty section and taste_recall is absent',
+    off?.tasteCard === '' && off.tasteNotice && !off.tools.includes('taste_recall'), JSON.stringify(off))
 }
 
 export default { id, prompt, decide, observe, run, assert }

@@ -155,7 +155,25 @@ function assert(run) {
 
     run.check(`${mode}: deferred and default tools both reach the provider with full object schemas`, projected.deferredTool?.parameters?.type === 'object' && projected.plainTool?.parameters?.type === 'object', JSON.stringify({ deferred: projected.deferredTool, plain: projected.plainTool }).slice(0, 1000))
     run.check(`${mode}: deferred marker projection matches route support`, projected.deferredTool?.deferLoading === supported && projected.deferredTool?.hasDeferLoading === supported, JSON.stringify(projected.deferredTool))
-    run.check(`${mode}: default false server never acquires a marker`, projected.plainTool?.deferLoading === false && projected.plainTool?.hasDeferLoading === false, JSON.stringify(projected.plainTool))
+
+    // RC1 defers new provider declarations until their developer message. In
+    // legacy traces the plain tool was already in the initial declarations.
+    const plainAddition = (projected.historyAdditions ?? []).find(addition => addition.definition?.name === PLAIN)
+    const inBaseline = (projected.historyTools ?? []).some(tool => tool.name === PLAIN)
+    const providerDeferred = supported && !!plainAddition && !inBaseline
+    run.check(`${mode}: default server declaration follows provider projection`,
+      projected.plainTool?.deferLoading === providerDeferred && projected.plainTool?.hasDeferLoading === providerDeferred,
+      JSON.stringify(projected.plainTool))
+    if (providerDeferred) {
+      run.check(`${mode}: provider activates the default server at its retained addition`,
+        projected.developerAdditions?.some(addition => addition.toolName === PLAIN && addition.messageId === plainAddition.messageId),
+        JSON.stringify(projected.developerAdditions))
+    }
+    if (supported || plainAddition) {
+      run.check(`${mode}: default server has no marker in tool history`,
+        plainAddition?.definition?.deferLoading === false && plainAddition.definition.hasDeferLoading === false,
+        JSON.stringify(plainAddition))
+    }
 
     const developerAddition = (projected.developerAdditions ?? []).find(addition => addition.toolName === DEFERRED)
     const historyAddition = (projected.historyAdditions ?? []).find(addition => addition.definition?.name === DEFERRED)
@@ -171,6 +189,9 @@ function assert(run) {
     const linkedHeader = (modeReport?.protocol?.requestHeaders ?? []).find(header => header.seq === update?.headerSeq)
     const linkedDefinition = linkedHeader?.tools?.find(tool => tool.name === DEFERRED)
     run.check(`${mode}: native addition headerSeq links to a header containing the full deferred definition`, Number.isSafeInteger(update?.headerSeq) && linkedDefinition?.parameters?.type === 'object' && linkedDefinition.deferLoading === true, JSON.stringify({ update, linkedHeader }).slice(0, 1200))
+    const plainHeaderTool = linkedHeader?.tools?.find(tool => tool.name === PLAIN)
+    run.check(`${mode}: default server has no marker in the linked request header`,
+      plainHeaderTool && !Object.hasOwn(plainHeaderTool, 'deferLoading'), JSON.stringify(plainHeaderTool))
 
     const registry = modeReport?.registry ?? {}
     run.check(`${mode}: registry preserves opt-in true and default absence without stock-client leakage`, registry.deferred?.deferLoading === true && registry.deferred?.hasDeferLoading === true && registry.plain?.hasDeferLoading === false && Object.values(registry).every(entry => entry.clientHasDeferLoading === false), JSON.stringify(registry))

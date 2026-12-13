@@ -7,7 +7,7 @@
 // without booting the probe (same pattern as src/run-lock.js).
 
 /** The raw host Office candidates the OFFICE mode composes. */
-export const OFFICE_CANDIDATES = ['office-docx', 'office-pptx', 'office-xlsx']
+export const OFFICE_CANDIDATES = ['office']
 
 /**
  * Evaluate Office capability availability from a live selection inventory.

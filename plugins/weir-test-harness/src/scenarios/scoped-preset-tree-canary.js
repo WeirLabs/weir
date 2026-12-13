@@ -38,8 +38,8 @@ async function runCase(ctx) {
   writeFileSync(join(profile, 'pnpm-workspace.yaml'), 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n')
   writeFileSync(join(profile, 'cordis.patch.yml'), JSON.stringify([
     { id: 'agent-default-model', name: '@deepseek-ai/dsh-agent-default-model', config: { provider: 'mock', model: 'mock-1' } },
+    { id: 'agent-preset-registry', disabled: false, config: { default: PRESET } },
     { insert: [
-      { id: 'weir-it-agent-presets', name: '@deepseek-ai/dsh-agent-preset-registry', config: { default: PRESET } },
       { id: 'weir-it-mock-llm', name: 'weir-test-harness/mock-llm' },
       { id: 'scoped-preset-tree-canary-probe', name: fileURLToPath(new URL('../scoped-preset-tree-canary-probe.js', import.meta.url)) },
     ] },
@@ -70,9 +70,9 @@ function assertCanary(run) {
     return tree?.captured === true && tree.apiPath === 'ctx.fiber.entry.parent.tree' && tree.constructorName === 'PresetTree'
       && tree.rootBelongsToTree === true && tree.create === 'function' && tree.remove === 'function'
       && tree.entries === 'function' && tree.resolve === 'function' && tree.await === 'function'
-      && tree.write === 'function' && tree.store === 'object' && tree.writeCalled === true
+      && tree.commit === 'function' && tree.store === 'object'
   }), detail(report?.trees))
-  run.check('PresetTree write, root create/remove and revision mounts leave every profile configuration file byte- and metadata-identical', report?.profileWriteEvidence != null
+  run.check('PresetTree create/remove commits and revision mounts leave every profile configuration file byte- and metadata-identical', report?.profileWriteEvidence != null
     && Object.entries(report.profileWriteEvidence).filter(([key]) => key !== 'files').every(([, value]) => value === true), detail(report?.profileWriteEvidence))
   run.check('stock clients with identical public serverName start and resolve in both scoped trees', ['old', 'new'].every(slot => {
     const client = report?.clients?.[slot]

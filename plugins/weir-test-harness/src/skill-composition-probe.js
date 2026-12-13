@@ -48,6 +48,7 @@ export function apply(ctx, config = {}) {
       }
       const registry = ctx.get('agentPresets')
       const report = { mode }
+      if (office) report.officeVersion = 3
       let handle, unregister, lease
       try {
         // MIGRATION: the builtin root is a corrupted copy (one skill dropped),
@@ -65,6 +66,8 @@ export function apply(ctx, config = {}) {
           { id: 'weir-skill-selection', name: fileURLToPath(import.meta.url), config: selectionConfig },
           { id: 'tool-skill', name: '@deepseek-ai/dsh-tool-skill' },
         ]
+        // The host patch supplies the bundled skill; tools belong to the preset.
+        if (office) plugins.push({ id: 'tool-document', name: '@deepseek-ai/dsh-tool-document' })
         if (mode === 'LEAK') plugins.push({ id: 'skill-filesystem', name: '@deepseek-ai/dsh-skill-filesystem', config: { customSkillDirs: [root] } })
         unregister = await registry.register({ id: preset, plugins })
         report.roster = await registry.resolve(preset)
@@ -97,8 +100,8 @@ export function apply(ctx, config = {}) {
         const unavailable = office ? officeUnavailable(inventory) : null
         if (unavailable) report.officeUnavailable = unavailable
         const exercise = async () => {
-        const chosen = office ? 'office-docx' : 'selected-fixture'
-        const rejected = office ? 'office-pptx' : 'unselected-fixture'
+        const chosen = office ? 'office' : 'selected-fixture'
+        const rejected = 'unselected-fixture'
         const identity = inventory.candidates.find(c => c.name === chosen)?.identity
         if (!identity) throw new Error(`Missing raw candidate ${chosen}`)
         const observe = async options => {

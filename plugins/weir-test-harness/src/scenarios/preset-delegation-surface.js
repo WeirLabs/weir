@@ -75,7 +75,7 @@ function assert(run) {
     run.check(`${preset}: child follow-up retained original context`, requests.some(record => record.childFollowupSeen && record.childFirstTurnSeen))
     run.check(`${preset}: both results returned to parent`, parents.some(record => record.firstResultInParentContext && record.secondResultInParentContext))
     const messages = records.filter(record => record.kind === 'session-event' && record.type === 'user/message')
-    const child = messages.find(record => record.text?.startsWith('CONTINUABLE_CHILD\n'))?.session
+    const child = messages.find(record => record.session !== selected?.session && record.text?.includes('CONTINUABLE_CHILD\n'))?.session
     run.check(`${preset}: follow-up delivered to the same child session`, !!child && messages.some(record => record.session === child && record.source === 'agent-message' && record.text?.includes('CONTINUABLE_FOLLOWUP')))
     const notices = messages.filter(record => record.session === selected?.session && record.source === 'subagent-settled' && /^Background subagent \S+ finished/.test(record.text ?? ''))
     // Since DSH 0.2.2 the settlement notice names the child by its subagent

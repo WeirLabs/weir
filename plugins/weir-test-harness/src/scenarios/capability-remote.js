@@ -11,9 +11,9 @@
 // after a withdrawal with no survivor (S27.5 gateway/definition-unavailable).
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import zlib from 'node:zlib'
 import { CAPABILITY_ENDPOINTS } from '../../../weir-harness/src/capabilities/capability-remote.js'
 import { textChunks, toolCallChunks, transcript } from '../mock-kit.js'
+import { decodeSessionLog } from '../session-log.js'
 
 // Lifecycle masks come from the authoritative endpoint contract: the probe
 // renders one character per declared endpoint in contribution order (its
@@ -73,21 +73,6 @@ function sessionLogs(root) {
   return found
 }
 
-/** Multi-frame zstd decode — the same frame-scan approach as scripts/dump-session.mjs. */
-function decodeLog(file) {
-  const buf = readFileSync(file)
-  const MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
-  const offsets = []
-  for (let i = 0; i + 4 <= buf.length; i++) {
-    if (buf[i] === MAGIC[0] && buf[i + 1] === MAGIC[1] && buf[i + 2] === MAGIC[2] && buf[i + 3] === MAGIC[3]) offsets.push(i)
-  }
-  const parts = []
-  for (const off of offsets) {
-    try { parts.push(zlib.zstdDecompressSync(buf.subarray(off)).toString('utf8')) } catch { /* trailing partial frame */ }
-  }
-  return { frames: offsets.length, decoded: parts.length, text: parts.join('') }
-}
-
 /** The durable command lifecycle events of the given session logs. */
 function commandEventReport(home, exclude = new Set()) {
   // Only logs created by THIS scenario's boot count: the suite shares one IT
@@ -98,7 +83,7 @@ function commandEventReport(home, exclude = new Set()) {
   let frames = 0
   let decoded = 0
   for (const file of logs) {
-    const log = decodeLog(file)
+    const log = decodeSessionLog(readFileSync(file))
     frames += log.frames
     decoded += log.decoded
     for (const line of log.text.split('\n')) {

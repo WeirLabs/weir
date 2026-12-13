@@ -93,6 +93,25 @@ describe('assert replay over recorded green-run traces', () => {
     assert.equal(lane.history.at(-1).to, 'no-commits')
   })
 
+  it('distinguishes provider-only deferral of new MCP declarations from a marker in tool history', () => {
+    const { dir, run } = loadRun('mcp-defer-loading')
+    const scenario = REPLAY_SCENARIOS.find(entry => entry.id === run.scenario)
+    const failed = []
+    const view = makeRunView(run, { ws: join(dir, 'ws'), check: (label, ok) => { if (!ok) failed.push(label) } })
+    const request = view.requests2.find(row => row.lastTool?.includes('done apply:addition-only'))
+    const name = request.plainTool.name
+    const addition = request.historyAdditions.find(row => row.definition.name === name)
+    request.historyTools = request.historyTools.filter(tool => tool.name !== name)
+    request.developerAdditions.push({ messageId: addition.messageId, toolName: name })
+    Object.assign(request.plainTool, { hasDeferLoading: true, deferLoading: true })
+    scenario.assert(view)
+    assert.deepEqual(failed, [])
+
+    // Even an explicit false marker on the original definition is a regression.
+    addition.definition.hasDeferLoading = true
+    scenario.assert(view)
+    assert.deepEqual(failed, ['addition-only: default server has no marker in tool history'])
+  })
   for (const scenario of REPLAY_SCENARIOS) {
     it(`${scenario.id}: recorded checks replay to the original green conclusion`, () => {
       const { dir, run, home } = loadRun(scenario.id)

@@ -12,9 +12,11 @@ function decide(_options, obs) {
   const step = obs.transcript.split(`user:\n${user}`).at(-1)
   if (user === prompt) return step.includes('MODES_CONTROL_FINISHED') || step.includes('Error:') ? textChunks('modes control finished') : toolCallChunks('modes_control', {})
   if (user === 'modes-boundary' && !step.includes('MODES_PENDING')) return toolCallChunks('modes_queue_review', {})
+  // RC1 clears the todo projection on turn/start. Exercise each boundary
+  // with unfinished work written in that turn, not stale history.
+  if (['modes-review', 'modes-review-error', 'modes-default-todo'].includes(user) && !step.includes('Updated todo list:')) return todo('pending')
   if (user === 'modes-review') {
     const calls = obs.messages.filter(message => message.role === 'assistant').flatMap(message => message.content).filter(block => block.type === 'tool-call')
-    if (!calls.some(call => call.name === 'todo_write')) return todo('pending')
     if (!calls.some(call => call.name === 'bash' || call.name === 'pwsh')) return shellCall('echo-only', { text: 'MODES_READ_OK' }, 'Run an allowed read-only shell command')
   }
   if (user === 'modes-review-error') return errorChunks('Modes scripted provider failure')
@@ -62,7 +64,12 @@ function assert(run) {
   run.check('review hides mutating tools while retaining read, delegate and shell', review.length >= 3 && review.every(row => row.review && restricted(row)) && review.some(row => row.lastTool.includes('MODES_READ_OK')))
   const guards = fact('guards')
   run.check('execution denies managed and agent-scoped writes, shell mutation, and writing delegate without an effect', guards?.managed && guards?.scoped && guards?.bash && guards?.delegate && guards?.untouched && guards?.noChild, JSON.stringify(guards))
-  run.check('unfinished todo stays quiet on review completion and provider failure, then resumes in Default', fact('todo')?.remaining && fact('todo')?.error && review.every(row => !row.continuation) && main('review-error').length === 1 && main('default-todo').some(row => row.continuation))
+  const failure = main('review-error')
+  const resumed = main('default-todo')
+  run.check('unfinished todo stays quiet on review completion and provider failure, then resumes in Default',
+    fact('todo')?.remaining && fact('todo')?.error && review.every(row => !row.continuation) &&
+    failure.length === 2 && failure[1].lastTool.includes('Updated todo list: 1 pending') && !failure[1].continuation &&
+    resumed.some(row => row.continuation && row.emittedNames.includes('todo_write')) && resumed.at(-1).lastTool.includes('Updated todo list: 0 pending'))
   run.check('sticky Skill body reaches two turns and deselection fails closed with one warning', main('pin-one').some(row => row.sticky) && main('pin-two').some(row => row.sticky) && main('pin-drift').length === 1 && !main('pin-drift')[0].sticky && fact('drift')?.warnings?.length === 1 && /not enabled/.test(fact('drift').warnings[0]) && fact('drift')?.rejected === true, JSON.stringify(fact('drift')))
   const model = fact('models')
   run.check('model chain selects session-local B, restores A, and preserves manual C', model?.global === 'mock-1' && model?.fresh === 'mock-1' && model?.restored === 'mock-1' && model?.manual === 'mock-3' && main('model').some(row => row.model === 'mock-2') && model?.native?.join(',') === 'mock-2,mock-1,mock-2,mock-3', JSON.stringify(model))

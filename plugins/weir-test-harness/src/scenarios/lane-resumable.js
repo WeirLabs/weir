@@ -143,11 +143,14 @@ async function exerciseRefusals(ctx, sessionId, seedTrace, boot) {
   const childDirs = readdirSync(parent).map(entry => join(parent, entry, childId)).filter(existsSync)
   if (childDirs.length !== 1) throw new Error('expected exactly one persisted child directory')
   const ledger = join(WS, '.weir', 'worktrees', 'lanes.json')
-  // DSH can change the compression envelope on first open. Compare the
-  // canonical history bytes rather than the mutable container.
+  // RC1 appends a single empty session/end-seed on first restore, even when
+  // creation is refused. Keep every other byte, including inherited markers.
   const childHistory = () => Object.fromEntries(readdirSync(childDirs[0]).filter(f => /^session\.v\d+\.jsonl(?:\.zstd)?$/.test(f)).map(f => {
     const bytes = readFileSync(join(childDirs[0], f))
-    return [f.replace(/\.zstd$/, ''), (f.endsWith('.zstd') ? zstdDecompressSync(bytes) : bytes).toString('base64')]
+    const lines = (f.endsWith('.zstd') ? zstdDecompressSync(bytes) : bytes).toString('utf8').trimEnd().split('\n')
+    const last = JSON.parse(lines.at(-1))
+    if (last.type === 'session/end-seed' && Object.keys(last.data).length === 0) lines.pop()
+    return [f.replace(/\.zstd$/, ''), lines]
   }))
   const laneState = () => JSON.parse(readFileSync(ledger, 'utf8')).lanes.find(lane => lane.id === LANE)
   const gitHead = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: LANE_PATH, encoding: 'utf8' }).trim()
@@ -235,7 +238,7 @@ async function run(ctx) {
   const patch = join(ctx.IT_ROOT, 'home', 'profiles', 'weir-it', 'cordis.patch.yml')
   const originalPatch = readFileSync(patch)
   const probe = fileURLToPath(new URL('../cold-resume-preset-probe.js', import.meta.url))
-  const setPatch = (extra) => writeFileSync(patch, JSON.stringify([{ id: 'weir-it-agent-presets', disabled: false }, { insert: [{ name: probe }] }, ...extra]))
+  const setPatch = (extra) => writeFileSync(patch, JSON.stringify([{ id: 'agent-preset-registry', disabled: false }, { insert: [{ name: probe }] }, ...extra]))
   setPatch([])
   const boot = (output, args, env = {}) => ctx.spawnHeadless(['weir-it', ...args], ctx.scenarioEnv(id, output, { WEIR_IT_COLD_RESUME_PRESET: 'weir', ...env }))
   try {

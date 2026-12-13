@@ -239,12 +239,14 @@ async function runProductionPreset(scenario, preset, probe, extraRows = []) {
   const patch = disabled.map(id => ({ id, disabled: true }))
   patch.push({ id: 'agent-default-model', config: { provider: 'mock', model: 'mock-1' } })
   patch.push({ id: 'agent-preset-registry', disabled: false, config: { default: preset } })
+  // An id-only patch overrides an existing row; inserts require a plugin name.
+  patch.push(...extraRows.filter(row => !row.name))
   patch.push({ insert: [
     { id: 'cordis-host-runner', name: '@deepseek-ai/dsh-cordis-host-runner' },
     { id: 'weir-it-mock-llm', name: 'weir-test-harness/mock-llm' },
     { id: 'weir-it-event-tap', name: 'weir-test-harness/event-tap' },
     { id: 'weir-it-production-probe', name: join(HERE, 'src', probe) },
-    ...extraRows,
+    ...extraRows.filter(row => row.name),
   ] })
   // JSON is a YAML subset; production !!js expressions remain in the product
   // bundle and are interpreted by Loader, not copied or evaluated by this test.

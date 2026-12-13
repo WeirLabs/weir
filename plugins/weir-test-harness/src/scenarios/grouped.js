@@ -2,7 +2,7 @@
 // notices, and the group-settled signal. Migrated from mock-llm.js
 // decideGrouped / run.mjs assertGrouped (D1/D2).
 import { join } from 'node:path'
-import { ensureWorkspaceHead } from '../git-repo.js'
+import { resetWorkspaceRepo } from '../git-repo.js'
 import { errorChunks, shellCall, textChunks, toolCallChunks, transcript } from '../mock-kit.js'
 
 const id = 'grouped'
@@ -66,7 +66,8 @@ function observe(obs) {
 
 async function run(ctx) {
   const ws = join(ctx.IT_ROOT, 'ws')
-  ensureWorkspaceHead(ws)
+  // The two fixed lane IDs require a fresh ledger regardless of scenario order.
+  resetWorkspaceRepo(ws)
   const trace = join(ctx.IT_ROOT, `trace-${id}.jsonl`)
   return { scenario: id, trace, ...await ctx.spawnHeadless(['weir-it', prompt], ctx.scenarioEnv(id, trace)) }
 }

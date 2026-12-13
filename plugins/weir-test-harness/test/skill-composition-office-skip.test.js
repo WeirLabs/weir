@@ -23,19 +23,20 @@ const office = byId('skill-composition-office')
 const candidate = (name, provider = 'filesystem') => ({ name, provider, source: 'custom', rank: 300 })
 
 describe('office availability gate (probe branch, D2)', () => {
-  it('returns null when every Office candidate is present', () => {
-    const inventory = { candidates: [candidate('selected-fixture'), ...OFFICE_CANDIDATES.map((name) => candidate(name, 'dsh-office'))] }
+  it('requires only the RC1 bundled office skill', () => {
+    assert.deepEqual(OFFICE_CANDIDATES, ['office'])
+    const inventory = { candidates: [candidate('selected-fixture'), candidate('office', 'dsh-office')] }
     assert.equal(officeUnavailable(inventory), null)
   })
 
-  it('reports the missing names and the observed provider ids when some are absent', () => {
+  it('does not mistake a legacy format skill for office', () => {
     const inventory = { candidates: [candidate('selected-fixture'), candidate('office-docx', 'dsh-office')] }
-    assert.deepEqual(officeUnavailable(inventory), { missing: ['office-pptx', 'office-xlsx'], providers: ['filesystem', 'dsh-office'] })
+    assert.deepEqual(officeUnavailable(inventory), { missing: ['office'], providers: ['filesystem', 'dsh-office'] })
   })
 
-  it('reports all three missing with only the actually observed providers when none are present', () => {
+  it('reports office missing with only the actually observed providers', () => {
     const inventory = { candidates: [candidate('selected-fixture'), candidate('unselected-fixture')] }
-    assert.deepEqual(officeUnavailable(inventory), { missing: ['office-docx', 'office-pptx', 'office-xlsx'], providers: ['filesystem'] })
+    assert.deepEqual(officeUnavailable(inventory), { missing: ['office'], providers: ['filesystem'] })
   })
 
   it('tolerates nameless candidates and dedupes providers in first-seen order', () => {
@@ -54,7 +55,7 @@ describe('OFFICE assert with an officeUnavailable report (D3)', () => {
         created: 'weir-it-selection',
         inventory: [candidate('selected-fixture')],
         builtinMigration: { ok: true },
-        officeUnavailable: { missing: ['office-docx', 'office-pptx', 'office-xlsx'], providers: ['filesystem'] },
+        officeUnavailable: { missing: ['office'], providers: ['filesystem'] },
       }
       writeFileSync(join(dir, 'skill-composition-office.json'), JSON.stringify(report, null, 2))
       const checks = []
@@ -62,10 +63,7 @@ describe('OFFICE assert with an officeUnavailable report (D3)', () => {
       office.assert({ ws: dir, code: 0, stdout: '', stderr: '', check: (label, ok, detail) => checks.push({ label, ok, detail }), skip: (label, detail) => skips.push({ label, detail }) })
       assert.equal(skips.length, 1, 'exactly one SKIP for the scenario')
       assert.equal(checks.length, 0, 'no assertion matrix runs on an unavailable report')
-      assert.match(skips[0].detail, /office-docx/)
-      assert.match(skips[0].detail, /office-pptx/)
-      assert.match(skips[0].detail, /office-xlsx/)
-      assert.match(skips[0].detail, /filesystem/)
+      assert.equal(skips[0].detail, 'missing=["office"] providers=["filesystem"]')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -131,10 +129,10 @@ describe('runner verdict vocabulary (D1)', () => {
   it('skip records { scenario, label, skip: true, detail } and prints SKIP with evidence', () => {
     const lines = []
     const verdicts = makeVerdicts({ log: (line) => lines.push(line) })
-    verdicts.skip('skill-composition-office', 'optional Office capability unavailable', 'missing=["office-docx"] providers=["filesystem"]')
-    assert.deepEqual(verdicts.results, [{ scenario: 'skill-composition-office', label: 'optional Office capability unavailable', skip: true, detail: 'missing=["office-docx"] providers=["filesystem"]' }])
-    assert.equal(lines.length, 1)
-    assert.match(lines[0], /^SKIP \[skill-composition-office\] optional Office capability unavailable — missing=\["office-docx"\] providers=\["filesystem"\]$/)
+    const detail = 'missing=["office"] providers=["filesystem"]'
+    verdicts.skip('skill-composition-office', 'optional Office capability unavailable', detail)
+    assert.deepEqual(verdicts.results, [{ scenario: 'skill-composition-office', label: 'optional Office capability unavailable', skip: true, detail }])
+    assert.deepEqual(lines, [`SKIP [skill-composition-office] optional Office capability unavailable — ${detail}`])
   })
 
   it('check keeps the PASS/FAIL vocabulary and FAIL detail printing', () => {

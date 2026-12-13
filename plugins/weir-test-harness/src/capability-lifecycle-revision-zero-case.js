@@ -44,8 +44,8 @@ async function runCase(ctx, { id, prompt, orderId, env }) {
     { id: 'skill-filesystem', disabled: true },
     { id: 'tool-skill', disabled: true },
     { id: 'agent-default-model', name: '@deepseek-ai/dsh-agent-default-model', config: { provider: 'mock', model: 'mock-1' } },
+    { id: 'agent-preset-registry', disabled: false, config: { default: 'weir' } },
     { insert: [
-      { id: 'weir-it-agent-presets', name: '@deepseek-ai/dsh-agent-preset-registry', config: { default: 'weir' } },
       { id: 'weir-it-mock-llm', name: 'weir-test-harness/mock-llm' },
       { id: 'capability-lifecycle-dual-manager-probe', name: fileURLToPath(new URL('./capability-lifecycle-dual-manager-probe.js', import.meta.url)) },
     ] },

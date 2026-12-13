@@ -23,8 +23,8 @@
 // the tap deliberately carries no tool-result content.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import zlib from 'node:zlib'
 import { IT_ROOT, textChunks, toolCallChunks, transcript } from '../mock-kit.js'
+import { decodeSessionLog } from '../session-log.js'
 
 const id = 'editlock'
 const prompt = 'editlock-probe'
@@ -130,14 +130,9 @@ function sessionLogs(root) {
 
 /** Multi-frame zstd decode of one append-only session log into its events. */
 function decodeEvents(file) {
-  const buf = readFileSync(file)
-  const parts = []
-  for (let i = 0; i + 4 <= buf.length; i++) {
-    if (buf[i] !== 0x28 || buf[i + 1] !== 0xb5 || buf[i + 2] !== 0x2f || buf[i + 3] !== 0xfd) continue
-    try { parts.push(zlib.zstdDecompressSync(buf.subarray(i)).toString('utf8')) } catch { /* trailing partial frame */ }
-  }
+  const { text } = decodeSessionLog(readFileSync(file))
   const events = []
-  for (const line of parts.join('').split('\n')) {
+  for (const line of text.split('\n')) {
     if (!line.trim()) continue
     try { events.push(JSON.parse(line)) } catch { /* torn line */ }
   }

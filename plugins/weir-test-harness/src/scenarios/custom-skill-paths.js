@@ -3,9 +3,9 @@
 // accepted capability records, stock Skill loading, and the durable session log.
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import zlib from 'node:zlib'
 import { skillIdentityKey } from '../../../weir-harness/src/capabilities/skill-identity.js'
 import { lastOfRole, textChunks, toolCallChunks, transcript } from '../mock-kit.js'
+import { decodeSessionLog } from '../session-log.js'
 
 const id = 'custom-skill-paths'
 const prompt = 'custom-skill-paths-probe'
@@ -42,21 +42,6 @@ function sessionLogs(root) {
   return found
 }
 
-// Multi-frame zstd decode, matching the repository's session-log reader.
-function decodeLog(file) {
-  const buffer = readFileSync(file)
-  const magic = Buffer.from([0x28, 0xb5, 0x2f, 0xfd])
-  const offsets = []
-  for (let index = 0; index + 4 <= buffer.length; index++) {
-    if (buffer[index] === magic[0] && buffer[index + 1] === magic[1] && buffer[index + 2] === magic[2] && buffer[index + 3] === magic[3]) offsets.push(index)
-  }
-  const parts = []
-  for (const offset of offsets) {
-    try { parts.push(zlib.zstdDecompressSync(buffer.subarray(offset)).toString('utf8')) } catch { /* ignore a trailing partial frame */ }
-  }
-  return { frames: offsets.length, decoded: parts.length, text: parts.join('') }
-}
-
 function durableLogReport(home, sessionId, canonicalPath) {
   const logs = typeof sessionId === 'string'
     ? sessionLogs(join(home, 'sessions')).filter(file => basename(dirname(file)) === sessionId)
@@ -66,7 +51,7 @@ function durableLogReport(home, sessionId, canonicalPath) {
   let decoded = 0
   let pathPresent = false
   for (const file of logs) {
-    const log = decodeLog(file)
+    const log = decodeSessionLog(readFileSync(file))
     frames += log.frames
     decoded += log.decoded
     pathPresent ||= typeof canonicalPath === 'string' && canonicalPath.length > 0 && log.text.includes(canonicalPath)

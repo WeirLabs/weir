@@ -28,22 +28,20 @@ export function apply(ctx) {
   let captured = false
   ctx.on('agent/created', async ({ agent, source }) => {
     if (coldId && agent.id !== coldId) {
-      // Stock headless --session-id rejects preset sessions in rc.5. Use the
+      // Stock headless --session-id rejects preset sessions. Use the
       // same native service directly from this new CLI's driver agent.
       const wasLive = Boolean(ctx.agents.get(coldId))
       using lease = await ctx.sessionQuery.observeSession(coldId, { projectionMode: 'none' })
       const surface = await ctx.sessionQuery.readSurface(coldId)
-      const tokens = surface.events.reduce((sum, event) => {
-        const msg = event?.data?.message
-        return msg ? sum + meter.estimateMessage(msg) : sum
-      }, 0)
-      tap('cold', coldId, { pid: process.pid, source: lease.source, wasLive, enabled: options().observationMaskingEnabled,
-        eventCount: lease.events.length, eventHash: digest(lease.events), surfaceHash: digest(surface.events), tokens,
-        surface: surface.events.map(e => e.seq) })
       const preset = lease.events.findLast(e => e.type === 'agent-preset/selected')?.data.agentPreset ?? lease.header.agentPreset
       const handle = await ctx.agents.resume({ resumeSessionId: coldId, agentOptions: { provider: 'mock', model: 'mock-1' },
         setup: async agentCtx => { await ctx.agentPresets.mount(agentCtx, preset) } })
       try {
+        // Measure the restored Session before admitting the next turn. Summing
+        // message estimates omits the provider usage anchor and tool envelope.
+        tap('cold', coldId, { pid: process.pid, source: lease.source, wasLive, enabled: options().observationMaskingEnabled,
+          eventCount: lease.events.length, eventHash: digest(lease.events), surfaceHash: digest(surface.events),
+          tokens: meter.measure(handle.agent.session).totalTokens, surface: surface.events.map(e => e.seq) })
         await ctx.agents.withInitiator(handle.agent, async () => {
           handle.agent.followup(userTextMessage(COLD_PROMPT, 'user'))
           await handle.agent.whenIdle()

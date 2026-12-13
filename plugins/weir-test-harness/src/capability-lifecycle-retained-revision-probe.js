@@ -281,7 +281,8 @@ function createFixture(ctx, report, { runId, presetId, identityFor }) {
 
   function visibility(slot) {
     const identity = identityFor(slot)
-    const schema = ctx.tools.schemas(agents.get(slot)).find(tool => tool.name === toolFor(identity))
+    const agent = agents.get(slot)
+    const schema = (ctx.tools.schemas ? ctx.tools.schemas(agent) : ctx.tools.getAll(agent)).find(tool => tool.name === toolFor(identity))
     return {
       toolName: toolFor(identity),
       visible: typeof schema?.description === 'string' && schema.description.includes(`echo from ${identity} (managed)`),
@@ -300,9 +301,7 @@ function createFixture(ctx, report, { runId, presetId, identityFor }) {
     let thrown = null
     try {
       outcome = await ctx.tools.execute({
-        callId: randomUUID(),
-        name: toolFor(identity),
-        arguments: { text: marker },
+        calls: [{ type: 'tool-call', id: randomUUID(), name: toolFor(identity), arguments: JSON.stringify({ text: marker }) }],
         agent,
         signal: new AbortController().signal,
       })

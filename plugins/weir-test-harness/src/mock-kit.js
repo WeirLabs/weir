@@ -59,9 +59,8 @@ function lastToolName(options) {
 /**
  * The single per-request observation extraction (design D2): every consumer
  * (scenario decide/observe, the trace record) derives from this one pass.
- * `toolNames` feeds the generic trace field; `toolDefs` carries the raw tool
- * definitions for observations that inspect schemas (hashline's escalation
- * enum).
+ * `toolNames` and `toolDefs` reflect the adapter's provider declarations,
+ * not necessarily the active schemas retained in `toolHistory`.
  * @param {object} options - the LLM request options
  * @returns {{sessionId: string | undefined, transcript: string, lastUser: string, lastTool: string, system: string, toolNames: string[], toolDefs: any[], toolHistory: any | null, messages: any[], provider: string | undefined, model: string | undefined, maxTokens: number | undefined, hasTemperature: boolean}}
  */

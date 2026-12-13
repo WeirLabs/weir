@@ -2,15 +2,13 @@
 // scenario): seeds the main session's durable board through the product
 // kernel, forks the session through the REAL host path — a `session/fork`
 // Remote dispatched by the gateway into the Session Controller, which builds
-// the seed and calls agents.create — and asserts the fork's board opened as a
+// the seed and calls agents.createFromData — and asserts the fork's board opened as a
 // one-time snapshot of the source root board: entries, counts and promotion
 // markers cross; volatile tokens/subscriptions never do; the source board is
 // left untouched.
 //
-// The probe also pins the host's ACTUAL fork shape (no parentSession in the
-// header, meta carrying only cwd/isSeeded), because the previous version of
-// this file fabricated the old shape and stayed green through the host change
-// that silently disabled seeding.
+// Pin the host's real parentless, seeded fork shape rather than fabricating
+// a creation request that could stay green through a host change.
 import { existsSync, readFileSync } from 'node:fs'
 import { runtimeBlackboard, resolveDurableRoot } from '../../weir-harness/src/blackboard/durable.js'
 
@@ -34,18 +32,23 @@ export function installBlackboardForkProbe(ctx, tap) {
       await runtime.kernel.apply(id, { holderId: id, key: 'editable', ttlMs: 60000 })
       await runtime.kernel.apply(id, { holderId: 'probe-subscriber', key: 'editable', ttlMs: 60000 })
       await runtime.kernel.markPromoted(id, { key: 'knowledge', destination: 'runtime-map' })
-      // Fork through the real host path: the GUI asks the gateway for
-      // `session/fork`, and the Session Controller resolves the source, builds
-      // the seed and calls agents.create with meta { cwd, isSeeded } — no
-      // parentSession, no replacement provenance field.
+      // Observe the actual creation call inside the gateway's session/fork RPC.
       const gateway = ctx.get?.('typertGateway')
       if (typeof gateway?.dispatchRpc !== 'function') throw new Error('blackboard fork: typertGateway is unavailable')
       const agents = ctx.get?.('agents')
       const originalCreate = agents.create
+      const originalCreateFromData = agents.createFromData
       const creates = []
+      if (typeof originalCreateFromData === 'function') {
+        agents.createFromData = function (data, options, ...rest) {
+          creates.push({ method: 'createFromData', sessionId: data?.header?.id, mode: options?.mode ?? null,
+            parentSession: data?.header?.parentSession ?? null, isSeeded: data?.header?.isSeeded ?? null })
+          return originalCreateFromData.call(this, data, options, ...rest)
+        }
+      }
       agents.create = async function (options, ...rest) {
         const out = await originalCreate.call(this, options, ...rest)
-        creates.push({ sessionId: options?.sessionId, metaKeys: Object.keys(options?.meta ?? {}).sort(), inheritedEventCount: options?.inheritedEventCount ?? null })
+        creates.push({ method: 'create', sessionId: options?.sessionId, metaKeys: Object.keys(options?.meta ?? {}).sort(), inheritedEventCount: options?.inheritedEventCount ?? null })
         return out
       }
       let forked
@@ -56,6 +59,7 @@ export function installBlackboardForkProbe(ctx, tap) {
         forked = result.value?.sessionId
       } finally {
         if (agents.create !== originalCreate) agents.create = originalCreate
+        if (agents.createFromData !== originalCreateFromData) agents.createFromData = originalCreateFromData
       }
       const forkId = forked
       if (typeof forkId !== 'string' || forkId.length === 0) throw new Error('blackboard fork: session/fork returned no child session id')

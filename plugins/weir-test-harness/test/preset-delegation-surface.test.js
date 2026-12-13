@@ -45,6 +45,15 @@ describe('real-preset delegation surface oracle', () => {
       assert.ok(failures(run).includes(`${preset}: child follow-up retained original context`))
       assert.ok(failures(run).includes(`${preset}: both results returned to parent`))
     })
+    it(`${preset}: recognizes a prefixed activation only outside the parent session`, () => {
+      const run = recordedRun()
+      const activation = run[key].find(row => row.type === 'user/message' && row.text?.startsWith('CONTINUABLE_CHILD\n'))
+      activation.source = 'agent-message'
+      activation.text = `Agent lead sent a message: \n${activation.text}`
+      const parent = run[key].find(row => row.kind === 'production-preset-selected').session
+      run[key].unshift({ ...activation, session: parent })
+      assert.deepEqual(failures(run), [])
+    })
     it(`${preset}: rejects follow-up or settlement from a different child`, () => {
       const run = recordedRun()
       run[key].find(row => row.type === 'user/message' && row.source === 'agent-message').session = 'wrong-child'

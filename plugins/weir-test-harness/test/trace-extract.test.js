@@ -323,7 +323,7 @@ describe('trace record key migration', () => {
     for (const scenario of SCENARIOS) {
       for (const key of Object.keys(scenario.observe?.(syntheticObs()) ?? {})) union.add(key)
     }
-    const tasteKeys = ['hasDoctrine', 'hasTasteHeading', 'recallResults', 'tasteAnswer', 'tasteCard', 'tasteChild', 'tasteExtract', 'tasteExtraction', 'tasteProse', 'tasteSlice', 'tasteTurn']
+    const tasteKeys = ['hasDoctrine', 'hasTasteHeading', 'recallResults', 'tasteAnswer', 'tasteCard', 'tasteChild', 'tasteExtract', 'tasteExtraction', 'tasteNotice', 'tasteProse', 'tasteSlice', 'tasteTurn']
     const modeKeys = ['subject', 'review', 'sticky', 'modeNotice', 'continuation', 'model']
     const handoffKeys = ['handoffMessages', 'handoffCheckpoints', 'handoffBodyInRequest']
     assert.deepEqual([...union].sort(), [...PRE_MIGRATION_KEYS, 'oneShotResultSeen', 'retiredGuidance', 'plannedSummaryRead', 'plannedResumeRead', 'plannedCheckpointIds', 'replyToolOffered', 'sessionId', 'managementComplete', 'aiApproved', 'incarnationRebound', ...tasteKeys, ...modeKeys, ...handoffKeys, ...(process.env.WEIR_IT_CAPABILITY_DUAL === '1' || process.env.WEIR_IT_CAPABILITY_LIFECYCLE_DUAL === '1' || process.env.WEIR_IT_CAPABILITY_LIFECYCLE_RETAINED === '1' || process.env.WEIR_IT_MCP_SCOPED_CANARY === '1' ? ['probeServed'] : [])].sort())

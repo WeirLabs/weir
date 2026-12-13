@@ -1,6 +1,7 @@
 // Opt-in test-only preset identity for children created by the one-shot CLI.
-// Mount (not select) the parent's empty preset so its log remains adoptable by
-// headless. DSH itself records the child's real creating preset in its header.
+// RC1 records a mounted preset when the parent enters `running`, which makes
+// --session-id reject it. Bind only at delegation, after that transition, so
+// DSH still records the real inherited preset in the child's creation header.
 export const name = 'weir-it-cold-resume-preset-probe'
 export const inject = ['agentPresets']
 export async function apply(ctx) {
@@ -8,7 +9,10 @@ export async function apply(ctx) {
   if (!preset) return
   const unregister = await ctx.agentPresets.register({ id: preset, plugins: [] })
   ctx.on('dispose', unregister)
-  ctx.on('agent/created', async ({ agent }) => {
-    if ((agent.session.header.delegationDepth ?? 0) === 0) await ctx.agentPresets.mount(agent.ctx, preset)
+  ctx.on('tools/execute', async ({ name, agent }, next) => {
+    if (name === 'delegate' && agent && (agent.session.header.delegationDepth ?? 0) === 0) {
+      await ctx.agentPresets.mount(agent.ctx, preset)
+    }
+    return next()
   })
 }
