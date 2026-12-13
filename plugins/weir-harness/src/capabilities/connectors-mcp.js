@@ -208,6 +208,12 @@ export async function executeLegacyMcpMigration(services) {
   }
   const migrated = inserted.size
   const failed = results.filter(item => item.status === 'failed').length
-  return { status: failed ? 'migration-incomplete' : 'migrated', saved: migrated > 0, results,
+  // The client reads this status verbatim: partial means some writes landed,
+  // failed means none did, nothing-to-migrate means there was nothing to write.
+  let status = 'migrated'
+  if (failed > 0) status = migrated > 0 ? 'partial' : 'failed'
+  else if (migrated === 0) status = 'nothing-to-migrate'
+  // Migration is non-destructive by design: legacy rows and credentials are kept.
+  return { status, saved: migrated > 0, results, legacyPreserved: true,
     summary: { migrated, failed, skippedExisting: results.length - migrated - failed } }
 }

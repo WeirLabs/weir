@@ -759,7 +759,8 @@ export function createMcpManager(dependencies = {}) {
       previewMigration: () => previewLegacyMcpMigration(migrationServices()),
       async executeMigration({ identities, assertOwner } = {}) {
         await syncMode()
-        if (!isConnectorsMode() || mount.mounted.size) return { status: 'unsupported', saved: false, results: [] }
+        if (!isConnectorsMode() || mount.mounted.size) return { status: 'unsupported', saved: false, results: [],
+          summary: { migrated: 0, skippedExisting: 0, failed: 0 }, legacyPreserved: true }
         return executeLegacyMcpMigration({ ...migrationServices(), identities, assertOwner: async phase => {
           await assertOwner?.(phase)
           if (!defaultLifecycleActive || !isConnectorsMode()) throw Object.assign(new Error('MCP mode changed'), { code: 'owner-changed' })

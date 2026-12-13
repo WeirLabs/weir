@@ -75,7 +75,9 @@ test('legacy sensitive URLs are staged and invalid argument references never wri
   const preview = await previewLegacyMcpMigration(services)
   assert.equal(preview.summary.manualRequired, 2)
   assert.equal(preview.items[1].redactedConfig.url, '[redacted]')
-  await executeLegacyMcpMigration(services)
+  const executed = await executeLegacyMcpMigration(services)
+  assert.equal(executed.status, 'migrated')
+  assert.equal(executed.legacyPreserved, true)
   assert.equal(writes.length, 1)
   assert.equal(writes[0].config.url, '${credential:' + staged[0][0] + '}')
   assert.equal(staged[0][1], url)
@@ -112,6 +114,9 @@ test('migration translates refs without resolving them, stages legacy values onl
   assert.equal((await previewLegacyMcpMigration({ ...services, credentials: null })).summary.manualRequired, 3)
   const outcome = await executeLegacyMcpMigration(services)
   assert.deepEqual(outcome.results.map(item => item.status), ['migrated', 'migrated', 'skipped-existing', 'skipped-existing'])
+  assert.equal(outcome.status, 'migrated')
+  assert.equal(outcome.saved, true)
+  assert.equal(outcome.legacyPreserved, true)
   assert.doesNotMatch(JSON.stringify([preview, writes, outcome]), /private-/)
   assert.equal(staged.size, 2)
   assert.equal(writes.length, 2)
@@ -142,6 +147,24 @@ test('execution rechecks conflicts between items, respects allowlist and does no
   assert.deepEqual(inserts, ['one', 'four'])
   assert.deepEqual(result.results.map(item => item.status), ['migrated', 'skipped-existing', 'failed'])
   assert.doesNotMatch(JSON.stringify(result), /private-error/)
+  assert.equal(result.status, 'partial')
+  assert.equal(result.saved, true)
+  assert.equal(result.legacyPreserved, true)
+  assert.deepEqual(result.summary, { migrated: 1, failed: 1, skippedExisting: 1 })
+})
+
+test('execution reports nothing-to-migrate and failed statuses instead of guesses', async () => {
+  const empty = await executeLegacyMcpMigration({ registry: memoryRegistry() })
+  assert.deepEqual(empty, { status: 'nothing-to-migrate', saved: false, results: [], legacyPreserved: true,
+    summary: { migrated: 0, failed: 0, skippedExisting: 0 } })
+  const registry = memoryRegistry(stdio('one'), stdio('two'))
+  const configEditor = { configuration: () => [], insert: async () => { throw Error('private-error') } }
+  const allFailed = await executeLegacyMcpMigration({ registry, configEditor })
+  assert.equal(allFailed.status, 'failed')
+  assert.equal(allFailed.saved, false)
+  assert.equal(allFailed.legacyPreserved, true)
+  assert.deepEqual(allFailed.summary, { migrated: 0, failed: 2, skippedExisting: 0 })
+  assert.doesNotMatch(JSON.stringify(allFailed), /private-error/)
 })
 
 test('mode changes unmount exact Classic bridges and resume original registrations only once', async t => {
@@ -173,6 +196,8 @@ test('mode changes unmount exact Classic bridges and resume original registratio
   t.after(async () => { await face.pauseForConnectors(); dispose() })
   await face.start()
   assert.equal(face.publicNames.size, 2)
+  assert.deepEqual(await face.executeMigration(), { status: 'unsupported', saved: false, results: [],
+    summary: { migrated: 0, skippedExisting: 0, failed: 0 }, legacyPreserved: true })
   assert.equal((await face.list()).mcpMode, 'classic')
   services.connectors = {}
   await listeners.get('plugin-manager/changed')()
@@ -268,10 +293,15 @@ test('Connectors mutation face refuses Classic actions and rechecks owner before
   assert.equal((await operations.executeBatch({})).status, 'unsupported')
   assert.equal((await operations.preview({ action: 'migratePreview' })).summary.migratable, 1)
   stale = true
-  assert.equal((await operations.execute({ action: 'migrateExecute' })).results[0].reason, 'owner-changed')
+  const changed = await operations.execute({ action: 'migrateExecute' })
+  assert.equal(changed.results[0].reason, 'owner-changed')
+  assert.equal(changed.status, 'failed')
+  assert.equal(changed.legacyPreserved, true)
   assert.equal(inserts.length, 0)
   stale = false
-  assert.equal((await operations.execute({ action: 'migrateExecute' })).results[0].status, 'migrated')
+  const done = await operations.execute({ action: 'migrateExecute' })
+  assert.equal(done.results[0].status, 'migrated')
+  assert.equal(done.status, 'migrated')
   assert.equal(inserts.length, 1)
   assert.deepEqual(await registry.read(), before)
 })
