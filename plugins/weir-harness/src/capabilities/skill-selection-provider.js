@@ -126,9 +126,9 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
     },
     async get(candidate, options = {}) {
       const state = stateOf(options)
+      const epoch = state.epoch
       try {
         if (!candidate.identity) return undefined
-        const epoch = state.epoch
         const current = (await collect(state)).candidates.find(item => item.identity && skillIdentityKey(item.identity) === skillIdentityKey(candidate.identity))
         if (!current || epoch !== state.epoch || disposed) return undefined
         if (current.load) {
@@ -143,6 +143,7 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
         if (parsed.name !== current.identity.name || epoch !== state.epoch || disposed) return undefined
         return { ...parsed, provider: SELECTION_PROVIDER, source: current.source, resourceBase: current.resourceBase }
       } catch (error) {
+        if (epoch !== state.epoch || disposed) return undefined
         state.error = message(error)
         state.failure = classifySelectionFailure(error)
         clear(state)

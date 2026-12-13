@@ -467,9 +467,48 @@ test('approved Connectors install inserts exactly the reviewed row, probes and l
   expect((await h.store.read({ kind: 'selection', sessionId: 's1' })).kind).toBe('absent')
 })
 
+for (const [close, status] of [
+  [{ closeConfirmed: false }, 'cleanup-unknown'],
+  [{ closeConfirmed: true, cleanupError: 'close failed' }, 'cleanup-failed'],
+]) {
+  test(`Connectors discovery with ${status} keeps the saved row for inspection, not Apply`, async () => {
+    const h = connectorsHarness({ probe: { ok: true, toolNames: ['echo'], truncated: true, ...close } })
+    const result = await h.tool.execute({ action: 'install', plan: plan() }, h.exec)
+    expect(result.status).toBe(status)
+    expect(result.saved).toBe(true)
+    expect(result.discovery).toEqual({ toolCount: 1, toolNamesPreview: ['echo'], truncated: true })
+    expect(result.error.code).toBe(status)
+    expect(result.next.action).toBe('inspect-in-dsh-connectors')
+    expect(JSON.stringify(result)).not.toContain('close failed')
+    expect(h.events.map(([event]) => event)).toEqual(['insert', 'probe'])
+    expect(h.rows).toHaveLength(1)
+  })
+}
+
+for (const change of ['replacement', 'in-place edit']) {
+  test(`failed Connectors probe skips rollback after a same-ID ${change}`, async () => {
+    const h = connectorsHarness()
+    h.services.mcpManager.probe = () => {
+      const item = h.rows[0]
+      if (change === 'replacement') item.entry = structuredClone(item.entry)
+      else item.entry.options.config.command = 'other-command'
+      return { ok: false, stage: 'list', closeConfirmed: true, message: 'private-value' }
+    }
+    const result = await h.tool.execute({ action: 'install', plan: plan() }, h.exec)
+    expect(h.events.map(([event]) => event)).toEqual(['insert'])
+    expect(h.rows).toHaveLength(1)
+    expect(result.status).toBe('cleanup-failed')
+    expect(result.saved).toBe(true)
+    expect(result.rolledBack).toBe(false)
+    expect(result.error.message).toContain('changed while probing')
+    expect(result.next.action).toBe('remove-row-in-dsh-connectors')
+    expect(JSON.stringify(result)).not.toContain('private-value')
+  })
+}
+
 test('failed Connectors probe rolls back or directs manual cleanup, never writing Classic state', async () => {
   for (const cleanupFails of [false, true]) {
-    const h = connectorsHarness({ probe: { ok: false, message: 'private-value' }, cleanupFails })
+    const h = connectorsHarness({ probe: { ok: false, closeConfirmed: false, message: 'private-value' }, cleanupFails })
     const result = await h.tool.execute({ action: 'install', plan: plan() }, h.exec)
     expect(result.status).toBe(cleanupFails ? 'cleanup-failed' : 'probe-failed')
     expect(result.saved).toBe(cleanupFails)
