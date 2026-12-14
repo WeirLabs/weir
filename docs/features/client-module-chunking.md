@@ -30,12 +30,12 @@
 - **样式常量按 chunk 复制**：同包同步 require 不可能，故各 UI chunk 逐字携带自用的样式常量与 `WEIR_NS` / `LSP_PROJECTION_KEY`（入口为自己的闭包保留副本）——这是该宿主约束下的显式取舍，不是疏漏。
 - **派生副本纪律（逻辑级复制）**：当某个纯契约的权威实现住在 `src/`（宿主侧）而 chunk 也需要它时，chunk 携带**逐字派生副本**（`DERIVED FROM <src 路径>` 头注）而不是 import——首例是 `client.hash-edit-model.js` 对 `src/hashline-edit/planned-fragments.js`（见 [hash-edit-diff-view.md](hash-edit-diff-view.md)），第二例是 `client.blackboard-model.js` 对 `src/blackboard/kernel.js` 写闸门（对等钉 `test/client-blackboard-parity.test.js`，变更 client-deepening）。漂移由行为等价钉结构性兜底：同一语料两侧逐案等价，单侧修改即红（改 src/ 忘同步 chunk 或反之）。该模式从「常量复制」（上条）升格到「逻辑复制」的唯一通行证就是这类 parity 钉；没有钉就不允许复制逻辑。**通道 adapter（变更 client-deepening）**：组合根为每种载体各持一个 adapter（`connection.rpc.call` 与 `fetch`），统一 `call(endpoint, payload)` → 拆好 `{ok,value}` 信封、永不 reject、warn-once 内置；全部特性（入口 5 处 + chunk 6 处）经 inject face/props 吃同一份，手写信封拆包与 warn Set 站点归零。
 - **rev 重戳（内容绑定自动完成）**：chunk URL 携带**入口**文件的 rev（由 `lib/client.js` 的 mtime/ctime/size 派生）。`scripts/build-client.js` 把每个 chunk 的 sha256 写进入口首行 manifest，因此**任何 chunk 编辑后跑 `pnpm build`，入口内容必然变化**（mtime 随 rev 自动重戳）；改了 chunk 不跑 build 则由 `test/client.test.js` 的 digest 断言确定性判红。纪律只有一条：改 chunk 后跑 build。不依赖文件 mtime 序——git 合并/checkout/克隆会按任意顺序重写 mtime，曾使旧的 mtime 断言在车道合并后必红（假阳性，已移除）。
-- **S17 保持**：`remote.session` 惰性访问以 `getSession` 闭包注入，chunk 不做早解引用（有单测钉零解引用）。
+- **远程域惰性访问（S17）**：入口声明 `remote` 和 `remote.models`，把读取模型目录的回调传给选择器工厂。选择器挂载后才访问 `ctx.remote.models.catalog()`，同批档位共享进行中的请求；不依赖当前会话，也不在插件启动时读取目录。
 
 ## 边界与失败语义
 
 - **chunk 拉取失败**：设置页进入字典化错误态，重试可用（失败结果不被记忆化，下一次 fan-out 会真发请求）；composer 开关保持不渲染；toolview 保持通用 body。**任何单个 chunk 失败都不会波及其他表面**（per-surface fan-out 相互独立）。
-- **模型 picker chunk 失败**：设置页的 picker 行直接渲染三个纯文本字段（与 picker 自身错误边界的 fallback 同一份），模型链编辑器每个档位渲染 `pickerUnavailable` 提示；设置卡本身照常渲染（它不在 picker 的到达链上），其他卡片与其他 chunk 完全不受影响；失败同样不被记忆化，重新进入设置页会重试。
+- **模型 picker chunk 失败**：主设置页的模型选择行和模型链的各档位改用供应商、模型和推理强度三个文本字段。选择器渲染出错时也在对应位置降级，不替换整个设置卡片。chunk 加载失败不会被记忆化，重新进入设置页会重试；选择器已加载但模型目录读取失败时可就地重试。
 - **旧 rev 404**：改了 chunk 漏跑 build 时，浏览器按旧 rev 请求 chunk 得到 404 → 上述错误态（digest 断言会先于合入判红）。恢复 = `pnpm --filter weir-harness run build` + 重新应用 bundle。
 - **零依赖 model chunk 永不 require**：这是结构性保证（factory 体内无 `require(`），由 5.2 审计与单测共同钉住。
 

@@ -1,7 +1,7 @@
 ![Weir — Orchestrator preset for DeepSeek Harness](docs/assets/readme-hero.svg)
 
 <p>
-  <img src="https://img.shields.io/badge/版本-3.0.0-0a0a0b?labelColor=1c1d20&color=ccff00" alt="版本">
+  <img src="https://img.shields.io/badge/版本-3.0.1-0a0a0b?labelColor=1c1d20&color=ccff00" alt="版本">
   <img src="https://img.shields.io/badge/许可-MIT-0a0a0b?labelColor=1c1d20&color=ccff00" alt="许可 MIT">
   <img src="https://img.shields.io/badge/宿主-DeepSeek%20Harness-0a0a0b?labelColor=1c1d20&color=ecece6" alt="宿主">
 </p>
@@ -97,7 +97,7 @@ Weir 会话只显示**已启用**的技能与 MCP server，由右侧栏 **Capabi
 
 **已安装 Weir？** 打开桌面的**插件管理**，在 `weir-harness` 的版本列表里选新版，点**更新**并确认，不用卸载或打开终端。如果提示需要重启，新版已经安装；正常退出并重新打开 DeepSeek Harness 即可。如果提示「更新失败，已恢复到 …」，表示这次没有更新成功，当前仍是旧版。
 
-**首次安装**：在同一面板点击**添加插件**，输入 `weir-harness@3.0.0` 并点击**安装**。也可用终端执行 `dsh plugin --profile <profile> add weir-harness@3.0.0`。
+**首次安装**：在同一面板点击**添加插件**，输入 `weir-harness@3.0.1` 并点击**安装**。也可用终端执行 `dsh plugin --profile <profile> add weir-harness@3.0.1`。
 
 安装成功后：
 
@@ -113,8 +113,7 @@ Weir 会话只显示**已启用**的技能与 MCP server，由右侧栏 **Capabi
 
 装好后默认值即可直接使用，无需任何配置。想按自己的工作习惯细调时，建议按以下顺序过一遍（全部在 **全局设置** 完成：通用项在「Weir」页面，委派模型在「Weir 模型路由」页面，偏好学习与自动代答在「偏好与品味」页面）：
 
-1. **模型路由**：为九种任务类别分别绑定模型与推理等级，可视化编辑，不用手写配置；主模型不可用时自动按备选降级。在「Weir 模型路由」页面。
-   模型与推理等级仍集中在一个入口；Weir 的选择器和展开菜单随明暗主题切换，使用不透出下方内容的实色底面。
+1. **模型路由**：在「Weir 模型路由」中，为任务类别或精选代理选择首选模型和推理强度，按需添加备选。点「应用到草稿」后，在页面底部点「保存」。不指定模型时，任务类别跟随会话，精选代理继承调用方的路由。
 2. **偏好与品味**：偏好学习与新会话自动代答默认均开启，在「偏好与品味」页面可独立开关，高级区可按需调整专用模型、热卡预算与宽限时长。
 3. **意图分类**：默认关键词档位开箱即用；希望「说人话」也被识别（不依赖固定关键词）时，切换为语义分类并选一个轻量模型。
 4. **自动续推与上下文压力**：默认开启，可调整续推、重试上限及整理阈值。「遮蔽旧工具输出」仍默认关闭；已开启者在长会话中可能更早看到遮蔽，但 Weir 只替换预计值得缩短的输出。原文可随时在聊天卡片查看，关闭后助手仍可回查有效指针而不重跑工具。→ [遮蔽规则与停用办法](docs/features/context-pressure-guard.md#遮蔽旧工具输出可选)

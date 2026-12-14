@@ -15,6 +15,8 @@
 ## 用户可见行为
 
 - **四个分区，两个独立存储面**：「Weir」「Weir 模型路由」「偏好与品味」共用 `weir-settings` 配置命名空间，各自只保存本页字段。「自定义模式」只管理模式文件，保存或删除不影响前三页的草稿与已保存配置。插件面板没有 Weir 设置项；会话菜单「管理模式…」跳转到同一个全局设置分区。
+- **模型路由**：任务类别和精选代理的模型列表收起时显示已配置行数。点「编辑」展开后，空行分别表示跟随会话模型、继承调用方路由。先选择首选模型，再按需添加备选；按显示顺序取首个可解析的模型。移除首选后下一项成为首选，清空该行恢复继承。供应商或模型未填完整时，先补全或移除该项。
+- **分两步保存模型链**：「取消」只放弃本次列表编辑，不影响页面其他草稿。「应用到草稿」把这组改动放进页面草稿，最后点底部保存栏的「保存」才写入设置。配置键 `delegateCategoryChains` 和 `delegateAgentChains` 及其内容格式不变，无需迁移。
 - **偏好与品味页只留清晰策略**：页面的「基本设置」（`tasteBasics`）只有两个相互独立、默认均开启的布尔开关——`tasteLearningEnabled`（偏好学习、核心品味卡注入与召回）与 `tasteAutoAnswerDefault`（新根会话默认开启自动代答）；「高级设置」（`tasteAdvanced`，默认折叠）收纳可视化 sidecar 模型链编辑器（`TasteChainEditorField` 绑定 `tasteSidecarChain`）、热卡预算（`tasteHotMaxEntries` / `tasteHotMaxTokens`）、宽限期上下限（`tasteGraceMinMs` / `tasteGraceMaxMs`，宿主校验 `min <= max`）与 sidecar 超时（`tasteTimeoutMs`）。折叠只是视觉层：折叠状态下行不挂载，但暂存草稿、待保存项数与保存计划都照常工作，保存条仍会显示并保存折叠区内暂存的项。
 - **条件显隐，即时求值**：细调参数只在其前提成立时出现——翻动总开关（尚未保存）立即显示/隐藏其细调子项；`intentGateProvider/Model/ReasoningEffort`（合并为一行模型选择器）仅在分类器为 `llm` 时出现，`intentGateTimeoutMs` 仅在分类器为 `llm` 或 `jev` 时出现（默认 `regex` 下这一行不存在），`jev*` 仅在 `jev` 时出现；`robashPwsh*`（pwsh 黑白名单）仅在 Windows 宿主出现。隐藏是纯视觉行为：被隐藏条目的已保存值与已暂存草稿都原样保留，后续保存仍按既有契约写入。
 - **配置文件面键不上页面**：四个 `guardMask*` 调参键只通过配置文件调整，详见[压力守卫配置表](context-pressure-guard.md#配置)。其余九个是 `todoErrorBackoffBaseMs`、`todoErrorBackoffCapMs`、`tasteStorePath`、`robashDefaultsPath`、`robashDefaultsReload`、`lspIdleMs`、`lspRequestTimeoutMs`、`lspDiagnosticsWaitMs`、`blackboardWriteTokenTtlMinutes`。例如 `tasteStorePath` 仍需重启才生效。
@@ -61,6 +63,7 @@
 
 ## 边界与失败语义
 
+- **模型目录与选择器**：选择器按需通过 `ctx.remote.models.catalog()` 读取目录。读取失败时保留已选模型，可重试，不会把已有路由清空。若选择器组件未能加载或渲染，模型路由页允许在相应档位直接填写供应商、模型和可选的推理强度，其他行仍可操作。
 - 环境事实未到达（pending）或端点失败（failed）：依赖 env 的条目保持不渲染，其余条目不受影响；失败控制台警告一次（chunk 生命周期内）。
 - **宿主值字段 prop 契约（onEdit）**：文本/数字输入行（通用输入行 + 模型选择器手动回退三行）的编辑回调必须按宿主 `@deepseek-ai/dsh-client-ui-primitives` 的 `SettingsValueField` 当前契约传 `onEdit`——宿主输入框的 change 处理器以 `props.onEdit(event.target.value)` 上抛，从不读取 `onChange`（`Switch`/`SegmentedControl`/原生 `select` 各自的 `onChange` 是它们自己的契约，不受影响）。回调名漂移没有编译期信号：运行时每次按键抛 `TypeError: ...onEdit is not a function` 且输入被静默丢弃（本页曾因此全部输入框失效）。组件级契约测试钉住该 prop 面，漂移即红。
 - 草稿不可解析：条件按已保存值求值（无抖动）；表单自身契约不变（保存按钮禁用、程序化保存被拒绝）。
@@ -74,6 +77,7 @@
 
 ## 测试
 
+- `client-model-picker.test.js`、`client-chain-editor.test.js` 和 `client.test.js`：验证目录接入、读取失败恢复、任务类别与精选代理编辑、单档降级、草稿及路由顺序。
 - 单元测试 `plugins/weir-harness/test/client-settings-page.test.js`：覆盖条件 DSL、布局校验、三页字段划分（主页面 8 组、路由页 3 组、偏好与品味页 2 组）、分组级折叠（默认折叠、展开挂载、折叠状态下的暂存项仍可保存、折叠标题的无障碍属性）、开关显隐、层级缩进、特殊编辑器（含 `tasteChainEditor`）、重启标记、产品默认值与草稿优先级、`SettingsValueField.onEdit`、本地表单壳与吸底保存栏、失败/只读/卸载语义、保存流程与 locale 完整性。`FIELD_DEFAULTS` 与服务端逐值一致；`RESTART_FIELDS` ↔ `RESTART_KEYS`，组标题恰 13 条且 zh/en 键集恒等，无配置面孤儿文案。
 - 单元测试 `plugins/weir-harness/test/client.test.js`：组合断言覆盖四个设置分区的顺序；前三页仍使用独立表单控制器和嵌套 item 槽，不再注册 `plugins.item`。`test/client-mode-studio.test.js` 覆盖独立的模式编辑器及其文件操作。
 - 单元测试 `plugins/weir-harness/test/settings-env-admin.test.js`：env 端点契约（注入 platform 的应答形状、无 connection 时警告且不注册、`wireEnvAdmin` 接线与幂等 dispose）。
