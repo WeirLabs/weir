@@ -1,203 +1,173 @@
 import { describe, expect, it } from './helpers.js'
 import { loadClientChunk } from './helpers/load-client-chunk.js'
 
-/**
- * client.chain-editor.js chunk test: shared helper + hook-state-preserving
- * react stub; the chain model trio comes from the real zero-dependency
- * client.chain-model.js chunk via the `model` prop. Covers the component
- * surface the pre-split suite pinned structurally through WeirCard.
- */
+import { findAll, makeReactRuntime, textOf } from './helpers/react-test-helpers.js'
 
 describe('client.chain-editor chunk', () => {
-  /** The picker chunk's exports, as the composition root hands them down. */
   const PICKER_STUB = { ModelPickerField: (props) => ({ __picker: props }) }
   async function loadEditor() {
-    const reactState = []
-    let hookCursor = 0
-    const reactStub = {
-      reset() {
-        reactState.length = 0
-      },
-      begin() {
-        hookCursor = 0
-      },
-      useState(initial) {
-        const at = hookCursor++
-        if (!(at in reactState)) reactState[at] = [initial, (next) => {
-          reactState[at][0] = typeof next === 'function' ? next(reactState[at][0]) : next
-        }]
-        return reactState[at]
-      },
-      useEffect(fn) {
-        const at = hookCursor++
-        if (!(at in reactState)) reactState[at] = { cleanup: fn() }
-        return undefined
-      },
-      useRef: (initial) => ({ current: initial }),
-      Component: class {
-        constructor(props) {
-          this.props = props
-        }
-      },
-    }
+    const reactStub = makeReactRuntime()
+    reactStub.react.Component = class { constructor(props) { this.props = props } }
+    const jsx = (__type, props, key) => ({ __type, ...props, key: key ?? props.key })
     const requireStub = (name) => {
-      if (name === 'react') return reactStub
-      if (name === 'react/jsx-runtime') return { jsx: (type, props) => ({ __type: type, ...(props ?? {}) }), jsxs: (type, props) => ({ __type: type, ...(props ?? {}) }) }
+      if (name === 'react') return reactStub.react
+      if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx }
       if (name === '@deepseek-ai/dsh-client-ui-primitives') return { Tag: (props) => ({ __tag: props }) }
       throw new Error(`unexpected require ${name}`)
     }
     const { definition, exports } = await loadClientChunk('lib/client.chain-editor.js', requireStub)
     const { exports: model } = await loadClientChunk('lib/client.chain-model.js')
-    return { definition, exports, model, reactStub }
+    const { exports: picker } = await loadClientChunk('lib/client.model-picker.js', requireStub)
+    return { definition, exports, model, reactStub, picker: picker.createModelPicker({}) }
   }
 
-  it('renders the collapsed row and the override reset', async () => {
-    const { definition, exports, model, reactStub } = await loadEditor()
-    expect(definition.id).toBe('weir-harness')
-    expect(definition.chunk).toBe('client.chain-editor.js')
+  const categories = { field: 'delegateCategoryChains' }
+  const agents = { field: 'delegateAgentChains', rows: ['finder', 'scholar', 'advisor'], rowLabelPrefix: 'chainAgent_', panelHintKey: 'chainAgentPanelHint' }
+  const button = (tree, label) => findAll(tree, n => n.__type === 'button' && textOf(n).includes(label))[0]
+  const inputs = tree => findAll(tree, n => n.__type === 'input')
+  const rung = model => ({ provider: 'p', model })
+  async function route(page, options = {}) {
+    const { exports, model, reactStub, picker } = await loadEditor()
+    const edits = []
+    const props = { model, modelPicker: picker, t: key => key, text: '', disabled: false, ...page,
+      edit(field, text) { edits.push([field, text]); props.text = text }, ...options }
+    const render = () => {
+      reactStub.begin()
+      const tree = exports.ChainEditorField(props)
+      reactStub.mount(tree)
+      reactStub.effects()
+      return tree
+    }
+    const click = key => button(render(), key).onClick()
+    const boundaries = () => findAll(render(), n => n.__type === picker.ModelPickerBoundary)
+    return { render, click, props, edits, model, boundaries, picker, document: reactStub.document }
+  }
 
-    const { ChainEditorField } = exports
-    reactStub.begin()
-    const collapsed = ChainEditorField({ text: '', overridden: false, edit: () => {}, onReset: () => {}, getSession: () => {}, t: (key) => key, disabled: false, model })
-    // collapsed row: label + hint + Edit button, no override controls
-    expect(collapsed.children[0].children[0].children[0].children).toBe('delegateCategoryChains')
-    expect(collapsed.children[0].children[0].children[1].children).toBe('delegateCategoryChainsHint')
-    expect(collapsed.children[0].children[1].children[0].children).toBe('chainEdit')
-    expect(collapsed.children[0].children[1].children[1]).toBe(null)
-    expect(collapsed.children[1]).toBe(null) // panel closed
+  for (const page of [categories, agents]) {
+    const row = page === categories ? 'quick' : 'finder'
+    it(`${row}: shows translated summaries and priorities, restores inheritance and keyboard focus`, async () => {
+      const { exports: settings } = await loadClientChunk('lib/client.settings-page.js', () => ({}))
+      for (const locale of ['en', 'zh']) {
+        const { render, click, props, model, boundaries, document } = await route(page)
+        const dict = { ...settings.dictionaries[locale], ...model.dictionaries[locale] }
+        props.t = (key, values) => dict[key].replace(/\{(\w+)\}/g, (_, id) => values[id])
+        const rows = page.rows ?? model.CHAIN_CATEGORIES
+        const inherited = page === categories ? dict.chainSession : dict.chainCaller
+        const edit = button(render(), dict.chainEdit)
+        expect(edit['aria-expanded']).toBe(false)
+        expect(textOf(render())).toContain(`0 / ${rows.length}`)
+        edit.onClick()
+        const tree = render()
+        expect(button(tree, dict.chainEdit)['aria-expanded']).toBe(true)
+        expect(document.activeElement.id).toBe(button(tree, dict.chainEdit)['aria-controls'])
+        expect(boundaries()).toHaveLength(0)
+        expect(findAll(tree, n => n.children === inherited)).toHaveLength(rows.length)
+        for (const name of rows) {
+          const key = (page.rowLabelPrefix ?? 'chainCategory_') + name
+          expect(textOf(tree)).toContain(dict[key])
+          expect(textOf(tree)).toContain(dict[key + '_desc'])
+        }
+        for (let i = 0; i < 3; i++) {
+          click(i ? dict.chainAddRung : dict.modelEmpty)
+          boundaries()[i].children.onChange(rung('model' + i))
+        }
+        expect(textOf(render())).toContain(locale === 'zh' ? '备选 2' : 'Fallback 2')
+        click(dict.chainRemove)
+        expect(boundaries().map(b => b.children.label)).toEqual([
+          `${dict[(page.rowLabelPrefix ?? 'chainCategory_') + row]} · ${dict.chainPrimary}`,
+          `${dict[(page.rowLabelPrefix ?? 'chainCategory_') + row]} · ${locale === 'zh' ? '备选 1' : 'Fallback 1'}`,
+        ])
+        click(dict.chainApply)
+        expect(textOf(render())).toContain(`1 / ${rows.length}`)
+        expect(document.activeElement).toBe(edit.ref.current)
+        click(dict.chainEdit)
+        click(dict.chainClear)
+        expect(findAll(render(), n => n.children === inherited)).toHaveLength(rows.length)
+        click(dict.chainApply)
+        expect(props.text).toBe('{}')
+      }
+    })
 
-    reactStub.begin()
-    const overridden = ChainEditorField({ text: '', overridden: true, edit: () => {}, onReset: () => {}, getSession: () => {}, t: (key) => key, disabled: false, model })
-    // overridden → Tag + reset below the Edit button
-    expect(overridden.children[0].children[1].children[1].children[0].children).toBe('overridden')
-    expect(typeof overridden.children[0].children[1].children[1].children[1].onClick).toBe('function')
-  })
+    it(`${row}: prevents partial drafts and repeated edits, permits cancel, reset and read-only review`, async () => {
+      let resets = 0
+      const { click, props, edits, render, document } = await route(page, { modelPicker: null, overridden: true, onReset: () => resets++ })
+      click('chainEdit')
+      click('modelEmpty')
+      expect(button(render(), 'chainEdit').disabled).toBe(true)
+      for (const pair of [['', 'm'], ['  ', 'm'], ['p', ' '], ['p', '']]) {
+        inputs(render()).slice(0, 2).forEach((n, i) => n.onChange({ target: { value: pair[i] } }))
+        click('chainEdit')
+        expect(inputs(render()).slice(0, 2).map(n => n.value)).toEqual(pair)
+        expect(button(render(), 'chainApply').disabled).toBe(true)
+        expect(textOf(render())).toContain(pair[0].trim() ? 'chainMissingModel' : 'chainMissingProvider')
+        click('chainApply')
+        expect(edits).toHaveLength(0)
+      }
+      inputs(render())[1].onChange({ target: { value: 'complete' } })
+      expect(button(render(), 'chainApply').disabled).toBe(false)
+      props.disabled = true
+      for (const key of ['chainApply', 'chainClear', 'chainAddRung', 'chainRemove', 'reset']) expect(button(render(), key).disabled).toBe(true)
+      expect(inputs(render()).every(n => n.disabled)).toBe(true)
+      expect(button(render(), 'chainCancel').disabled).toBe(false)
+      props.disabled = false
+      click('chainCancel')
+      const closed = render()
+      expect(document.activeElement).toBe(button(closed, 'chainEdit').ref.current)
+      click('chainEdit')
+      expect(inputs(render())).toHaveLength(0)
+      click('modelEmpty')
+      click('reset')
+      expect(resets).toBe(1)
+      expect(button(render(), 'chainEdit')['aria-expanded']).toBe(false)
+      expect(edits).toHaveLength(0)
+    })
 
-  it('opens the nine category lanes and synthesizes the stored JSON on save', async () => {
-    const { exports, model, reactStub } = await loadEditor()
-    const { ChainEditorField } = exports
-    const edited = []
-    const props = { text: '{"deep":[{"provider":"p","model":"m","reasoningEffort":"max"}]}', overridden: false, edit: (field, text) => edited.push({ field, text }), onReset: () => {}, getSession: () => ({}), t: (key) => key, disabled: false, model, modelPicker: PICKER_STUB }
+    it(`${row}: isolates a broken rung, preserves adjacent keys and serializes only this field`, async () => {
+      const text = JSON.stringify({ [row]: [rung('one'), rung('two')], ghost: [rung('x')] })
+      const { click, render, edits, boundaries, picker } = await route(page, { text })
+      expect(boundaries()).toHaveLength(0)
+      click('chainEdit')
+      expect(boundaries()).toHaveLength(2)
+      click('chainAddRung')
+      boundaries()[2].children.onChange({ ...rung('three'), reasoningEffort: 'low' })
+      const [first, second] = boundaries()
+      const boundary = new picker.ModelPickerBoundary(second)
+      boundary.state = picker.ModelPickerBoundary.getDerivedStateFromError(new Error('bad picker'))
+      const fields = inputs(boundary.render())
+      expect(fields.map(n => n.value)).toEqual(['p', 'two', ''])
+      fields[1].onChange({ target: { value: 'repaired' } })
+      expect(first.children.__type).toBe(picker.ModelPickerField)
+      const keys = () => findAll(render(), n => n.key != null && button(n, 'chainRemove') && findAll(n, item => item.__type === picker.ModelPickerBoundary).length === 1).map(n => n.key)
+      const before = keys()
+      expect(new Set(before).size).toBe(3)
+      click('chainRemove')
+      expect(keys()).toEqual(before.slice(1))
+      expect(boundaries().map(n => n.children.value.model)).toEqual(['repaired', 'three'])
+      click('chainApply')
+      expect(edits).toEqual([[page.field, JSON.stringify({ [row]: [rung('repaired'), { ...rung('three'), reasoningEffort: 'low' }] }, null, 2)]])
+    })
 
-    reactStub.reset()
-    reactStub.begin()
-    const closed = ChainEditorField(props)
-    closed.children[0].children[1].children[0].onClick() // Edit
-    reactStub.begin()
-    const open = ChainEditorField(props)
-    const panel = open.children[1]
-    expect(panel).toBeTruthy()
-    // one lane per chain category from the model chunk
-    const lanes = panel.children.filter((child) => child?.key && child.children)
-    expect(lanes.map((lane) => lane.key)).toEqual(model.CHAIN_CATEGORIES)
-    // the deep lane carries the stored rung, bound to the model picker
-    const deepLane = lanes[model.CHAIN_CATEGORIES.indexOf('deep')]
-    const rungRow = deepLane.children[1]
-    expect(rungRow.children[0].value).toEqual({ provider: 'p', model: 'm', reasoningEffort: 'max' })
-    expect(rungRow.children[0].getSession).toBeUndefined()
+    it(`${row}: offers labelled text controls for existing and added models without a picker`, async () => {
+      const { render, click, edits } = await route(page, { modelPicker: undefined, text: JSON.stringify({ [row]: [rung('one')] }) })
+      click('chainEdit')
+      click('chainAddRung')
+      expect(inputs(render()).map(n => n.value)).toEqual(['p', 'one', '', '', '', ''])
+      expect(findAll(render(), n => n.__type === 'label').slice(3).map(textOf)).toEqual(['tasteChainProvider', 'tasteChainModel', 'tasteChainEffort'])
+      inputs(render()).slice(3).forEach((n, i) => n.onChange({ target: { value: ['p', 'two', 'high'][i] } }))
+      click('chainApply')
+      expect(JSON.parse(edits[0][1])).toEqual({ [row]: [rung('one'), { ...rung('two'), reasoningEffort: 'high' }] })
+    })
+  }
 
-    // save → edit('delegateCategoryChains', synthesized JSON)
-    const buttons = panel.children[panel.children.length - 1]
-    buttons.children[1].onClick()
-    expect(edited).toHaveLength(1)
-    expect(edited[0].field).toBe('delegateCategoryChains')
-    expect(JSON.parse(edited[0].text)).toEqual({ deep: [{ provider: 'p', model: 'm', reasoningEffort: 'max' }] })
-  })
-
-  it('serializes the category lanes byte-identically to the model chunk (derived-copy parity pin)', async () => {
-    const { exports, model, reactStub } = await loadEditor()
-    const { ChainEditorField } = exports
-    // The editor chunk carries a row-parameterized DERIVED copy of the model's
-    // chainsToJson (the model chunk is frozen). For the default category rows
-    // the save output MUST equal the model original over the whole corpus.
-    const corpus = [
-      '',
-      'not json',
-      '{"deep":[{"provider":"p","model":"m","reasoningEffort":"max"}]}',
-      '{"deep":[{"provider":"","model":"m"}],"quick":[{"provider":"p","model":""}]}',
+  it('preserves legal category chain serialization and ignores unknown rows', async () => {
+    for (const text of ['', 'not json', '{"deep":[{"provider":"p","model":"m","reasoningEffort":"max"}]}',
       '{"quick":[{"provider":"p","model":"m","reasoningEffort":""}],"visual":[{"provider":"v","model":"m2"}],"unknown":[{"provider":"u","model":"m3"}]}',
-      '{"deep":"not-an-array","artistry":[{"provider":"a","model":"m","reasoningEffort":"low"}]}',
-    ]
-    for (const raw of corpus) {
-      const edited = []
-      const props = { text: raw, overridden: false, edit: (field, text) => edited.push({ field, text }), onReset: () => {}, getSession: () => ({}), t: (key) => key, disabled: false, model, modelPicker: PICKER_STUB }
-      reactStub.reset()
-      reactStub.begin()
-      ChainEditorField(props).children[0].children[1].children[0].onClick() // Edit
-      reactStub.begin()
-      const open = ChainEditorField(props)
-      const panel = open.children[1]
-      panel.children[panel.children.length - 1].children[1].onClick() // Save
-      expect(edited).toHaveLength(1)
-      expect(edited[0].field).toBe('delegateCategoryChains')
-      expect(edited[0].text).toBe(model.chainsToJson(model.jsonToChains(raw)))
+      '{"deep":"not-an-array","artistry":[{"provider":"a","model":"m","reasoningEffort":"low"}]}']) {
+      const { click, edits, model } = await route(categories, { text })
+      click('chainEdit')
+      click('chainApply')
+      expect(edits).toEqual([[categories.field, model.chainsToJson(model.jsonToChains(text))]])
     }
-  })
-
-  it('serves curated-agent lanes via props: agent dictionary stems and a field-targeted save', async () => {
-    const { exports, model, reactStub } = await loadEditor()
-    const { ChainEditorField } = exports
-    const AGENTS = ['finder', 'scholar', 'advisor']
-    const edited = []
-    const props = {
-      field: 'delegateAgentChains',
-      rows: AGENTS,
-      rowLabelPrefix: 'chainAgent_',
-      panelHintKey: 'chainAgentPanelHint',
-      text: '{"finder":[{"provider":"p","model":"m"}],"deep":[{"provider":"x","model":"y"}],"ghost":[{"provider":"z","model":"w"}]}',
-      overridden: false,
-      edit: (field, text) => edited.push({ field, text }),
-      onReset: () => {},
-      getSession: () => ({}),
-      t: (key) => key,
-      disabled: false,
-      model,
-      modelPicker: PICKER_STUB,
-    }
-
-    reactStub.reset()
-    reactStub.begin()
-    const closed = ChainEditorField(props)
-    // collapsed row reads the agent dictionary keys, not the category ones
-    expect(closed.children[0].children[0].children[0].children).toBe('delegateAgentChains')
-    expect(closed.children[0].children[0].children[1].children).toBe('delegateAgentChainsHint')
-    closed.children[0].children[1].children[0].onClick() // Edit
-    reactStub.begin()
-    const open = ChainEditorField(props)
-    const panel = open.children[1]
-    // the panel hint comes from the agent stem; one lane per agent row
-    expect(panel.children[0].children).toBe('chainAgentPanelHint')
-    const lanes = panel.children.filter((child) => child?.key && child.children)
-    expect(lanes.map((lane) => lane.key)).toEqual(AGENTS)
-    expect(lanes[0].children[0].children[0].children).toBe('chainAgent_finder')
-    expect(lanes[0].children[0].children[2].children).toBe('chainAgent_finder_desc')
-    // the stored finder rung is staged (normalized); category/unknown JSON
-    // keys never surface as lanes
-    expect(lanes[0].children[1].children[0].value).toEqual({ provider: 'p', model: 'm', reasoningEffort: '' })
-
-    // save → edit('delegateAgentChains', JSON carrying agent lanes only)
-    const buttons = panel.children[panel.children.length - 1]
-    buttons.children[1].onClick()
-    expect(edited).toHaveLength(1)
-    expect(edited[0].field).toBe('delegateAgentChains')
-    expect(JSON.parse(edited[0].text)).toEqual({ finder: [{ provider: 'p', model: 'm' }] })
-  })
-
-  it('degrades each rung to the dictionary hint when the picker chunk has not arrived', async () => {
-    const { exports, model, reactStub } = await loadEditor()
-    const { ChainEditorField } = exports
-    const props = { text: '{"deep":[{"provider":"p","model":"m"}]}', overridden: false, edit: () => {}, onReset: () => {}, getSession: () => ({}), t: (key) => key, disabled: false, model, modelPicker: undefined }
-    reactStub.reset()
-    reactStub.begin()
-    ChainEditorField(props).children[0].children[1].children[0].onClick() // Edit
-    reactStub.begin()
-    const panel = ChainEditorField(props).children[1]
-    const deepLane = panel.children.filter((child) => child?.key && child.children)[model.CHAIN_CATEGORIES.indexOf('deep')]
-    const rung = deepLane.children[1].children[0]
-    // no picker component, just the hint — and the remove button still works
-    expect(rung.__type).toBe('span')
-    expect(rung.children).toBe('pickerUnavailable')
-    expect(typeof deepLane.children[1].children[1].onClick).toBe('function')
   })
 
   it('edits a flat Taste route in plain fields when the picker is absent', async () => {

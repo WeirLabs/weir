@@ -621,7 +621,7 @@ window.__ModuleLoader__.load({
 		// Group sections are flat, like the host settings page: a title, then rows
 		// separated by hairlines. Boxing a card inside the settings dialog put a second
 		// outline around every group (visible in the captured settings screenshot).
-		const cardStyle = { display: "grid", gap: "2px", padding: "0" };
+		const cardStyle = { display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: "2px", padding: "0" };
 		const cardTitleStyle = { fontSize: "var(--dsw-font-base-16-font-size)", fontWeight: 600, lineHeight: "var(--dsw-font-base-16-line-height)", padding: "0 0 4px", color: "var(--dsw-alias-label-primary)" };
 		// Group-level fold (D2): the toggle IS the group title row — a transparent
 		// button that reads like the other card titles, with the group hint as its
@@ -807,7 +807,7 @@ window.__ModuleLoader__.load({
 		// host's Toast surface (dark in BOTH themes) instead of the group cards:
 		// a floating action bar must read as a surface ABOVE the rows, not as
 		// one more row. Colors only from theme tokens, geometry hardcoded.
-		const saveBarStyle = { position: "sticky", bottom: "12px", zIndex: 1, display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", marginTop: "12px", padding: "10px 14px", background: "var(--dsw-alias-toast-bg)", border: "none", borderRadius: "var(--dsw-radius-lg)", boxShadow: "var(--dsw-shadow-lv3)" };
+		const saveBarStyle = { position: "sticky", bottom: "12px", zIndex: 1, display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "12px", marginTop: "12px", padding: "10px 14px", background: "var(--dsw-alias-toast-bg)", border: "none", borderRadius: "var(--dsw-radius-lg)", boxShadow: "var(--dsw-shadow-lv3)" };
 		const saveBarTextStyle = { display: "flex", alignItems: "center", gap: "8px", minWidth: 0, fontSize: "var(--dsw-font-xxs-12-font-size)", lineHeight: "var(--dsw-font-xxs-12-line-height)", color: "var(--dsw-alias-toast-label)" };
 		// warn-label (not warn-primary) is the token designed for dark surfaces.
 		const saveBarFailedStyle = { color: "var(--dsw-alias-state-warn-label)" };
@@ -815,7 +815,7 @@ window.__ModuleLoader__.load({
 		// outline Button variant is tuned for regular surfaces and reads poorly
 		// on the always-dark toast surface.
 		const saveBarDiscardStyle = { background: "none", border: "none", cursor: "pointer", fontSize: "var(--dsw-font-xxs-12-font-size)", lineHeight: "var(--dsw-font-xxs-12-line-height)", padding: "4px 2px", color: "var(--dsw-alias-link)" };
-		const saveBarActionsStyle = { display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 };
+		const saveBarActionsStyle = { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px", marginInlineStart: "auto" };
 		// The form-shell notice lines (unavailable / readOnly) keep the host
 		// contract's role="status" lines in the page's hint styling.
 		const formNoticeStyle = { fontSize: "var(--dsw-font-xs-13-font-size)", lineHeight: "var(--dsw-font-xs-13-line-height)", color: "var(--dsw-alias-label-secondary)", margin: "0 0 12px" };
@@ -845,7 +845,7 @@ window.__ModuleLoader__.load({
 					] }),
 					react_jsx_runtime.jsxs("div", { style: saveBarActionsStyle, children: [
 						react_jsx_runtime.jsx("button", { type: "button", style: saveBarDiscardStyle, onClick: props.onDiscard, children: labels.discard }),
-						react_jsx_runtime.jsx(primitives.Button, { variant: "primary", size: "sm", disabled: state.invalid || state.saving, onClick: props.onSave, children: state.saving ? labels.saving : labels.save })
+						react_jsx_runtime.jsx(primitives.Button, { variant: "primary", size: "sm", disabled: !state.writable || state.invalid || state.saving, onClick: props.onSave, children: state.saving ? labels.saving : labels.save })
 					] })
 				] }, "save-bar") : null
 			] });
@@ -1194,9 +1194,9 @@ window.__ModuleLoader__.load({
 				jevApiKeyEnv: "Jev API key env var",
 				jevApiKeyEnvHint: "Environment variable name holding the Jev API key; the key itself never enters config.",
 				delegateCategoryChains: "Category models",
-				delegateCategoryChainsHint: "The model children of each task category run on; add fallbacks tried in order, or leave empty to follow the session model.",
+				delegateCategoryChainsHint: "Set a primary model and ordered fallbacks, or follow the session model.",
 				delegateAgentChains: "Curated agent models",
-				delegateAgentChainsHint: "The model each curated agent (finder, scholar, advisor) runs on; empty inherits the caller's route.",
+				delegateAgentChainsHint: "Override the caller’s route for Finder, Scholar or Advisor.",
 				delegateDisabledCategories: "Disabled categories",
 				delegateDisabledCategoriesHint: "Disabled categories leave the delegation list and can no longer be delegated to.",
 				supervisionMaxRetries: "Child retry limit",
@@ -1353,9 +1353,9 @@ window.__ModuleLoader__.load({
 				jevApiKeyEnv: "Jev 密钥环境变量名",
 				jevApiKeyEnvHint: "存放 Jev API 密钥的环境变量名；密钥本身不写入配置。",
 				delegateCategoryChains: "任务类别模型",
-				delegateCategoryChainsHint: "每类任务委派给子代理时使用的模型；可添加备选按序回退，留空跟随会话模型。",
+				delegateCategoryChainsHint: "按类别设置首选和备选模型，或跟随会话模型。",
 				delegateAgentChains: "精选代理模型",
-				delegateAgentChainsHint: "finder、scholar、advisor 各自运行的模型；留空继承调用方路由。",
+				delegateAgentChainsHint: "为 Finder、Scholar 或 Advisor 单独指定模型，默认继承调用方路由。",
 				delegateDisabledCategories: "停用任务类别",
 				delegateDisabledCategoriesHint: "停用的类别从委派清单中移除，助手无法再委派这类任务。",
 				supervisionMaxRetries: "子代理续推上限",

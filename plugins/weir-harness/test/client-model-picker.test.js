@@ -128,7 +128,7 @@ describe('weir model picker client chunk', () => {
     for (const [index, delay] of [2000, 4000, 8000, 16000, 60000].entries()) {
       await flush()
       const field = draw()
-      expect(textOf(field)).toContain('catalogFailed')
+      expect(textOf(field[0])).toContain('catalogFailed')
       expect(textOf(field)).toContain('p/m')
       t.mock.timers.tick(delay - 1)
       draw()

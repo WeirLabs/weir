@@ -114,6 +114,7 @@ window.__ModuleLoader__.load({
 						ref: triggerRef,
 						type: "button",
 						className: "weir-ui-picker-trigger",
+						"data-catalog-status": status ? catalog.status : undefined,
 						disabled: disabled || pending,
 						title: label,
 						"aria-label": [props.label, label, status !== label && status].filter(Boolean).join(" · "),
@@ -134,7 +135,8 @@ window.__ModuleLoader__.load({
 						},
 						children: [
 							react_jsx_runtime.jsx("span", { className: "weir-ui-picker-label", children: label }),
-							canOpen && react_jsx_runtime.jsx("svg", { className: "weir-ui-picker-chevron", "aria-hidden": true, width: 12, height: 12, viewBox: "0 0 12 12", fill: "none", children: react_jsx_runtime.jsx("path", { d: "M3 4.5L6 7.5L9 4.5", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round" }) })
+							canOpen ? react_jsx_runtime.jsx("svg", { className: "weir-ui-picker-chevron", "aria-hidden": true, width: 12, height: 12, viewBox: "0 0 12 12", fill: "none", children: react_jsx_runtime.jsx("path", { d: "M3 4.5L6 7.5L9 4.5", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round" }) })
+								: label !== status && react_jsx_runtime.jsx("span", { className: "weir-ui-caption", role: "status", children: status })
 						]
 					}),
 					open ? react_jsx_runtime.jsx(Menu, { open, anchorRef: triggerRef, onClose: close, focusKey: `${pane}:${catalog.status}`, label: pane === "effort" ? t("pickerEffort") : t("pickerModel"), modelPicker: true, children: pane === "root" ? [
@@ -151,8 +153,7 @@ window.__ModuleLoader__.load({
 						label: choice.label,
 						checked: choice.id === "" ? !effort : effort === choice.id,
 						onSelect: () => choose({ provider, model, reasoningEffort: choice.id })
-					}, `effort:${choice.id}`)) }) : null,
-					status && label !== status ? react_jsx_runtime.jsx("span", { className: "weir-ui-caption", role: "status", children: status }) : null
+					}, `effort:${choice.id}`)) }) : null
 				] });
 			}
 		}

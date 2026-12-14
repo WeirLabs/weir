@@ -1575,6 +1575,33 @@ describe('client.settings-page chunk', () => {
     expect(controller.form.publishCount).toBe(1)
   })
 
+  it('routing save keeps the rejected draft and unrelated fields available for retry, but blocks read-only persistence', async () => {
+    const { exports, editors, reactStub } = await loadPage()
+    const controller = new exports.WeirCardController({}, { settingsBus: { notify() {} }, fetchEnv: () => new Promise(() => {}) }, 'routing')
+    const draft = '{"finder":[{"provider":"p","model":"fast"}]}'
+    const form = controller.form
+    form.shellState = shellState({ dirty: true })
+    form.field = name => ({ text: name === 'delegateAgentChains' ? draft : name === 'supervisionMaxRetries' ? '7' : '' })
+    form.planItems = [{ field: 'delegateAgentChains', op: { op: 'set', path: ['delegateAgentChains'], value: draft } }]
+    let saves = 0
+    form.save = async () => { saves++; form.shellState.failed = true }
+    const render = () => renderForm(renderCard(exports, editors, controller.projection(), { page: 'routing', ...controller.inject() }), reactStub)
+    const save = tree => findAll(saveBarsOf(tree)[0], n => n.variant === 'primary')[0]
+    const tree = render()
+    expect(saves).toBe(0)
+    await save(tree).onClick()
+    expect(saves).toBe(1)
+    const failed = render()
+    expect(findAll(failed, n => n.role === 'status' && n.children === 'saveFailed')).toHaveLength(1)
+    expect(findAll(failed, n => n.__type === editors.ChainEditorField).map(n => n.text)).toEqual(['', draft])
+    expect(findAll(failed, n => n.__type === editors.DisabledCategoriesEditorField)).toHaveLength(1)
+    expect(findAll(failed, n => n['data-group'] === 'routingSupervision')).toHaveLength(1)
+    expect(save(failed).disabled).toBe(false)
+    form.shellState.writable = false
+    expect(save(render()).disabled).toBe(true)
+    controller.dispose()
+  })
+
   it('save flow: a routing-page save never raises the restart reminder', async () => {
     // The routing page has no restart-required fields: every landed save is
     // live, and the reminder code path (shared with the main page) finds no
