@@ -121,7 +121,6 @@ window.__ModuleLoader__.load({
 								picker === void 0 || picker === null ? react_jsx_runtime.jsx("span", { style: hintStyle, children: props.t("pickerUnavailable") }) : react_jsx_runtime.jsx(picker.ModelPickerField, {
 									value: rung,
 									onChange: (selection) => updateRung(row, index, selection),
-									getSession: () => props.getSession(),
 									t: props.t,
 									disabled: props.disabled
 								}),
@@ -140,7 +139,7 @@ window.__ModuleLoader__.load({
 				] }) : null
 			] });
 		}
-		function TasteChainEditorField({ field = "tasteSidecarChain", text, overridden, edit, onReset, getSession, t, disabled, modelPicker, parseSidecarChain, serializeSidecarChain }) {
+		function TasteChainEditorField({ field = "tasteSidecarChain", text, overridden, edit, onReset, t, disabled, modelPicker, parseSidecarChain, serializeSidecarChain }) {
 			const [rungs, setRungs] = react.useState(null);
 			const { ModelPickerField, ModelPickerBoundary } = modelPicker ?? {};
 			const button = (label, onClick, props = {}) => react_jsx_runtime.jsx("button", {
@@ -170,7 +169,7 @@ window.__ModuleLoader__.load({
 						});
 						return react_jsx_runtime.jsxs("div", { style: { ...chainRungStyle, flexWrap: "wrap" }, children: [
 							ModelPickerField && ModelPickerBoundary ? react_jsx_runtime.jsx(ModelPickerBoundary, { fallback,
-								children: react_jsx_runtime.jsx(ModelPickerField, { value: rung, onChange: update, getSession, t, disabled })
+								children: react_jsx_runtime.jsx(ModelPickerField, { value: rung, onChange: update, t, disabled })
 							}) : fallback,
 							button("chainRemove", () => setRungs(current => current.filter((_, at) => at !== index)))
 						] }, index);

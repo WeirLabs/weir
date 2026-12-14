@@ -45,6 +45,7 @@ describe('weir settings client half', () => {
         return undefined
       },
       useRef: (initial) => ({ current: initial }),
+      useCallback: fn => fn,
       useSyncExternalStore: (_subscribe, read) => read(),
       Component: class {
         constructor(props) {
@@ -358,7 +359,7 @@ describe('weir settings client half', () => {
   it('loads, exposes the plugin surface, and registers the page chain', async () => {
     const { surface, reactStub } = await loadEntry()
 
-    expect(surface.inject).toEqual(['slots', 'locale', 'configForms', 'remote', 'remote.session', 'remote.commands', 'connection', 'layout', 'uiConversation'])
+    expect(surface.inject).toEqual(['slots', 'locale', 'configForms', 'remote', 'remote.session', 'remote.models', 'remote.commands', 'connection', 'layout', 'uiConversation'])
     expect(surface.NS).toBe('settings.weir')
     // the test-only export grab-bag is gone — only the host contract remains
     expect(surface.chainEditor).toBeUndefined()
@@ -720,7 +721,7 @@ describe('weir settings client half', () => {
     expect(controllerConstructed[0].scope).toBe(scope)
     expect(controllerConstructed[1].scope).toBe(scope)
     expect(controllerConstructed[2].scope).toBe(scope)
-    expect(typeof controllerConstructed[0].deps.getSession).toBe('function')
+    expect(controllerConstructed[0].deps.getSession).toBeUndefined()
     expect(typeof controllerConstructed[0].deps.settingsBus.notify).toBe('function')
     expect(injected.hooks.weirSettingsCard.getSnapshot()).toBe(sentinelSnapshot)
 
@@ -838,6 +839,29 @@ describe('weir settings client half', () => {
     expect(retried.settled.modelPicker).toBe(modelPickerChunk)
   })
 
+  it('resolves remote.models lazily on real picker mount, not startup or card arrival', async () => {
+    const { surface, reactStub } = await loadEntry({ realPicker: true })
+    const { ctx, whileServedCalls, slotInjects, slotRegistrations, sessionAccesses } = makeCtx()
+    const calls = []
+    Object.defineProperty(ctx.remote, 'models', { get() {
+      calls.push('models')
+      return { catalog: async (...args) => { calls.push(args); return { ok: true, value: { groups: [] } } } }
+    } })
+    surface.apply(ctx)
+    whileServedCalls[0].register(new Set(['weir-settings']))
+    slotInjects.find(inject => inject.name === 'settings.weir-routing.item').fn()
+    const render = () => { reactStub.begin(); return slotRegistrations[0].component({ view: 'form', t: key => key }) }
+    render()
+    await flush()
+    const { modelPicker } = render()
+    expect(calls).toEqual([])
+    reactStub.reset()
+    reactStub.begin()
+    modelPicker.ModelPickerField({ t: key => key, getSession: () => ctx.remote.session })
+    await flush()
+    expect(calls).toEqual(['models', []])
+    expect(sessionAccesses()).toBe(0)
+  })
   it('installs the shared stylesheet before exposing the recovered settings-only picker', async (t) => {
     const { surface, reactStub, asyncCalls, failChunk, settingsPageChunk } = await loadEntry({ realPicker: true })
     const { ctx, effectCleanups, whileServedCalls, slotInjects, slotRegistrations } = makeCtx()
@@ -2164,6 +2188,7 @@ describe('weir settings client half', () => {
     'capabilityGuideDescription',
     'capabilityGuideTitle',
     'capabilityTabLabel',
+    'catalogEmpty',
     'catalogFailed',
     'catalogLoading',
     'chainAddRung',

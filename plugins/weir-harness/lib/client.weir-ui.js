@@ -73,7 +73,7 @@ window.__ModuleLoader__.load({
 .weir-ui-overlay:focus, .weir-ui-overlay:focus-visible { outline: none; }
 .weir-ui-dialog::backdrop { background: rgba(0, 0, 0, .32); }
 .weir-ui-picker-trigger { box-sizing: border-box; min-width: 0; max-width: min(280px, 100%); min-height: 32px; display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-specific-input-major); color: var(--dsw-alias-label-secondary); font: inherit; font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); cursor: pointer; }
-.weir-ui-picker { position: relative; display: inline-flex; min-width: 0; max-width: 100%; }
+.weir-ui-picker { position: relative; display: inline-flex; flex-direction: column; gap: 4px; min-width: 0; max-width: 100%; }
 .weir-ui-picker-trigger { font-size: var(--dsw-font-xs-13-font-size); line-height: var(--dsw-font-xs-13-line-height); font-weight: 500; text-align: start; }
 .weir-ui-picker-trigger:disabled { color: var(--dsw-alias-label-tertiary); cursor: not-allowed; }
 @media (hover: hover) {

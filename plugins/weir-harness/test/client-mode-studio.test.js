@@ -66,7 +66,7 @@ test('existing nonstandard policies round-trip without relaxing them; routes and
 test('the editor discloses Custom controls and keeps technical fields behind Advanced', async () => {
   const { runtime, ui, studio, t, picker } = await kit('zh')
   let draft = studio.makeDraft()
-  const props = { model, ui, catalog, t, picker, getSession() {}, onSave() {}, setDraft: next => { draft = next } }
+  const props = { model, ui, catalog, t, picker, onSave() {}, setDraft: next => { draft = next } }
   const render = (extra = {}) => { runtime.begin(); return studio.ModeEditor({ ...props, draft, advanced: 0, ...extra }) }
   let editor = render()
   assert.equal(findAll(editor, node => node.tag === ui.Button && node.variant === 'primary').length, 1)
@@ -93,6 +93,9 @@ test('the editor discloses Custom controls and keeps technical fields behind Adv
   assert.equal(findAll(editor, node => node.tag === 'label' && textOf(node).includes('允许编辑文件')).length, 1)
   const pickerSeat = findAll(editor, node => node.tag === picker.ModelPickerBoundary)[0]
   assert.equal(pickerSeat.children.tag, picker.ModelPickerField)
+  assert.equal(pickerSeat.children.getSession, undefined)
+  assert.equal(pickerSeat.children.t('catalogEmpty'), '暂无模型 · 刷新')
+  assert.equal(pickerSeat.children.t('catalogFailed'), '模型列表不可用 · 重试')
   assert.equal(textOf(pickerSeat.fallback), '保持当前')
   assert.ok(findAll(editor, node => node.tag === 'option' && node.value === 'Front end').length)
   assert.deepEqual(Object.keys(studio.dictionaries.en).sort(), Object.keys(studio.dictionaries.zh).sort())

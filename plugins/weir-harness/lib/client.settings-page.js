@@ -16,8 +16,7 @@ window.__ModuleLoader__.load({
 		// as card sections with conditional rows (`when`) and nested
 		// sub-settings (`parent`). The special field editors (chain/robash
 		// list/LSP manager/notify permissions/Edit Lock maintenance) arrive as
-		// props from the composition root; `settingsBus` and the lazily
-		// evaluated `getSession` closure are prop-injected (S17). WEIR_NS is
+		// props from the composition root, as does `settingsBus`. WEIR_NS is
 		// a verbatim copy of the entry constant (same-package sync require is
 		// impossible in the ModuleLoader).
 		const WEIR_NS = "weir-settings";
@@ -514,10 +513,7 @@ window.__ModuleLoader__.load({
 				this.page = ["routing", "taste"].includes(page) ? page : "main";
 				this.fields = fieldsForPage(this.page);
 				// Prop-injected dependencies: the entry-owned settings bus (save →
-				// toggle re-check) and a getSession closure resolving the
-				// remote.session domain lazily at call time (it may not be wired
-				// yet during apply, S17). fetchEnv is the composition root's
-				// channel-backed environment-facts read.
+				// toggle re-check) and channel-backed environment facts.
 				this.deps = deps;
 				this.form = new primitives.SettingsFormModel(scope, this.fields.map(specFor));
 				this.store = this.form.bind(() => this.projection());
@@ -545,9 +541,6 @@ window.__ModuleLoader__.load({
 					.then(() => {
 						this.form.publish();
 					});
-			}
-			getSession() {
-				return this.deps.getSession();
 			}
 			projection() {
 				const fields = {};
@@ -603,8 +596,7 @@ window.__ModuleLoader__.load({
 					dismissRestartReminder: () => {
 						this.restartReminder = null;
 						this.form.publish();
-					},
-					getSession: () => this.getSession()
+					}
 				};
 			}
 			dispose() {
@@ -743,7 +735,6 @@ window.__ModuleLoader__.load({
 							props.edit("intentGateModel", selection.model ?? "");
 							props.edit("intentGateReasoningEffort", selection.reasoningEffort ?? "");
 						},
-						getSession: () => props.getSession(),
 						t,
 						disabled
 					}),
@@ -900,7 +891,6 @@ window.__ModuleLoader__.load({
 							overridden: state.fields.delegateCategoryChains.overridden,
 							edit: (name, text) => props.edit(name, text),
 							onReset: () => props.resetField("delegateCategoryChains"),
-							getSession: () => props.getSession(),
 							t,
 							disabled
 						}));
@@ -909,7 +899,7 @@ window.__ModuleLoader__.load({
 						const TasteChainEditor = props.editors?.TasteChainEditorField;
 						return typeof TasteChainEditor === "function" ? wrap(react_jsx_runtime.jsx(TasteChainEditor, {
 							field: node.field, text: field.text, overridden: field.overridden, modelPicker: props.modelPicker,
-							edit: props.edit, onReset: () => props.resetField(node.field), getSession: props.getSession, t, disabled
+							edit: props.edit, onReset: () => props.resetField(node.field), t, disabled
 						})) : null;
 					}
 					if (node.slot === "agentChainEditor") {
@@ -925,7 +915,6 @@ window.__ModuleLoader__.load({
 							overridden: state.fields.delegateAgentChains.overridden,
 							edit: (name, text) => props.edit(name, text),
 							onReset: () => props.resetField("delegateAgentChains"),
-							getSession: () => props.getSession(),
 							t,
 							disabled
 						}));
@@ -1145,7 +1134,7 @@ window.__ModuleLoader__.load({
 				pickerModel: "Model",
 				pickerEffort: "Reasoning",
 				effortProviderDefault: "Provider default",
-				catalogFailed: "Provider catalog unavailable; enter provider and model manually.",
+				catalogFailed: "Models unavailable · Retry", catalogEmpty: "No models · Refresh",
 				providerEmpty: "Select a provider",
 				modelEmpty: "Select a model",
 				pickerUnavailable: "Model picker unavailable — reload the settings page to retry.",
@@ -1304,7 +1293,7 @@ window.__ModuleLoader__.load({
 				pickerModel: "模型",
 				pickerEffort: "推理",
 				effortProviderDefault: "跟随 provider 默认",
-				catalogFailed: "Provider 目录不可用；可手动填写 provider 与模型。",
+				catalogFailed: "模型列表不可用 · 重试", catalogEmpty: "暂无模型 · 刷新",
 				providerEmpty: "选择 provider",
 				modelEmpty: "选择模型",
 				pickerUnavailable: "模型选择器不可用——请重新加载设置页后重试。",

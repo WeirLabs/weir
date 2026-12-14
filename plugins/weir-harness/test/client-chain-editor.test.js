@@ -94,7 +94,7 @@ describe('client.chain-editor chunk', () => {
     const deepLane = lanes[model.CHAIN_CATEGORIES.indexOf('deep')]
     const rungRow = deepLane.children[1]
     expect(rungRow.children[0].value).toEqual({ provider: 'p', model: 'm', reasoningEffort: 'max' })
-    expect(typeof rungRow.children[0].getSession).toBe('function')
+    expect(rungRow.children[0].getSession).toBeUndefined()
 
     // save → edit('delegateCategoryChains', synthesized JSON)
     const buttons = panel.children[panel.children.length - 1]
