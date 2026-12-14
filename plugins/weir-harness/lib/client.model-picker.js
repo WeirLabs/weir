@@ -8,7 +8,7 @@ window.__ModuleLoader__.load({
 		// "model · effort", expanding into a two-level menu (provider-grouped
 		// model list / reasoning-effort list). Self-contained catalog loading
 		// (lazy + backoff retries + manual retry) over the caller-provided
-		// session RPC accessor, and a React error boundary so a picker failure
+		// catalog reader, and a React error boundary so a picker failure
 		// renders the caller's fallback instead of blanking the page.
 		//
 		// Package-local chunk (client-module-chunking): the picker was a
@@ -22,7 +22,24 @@ window.__ModuleLoader__.load({
 		// The entry supplies the shared UI after installing its stylesheet.
 		return { createModelPicker };
 
-		function createModelPicker({ Menu, MenuItem }) {
+		function createModelPicker({ Menu, MenuItem }, readCatalog) {
+			// Share concurrent mounts only. A later editor must see provider changes.
+			let inflight;
+			function loadCatalog() {
+				if (!inflight) {
+					inflight = Promise.resolve().then(() => readCatalog()).then(response => {
+						const groups = response?.value?.groups;
+						const hasId = item => typeof item?.id === "string" && item.id.trim();
+						if (!response?.ok || !Array.isArray(groups) || !groups.every(group =>
+							hasId(group) && Array.isArray(group.models) && group.models.every(hasId)
+						)) throw new Error("Invalid model catalog");
+						const available = groups.filter(group => group.models.length);
+						if (!available.length && response.value.failures?.length) throw new Error("No provider responded");
+						return available;
+					}).finally(() => { inflight = undefined; });
+				}
+				return inflight;
+			}
 			return { ModelPickerField, ModelPickerBoundary: class extends react.Component {
 				state = { failed: false };
 				static getDerivedStateFromError() {
@@ -37,62 +54,29 @@ window.__ModuleLoader__.load({
 			} };
 
 			function ModelPickerField(props) {
-				const { value, onChange, getSession, t, disabled = false } = props;
+				const { value, onChange, t, disabled = false } = props;
 				const [open, setOpen] = react.useState(false);
 				const [pane, setPane] = react.useState("root");
 				const triggerRef = react.useRef(null);
 				const [catalog, setCatalog] = react.useState({ status: "idle", groups: [] });
-				const inflightRef = react.useRef(null);
-				const retriesRef = react.useRef(0);
-				const timerRef = react.useRef(void 0);
-				const loadCatalog = react.useCallback(() => {
-					if (catalog.status === "ready" || inflightRef.current !== null) return;
-					setCatalog((current) => ({ ...current, status: "loading" }));
-					const session = getSession();
-					if (session === undefined || session === null) {
-						setCatalog({ status: "error", groups: [] });
-						scheduleRetry();
-						return;
-					}
-					inflightRef.current = session.modelCatalog().then((response) => {
-						inflightRef.current = null;
-						if (response.ok) {
-							setCatalog({ status: "ready", groups: response.value.groups ?? [] });
-							retriesRef.current = 0;
-						} else {
-							setCatalog({ status: "error", groups: [] });
-							scheduleRetry();
-						}
-					}).catch(() => {
-						inflightRef.current = null;
-						setCatalog({ status: "error", groups: [] });
-						scheduleRetry();
-					});
-				}, [catalog.status, getSession]);
-				const scheduleRetry = react.useCallback(() => {
-					if (timerRef.current !== void 0 || retriesRef.current >= 4) return;
-					const delay = 2000 * 2 ** retriesRef.current;
-					retriesRef.current += 1;
-					timerRef.current = setTimeout(() => {
-						timerRef.current = void 0;
-						setCatalog((current) => current.status === "error" ? { ...current, status: "idle" } : current);
-					}, delay);
-				}, []);
-				const retry = react.useCallback(() => {
-					if (timerRef.current !== void 0) {
-						clearTimeout(timerRef.current);
-						timerRef.current = void 0;
-					}
-					retriesRef.current = 0;
-					setCatalog({ status: "idle", groups: [] });
-				}, []);
-				// lazy load on mount and after manual retry
+				const retries = react.useRef(0);
 				react.useEffect(() => {
-					loadCatalog();
-				}, [loadCatalog]);
-				react.useEffect(() => () => {
-					if (timerRef.current !== void 0) clearTimeout(timerRef.current);
-				}, []);
+					if (catalog.status === "error" && retries.current < 4) {
+						const timer = setTimeout(() => {
+							retries.current++;
+							setCatalog({ status: "idle", groups: [] });
+						}, 2000 * 2 ** retries.current);
+						return () => clearTimeout(timer);
+					}
+					if (catalog.status !== "idle") return;
+					let active = true;
+					loadCatalog().then(groups => {
+						if (active) setCatalog({ status: "ready", groups });
+					}, () => {
+						if (active) setCatalog({ status: "error", groups: [] });
+					});
+					return () => { active = false; };
+				}, [catalog.status]);
 				const close = () => {
 					setOpen(false);
 					setPane("root");
@@ -102,7 +86,7 @@ window.__ModuleLoader__.load({
 					close();
 					onChange(selection);
 				};
-				const groups = catalog.status === "ready" ? catalog.groups.filter((group) => group.models?.length > 0) : [];
+				const groups = catalog.groups;
 				const models = groups.flatMap((group) => group.models.map((model) => ({ group, model })));
 				const provider = (value?.provider ?? "").trim();
 				const model = (value?.model ?? "").trim();
@@ -121,34 +105,45 @@ window.__ModuleLoader__.load({
 						item.checked || item.chevron ? react_jsx_runtime.jsx("span", { className: "weir-ui-menu-mark", "aria-hidden": true, children: item.checked ? "✓" : "›" }) : null
 					]
 				}, key);
-				const label = catalog.status === "ready" ? `${modelLabel}${effortLabel ? ` · ${effortLabel}` : ""}` : catalog.status === "error" ? (provider || model ? modelLabel : t("catalogFailed")) : t("catalogLoading");
+				const canOpen = groups.length > 0;
+				const pending = catalog.status === "idle" || catalog.status === "loading";
+				const status = canOpen ? "" : t(pending ? "catalogLoading" : catalog.status === "error" ? "catalogFailed" : "catalogEmpty");
+				const label = provider || model || canOpen ? `${modelLabel}${effortLabel ? ` · ${effortLabel}` : ""}` : status;
 				return react_jsx_runtime.jsxs("div", { className: "weir-ui-picker", children: [
 					react_jsx_runtime.jsxs("button", {
 						ref: triggerRef,
 						type: "button",
 						className: "weir-ui-picker-trigger",
-						disabled,
-						"aria-haspopup": "menu",
-						"aria-expanded": open,
+						"data-catalog-status": status ? catalog.status : undefined,
+						disabled: disabled || pending,
+						title: label,
+						"aria-label": [props.label, label, status !== label && status].filter(Boolean).join(" · "),
+						"aria-haspopup": canOpen ? "menu" : undefined,
+						"aria-expanded": canOpen ? open : undefined,
 						onClick: event => {
 							if (open) {
 								event.currentTarget.focus({ preventScroll: true });
 								close();
 								return;
 							}
-							if (catalog.status === "error") retry();
+							if (!canOpen) {
+								retries.current = 0;
+								setCatalog({ status: "idle", groups: [] });
+								return;
+							}
 							setOpen(true);
 						},
 						children: [
 							react_jsx_runtime.jsx("span", { className: "weir-ui-picker-label", children: label }),
-							react_jsx_runtime.jsx("svg", { className: "weir-ui-picker-chevron", "aria-hidden": true, width: 12, height: 12, viewBox: "0 0 12 12", fill: "none", children: react_jsx_runtime.jsx("path", { d: "M3 4.5L6 7.5L9 4.5", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round" }) })
+							canOpen ? react_jsx_runtime.jsx("svg", { className: "weir-ui-picker-chevron", "aria-hidden": true, width: 12, height: 12, viewBox: "0 0 12 12", fill: "none", children: react_jsx_runtime.jsx("path", { d: "M3 4.5L6 7.5L9 4.5", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round" }) })
+								: label !== status && react_jsx_runtime.jsx("span", { className: "weir-ui-caption", role: "status", children: status })
 						]
 					}),
 					open ? react_jsx_runtime.jsx(Menu, { open, anchorRef: triggerRef, onClose: close, focusKey: `${pane}:${catalog.status}`, label: pane === "effort" ? t("pickerEffort") : t("pickerModel"), modelPicker: true, children: pane === "root" ? [
 						menuRow({ label: t("pickerModel"), chevron: true, onSelect: () => setPane("model") }, "model"),
-						menuRow({ label: t("pickerEffort"), chevron: true, onSelect: () => setPane("effort") }, "effort")
+						effortChoices.length > 0 && menuRow({ label: t("pickerEffort"), chevron: true, onSelect: () => setPane("effort") }, "effort")
 					] : pane === "model" ? groups.flatMap((group) => [
-						react_jsx_runtime.jsx("div", { className: "weir-ui-menu-heading", children: group.id }, `header:${group.id}`),
+						react_jsx_runtime.jsx("div", { className: "weir-ui-menu-heading", children: group.name ?? group.id }, `header:${group.id}`),
 						...group.models.map((entry) => menuRow({
 							label: entry.name ?? entry.id,
 							checked: provider === group.id && model === entry.id,

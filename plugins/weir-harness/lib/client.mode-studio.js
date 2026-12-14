@@ -61,7 +61,7 @@ window.__ModuleLoader__.load({
       return { scope, definition: Object.fromEntries(Object.entries(definition).filter(([, value]) => value !== undefined)) };
     }
 
-    function ModeEditor({ ui, t, model, catalog, picker, getSession, draft, setDraft, busy, problem, advanced, onSave, onDelete, onDuplicate }) {
+    function ModeEditor({ ui, t, model, catalog, picker, draft, setDraft, busy, problem, advanced, onSave, onDelete, onDuplicate }) {
       const id = react.useId();
       const [toolText, setToolText] = react.useState({});
       const d = draft.definition;
@@ -154,7 +154,7 @@ window.__ModuleLoader__.load({
       const setRoute = (index, route) => update({ routes: draft.routes.map((value, i) => i === index ? route : value) });
       const routePickers = activeRoutes.map((route, index) => jsxs("div", { className: "weir-ui-actions", children: [
         ready ? jsx(picker.ModelPickerBoundary, { fallback: fallback(route), children: jsx(picker.ModelPickerField, {
-          value: route, disabled: busy, getSession, onChange: value => setRoute(index, value),
+          value: route, disabled: busy, onChange: value => setRoute(index, value),
           t: key => t(key === "modelEmpty" && index === 0 ? "keepCurrent" : key),
         }) }) : fallback(route),
         route.model && index === 0 && jsx(ui.Button, { variant: "ghost", disabled: busy, onClick: () => update({ routes: [{}], chain: false }), children: t("keepCurrent") }),
@@ -190,7 +190,7 @@ window.__ModuleLoader__.load({
       ] });
     }
 
-    function ModeStudio({ title, model, ui, channel, t, sessionId, picker, getSession, onCatalogChanged }) {
+    function ModeStudio({ title, model, ui, channel, t, sessionId, picker, onCatalogChanged }) {
       const [catalog, setCatalog] = react.useState(null);
       const [draft, setDraft] = react.useState(null);
       const [busy, setBusy] = react.useState(false);
@@ -257,7 +257,7 @@ window.__ModuleLoader__.load({
         ] }) : jsx(ui.LoadingState, { children: t("loading") }) : jsxs("div", { className: "weir-mode-layout", children: [
           jsx("div", { className: "weir-mode-list", children: jsx(ui.Section, { id: `${nameId}-modes`, title: t("modeList"), children: groups }) }),
           draft ? jsx(ModeEditor, { ui, t, model, catalog: detail ? { ...catalog, diagnostics: [...catalog.diagnostics, { path: t("operation"), message: detail }] } : catalog,
-            picker, getSession, draft, setDraft, busy, problem: error, advanced, onSave: save, onDelete: () => setConfirm(true),
+            picker, draft, setDraft, busy, problem: error, advanced, onSave: save, onDelete: () => setConfirm(true),
             onDuplicate: () => mutate("duplicate", { sourceScope: "builtin", id: selected.id, scope: "profile", name: `${model.displayName(selected, t)}${t("copySuffix")}` }),
           }, selected ? model.keyOf(selected) : "new") : jsxs("section", { className: "weir-ui-card weir-mode-editor", children: [
             jsx("div", { className: "weir-ui-card-header", children: jsx("h2", { children: t("editor") }) }), jsx(ui.EmptyState, { children: t("studioEmpty") }),
@@ -279,7 +279,7 @@ window.__ModuleLoader__.load({
         "color-blue": "Blue", "color-green": "Green", "color-amber": "Amber", "color-red": "Red", "color-purple": "Purple", access: "Access level", all: "Full", custom: "Custom", toolBaseline: "Tool baseline",
         "baseline-all": "All tools", "baseline-readonly": "Read-only tools", "baseline-edit-only": "Read and edit tools", "baseline-custom": "Custom filters", fileEdits: "Allow file edits", webTools: "Allow web tools", bash: "Bash", delegation: "Delegation",
         "policy-all": "Full access", "policy-readonly": "Read-only commands", "policy-allow": "Allow", "policy-readonly-only": "Read-only targets", "policy-deny": "Deny", worktree: "Allow worktree changes", todo: "Continue unfinished to-dos automatically",
-        model: "Model", keepCurrent: "Keep current", modelEmpty: "Choose a model", catalogFailed: "Model list unavailable", catalogLoading: "Loading models…", effortProviderDefault: "Provider default", pickerEffort: "Reasoning effort", pickerModel: "Choose model",
+        model: "Model", keepCurrent: "Keep current", modelEmpty: "Choose a model", catalogFailed: "Models unavailable · Retry", catalogEmpty: "No models · Refresh", catalogLoading: "Loading models…", effortProviderDefault: "Provider default", pickerEffort: "Reasoning effort", pickerModel: "Choose model",
         fallback: "Use a fallback chain", removeFallback: "Remove fallback", addFallback: "Add fallback", capabilityPreset: "Capability Preset", advanced: "Advanced", fileId: "File ID", path: "Storage path", pathUnavailable: "Not yet available",
         permissionPreset: "Permission Preset", restoreModel: "Restore the previous model on exit", restoreCapabilities: "Restore previous Capabilities on exit", description: "Short description", allowTools: "Allowed tool names (optional)", denyTools: "Denied tool names",
         diagnostics: "Diagnostics", noDiagnostics: "No file issues found.", operation: "Last operation", saveIn: "Save in", save: "Save", delete: "Delete", deleteTitle: "Delete this mode?", deleteBody: "The mode file for {name} will be removed.", cancel: "Cancel",
@@ -293,7 +293,7 @@ window.__ModuleLoader__.load({
         "color-blue": "蓝色", "color-green": "绿色", "color-amber": "琥珀色", "color-red": "红色", "color-purple": "紫色", access: "访问级别", all: "完整", custom: "自定义", toolBaseline: "工具基准",
         "baseline-all": "所有工具", "baseline-readonly": "只读工具", "baseline-edit-only": "读取和编辑工具", "baseline-custom": "自定义筛选", fileEdits: "允许编辑文件", webTools: "允许联网工具", bash: "Bash", delegation: "委派",
         "policy-all": "完整访问", "policy-readonly": "只读命令", "policy-allow": "允许", "policy-readonly-only": "仅限只读目标", "policy-deny": "禁止", worktree: "允许修改车道", todo: "自动续推未完成的待办事项",
-        model: "模型", keepCurrent: "保持当前", modelEmpty: "选择模型", catalogFailed: "模型列表不可用", catalogLoading: "正在加载模型…", effortProviderDefault: "供应商默认", pickerEffort: "推理强度", pickerModel: "选择模型",
+        model: "模型", keepCurrent: "保持当前", modelEmpty: "选择模型", catalogFailed: "模型列表不可用 · 重试", catalogEmpty: "暂无模型 · 刷新", catalogLoading: "正在加载模型…", effortProviderDefault: "供应商默认", pickerEffort: "推理强度", pickerModel: "选择模型",
         fallback: "使用回退链", removeFallback: "移除回退模型", addFallback: "添加回退模型", capabilityPreset: "能力预设", advanced: "高级", fileId: "文件 ID", path: "存储路径", pathUnavailable: "暂不可用",
         permissionPreset: "权限预设", restoreModel: "退出时恢复之前的模型", restoreCapabilities: "退出时恢复之前的能力", description: "简短说明", allowTools: "允许的工具名称（可选）", denyTools: "禁止的工具名称",
         diagnostics: "诊断", noDiagnostics: "未发现文件问题。", operation: "最近一次操作", saveIn: "保存位置", save: "保存", delete: "删除", deleteTitle: "删除此模式？", deleteBody: "将删除 {name} 的模式文件。", cancel: "取消",

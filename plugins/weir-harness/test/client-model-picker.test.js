@@ -7,6 +7,26 @@
 // binds the chunk to its owning package.
 import { describe, expect, it } from './helpers.js'
 import { loadClientChunk } from './helpers/load-client-chunk.js'
+import { deferred, makeReactRuntime, textOf } from './helpers/react-test-helpers.js'
+
+const flush = () => new Promise(resolve => setImmediate(resolve))
+
+async function mountablePicker(readCatalog) {
+  const h = makeReactRuntime()
+  const stub = makeRequireStub()
+  const { exports } = await loadClientChunk('lib/client.model-picker.js', name => name === 'react' ? { ...stub(name), ...h.react } : stub(name))
+  const { exports: ui } = await loadClientChunk('lib/client.weir-ui.js', stub)
+  const { ModelPickerField } = exports.createModelPicker(ui, readCatalog)
+  const changes = []
+  const render = (...values) => {
+    h.begin()
+    const fields = values.map(value => ModelPickerField({ value, t: key => key, onChange: v => changes.push(v), getSession: () => ({}) }))
+    h.mount(fields)
+    h.effects()
+    return fields.map(field => field.children)
+  }
+  return { render, changes, unmount: h.unmount }
+}
 
 const CATALOG_GROUPS = [
   { id: 'p', models: [{ id: 'm', name: 'M Name', reasoning: { defaultEffort: 'low', efforts: [{ id: 'low', name: 'Low' }] } }] },
@@ -61,6 +81,104 @@ describe('weir model picker client chunk', () => {
     expect(definition.chunk).toBe('client.model-picker.js')
     expect(typeof picker.ModelPickerField).toBe('function')
     expect(typeof picker.ModelPickerBoundary).toBe('function')
+  })
+
+  it('shares a lazy RC1 catalog across mounted rungs and uses group names, model IDs and supported efforts', async () => {
+    const request = deferred()
+    const calls = []
+    const { render, changes } = await mountablePicker((...args) => { calls.push(args); return request.promise })
+    const selected = { provider: 'p', model: 'm', reasoningEffort: 'low' }
+    const draw = () => render(selected, {})
+    expect(calls).toEqual([])
+    draw()
+    await flush()
+    expect(calls).toEqual([[]])
+    request.resolve({ ok: true, value: { groups: [{ ...CATALOG_GROUPS[0], name: 'Provider' }], failures: [{ id: 'missing' }] } })
+    await flush()
+    const [[first], [second]] = draw()
+    expect(textOf(first)).toBe('M Name · Low')
+    first.onClick()
+    second.onClick()
+    const [[, root], [, other]] = draw()
+    root.children[1].onSelect()
+    other.children[0].onSelect()
+    const [[, efforts], [, models]] = draw()
+    expect(textOf(efforts)).toContain('Low')
+    expect(textOf(models)).toBe('ProviderM Name')
+    models.children[1].onSelect()
+    expect(changes).toEqual([selected])
+    expect(calls).toHaveLength(1)
+    render(selected, {}, {}) // a later mount refreshes rather than reading a stale cache
+    await flush()
+    expect(calls).toHaveLength(2)
+  })
+
+  it('bounds retries across synchronous throws, rejection, negative and unusable results; recovers manually', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const attempts = [
+      () => { throw new Error('not connected') }, () => Promise.reject(new Error('offline')),
+      () => ({ ok: false }), () => ({ ok: true, value: { groups: [{}] } }),
+      () => ({ ok: true, value: { groups: [], failures: [{ id: 'offline' }] } }),
+      () => ({ ok: true, value: { groups: CATALOG_GROUPS } }),
+    ]
+    let count = 0
+    const h = await mountablePicker(() => attempts[count++]())
+    const draw = () => h.render({ provider: 'p', model: 'm' })[0]
+    draw()
+    for (const [index, delay] of [2000, 4000, 8000, 16000, 60000].entries()) {
+      await flush()
+      const field = draw()
+      expect(textOf(field[0])).toContain('catalogFailed')
+      expect(textOf(field)).toContain('p/m')
+      t.mock.timers.tick(delay - 1)
+      draw()
+      await flush()
+      expect(count).toBe(index + 1)
+      t.mock.timers.tick(1)
+      draw()
+    }
+    await flush()
+    expect(count).toBe(5)
+    draw()[0].onClick()
+    draw()
+    await flush()
+    expect(textOf(draw())).toContain('M Name')
+    expect(h.changes).toEqual([])
+  })
+
+  it('keeps valid empty results out of backoff and never opens a blank menu', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    let calls = 0
+    const h = await mountablePicker(() => { calls++; return { ok: true, value: { groups: [], failures: [] } } })
+    h.render({})
+    await flush()
+    const [field] = h.render({})
+    expect(textOf(field)).toContain('catalogEmpty')
+    t.mock.timers.tick(10000)
+    h.render({})
+    await flush()
+    expect(calls).toBe(1)
+    field[0].onClick()
+    expect(h.render({})[0][1]).toBeNull()
+  })
+
+  it('keeps the latest selection and does not retry after unmount', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const request = deferred()
+    let calls = 0
+    const h = await mountablePicker(() => { calls++; return request.promise })
+    h.render({ provider: 'p', model: 'm' })
+    h.render({ provider: 'other', model: 'unknown' })
+    request.resolve({ ok: false })
+    await flush()
+    expect(textOf(h.render({ provider: 'other', model: 'unknown' }))).toContain('other/unknown')
+    const cancel = t.mock.method(globalThis, 'clearTimeout')
+    h.unmount()
+    expect(cancel.mock.callCount()).toBe(1)
+    t.mock.timers.tick(30000)
+    await flush()
+    expect(calls).toBe(1)
+    expect(h.changes).toEqual([])
   })
 
   it('loads and renders the trigger for every catalog state', async () => {

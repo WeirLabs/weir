@@ -72,9 +72,31 @@ window.__ModuleLoader__.load({
    would draw a blue frame around the whole panel. */
 .weir-ui-overlay:focus, .weir-ui-overlay:focus-visible { outline: none; }
 .weir-ui-dialog::backdrop { background: rgba(0, 0, 0, .32); }
+.weir-route { min-width: 0; padding: var(--weir-gap-md) 0; color: var(--dsw-alias-label-primary); font-size: var(--weir-font-caption-size); line-height: var(--weir-font-caption-line); overflow-wrap: anywhere; }
+.weir-route strong { font-weight: 600; }
+.weir-route-title { font-size: var(--weir-font-body-size); line-height: var(--weir-font-body-line); }
+.weir-route-head, .weir-route-rung { display: flex; flex-wrap: wrap; align-items: center; gap: var(--weir-gap-sm) var(--weir-gap-md); }
+.weir-route-copy, .weir-route-footer > .weir-ui-caption { flex: 1 1 200px; min-width: 0; }
+.weir-route-copy, .weir-route-selection { display: flex; flex-direction: column; gap: var(--weir-gap-xs); }
+.weir-route-count { font-size: var(--weir-font-small-size); font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-secondary); }
+.weir-route-actions, .weir-route-rung > .weir-ui-button { margin-inline-start: auto; justify-content: flex-end; }
+.weir-route-panel { margin-top: var(--weir-gap-md); padding: 0 var(--weir-gap-md); border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-3); }
+.weir-route-panel:focus-visible, .weir-route-fields input:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
+.weir-route-row, .weir-route-footer { padding: var(--weir-gap-md) 0; }
+.weir-route-row + .weir-route-row, .weir-route-footer { border-top: 0.5px solid var(--dsw-alias-border-l2); }
+.weir-route-rung { margin-top: var(--weir-gap-sm); }
+.weir-route-priority { flex: 0 0 78px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; }
+.weir-route-selection { flex: 1 1 160px; min-width: 0; }
+.weir-route-selection .weir-ui-picker-trigger { width: 100%; max-width: none; justify-content: space-between; color: var(--dsw-alias-label-primary); }
+.weir-route-fields { align-items: flex-end; }
+.weir-route-fields label { flex: 1 1 130px; }
+.weir-route-error { color: var(--dsw-alias-state-error-primary); }
+.weir-route :is(button, input) { scroll-margin-block: 16px 112px; }
 .weir-ui-picker-trigger { box-sizing: border-box; min-width: 0; max-width: min(280px, 100%); min-height: 32px; display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-specific-input-major); color: var(--dsw-alias-label-secondary); font: inherit; font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); cursor: pointer; }
 .weir-ui-picker { position: relative; display: inline-flex; min-width: 0; max-width: 100%; }
 .weir-ui-picker-trigger { font-size: var(--dsw-font-xs-13-font-size); line-height: var(--dsw-font-xs-13-line-height); font-weight: 500; text-align: start; }
+.weir-ui-picker-trigger[data-catalog-status] { flex-wrap: wrap; }
+.weir-ui-picker-trigger[data-catalog-status] .weir-ui-picker-label { white-space: normal; overflow-wrap: anywhere; }
 .weir-ui-picker-trigger:disabled { color: var(--dsw-alias-label-tertiary); cursor: not-allowed; }
 @media (hover: hover) {
   .weir-ui-picker-trigger:hover:not(:disabled) { color: var(--dsw-alias-label-primary); }

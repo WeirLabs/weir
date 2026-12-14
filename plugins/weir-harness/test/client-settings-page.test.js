@@ -205,7 +205,6 @@ describe('client.settings-page chunk', () => {
       save: spies.save ?? (() => {}),
       discard: spies.discard ?? (() => {}),
       dismissRestartReminder: spies.dismissRestartReminder ?? (() => {}),
-      getSession: () => {},
       editors,
       modelPicker: 'modelPicker' in spies ? spies.modelPicker : PICKER_STUB,
     })
@@ -563,7 +562,7 @@ describe('client.settings-page chunk', () => {
     expect(chainRows).toHaveLength(2)
     expect(chainRows[0].field).toBe('delegateCategoryChains')
     expect(chainRows[0].rows).toBeUndefined()
-    expect(typeof chainRows[0].getSession).toBe('function')
+    expect(chainRows[0].getSession).toBeUndefined()
     expect(chainRows[1].field).toBe('delegateAgentChains')
     expect(chainRows[1].rows).toBe(exports.CURATED_AGENT_NAMES)
     expect(chainRows[1].rowLabelPrefix).toBe('chainAgent_')
@@ -625,7 +624,7 @@ describe('client.settings-page chunk', () => {
     const picker = pickerRow.children[1].children[0]
     expect(picker.value).toEqual({ provider: '', model: '', reasoningEffort: '' })
     expect(typeof picker.onChange).toBe('function')
-    expect(typeof picker.getSession).toBe('function')
+    expect(picker.getSession).toBeUndefined()
     // the folded fields never render a row of their own
     expect(rowKeys(cards, 'intent')).not.toContain('intentGateModel')
     expect(rowKeys(cards, 'intent')).not.toContain('intentGateReasoningEffort')
@@ -1368,14 +1367,8 @@ describe('client.settings-page chunk', () => {
 
     const notifications = []
     const settingsBus = { subscribe: () => () => {}, notify: () => notifications.push('bump') }
-    let sessionCalls = 0
-    const session = { marker: 'session' }
-    const getSession = () => {
-      sessionCalls += 1
-      return session
-    }
     const scope = { ns: 'weir-settings' }
-    const controller = new WeirCardController(scope, { settingsBus, getSession, fetchEnv: () => new Promise(() => {}) })
+    const controller = new WeirCardController(scope, { settingsBus, fetchEnv: () => new Promise(() => {}) })
 
     // the form model tracks the main page's spec list by default (custom
     // rows naming a field — robash lists, the picker carrier — are
@@ -1384,7 +1377,7 @@ describe('client.settings-page chunk', () => {
     expect(specsSeen.map((spec) => spec.field)).toEqual(fieldsForPage('main').map((descriptor) => descriptor.field))
     expect(specsSeen.filter((spec) => ROBASH_LIST_FIELDS.includes(spec.field))).toHaveLength(5)
 
-    // the inject face: hooks + edit/reset/save/discard + lazy getSession
+    // the inject face: hooks + edit/reset/save/discard
     const face = controller.inject()
     expect(face.hooks.weirSettingsCard).toBeTruthy()
     expect(typeof face.edit).toBe('function')
@@ -1392,9 +1385,7 @@ describe('client.settings-page chunk', () => {
     expect(typeof face.save).toBe('function')
     expect(typeof face.discard).toBe('function')
     expect(typeof face.dismissRestartReminder).toBe('function')
-    expect(sessionCalls).toBe(0)
-    expect(face.getSession()).toBe(session)
-    expect(sessionCalls).toBe(1)
+    expect(face.getSession).toBeUndefined()
 
     // a successful save bumps the prop-injected settings bus (the composer
     // toggle's re-check propagation)
@@ -1409,7 +1400,7 @@ describe('client.settings-page chunk', () => {
     const { exports, specsSeen } = await loadPage()
     const settingsBus = { subscribe: () => () => {}, notify: () => {} }
     const scope = { ns: 'weir-settings' }
-    const controller = new exports.WeirCardController(scope, { settingsBus, getSession: () => ({}), fetchEnv: () => new Promise(() => {}) }, 'routing')
+    const controller = new exports.WeirCardController(scope, { settingsBus, fetchEnv: () => new Promise(() => {}) }, 'routing')
     // the constructor's third parameter selects the page: specs and the
     // projection cover exactly the routing groups' fields
     expect(specsSeen.map((spec) => spec.field)).toEqual(ROUTING_FIELD_NAMES)
@@ -1431,7 +1422,7 @@ describe('client.settings-page chunk', () => {
     // pending until the fetch settles
     let settleEnv
     const envPromise = new Promise((resolve) => { settleEnv = resolve })
-    const pendingController = new exports.WeirCardController({ ns: 'weir-settings' }, { settingsBus, getSession: () => ({}), fetchEnv: () => envPromise })
+    const pendingController = new exports.WeirCardController({ ns: 'weir-settings' }, { settingsBus, fetchEnv: () => envPromise })
     expect(pendingController.env).toEqual({ status: 'pending', facts: {} })
     expect(pendingController.projection().env.status).toBe('pending')
     settleEnv({ platform: 'darwin' })
@@ -1445,8 +1436,8 @@ describe('client.settings-page chunk', () => {
     const originalWarn = console.warn
     console.warn = (message) => warns.push(message)
     try {
-      const failedOne = new exports.WeirCardController({ ns: 'weir-settings' }, { settingsBus, getSession: () => ({}), fetchEnv: () => Promise.reject(new Error('endpoint down')) })
-      const failedTwo = new exports.WeirCardController({ ns: 'weir-settings' }, { settingsBus, getSession: () => ({}), fetchEnv: () => Promise.reject(new Error('endpoint down')) })
+      const failedOne = new exports.WeirCardController({ ns: 'weir-settings' }, { settingsBus, fetchEnv: () => Promise.reject(new Error('endpoint down')) })
+      const failedTwo = new exports.WeirCardController({ ns: 'weir-settings' }, { settingsBus, fetchEnv: () => Promise.reject(new Error('endpoint down')) })
       await flush()
       expect(failedOne.env.status).toBe('failed')
       expect(failedTwo.env.status).toBe('failed')
@@ -1466,7 +1457,7 @@ describe('client.settings-page chunk', () => {
     const { exports } = await loadPage()
     const notifications = []
     const settingsBus = { subscribe: () => () => {}, notify: () => notifications.push('bump') }
-    const controller = new exports.WeirCardController({ ns: 'weir-settings' }, { settingsBus, getSession: () => ({}), fetchEnv: () => new Promise(() => {}) })
+    const controller = new exports.WeirCardController({ ns: 'weir-settings' }, { settingsBus, fetchEnv: () => new Promise(() => {}) })
     return { controller, notifications, face: controller.inject() }
   }
 
@@ -1584,6 +1575,33 @@ describe('client.settings-page chunk', () => {
     expect(controller.form.publishCount).toBe(1)
   })
 
+  it('routing save keeps the rejected draft and unrelated fields available for retry, but blocks read-only persistence', async () => {
+    const { exports, editors, reactStub } = await loadPage()
+    const controller = new exports.WeirCardController({}, { settingsBus: { notify() {} }, fetchEnv: () => new Promise(() => {}) }, 'routing')
+    const draft = '{"finder":[{"provider":"p","model":"fast"}]}'
+    const form = controller.form
+    form.shellState = shellState({ dirty: true })
+    form.field = name => ({ text: name === 'delegateAgentChains' ? draft : name === 'supervisionMaxRetries' ? '7' : '' })
+    form.planItems = [{ field: 'delegateAgentChains', op: { op: 'set', path: ['delegateAgentChains'], value: draft } }]
+    let saves = 0
+    form.save = async () => { saves++; form.shellState.failed = true }
+    const render = () => renderForm(renderCard(exports, editors, controller.projection(), { page: 'routing', ...controller.inject() }), reactStub)
+    const save = tree => findAll(saveBarsOf(tree)[0], n => n.variant === 'primary')[0]
+    const tree = render()
+    expect(saves).toBe(0)
+    await save(tree).onClick()
+    expect(saves).toBe(1)
+    const failed = render()
+    expect(findAll(failed, n => n.role === 'status' && n.children === 'saveFailed')).toHaveLength(1)
+    expect(findAll(failed, n => n.__type === editors.ChainEditorField).map(n => n.text)).toEqual(['', draft])
+    expect(findAll(failed, n => n.__type === editors.DisabledCategoriesEditorField)).toHaveLength(1)
+    expect(findAll(failed, n => n['data-group'] === 'routingSupervision')).toHaveLength(1)
+    expect(save(failed).disabled).toBe(false)
+    form.shellState.writable = false
+    expect(save(render()).disabled).toBe(true)
+    controller.dispose()
+  })
+
   it('save flow: a routing-page save never raises the restart reminder', async () => {
     // The routing page has no restart-required fields: every landed save is
     // live, and the reminder code path (shared with the main page) finds no
@@ -1591,7 +1609,7 @@ describe('client.settings-page chunk', () => {
     const { exports } = await loadPage()
     const notifications = []
     const settingsBus = { subscribe: () => () => {}, notify: () => notifications.push('bump') }
-    const controller = new exports.WeirCardController({ ns: 'weir-settings' }, { settingsBus, getSession: () => ({}), fetchEnv: () => new Promise(() => {}) }, 'routing')
+    const controller = new exports.WeirCardController({ ns: 'weir-settings' }, { settingsBus, fetchEnv: () => new Promise(() => {}) }, 'routing')
     const face = controller.inject()
     controller.form.planItems = [
       { field: 'supervisionMaxRetries', op: { op: 'set', path: ['supervisionMaxRetries'], value: 7 } },

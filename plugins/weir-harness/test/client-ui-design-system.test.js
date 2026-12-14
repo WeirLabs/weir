@@ -195,3 +195,12 @@ test('design system: masking details scroll in a non-shrinking flex column', () 
     if (name !== 'client.weir-ui.js') assert.doesNotMatch(source, /\.weir-masking-[\w-]+\s*\{/)
   })
 })
+
+test('routing lets actions wrap and keeps long selections shrinkable with visible focus', () => {
+  const css = readFileSync(new URL('client.weir-ui.js', LIB), 'utf8')
+  assert.match(css, /\.weir-route-rung \{[^}]*flex-wrap: wrap/)
+  assert.match(css, /\.weir-route-actions[^{}]*\{[^}]*justify-content: flex-end/)
+  assert.match(css, /\.weir-route-selection \{[^}]*min-width: 0/)
+  assert.match(css, /\.weir-route-fields input:focus-visible \{[^}]*outline:/)
+  assert.match(css, /\.weir-ui-picker-trigger[^{}]*\{[^}]*flex-wrap: wrap/)
+})
