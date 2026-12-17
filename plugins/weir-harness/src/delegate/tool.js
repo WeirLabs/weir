@@ -4,12 +4,9 @@
 import { parseEscalation } from './escalate.js'
 import { continuableLane, oneShotLane, spawnGuardedChild, supervisedLane } from './spawn-adapter.js'
 import { contentText } from '../shared/content-text.js'
+import { delegatePlan, IMPLICIT_GROUP_PREFIX } from './arguments.js'
 
 export const DELEGATE_TOOL_NAME = 'delegate'
-export const BATCH_LIMIT = 16
-
-/** Reserved group-name prefix of a lane-bound continuable dispatch's implicit supervised group ('lane:<laneId>'). */
-export const IMPLICIT_GROUP_PREFIX = 'lane:'
 
 export const DELEGATE_DESCRIPTION = `Delegate work to a specialist child agent. Spawn one child or fan out a batch.
 
@@ -97,28 +94,6 @@ export function createDelegateTool(deps) {
       render: (_args, value) => [{ type: 'text', text: renderDelegateResult(value) }],
     },
     async execute(args, exec) {
-      const items = normalizeItems(args)
-      const background = Boolean(args.run_in_background)
-
-      // Mode mutexes (design D1/D4 + resumable-lane-workers D3), before any
-      // preflight/spawn so a rejected call leaks zero children and zero lane
-      // reservations: continuable is already asynchronous (no jobs wrapper);
-      // a supervised group already runs continuable members; the 'lane:'
-      // group-name prefix is reserved for the implicit supervised group a
-      // lane-bound continuable dispatch runs under.
-      const groupName = typeof args.group === 'string' && args.group.length > 0 ? args.group : null
-      const modeProvided = items.some((item) => item.mode !== undefined)
-      const anyContinuable = items.some((item) => item.mode === 'continuable')
-      if (anyContinuable && background) {
-        throw new Error('delegate: mode "continuable" and run_in_background cannot be combined (a continuable child is already asynchronous; the jobs wrapper adds nothing)')
-      }
-      if (modeProvided && groupName) {
-        throw new Error('delegate: mode and group cannot be combined (a supervised group already runs continuable members)')
-      }
-      if (groupName?.startsWith(IMPLICIT_GROUP_PREFIX)) {
-        throw new Error(`delegate: group "${groupName}" uses the reserved "${IMPLICIT_GROUP_PREFIX}" prefix — those names belong to the implicit supervised group of a lane-bound continuable dispatch; pick another name`)
-      }
-
       // Depth guard: workers spawned by a preset child composition must not
       // delegate. Defense-in-depth: spawnGuardedChild already strips `delegate`
       // (and every other orchestrator-only tool) from each child's tool catalog
@@ -129,6 +104,8 @@ export function createDelegateTool(deps) {
         throw new Error('delegate: delegation depth limit reached — category workers and curated agents cannot delegate')
       }
 
+      const { batch, background, groupName, items } = delegatePlan(args)
+
       // Batch preflight (task 7.2): one snapshot revision for the whole
       // batch, ANY load_skills failure rejects everything with zero spawns —
       // a supervision group name is never sealed by a rejected batch.
@@ -136,7 +113,6 @@ export function createDelegateTool(deps) {
 
       // Supervised group lane: all items of this call form one supervised group.
       if (groupName) {
-        if (background) throw new Error('delegate: group and run_in_background cannot be combined (supervised groups are continuable children)')
         return spawnSupervisedGroup(groupName, items, deps, exec)
       }
 
@@ -152,7 +128,7 @@ export function createDelegateTool(deps) {
       if (background) return spawnBackgroundBatch(items, deps, exec)
       // Single-prompt calls keep their whole-call exception contract. Batch
       // items settle independently so one failure cannot erase sibling work.
-      if (args.tasks === undefined) {
+      if (!batch) {
         const item = items[0]
         if (item.mode === 'continuable') return { continuable: true, children: [await spawnContinuable(item, deps, exec)] }
         return { background: false, results: [await spawnForeground(item, deps, exec)] }
@@ -178,39 +154,6 @@ export function createDelegateTool(deps) {
       return { background: false, results }
     },
   }
-}
-
-/** Normalize single/batch call forms into a validated item list. */
-export function normalizeItems(args) {
-  if (args.prompt !== undefined && args.tasks !== undefined) {
-    throw new Error('delegate: provide either prompt (single) or tasks (batch), not both')
-  }
-  const rawItems = args.tasks !== undefined ? args.tasks : [{ ...args }]
-  if (!Array.isArray(rawItems)) throw new Error('delegate: tasks must be an array')
-  if (rawItems.length === 0) throw new Error('delegate: tasks must not be empty')
-  if (rawItems.length > BATCH_LIMIT) throw new Error(`delegate: tasks is capped at ${BATCH_LIMIT} items`)
-  return rawItems.map((item, index) => {
-    const merged = { ...stripUndefined(args), ...stripUndefined(item) }
-    if (merged.mode !== undefined && merged.mode !== 'one-shot' && merged.mode !== 'continuable') {
-      throw new Error(`delegate: item ${index + 1} has unknown mode ${JSON.stringify(merged.mode)} (expected 'one-shot' or 'continuable')`)
-    }
-    if (typeof merged.prompt !== 'string' || merged.prompt.trim().length === 0) {
-      throw new Error(`delegate: item ${index + 1} needs a non-empty prompt`)
-    }
-    const hasCategory = typeof merged.category === 'string' && merged.category.length > 0
-    const hasAgent = typeof merged.agent === 'string' && merged.agent.length > 0
-    if (hasCategory === hasAgent) {
-      throw new Error(`delegate: item ${index + 1} must provide exactly one of category or agent`)
-    }
-    if (hasCategory && typeof merged.model === 'string') {
-      throw new Error(`delegate: item ${index + 1} must not combine model with category`)
-    }
-    return merged
-  })
-}
-
-function stripUndefined(object) {
-  return Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined))
 }
 
 /** Convert one rejected batch item into its ordered, model-readable outcome. */

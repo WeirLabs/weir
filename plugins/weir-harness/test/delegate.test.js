@@ -9,7 +9,8 @@ import { parseEscalation } from '../src/delegate/escalate.js'
 import { createGroupCoordinator } from '../src/delegate/group-coordinator.js'
 import { modelFamily, pickVariant } from '../src/delegate/target-resolver.js'
 import { resolveTargetRoute, rungResolves, snapshotProviders } from '../src/delegate/resolver.js'
-import { createDelegateTool, normalizeItems, supervisedToolFilter, DELEGATE_DESCRIPTION } from '../src/delegate/tool.js'
+import { delegatePlan } from '../src/delegate/arguments.js'
+import { createDelegateTool, supervisedToolFilter, DELEGATE_DESCRIPTION } from '../src/delegate/tool.js'
 import { apply, readOnlyShellName } from '../src/delegate/index.js'
 import { readWhitelistDefaults } from '../src/delegate/whitelist-defaults.js'
 import { CHILD_DENY_TOOLS, CONTINUABLE_CONTRACT, WORKER_CONTRACT } from '../src/shared/child-scope.js'
@@ -134,33 +135,33 @@ describe('escalate', () => {
   })
 })
 
-describe('normalizeItems', () => {
+describe('delegatePlan', () => {
   it('accepts a single category call', () => {
-    const items = normalizeItems({ category: 'quick', prompt: 'TASK: fix typo' })
+    const { items } = delegatePlan({ category: 'quick', prompt: 'TASK: fix typo' })
     expect(items).toHaveLength(1)
     expect(items[0].category).toBe('quick')
   })
 
   it('rejects prompt+tasks together', () => {
-    expect(() => normalizeItems({ prompt: 'x', tasks: [{ prompt: 'y', agent: 'finder' }] })).toThrow(/either prompt/)
+    expect(() => delegatePlan({ prompt: 'x', tasks: [{ prompt: 'y', agent: 'finder' }] })).toThrow(/either prompt/)
   })
 
   it('rejects items with both or neither target', () => {
-    expect(() => normalizeItems({ tasks: [{ prompt: 'x', category: 'quick', agent: 'finder' }] })).toThrow(/exactly one/)
-    expect(() => normalizeItems({ tasks: [{ prompt: 'x' }] })).toThrow(/exactly one/)
+    expect(() => delegatePlan({ tasks: [{ prompt: 'x', category: 'quick', agent: 'finder' }] })).toThrow(/exactly one/)
+    expect(() => delegatePlan({ tasks: [{ prompt: 'x' }] })).toThrow(/exactly one/)
   })
 
   it('rejects model with category', () => {
-    expect(() => normalizeItems({ category: 'quick', prompt: 'x', model: 'm' })).toThrow(/must not combine model/)
+    expect(() => delegatePlan({ category: 'quick', prompt: 'x', model: 'm' })).toThrow(/model conflicts with category/)
   })
 
   it('caps batch size', () => {
     const tasks = Array.from({ length: 17 }, (_, i) => ({ prompt: `t${i}`, agent: 'finder' }))
-    expect(() => normalizeItems({ tasks })).toThrow(/capped at 16/)
+    expect(() => delegatePlan({ tasks })).toThrow(/capped at 16/)
   })
 
   it('inherits top-level options into items', () => {
-    const [item] = normalizeItems({
+    const { items: [item] } = delegatePlan({
       tasks: [{ prompt: 'x', category: 'quick' }],
       load_skills: ['debugging'],
       task_summary: 'batch label',
@@ -170,7 +171,7 @@ describe('normalizeItems', () => {
   })
 
   it('passes an item-level mode through over the top-level value', () => {
-    const [a, b] = normalizeItems({
+    const { items: [a, b] } = delegatePlan({
       mode: 'continuable',
       tasks: [
         { prompt: 'x', category: 'quick', mode: 'one-shot' },
@@ -182,7 +183,7 @@ describe('normalizeItems', () => {
   })
 
   it('rejects an unknown mode value', () => {
-    expect(() => normalizeItems({ category: 'quick', prompt: 'x', mode: 'sticky' })).toThrow(/unknown mode/)
+    expect(() => delegatePlan({ category: 'quick', prompt: 'x', mode: 'sticky' })).toThrow(/unknown mode/)
   })
 })
 
