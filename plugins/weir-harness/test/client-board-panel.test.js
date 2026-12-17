@@ -411,15 +411,19 @@ test('the panel renders loading → grouped list → detail → create form with
   const { exports: panel } = await loadClientChunk('lib/client.blackboard-panel.js', requireStubFor(reactStub))
   const { BlackboardPanel } = panel
   const entry = { ...ROWS[0], content: 'the full evidence body' }
+  let changes = 0
   const remote = fakeRemote({
     list: () => okEnvelope({ entries: ROWS }),
     read: () => okEnvelope({ entries: [entry] }),
+    apply: () => okEnvelope({ acquired: true, token: 'token', expiresAt: Date.now() + 5000 }),
+    write: () => okEnvelope({ ok: true, revision: 1 }),
   })
   const props = {
     sessionId: 's1',
     model,
     t: (key) => key, // every dictionary lookup "misses" → in-code fallbacks render
     callBoard: remote.rawCall,
+    onBoardChanged: () => { changes++ },
     pollMs: 0, // no intervals under the synchronous effect stub
     watchMs: 0,
   }
@@ -485,6 +489,12 @@ test('the panel renders loading → grouped list → detail → create form with
   expect(findAll(validated, (node) => node.children === 'Required.').length).toBe(3)
   // no write ever hit the wire
   expect(remote.calls.filter((call) => call.endpoint === 'weirBlackboard/write')).toHaveLength(0)
+  expect(changes).toBe(0)
+  const fields = findAll(validated, node => ['input', 'textarea'].includes(node.__type) && typeof node.onChange === 'function')
+  for (const node of fields) if (!node.placeholder?.startsWith('Entry keys')) node.onChange({ target: { value: node.__type === 'textarea' ? 'evidence' : 'new-key' } })
+  findAll(renderOnce(), node => node.children === 'Save')[0].onClick()
+  await flush()
+  expect(changes).toBe(1)
 
   // hook-count stability across every transition (React #310 guard)
   expect(new Set(renders).size).toBe(1)

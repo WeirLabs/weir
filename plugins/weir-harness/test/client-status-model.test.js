@@ -41,7 +41,7 @@ test('groups supervised members, coalesces identities, and floats urgent or acti
     [null, [{ key: 'job:pending', child: pending }, { key: 'child:independent', child: independent }]],
   ])
   assert.deepEqual(model.childSummary(child), {
-    label: 'resolved', state: 'Retrying', tone: 'attention', lane: 'Worktree', retries: 'Retry 2', elapsed: null, summary: 'Checking examples',
+    label: 'resolved', state: 'Auto-retrying', tone: 'activity', lane: 'Worktree', retries: 'Retry 2', elapsed: null, summary: 'Checking examples',
   })
   assert.equal(model.childSummary(independent).state, 'Idle')
   assert.equal(model.childSummary(independent).tone, 'neutral')
@@ -60,28 +60,19 @@ test('gate copy and tone distinguish real holds from clear idle state', () => {
   assert.equal(model.notifyGateTone({}), null)
 })
 
-test('dock summary stays quiet when idle and highlights active orchestration facts', () => {
-  assert.deepEqual(model.dockSummary({ isWeir: true, phase: 'idle', activeChildrenCount: 0, notifyGate: {} }), [])
-  assert.deepEqual(model.dockSummary({
-    isWeir: true, phase: 'idle', activeChildrenCount: 0, notifyGate: {},
-    telemetry: { mode: { label: 'Default' }, context: { ratio: 0.22, level: 'normal' } },
-  }), [])
-  assert.deepEqual(model.dockSummary({
-    isWeir: true, phase: 'waiting_children', activeChildrenCount: 2,
-    episode: { elapsedMs: 134000 }, notifyGate: { awaitingChildren: true },
-  }), ['2 active', '2m 14s'])
-  assert.deepEqual(model.dockSummary({
-    isWeir: true, phase: 'waiting_user', activeChildrenCount: 0,
-    notifyGate: { waitingUser: true },
-  }), ['Waiting for your response'])
+test('prioritizes blocked supervision over auto retry, removing generic duplicate seats', () => {
+  const rows = model.supervised([{ childId: 'a', status: 'running' }, { childId: 'b', jobId: 'x', status: 'running' },
+    { childId: 'c', group: 'lane:docs', status: 'retrying' }, { jobId: 'x', status: 'blocked', group: 'review' }])
+  assert.deepEqual(rows.map(row => row.child.childId), ['b', 'c'])
+  assert.equal(rows[0].child.status, 'blocked')
 })
 
-test('polls only visible Weir sessions with activity or an open popover', () => {
+test('polls only visible Weir sessions with activity', () => {
   assert.equal(model.POLL_MS, 2000)
   for (const snapshot of [null, { isWeir: false, phase: 'running' }, { isWeir: true, phase: 'idle' }, { isWeir: true, phase: 'waiting_children' }]) {
-    for (const popoverOpen of [false, true]) for (const hidden of [false, true]) {
-      const expected = !hidden && (snapshot?.isWeir === true && (snapshot.phase === 'waiting_children' || popoverOpen))
-      assert.equal(model.shouldPoll({ snapshot, popoverOpen, hidden }), expected)
+    for (const hidden of [false, true]) {
+      const expected = !hidden && snapshot?.isWeir === true && snapshot.phase === 'waiting_children'
+      assert.equal(model.shouldPoll({ snapshot, hidden }), expected)
     }
   }
 })
@@ -95,9 +86,9 @@ test('local 1s clock ticks active episodes and running children without moving i
       { childId: 'b', status: 'completed', elapsedMs: 9000 },
     ],
   }
-  assert.equal(model.shouldTick({ snapshot: active, popoverOpen: false, hidden: false }), true)
-  assert.equal(model.shouldTick({ snapshot: active, popoverOpen: false, hidden: true }), false)
-  assert.equal(model.shouldTick({ snapshot: { isWeir: true, phase: 'idle', episode: { elapsedMs: 5000 } }, popoverOpen: true, hidden: false }), false)
+  assert.equal(model.shouldTick({ snapshot: active, hidden: false }), true)
+  assert.equal(model.shouldTick({ snapshot: active, hidden: true }), false)
+  assert.equal(model.shouldTick({ snapshot: { isWeir: true, phase: 'idle', episode: { elapsedMs: 5000 } }, hidden: false }), false)
   assert.equal(model.nextTickDelayMs(active, 0), 660)
   assert.equal(model.nextTickDelayMs({ isWeir: true, phase: 'running', episode: { elapsedMs: 9980 } }, 0), 1000)
   const projected = model.projectLiveElapsed(active, 1000)

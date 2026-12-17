@@ -2,18 +2,16 @@ window.__ModuleLoader__.load({
   id: "weir-harness",
   chunk: "client.status-view.js",
   factory: (require) => {
-    const { useEffect, useLayoutEffect, useId, useMemo, useRef, useSyncExternalStore } = require("react");
+    const { useState, useMemo, useSyncExternalStore } = require("react");
     const { jsx, jsxs } = require("react/jsx-runtime");
-    const { createPortal } = require("react-dom");
-    const empty = { snapshot: null, popover: null, receivedAt: 0, now: 0 };
-
-    // The composer status badge owns one reader, timer and popover per session.
-    // Native status/projection changes also wake an otherwise idle reader.
+    const empty = { snapshot: null, stale: false, receivedAt: 0, now: 0 };
+    // Only committed panel subscribers need a clock; the dock observes facts.
     function createStatusReader({ model, fetchView, subscribeSession, document }) {
       const sessions = new Map();
       function session(id) {
         let state = empty, timer, tickTimer, request, refreshPending = false, queued = false;
         const listeners = new Set();
+        const clocks = new Set();
         let offSession;
         const publish = (next) => {
           state = next;
@@ -21,31 +19,30 @@ window.__ModuleLoader__.load({
         };
         const scheduleTick = () => {
           clearTimeout(tickTimer);
-          if (!listeners.size || !model.shouldTick?.({ snapshot: state.snapshot, popoverOpen: !!state.popover, hidden: document.hidden })) return;
+          if (!clocks.size || !model.shouldTick?.({ snapshot: state.snapshot, hidden: document.hidden })) return;
           const delta = Math.max(0, state.now - state.receivedAt);
           const delay = model.nextTickDelayMs ? model.nextTickDelayMs(state.snapshot, delta) : 1000;
           tickTimer = setTimeout(() => {
             if (!listeners.size || document.hidden) return;
-            publish({ ...state, now: Date.now() });
+            publish({ ...state, now: Math.max(state.now, Date.now()) });
             scheduleTick();
           }, delay);
         };
-        const close = (restoreFocus = true) => {
-          const { popover } = state;
-          if (!popover) return;
-          publish({ ...state, popover: null });
-          if (restoreFocus && popover.anchor.isConnected) popover.anchor.focus({ preventScroll: true });
-          schedule();
-          scheduleTick();
-        };
         const schedule = () => {
           clearTimeout(timer);
-          if (listeners.size && !request && model.shouldPoll({ snapshot: state.snapshot, popoverOpen: !!state.popover, hidden: document.hidden })) {
+          if (listeners.size && !request && model.shouldPoll({ snapshot: state.snapshot, hidden: document.hidden })) {
             timer = setTimeout(read, model.POLL_MS);
           }
         };
         const stabilizeSnapshot = (prev, next) => {
           if (!next?.isWeir || next.phase === "idle" || prev.snapshot?.phase === "idle") return next;
+          if (prev.snapshot?.presetId !== next.presetId) return next;
+          const previous = model.projectLiveElapsed?.(prev.snapshot, Math.max(0, prev.now - prev.receivedAt));
+          if (previous?.children && Array.isArray(next.children)) next = { ...next, children: next.children.map(child => {
+            const old = previous.children.find(c => child.childId ? c.childId === child.childId : child.jobId && c.jobId === child.jobId);
+            return old?.elapsedMs > child.elapsedMs && Number.isFinite(child.elapsedMs) && old.status === child.status && old.startedAt === child.startedAt
+              ? { ...child, elapsedMs: old.elapsedMs } : child;
+          }) };
           if (!Number.isFinite(next.episode?.elapsedMs) || !Number.isFinite(prev.snapshot?.episode?.elapsedMs)) return next;
           const prevStart = prev.snapshot.episode.startedAt;
           const nextStart = next.episode.startedAt;
@@ -63,14 +60,16 @@ window.__ModuleLoader__.load({
           const startedAt = Date.now();
           try {
             const raw = await fetchView(id, controller.signal);
-            if (request !== controller || raw?.sessionId !== id) return;
+            if (request !== controller) return;
+            if (raw?.sessionId !== id || typeof raw.isWeir !== "boolean") throw new Error("Invalid session snapshot");
             const now = Date.now();
             const receivedAt = now - Math.floor(Math.max(0, now - startedAt) / 2);
             const snapshot = stabilizeSnapshot(state, raw);
-            if (!snapshot.isWeir) close(false);
-            publish({ ...state, snapshot, receivedAt, now });
+            publish({ snapshot, receivedAt, now, stale: false });
             scheduleTick();
-          } catch { /* Keep the last observation; never block the conversation. */ }
+          } catch {
+            if (request === controller) publish({ ...state, stale: true });
+          }
           finally {
             if (request === controller) {
               request = null;
@@ -94,32 +93,31 @@ window.__ModuleLoader__.load({
         const onVisibility = () => { if (document.hidden) pause(); else refresh(); };
         const store = {
           getSnapshot: () => state,
-          subscribe(listener) {
+          refresh,
+          subscribe(listener, clock = true) {
+            if (clock) clocks.add(listener);
             // acquire() is called by the subscribing component after commit.
             listeners.add(listener);
             if (listeners.size === 1) {
               offSession = subscribeSession?.(id, refresh);
               document.addEventListener("visibilitychange", onVisibility);
-              refresh();
+              document.defaultView?.addEventListener("focus", refresh);
             }
+            if (!request) refresh();
+            scheduleTick();
             return () => {
               listeners.delete(listener);
+              clocks.delete(listener);
+              if (!clocks.size) clearTimeout(tickTimer);
               if (listeners.size) return;
               pause();
               offSession?.();
               document.removeEventListener("visibilitychange", onVisibility);
+              document.defaultView?.removeEventListener("focus", refresh);
               state = empty;
               if (sessions.get(id) === store) sessions.delete(id);
             };
           },
-          toggle(anchor, owner) {
-            if (!state.snapshot?.isWeir) return;
-            if (state.popover) { close(); return; }
-            publish({ ...state, popover: { anchor, owner } });
-            scheduleTick();
-            refresh();
-          },
-          close,
         };
         return store;
       }
@@ -211,255 +209,82 @@ window.__ModuleLoader__.load({
       };
     }
 
-    const icon = (d, size = 14) => jsx("svg", {
-      width: size, height: size, viewBox: "0 0 16 16", fill: "none", "aria-hidden": true,
-      stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round",
-      children: jsx("path", { d }),
-    });
-    const arrowRightIcon = () => icon("M6 4.2 9.8 8 6 11.8", 12);
-    const arrowUpRightIcon = () => icon("M5 11 11 5M6.2 5H11v4.8", 12);
-
     const dot = (tone, size) => jsx("span", { className: "weir-status-dot", "data-tone": tone, "data-size": size, "aria-hidden": true });
-    const phaseLabel = (phase, model, t) => {
-      const { tone, label } = model.phasePresentation(phase);
-      return jsxs("span", { className: "weir-status-phase", children: [dot(tone), jsx("span", { className: "weir-status-phase-label weir-ui-truncate", children: t(label) })] });
-    };
-    const driverNote = (driver, t) => {
-      if (!driver) return null;
-      if (driver.retrying) return { text: t("driverRetrying"), tone: "attention" };
-      if (!driver.enabled) return { text: t("driverOff"), tone: "neutral" };
-      if (!driver.armed || driver.pausedReason) return { text: t("driverPaused"), tone: "neutral" };
-      return null;
-    };
-    const contextMetric = (context, t) => {
-      const level = ["normal", "soft", "hard"].includes(context?.level) ? context.level : null;
-      const pct = Number.isFinite(context?.ratio) ? `${Math.round(context.ratio * 100)}%` : null;
-      const tone = level === "hard" ? "error" : level === "soft" ? "attention" : "neutral";
-      if (pct && (level === "soft" || level === "hard")) return { value: pct, sub: t(level), tone };
-      if (pct) return { value: pct, sub: null, tone };
-      return { value: level ? t(level) : t("unavailable"), sub: null, tone };
-    };
-
-    function StatusDetails({ snapshot, model, t, openSession, openWorktrees, openBlackboard, close }) {
-      const { mode, todos, todoDriver, context, worktree, blackboard } = snapshot.telemetry ?? {};
-      const phase = model.phasePresentation(snapshot.phase);
-      const gateKey = model.notifyGateSummary(snapshot.notifyGate);
-      const gateTone = model.notifyGateTone(snapshot.notifyGate);
-      const groups = model.groupChildren(snapshot.children);
-      const totalChildren = groups.reduce((sum, [, rows]) => sum + rows.length, 0);
-      const activeCount = snapshot.activeChildrenCount ?? 0;
-      const elapsed = Number.isFinite(snapshot.episode?.elapsedMs) && snapshot.episode.elapsedMs > 0
-        ? model.formatDuration(snapshot.episode.elapsedMs, t) : null;
-      const ctxInfo = contextMetric(context, t);
-      const masking = model.maskingSummary(context?.masking, t);
-      const todoSub = driverNote(todoDriver, t);
-      const todoValue = Number.isFinite(todos?.completed) && Number.isFinite(todos?.total)
-        ? `${todos.completed}/${todos.total}` : t("unavailable");
-
-      function navigate(action) {
-        close();
-        action();
-      }
-      const shortcutTile = (labelKey, count, open) => {
-        const display = Number.isFinite(count) ? String(count) : t("unavailable");
-        const content = [
-          jsx("span", { className: "weir-status-shortcut-label weir-ui-truncate", children: t(labelKey) }, "label"),
-          jsxs("span", { className: "weir-status-shortcut-right", children: [
-            jsx("span", { className: "weir-status-shortcut-count", children: display }, "count"),
-            open ? jsx("span", { className: "weir-status-shortcut-arrow", children: arrowUpRightIcon() }, "arrow") : null,
-          ] }, "right"),
-        ];
-        return open
-          ? jsx("button", { type: "button", className: "weir-status-shortcut", onClick: () => navigate(open), children: content }, labelKey)
-          : jsx("div", { className: "weir-status-shortcut", "data-static": "true", children: content }, labelKey);
-      };
-
+    const join = (...parts) => parts.filter(Boolean).join(" · ");
+    function Orchestration({ snapshot, model, ui, t, childAction, stale }) {
+      const [details, setDetails] = useState(false);
+      const [expanded, setExpanded] = useState(false);
+      const [all, setAll] = useState(false);
+      const { mode, todos, todoDriver: driver, context } = snapshot.telemetry ?? {};
+      const gate = model.notifyGateSummary(snapshot.notifyGate);
+      const pressure = ["soft", "hard", "normal"].includes(context?.level) && t(context.level);
+      const ratio = Number.isFinite(context?.ratio) && `${Math.round(context.ratio * 100)}%`;
+      const compact = context?.compactionState === "pending" ? t("compactPending") : context?.compactionState === "blocked" && t("compactBlocked");
+      const progress = Number.isInteger(todos?.completed) && todos.total > 0 && `${todos.completed}/${todos.total}`;
+      const note = driver && (driver.retrying ? t("driverRetrying") : !driver.enabled ? t("driverOff") :
+        driver.pausedReason || !driver.armed ? join(t("driverPaused"), driver.pausedReason) : t("driverArmed"));
+      const lines = [gate !== "gateClear" && t(gate), compact, mode?.label && join(t("modeLabel"), mode.label),
+        (ratio || pressure) && join(t("contextLabel"), ratio, pressure), model.maskingSummary(context?.masking, t), note].filter(Boolean);
+      const elapsed = snapshot.episode?.elapsedMs > 0 && model.formatDuration(snapshot.episode.elapsedMs, t);
+      const phase = snapshot.phase === "needs_adjudication" && (driver?.retrying || compact) ? (driver?.retrying ? note : compact) : t(model.phasePresentation(snapshot.phase).label);
+      const rows = model.supervised(snapshot.children);
+      const top = rows.length && model.childSummary(rows[0].child, t);
+      const Row = ui.SessionRow;
+      const status = snapshot.phase !== "idle" ? join(phase, elapsed) : lines.length ? t("details") : null;
       return [
-        jsxs("header", { className: "weir-status-hero", children: [
-          jsxs("div", { className: "weir-status-hero-row", children: [
-            jsxs("div", { className: "weir-status-hero-main", children: [
-              dot(phase.tone, "lg"),
-              jsx("strong", { className: "weir-status-hero-title weir-ui-truncate", children: t(phase.label) }),
-            ] }),
-            elapsed ? jsx("span", { className: "weir-status-hero-elapsed", children: elapsed }) : null,
-          ] }),
-          gateTone ? jsx("div", { className: "weir-status-banner", "data-tone": gateTone, children: t(gateKey) }) : null,
-        ] }, "hero"),
-
-        jsxs("section", { className: "weir-status-section", "aria-label": t("children"), children: [
-          jsxs("div", { className: "weir-status-section-head", children: [
-            jsx("span", { className: "weir-status-section-label", children: t("children") }),
-            activeCount > 0
-              ? jsx("span", { className: "weir-status-section-count", "data-tone": "activity", children: t("active", { count: activeCount }) })
-              : totalChildren > 0
-                ? jsx("span", { className: "weir-status-section-count", children: t("totalChildren", { count: totalChildren }) })
-                : null,
-          ] }),
-          groups.length ? jsx("div", { className: "weir-status-child-list", children: groups.flatMap(([group, rows]) => [
-            group === null ? null : jsx("div", { className: "weir-status-group", title: group, children: group }, `group:${group}`),
-            ...rows.map(({ key, child }) => {
-              const info = model.childSummary(child, t);
-              const navigable = Boolean(child.childId && openSession);
-              const subLine = [info.lane, info.retries].filter(Boolean).join(" · ");
-              const inner = [
-                jsxs("div", { className: "weir-status-child-top", children: [
-                  jsxs("span", { className: "weir-status-child-identity", children: [
-                    dot(info.tone),
-                    jsx("span", { className: "weir-status-child-name weir-ui-truncate", title: info.label, children: info.label }),
-                  ] }),
-                  jsxs("span", { className: "weir-status-child-status", children: [
-                    jsx("span", { className: "weir-status-child-state", "data-tone": info.tone, children: info.state }),
-                    info.elapsed ? jsx("span", { className: "weir-status-child-elapsed", children: info.elapsed }) : null,
-                    navigable ? jsx("span", { className: "weir-status-child-arrow", children: arrowRightIcon() }) : null,
-                  ] }),
-                ] }, "top"),
-                subLine ? jsx("div", { className: "weir-status-child-sub", children: subLine }, "sub") : null,
-                info.summary ? jsx("div", { className: "weir-status-child-note weir-ui-truncate", title: info.summary, children: info.summary }, "note") : null,
-              ];
-              return navigable
-                ? jsx("button", { type: "button", className: "weir-status-child", "data-interactive": "true", onClick: () => navigate(() => openSession(child.childId)), children: inner }, key)
-                : jsx("div", { className: "weir-status-child", children: inner }, key);
-            }),
-          ]) }) : jsx("div", { className: "weir-status-empty", children: t("noChildren") }),
-        ] }, "children"),
-
-        jsxs("footer", { className: "weir-status-footer", children: [
-          jsxs("div", { className: "weir-status-metrics", children: [
-            jsxs("div", { className: "weir-status-metric", children: [
-              jsx("span", { className: "weir-status-metric-label", children: t("modeLabel") }),
-              jsx("span", { className: "weir-status-metric-value weir-ui-truncate", title: mode?.label ?? undefined, children: mode?.label ?? t("unavailable") }),
-            ] }, "mode"),
-            jsxs("div", { className: "weir-status-metric", children: [
-              jsx("span", { className: "weir-status-metric-label", children: t("contextLabel") }),
-              jsx("span", { className: "weir-status-metric-value", "data-tone": ctxInfo.tone, children: ctxInfo.value }),
-              ctxInfo.sub ? jsx("span", { className: "weir-status-metric-sub", "data-tone": ctxInfo.tone, children: ctxInfo.sub }) : null,
-              masking ? jsx("span", { className: "weir-status-metric-sub", children: masking }) : null,
-            ] }, "context"),
-            jsxs("div", { className: "weir-status-metric", children: [
-              jsx("span", { className: "weir-status-metric-label", children: t("todosLabel") }),
-              jsx("span", { className: "weir-status-metric-value", children: todoValue }),
-              todoSub ? jsx("span", { className: "weir-status-metric-sub", "data-tone": todoSub.tone, children: todoSub.text }) : null,
-            ] }, "todos"),
-          ] }),
-          jsxs("div", { className: "weir-status-shortcuts", children: [
-            shortcutTile("worktreesLabel", worktree?.activeCount, openWorktrees),
-            shortcutTile("blackboardLabel", blackboard?.entryCount, openBlackboard),
-          ] }),
-        ] }, "footer"),
+        status || stale ? jsx(Row, { kind: "run", wrap: true, label: join(status, stale && t("stale")),
+          ...(lines.length ? { expanded: details, action: () => setDetails(!details) } : {}) }, "run") : null,
+        details && lines.length ? jsx("div", { className: "weir-panel-detail", children: lines.map((line, i) => jsx("div", { children: line }, i)) }, "detail") : null,
+        top ? jsx(Row, { kind: "supervision", label: join(top.state, top.retries), detail: top.label,
+          warning: top.tone === "attention", expanded, action: () => setExpanded(!expanded) }, "supervision") : null,
+        ...(expanded ? rows.slice(0, all ? undefined : 4).map(({ key, child }) => {
+          const info = model.childSummary(child, t);
+          return jsx(Row, { kind: "member", label: join(info.label, info.state, info.elapsed),
+            detail: join(child.group ?? (child.lane?.startsWith?.("lane:") && child.lane), info.lane, info.retries, info.summary),
+            action: childAction(child.childId), warning: child.status === "blocked", wrap: true }, key);
+        }) : []),
+        expanded && rows.length > 4 ? jsx(Row, { kind: "more", label: t(all ? "less" : "more"), expanded: all, action: () => setAll(!all) }, "more") : null,
+        progress ? jsx(Row, { kind: "todos", label: join(t("todosLabel"), progress), detail: driver && !driver.armed || driver?.retrying || driver?.pausedReason ? note : null }, "tasks") : null,
       ];
     }
 
-    function placePopover(anchor, panel, window, surface) {
-      const viewport = window.visualViewport;
-      const leftEdge = (viewport?.offsetLeft ?? 0) + 8;
-      const topEdge = (viewport?.offsetTop ?? 0) + 8;
-      const width = Math.max(0, (viewport?.width ?? window.innerWidth) - 16);
-      const height = Math.max(0, (viewport?.height ?? window.innerHeight) - 16);
-      const bottomEdge = topEdge + height;
-      const rect = anchor.getBoundingClientRect();
-      const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
-      const panelWidth = Math.min(340, width);
-      panel.style.width = `${panelWidth}px`;
-      const wantedHeight = Math.min(440, panel.scrollHeight);
-      const below = clamp(rect.bottom + 6, topEdge, bottomEdge);
-      const above = clamp(rect.top - 6, topEdge, bottomEdge);
-      const flip = wantedHeight > bottomEdge - below && above - topEdge > bottomEdge - below;
-      const maxHeight = Math.min(440, flip ? above - topEdge : bottomEdge - below);
-      panel.style.maxHeight = `${maxHeight}px`;
-      const preferredLeft = Number.isFinite(rect.left) ? rect.left : rect.right - panelWidth;
-      panel.style.left = `${clamp(preferredLeft, leftEdge, leftEdge + width - panelWidth)}px`;
-      panel.style.top = `${flip ? above - Math.min(wantedHeight, maxHeight) : below}px`;
+    function Warning({ blocked, lanes, t, childAction, tabAction, panelAvailable, stale }) {
+      const moved = lanes?.summary?.baseMoved === true;
+      if (!moved && !blocked.length) return null;
+      const action = moved ? !blocked.length && tabAction("weir-worktrees") : blocked.length === 1 && childAction(blocked[0].child.childId);
+      const label = join(moved && t("moved"), blocked.length && t("blockedCount", { count: blocked.length }),
+        ((moved && lanes.stale) || (blocked.length && stale)) && t("stale"), !action && panelAvailable && t("location"));
+      return jsx(action ? "button" : "span", { "data-weir-warning": "", className: "weir-panel-warning",
+        ...(action ? { type: "button", onClick: action } : {}), children: label });
     }
 
-    function WeirStatusPopover({ anchor, id, close, ...props }) {
-      const panel = useRef(null);
-      const document = anchor?.ownerDocument;
-      useLayoutEffect(() => {
-        const node = panel.current;
-        const window = document?.defaultView;
-        if (!node || !window) return;
-        node.showPopover?.();
-        const place = event => { if (event?.target !== node) placePopover(anchor, node, window); };
-        place();
-        node.focus({ preventScroll: true });
-        const observer = window.ResizeObserver ? new window.ResizeObserver(() => place()) : null;
-        observer?.observe(anchor);
-        observer?.observe(node);
-        window.addEventListener("resize", place);
-        window.addEventListener("scroll", place, true);
-        window.visualViewport?.addEventListener("resize", place);
-        window.visualViewport?.addEventListener("scroll", place);
-        const onOutside = event => {
-          const trigger = event.target?.closest?.("[data-weir-status-trigger]");
-          if (trigger?.dataset.weirStatusTrigger === props.snapshot.sessionId || node.contains(event.target)) return;
-          close();
-        };
-        const onKey = event => {
-          if (event.key !== "Escape") return;
-          event.preventDefault();
-          event.stopPropagation();
-          close();
-        };
-        document.addEventListener("click", onOutside, true);
-        document.addEventListener("keydown", onKey, true);
-        return () => {
-          document.removeEventListener("click", onOutside, true);
-          document.removeEventListener("keydown", onKey, true);
-          window.removeEventListener("resize", place);
-          window.removeEventListener("scroll", place, true);
-          window.visualViewport?.removeEventListener("resize", place);
-          window.visualViewport?.removeEventListener("scroll", place);
-          observer?.disconnect();
-          node.hidePopover?.();
-        };
-      }, [anchor, close, document, props.snapshot?.sessionId]);
-      if (!props.snapshot?.isWeir || !document?.body) return null;
-      return createPortal(jsx("div", {
-        ref: panel, id, role: "dialog", tabIndex: -1, "aria-label": props.t("title"),
-        className: "weir-ui-overlay weir-status-popover", "data-weir-status-popover": "",
-        popover: typeof document.defaultView?.HTMLElement?.prototype.showPopover === "function" ? "manual" : undefined,
-        children: jsx(StatusDetails, { ...props, close }),
-      }), document.body);
-    }
-
-    function WeirStatusDockBar({ sessionId, reader, model, ui, t, ...navigation }) {
+    function SessionSurface({ reader, sessionId, preset, warning, model, t, ui, LaneSource, LeaseRow, ...navigation }) {
       const store = useMemo(() => ({
-        subscribe: listener => reader.acquire(sessionId).subscribe(listener),
+        subscribe: listener => reader.acquire(sessionId).subscribe(listener, !warning),
         getSnapshot: () => reader.get(sessionId)?.getSnapshot() ?? empty,
-      }), [reader, sessionId]);
-      const { snapshot, popover, receivedAt, now } = useSyncExternalStore(store.subscribe, store.getSnapshot);
-      const id = useId();
-      const ownsPopover = popover?.owner === id;
-      const active = reader.get(sessionId);
-      useEffect(() => () => {
-        const current = reader.get(sessionId);
-        if (current?.getSnapshot().popover?.owner === id) current.close(false);
-      }, [reader, sessionId, id]);
-      if (!snapshot?.isWeir) return null;
-      const liveSnapshot = model.projectLiveElapsed ? model.projectLiveElapsed(snapshot, Math.max(0, now - receivedAt)) : snapshot;
-      const phase = model.phasePresentation(liveSnapshot.phase);
-      const summary = model.dockSummary(liveSnapshot, t).join(" · ");
-      const gateTone = model.notifyGateTone(liveSnapshot.notifyGate);
-      const button = jsxs("button", {
-        type: "button",
-        className: "weir-status-dock",
-        "data-tone": phase.tone,
-        "data-weir-status-trigger": sessionId,
-        "data-weir-status-surface": "dock",
-        "aria-haspopup": "dialog",
-        "aria-expanded": ownsPopover,
-        "aria-controls": ownsPopover ? id : undefined,
-        title: gateTone ? t(model.notifyGateSummary(liveSnapshot.notifyGate)) : t("title"),
-        onClick: event => reader.get(sessionId)?.toggle(event.currentTarget, id),
-        children: [
-          phaseLabel(liveSnapshot.phase, model, t),
-          summary ? jsx("span", { className: "weir-status-dock-summary weir-ui-truncate", children: `· ${summary}` }) : null,
-        ],
-      });
-      const portal = ownsPopover && jsx(WeirStatusPopover, { ...navigation, anchor: popover.anchor, id, close: active.close, snapshot: liveSnapshot, model, ui, t });
-      return jsxs("span", { className: "weir-status-dock-shell", children: [button, portal] });
+      }), [reader, sessionId, warning]);
+      const { snapshot, stale, receivedAt, now } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+      if (snapshot && (snapshot.sessionId !== sessionId || !snapshot.isWeir || snapshot.presetId !== preset)) return null;
+      if (!snapshot && !stale) return null;
+      const live = snapshot && model.projectLiveElapsed(snapshot, Math.max(0, now - receivedAt));
+      const count = snapshot?.telemetry?.blackboard?.entryCount;
+      const board = join(t("blackboardLabel"), Number.isSafeInteger(count) && count >= 0 ? count && t("entries", { count }) : t("unknown"), stale && snapshot && t("stale"));
+      const shared = { ...navigation, sessionId, ui, preset };
+      if (warning) return jsx(LaneSource, { ...shared, warning, render: lanes => jsx(Warning, { ...navigation, t, lanes, stale,
+        blocked: model.supervised(snapshot?.children).filter(({ child }) => child.status === "blocked") }) });
+      return jsxs("div", { "data-weir-session": sessionId, children: [
+        live ? jsx(Orchestration, { ...navigation, snapshot: live, stale, model, ui, t }) : jsx(ui.SessionRow, { kind: "run", label: t("unavailableData") }),
+        jsx(LaneSource, { ...shared, render: lanes => {
+          const s = lanes?.summary;
+          const detail = join(s?.mode && t("modeOn"), s?.active > 0 && t("active", { count: s.active }), s?.awaiting > 0 && t("awaiting", { count: s.awaiting }),
+            s?.movedIds?.join(", "), lanes?.stale ? t("stale") : !lanes ? t("loading") : s?.active == null || s.baseMoved == null || s.mode == null ? t("unavailableData") : null);
+          return jsx(ui.SessionRow, { kind: "worktree", label: join("Worktree", s?.baseMoved && t("moved")), warning: s?.baseMoved,
+            detail, wrap: true, action: lanes?.disabled || lanes?.view?.enabled === false ? undefined : navigation.tabAction("weir-worktrees") });
+        } }),
+        jsx(ui.SessionRow, { kind: "blackboard", wrap: true, label: board, action: navigation.tabAction("weir-blackboard"), title: t("open", { name: board }) }),
+        jsx(LeaseRow, { ...shared, live: snapshot?.live === true }),
+      ] });
     }
-
     function useSidebar(reader, sessionId) {
       const store = useMemo(() => ({
         subscribe: listener => reader.subscribe(sessionId, listener),
@@ -486,6 +311,6 @@ window.__ModuleLoader__.load({
         snapshot.elapsedMs > 0 ? model.formatDuration(snapshot.elapsedMs, t) : null,
       ] }) : null;
     }
-    return { createStatusReader, createSidebarReader, WeirStatusPopover, WeirStatusDockBar, WeirSidebarRowTrailing, WeirSidebarRowHover };
+    return { createStatusReader, createSidebarReader, SessionSurface, Orchestration, Warning, WeirSidebarRowTrailing, WeirSidebarRowHover };
   },
 });

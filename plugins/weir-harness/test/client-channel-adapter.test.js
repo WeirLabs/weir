@@ -356,10 +356,8 @@ describe('client channel adapters (composition root)', () => {
     const { surface } = await loadEntry()
     const { ctx, slotInjects, slotRegistrations } = makeCtx()
     surface.apply(ctx)
-    // The ownership entry: same HTTP channel, now the read-only file-lease
-    // badge (edit-lock rebuild D13).
-    const leaseEntry = registrationById(slotInjects, slotRegistrations, 'weir-file-lease')
-    const fetchView = leaseEntry.definition.inject('s1').fetchView
+    const leaseEntry = registrationById(slotInjects, slotRegistrations, 'weir-session')
+    const fetchView = () => leaseEntry.definition.inject('s1').fetchLease('s1')
 
     const originalFetch = globalThis.fetch
     try {

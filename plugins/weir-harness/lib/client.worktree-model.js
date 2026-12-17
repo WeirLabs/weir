@@ -6,7 +6,7 @@ window.__ModuleLoader__.load({
 		var exports = module.exports;
 		Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
 		// Worktree lanes view model: pure helpers shared by every worktree
-		// surface (session row marker, header pill, lanes panel, composer mode
+		// surface (session row marker, session summary, lanes panel, composer mode
 		// switch, tool views). Zero dependencies; every wire value is narrowed
 		// defensively so a malformed view or replayed tool meta never throws.
 		const WORKTREE_PROJECTION_KEY = "weirWorktree";
@@ -68,7 +68,7 @@ window.__ModuleLoader__.load({
 				stat,
 				check,
 				landableTree: str(raw.landableTree),
-				baseMoved: raw.baseMoved === true,
+				baseMoved: typeof raw.baseMoved === "boolean" ? raw.baseMoved : null,
 				watchCount: num(raw.watchCount) ?? 0,
 				watchStates: Array.isArray(raw.watchStates) ? raw.watchStates.filter((entry) => typeof entry === "string") : [],
 				boundChild: str(raw.boundChild),
@@ -102,13 +102,13 @@ window.__ModuleLoader__.load({
 			return {
 				available: raw.available === true,
 				enabled: raw.enabled !== false,
-				mode: raw.mode === true,
+				mode: typeof raw.mode === "boolean" ? raw.mode : null,
 				approveMode: str(raw.approveMode),
 				approveModeSource: str(raw.approveModeSource),
 				error: isObject(raw.error) ? { code: str(raw.error.code) ?? "ERROR", message: str(raw.error.message) ?? "" } : null,
 				repo,
 				lanes,
-				owned: Array.isArray(raw.ownedBySession) ? raw.ownedBySession.filter((entry) => typeof entry === "string") : [],
+				owned: Array.isArray(raw.ownedBySession) && raw.ownedBySession.every(id => typeof id === "string" && id.trim()) && Array.isArray(raw.lanes) && raw.lanes.length === lanes.length ? raw.ownedBySession : null,
 				unmanaged: Array.isArray(raw.unmanaged) ? raw.unmanaged.filter((entry) => typeof entry === "string") : []
 			};
 		}
@@ -120,22 +120,23 @@ window.__ModuleLoader__.load({
 				history: lanes.filter((lane) => FINISHED.includes(lane.state)).sort(byRecent)
 			};
 		}
-		/** Counts for the session marker and header pill (owned lanes only when known). */
-		function summaryOf(view, ownedOnly = true) {
-			if (!isObject(view)) return { active: 0, awaiting: 0, attention: 0, baseMoved: false, mode: false };
-			// Degraded endpoint shapes (WORKTREE_DISABLED / SESSION_NOT_LIVE) and
-			// malformed payloads may lack these arrays — never read .length/.some
-			// on an unchecked field.
-			const all = Array.isArray(view.lanes) ? view.lanes.filter(isObject) : [];
-			const owned = Array.isArray(view.owned) ? view.owned : [];
-			const lanes = ownedOnly && owned.length ? all.filter((lane) => owned.includes(lane.id)) : all;
+		/** Empty ownership is authoritative; inconsistent ownership is not a repository fallback. */
+		function summaryOf(view, ownedOnly = true, sessionId) {
+			const unknown = { active: null, awaiting: null, baseMoved: null, mode: view?.mode ?? null };
+			if (!view?.available || !Array.isArray(view.lanes)) return unknown;
+			const { lanes: all, owned } = view;
+			if (all.some(lane => !lane?.id || !Object.hasOwn(TONE, lane.state)) || new Set(all.map(lane => lane.id)).size !== all.length) return unknown;
+			if (ownedOnly && (!Array.isArray(owned) || new Set(owned).size !== owned.length ||
+				owned.some(id => !all.some(lane => lane.id === id)) || all.some(lane => sessionId && lane.ownerSession && (lane.ownerSession === sessionId) !== owned.includes(lane.id)))) return unknown;
+			const lanes = ownedOnly ? all.filter(lane => owned.includes(lane.id)) : all;
 			const active = lanes.filter((lane) => !FINISHED.includes(lane.state));
 			return {
 				active: active.length,
 				awaiting: active.filter((lane) => lane.state === "awaiting-approval").length,
 				attention: active.filter((lane) => toneOf(lane.state) === "attention").length,
-				baseMoved: active.some((lane) => lane.baseMoved),
-				mode: view.mode === true
+				baseMoved: active.some(lane => lane.baseMoved === true) ? true : active.every(lane => lane.baseMoved === false) ? false : null,
+				movedIds: active.filter(lane => lane.baseMoved === true).map(lane => lane.id),
+				transient: active.some(lane => lane.transient), mode: view.mode
 			};
 		}
 		/** Whether the panel should keep polling (a host-side transition is due). */
@@ -268,12 +269,6 @@ window.__ModuleLoader__.load({
 		// and test/client.test.js’s dictionary union pin.
 		const dictionaries = {
 			en: {
-				worktreePillMode: "Worktree",
-				worktreePillLanes: "Worktree",
-				worktreePillCount: "{n} lane(s)",
-				worktreePillAwaiting: "{n} awaiting approval",
-				worktreePillTitle: "Worktree lanes — open the panel",
-				worktreePillBaseMoved: "The main worktree left the lane base branch; check it out to land",
 				worktreeModeLabel: "Worktree",
 				worktreeModeTitle: "Optional discipline: lanes work without this mode. Turned on, the assistant stops editing files directly and every change goes through isolated lanes.",
 				worktreeModeUnavailable: "Worktree mode unavailable:",
@@ -376,12 +371,6 @@ window.__ModuleLoader__.load({
 				worktreeWait_user: "waiting for your decision",
 			},
 			zh: {
-				worktreePillMode: "Worktree",
-				worktreePillLanes: "Worktree",
-				worktreePillCount: "{n} 条车道",
-				worktreePillAwaiting: "{n} 待批准",
-				worktreePillTitle: "Worktree 车道——打开面板",
-				worktreePillBaseMoved: "主工作区已离开车道基线分支，切回后才能合并",
 				worktreeModeLabel: "Worktree",
 				worktreeModeTitle: "可选纪律：车道随时可用，无需开启。开启后助手不再直接改文件，所有改动走隔离车道。",
 				worktreeModeUnavailable: "Worktree 模式不可用：",

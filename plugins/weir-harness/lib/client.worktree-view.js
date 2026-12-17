@@ -186,58 +186,89 @@ window.__ModuleLoader__.load({
 			if (typeof next.waitFor === "string") return t(`wait_${next.waitFor.replace(/-/g, "_")}`);
 			return "";
 		}
-		/** One read of the host view; never throws. */
-		const read = (fetchView, narrow) => Promise.resolve().then(() => fetchView?.()).then(
-			(value) => {
-				if (value === null || value === undefined) return { view: null, error: null };
-				// Narrow at the boundary: degraded endpoint shapes and malformed
-				// payloads never reach the components as a truthy non-view.
-				if (typeof narrow === "function") {
-					const narrowed = narrow(value);
-					if (narrowed === null) return { view: null, error: "malformed view payload" };
-					return { view: narrowed, error: null };
+		// The right pane observes repository transitions, the panel and warning only owned ones.
+		function createLaneReader({ model, fetchView, commandsList, subscribe, document }) {
+			const sessions = new Map();
+			function create(id) {
+				const listeners = new Map();
+				let state = {}, request, timer, queued, pending, off;
+				const full = () => [...listeners.values()].includes(true);
+				function pause() {
+					clearTimeout(timer);
+					request?.abort(); request = null; pending = false;
 				}
-				return { view: value, error: null };
-			},
-			(reason) => ({ view: null, error: reason instanceof Error ? reason.message : String(reason) })
-		);
+				function schedule() {
+					clearTimeout(timer);
+					if (listeners.size && !request && !document.hidden && (full() ? model.needsPolling(state.view) : state.summary?.transient)) timer = setTimeout(read, 5000);
+				}
+				async function read() {
+					if (!listeners.size || document.hidden) return;
+					if (request) { pending = true; return; }
+					clearTimeout(timer);
+					const controller = request = new AbortController();
+					try {
+						if (!full() && commandsList && !state.view) {
+							const commands = await commandsList(id);
+							if (controller.signal.aborted) return;
+							if (!full() && !commands.some(c => c?.name === "worktree")) { state = { disabled: true }; return; }
+						}
+						const raw = await fetchView(id, controller.signal);
+						if (controller.signal.aborted) return;
+						const view = model.narrowView(raw);
+						if (!view || typeof raw.available !== "boolean" || (view.available && !Array.isArray(raw.lanes))) throw Error("Invalid lane view");
+						let summary = model.summaryOf(view, true, id);
+						const stale = summary.baseMoved == null && state.summary?.baseMoved != null;
+						if (stale) summary = { ...state.summary, mode: summary.mode ?? state.summary.mode, transient: false };
+						state = { view, summary, stale };
+					} catch {
+						if (!controller.signal.aborted) state = { ...state, stale: !!state.view, error: true };
+					} finally {
+						if (request === controller) {
+							request = null;
+							for (const listener of listeners.keys()) listener();
+							if (pending) { pending = false; refresh(); } else schedule();
+						}
+					}
+				}
+				function refresh() {
+					if (queued) return;
+					queued = true;
+					queueMicrotask(() => { queued = false; void read(); });
+				}
+				const visibility = () => document.hidden ? pause() : refresh();
+				return { snapshot: () => state, refresh, attach(listener, repository) {
+					listeners.set(listener, repository);
+					if (listeners.size === 1) {
+						off = subscribe?.(id, refresh);
+						document.addEventListener("visibilitychange", visibility);
+						document.defaultView?.addEventListener("focus", refresh);
+					}
+					if (!request) refresh();
+					return () => {
+						listeners.delete(listener);
+						if (listeners.size) return schedule();
+						pause(); off?.(); sessions.delete(id);
+						document.removeEventListener("visibilitychange", visibility);
+						document.defaultView?.removeEventListener("focus", refresh);
+					};
+				} };
+			}
+			return {
+				get: id => sessions.get(id)?.snapshot(), refresh: id => sessions.get(id)?.refresh(),
+				subscribe(id, listener, full) {
+					if (!sessions.has(id)) sessions.set(id, create(id));
+					return sessions.get(id).attach(listener, full);
+				},
+			};
+		}
 		const useOwnedLanes = (props) => {
 			const hook = typeof props.useProjection === "function" ? props.useProjection : null;
 			const state = hook ? hook(props.WORKTREE_PROJECTION_KEY) : undefined;
 			return state && typeof state === "object" ? state : undefined;
 		};
-		/** Shared read+refresh loop: reads on mount, on demand, and while a lane is in transition. */
-		function useLaneView(props, enabled, intervalMs) {
-			const [state, setState] = react.useState({ view: null, error: null });
-			const [tick, setTick] = react.useState(0);
-			const refresh = () => read(props.fetchView, props.narrowView).then((next) => setState(next));
-			react.useEffect(() => {
-				if (!enabled) return undefined;
-				let alive = true;
-				read(props.fetchView, props.narrowView).then((next) => { if (alive) setState(next); });
-				return () => { alive = false; };
-			}, [enabled, tick]);
-			const polling = enabled && props.needsPolling?.(state.view);
-			react.useEffect(() => {
-				if (!polling) return undefined;
-				const timer = setInterval(() => { read(props.fetchView, props.narrowView).then((next) => setState(next)); }, intervalMs ?? 5000);
-				return () => clearInterval(timer);
-			}, [polling, intervalMs]);
-			return { state, refresh, reload: () => setTick((value) => value + 1) };
-		}
-		/** True when the session offers the /worktree command (capability gate). */
-		function useCommandPresence(props) {
-			const [available, setAvailable] = react.useState(null);
-			react.useEffect(() => {
-				if (!props.sessionId) { setAvailable(false); return undefined; }
-				let alive = true;
-				Promise.resolve(props.commandsList?.(props.sessionId)).then(
-					(list) => { if (alive) setAvailable(Array.isArray(list) && list.some((entry) => entry?.name === "worktree")); },
-					() => { if (alive) setAvailable(false); }
-				);
-				return () => { alive = false; };
-			}, [props.sessionId]);
-			return available;
+		function useLaneView(reader, id, full) {
+			const subscribe = react.useMemo(() => listener => id ? reader.subscribe(id, listener, full) : () => {}, [reader, id, full]);
+			return react.useSyncExternalStore(subscribe, () => reader.get(id));
 		}
 		/** U1 — session list row marker: branch glyph + active count, amber when approval waits. */
 		function WorktreeRowMarker(props) {
@@ -260,49 +291,9 @@ window.__ModuleLoader__.load({
 				],
 			});
 		}
-		/** U2 — session header status pill: the same bordered badge as the blackboard
-		 * header entry (branch glyph + label) on a neutral base; warning tone on
-		 * awaiting/base-moved, click opens the panel. */
-		const statusPillStyle = {
-			display: "inline-flex", alignItems: "center", gap: "5px",
-			padding: "1px 7px", fontSize: "var(--dsw-font-xxxs-11-font-size)", lineHeight: "var(--dsw-font-xxxs-11-line-height)", fontWeight: 600,
-			color: "var(--dsw-alias-label-secondary)", cursor: "pointer", background: "none",
-			border: "0.5px solid var(--dsw-alias-border-l3)",
-			borderRadius: "var(--dsw-radius-sm)"
-		};
-		function WorktreeStatusPill(props) {
-			const available = useCommandPresence(props);
-			const enabled = available === true;
-			const { state } = useLaneView(props, enabled);
-			if (!enabled) return null;
-			const view = state.view;
-			const summary = props.summaryOf(view, true);
-			const t = props.t;
-			const label = summary.mode ? t("pillMode") : t("pillLanes");
-			const parts = [label];
-			if (summary.active > 0) parts.push(t("pillCount").replace("{n}", String(summary.active)));
-			if (summary.awaiting > 0) parts.push(t("pillAwaiting").replace("{n}", String(summary.awaiting)));
-			const attention = summary.baseMoved || summary.awaiting > 0;
-			// Attention keeps the documented warning signal — text, border and the
-			// 12% tint — so a base-moved lane or a pending approval still reads at a
-			// glance; every other state carries mode/business purely in the label.
-			const tone = attention ? { color: WARN, background: tint(WARN, 12), border: `1px solid ${WARN}` } : null;
-			// Hover paints the neutral base only: an attention pill keeps its tint
-			// instead of losing it on mouse-leave.
-			const hover = attention ? {} : {
-				onMouseEnter: (event) => { event.currentTarget.style.background = "var(--dsw-alias-interactive-bg-hover)"; },
-				onMouseLeave: (event) => { event.currentTarget.style.background = "none"; },
-			};
-			return jsxs("button", {
-				type: "button",
-				style: { ...statusPillStyle, ...tone },
-				...hover,
-				onClick: () => props.openPanel?.(),
-				title: summary.baseMoved ? t("pillBaseMoved") : t("pillTitle"),
-				"data-weir-worktree-pill": "",
-				"data-weir-worktree-state": summary.baseMoved ? "base-moved" : summary.mode ? "on" : "off",
-				children: [jsx(Icon, { name: "branch", size: 11 }, "icon"), jsx("span", { children: parts.join(" · ") }, "label")],
-			});
+		function LaneSummary({ reader, sessionId, render }) {
+			const state = useLaneView(reader, sessionId, false);
+			return render(state?.view || state?.error || state?.disabled ? state : null);
 		}
 		/** One lane card in the panel. */
 		function LaneCard(props) {
@@ -458,7 +449,9 @@ window.__ModuleLoader__.load({
 			const t = props.t;
 			const model = props.model;
 			const enabled = props.available !== false;
-			const { state, reload } = useLaneView(props, enabled, props.intervalMs);
+			const reader = props.getLanes(props.view, model);
+			const state = useLaneView(reader, enabled && props.sessionId, true) ?? {};
+			const reload = () => reader.refresh(props.sessionId);
 			const [busy, setBusy] = react.useState(false);
 			const [error, setError] = react.useState(null);
 			const [history, setHistory] = react.useState(false);
@@ -792,7 +785,8 @@ window.__ModuleLoader__.load({
 			});
 		}
 		exports.WorktreeRowMarker = WorktreeRowMarker;
-		exports.WorktreeStatusPill = WorktreeStatusPill;
+		exports.LaneSummary = LaneSummary;
+		exports.createLaneReader = createLaneReader;
 		exports.LanesPanel = LanesPanel;
 		exports.LaneCard = LaneCard;
 		exports.WorktreeToolRow = WorktreeToolRow;

@@ -1,0 +1,81 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { loadClientChunk } from './helpers/load-client-chunk.js'
+
+const jsx = (type, props) => ({ type, props })
+const load = async name => (await loadClientChunk(`lib/client.${name}.js`, id => id === 'react' ? {
+  useMemo: make => make(), useSyncExternalStore: (_, snapshot) => snapshot(),
+} : { jsx, jsxs: jsx })).exports
+const model = await load('worktree-model'), lanes = await load('worktree-view')
+const status = await load('status-model'), surface = await load('status-view'), ui = await load('weir-ui')
+const t = (key, args) => status.zh[key].replace(/\{(\w+)\}/g, (_, k) => args[k])
+const flush = () => new Promise(resolve => setImmediate(resolve))
+
+test('one lane request across consumers; only observed transitions poll, failures retain warnings', async ctx => {
+  ctx.mock.timers.enable({ apis: ['setTimeout'] })
+  const document = new EventTarget()
+  document.defaultView = new EventTarget()
+  const own = { id: 'one', ownerSession: 's', state: 'working', baseMoved: true }
+  const raw = { available: true, mode: false, ownedBySession: ['one'], lanes: [own, { ...own, id: 'two', ownerSession: 'other' }] }
+  let count = 0, fail = false
+  const reader = lanes.createLaneReader({ document, model, fetchView: async () => {
+    count++; if (fail) throw Error('offline'); return raw
+  } })
+  const off = reader.subscribe('s', () => {}, false), close = reader.subscribe('s', () => {}, false)
+  const pane = reader.subscribe('s', () => {}, true)
+  await flush()
+  assert.equal(count, 1)
+  assert.equal(reader.get('s').summary.active, 1)
+  assert.equal(reader.get('s').view.lanes.length, 2)
+  fail = true
+  ctx.mock.timers.tick(5000); await flush()
+  assert.equal(count, 2)
+  assert.equal(reader.get('s').stale, true)
+  assert.equal(reader.get('s').summary.baseMoved, true)
+  fail = false; own.state = 'ready'; own.baseMoved = false; raw.mode = true
+  reader.refresh('s'); document.defaultView.dispatchEvent(new Event('focus')); await flush()
+  assert.equal(reader.get('s').summary.mode, true)
+  assert.equal(reader.get('s').summary.baseMoved, false)
+  assert.equal(count, 3)
+  ctx.mock.timers.tick(5000); await flush()
+  assert.equal(count, 4)
+  pane(); close(); ctx.mock.timers.tick(20000); await flush()
+  assert.equal(count, 4)
+  off(); assert.equal(reader.get('s'), undefined)
+})
+
+test('warning combines facts only, never reassigning a multi-target click', () => {
+  const props = { t, panelAvailable: true, childAction: id => id && (() => {}), tabAction: () => () => {}, blocked: [] }
+  assert.equal(surface.Warning(props), null)
+  props.lanes = { summary: { baseMoved: true }, stale: true }
+  assert.equal(surface.Warning(props).type, 'button')
+  props.blocked = [{ child: { childId: 'a' } }]
+  assert.equal(surface.Warning(props).type, 'span')
+  assert.match(surface.Warning(props).props.children, /基线变化.*1 项受阻.*过期.*会话面板/)
+  assert.doesNotMatch(surface.Warning({ ...props, panelAvailable: false }).props.children, /会话面板/)
+  assert.equal(surface.Warning({ ...props, lanes: null }).type, 'button')
+})
+
+test('native body, sibling trailing, inline expansion and read-only progress have separate semantics', () => {
+  const render = (action, expanded) => ui.SessionRow({ kind: 'todos', label: '待办', action, expanded }).props.children
+  assert.equal(render()[0].type, 'span'); assert.equal(render()[1], null)
+  const goto = render(() => {}), expand = render(() => {}, false)
+  assert.equal(goto[0].type, 'button'); assert.equal(goto[0].props['aria-expanded'], undefined)
+  assert.equal(expand[0].props['aria-expanded'], false)
+  assert.equal(expand[1].props['data-row-part'], 'trailing')
+  assert.notDeepEqual(expand[1], goto[1])
+})
+
+test('board counts are scoped to both session and preset; empty is reachable, unknown distinct', () => {
+  const snapshot = { sessionId: 's', presetId: 'weir', isWeir: true, phase: 'idle', telemetry: {} }
+  const props = { sessionId: 's', preset: 'weir', t, model: status, ui, tabAction: kind => () => kind,
+    reader: { get: () => ({ getSnapshot: () => ({ snapshot }) }) } }
+  const board = () => surface.SessionSurface(props).props.children[2].props
+  assert.match(board().label, /未知/)
+  snapshot.telemetry.blackboard = { entryCount: 0 }
+  assert.equal(board().label, '黑板'); assert.equal(board().action(), 'weir-blackboard')
+  snapshot.telemetry.blackboard.entryCount = 8
+  assert.equal(board().label, '黑板 · 8 条')
+  props.preset = 'weir-creative'
+  assert.equal(surface.SessionSurface(props), null)
+})
