@@ -49,8 +49,9 @@ export function delegatePlan(args) {
   if (!issues.size && nonBlank(prompt) === batch) {
     issues.add(`Provide either prompt (non-blank) or tasks (1-${BATCH_LIMIT} items). Omit the unused field entirely.`)
   }
-  if (batch && tasks.length > BATCH_LIMIT) issues.add(`tasks is capped at ${BATCH_LIMIT} items. Split the batch.`)
-  const invalidForm = issues.size > 0
+  const oversized = batch && tasks.length > BATCH_LIMIT
+  if (oversized) issues.add(`tasks is capped at ${BATCH_LIMIT} items. Split the batch.`)
+  const canInspectItems = batch ? !oversized : !issues.size
 
   const defaults = options(args, '', issues)
   const groupName = nonBlank(group) ? group : undefined
@@ -58,7 +59,7 @@ export function delegatePlan(args) {
   if (groupName?.startsWith(IMPLICIT_GROUP_PREFIX)) issues.add(`group: choose a name without the reserved "${IMPLICIT_GROUP_PREFIX}" prefix.`)
   if (groupName && background === true) issues.add('group and run_in_background cannot be combined. Omit group or set run_in_background to false.')
   if (groupName && defaults.mode) issues.add('mode and group cannot be combined. Omit mode for supervised groups.')
-  if (invalidForm) throw invalid(issues)
+  if (!canInspectItems) throw invalid(issues)
 
   const items = []
   for (const [index, raw] of (batch ? tasks : [args]).entries()) {
