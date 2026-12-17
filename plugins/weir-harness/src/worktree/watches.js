@@ -4,7 +4,7 @@
 // every mutation here is just an array transform the caller runs inside the
 // ledger lock. Pure module (no ctx, no node: imports).
 import { WORKTREE_CODES, WorktreeError } from './errors.js'
-import { WATCHABLE } from './state.js'
+import { TRANSIENT, WATCHABLE } from './state.js'
 
 /** Default watch lifetime in minutes (design decision 7); the settings key
  * worktreeWatchTimeoutMinutes overrides it, floored at one minute. */
@@ -38,10 +38,12 @@ export function normalizeWatchStates(states) {
     if (invalid.length > 4) break
   }
   if (!list.length || invalid.length) {
-    const fields = invalid.slice(0, 4).join(', ') || 'states'
+    const fields = invalid.slice(0, 4).join(', ') || 'states must name at least one conclusion state'
+    const transient = TRANSIENT.find(state => list.includes(state))
+    const reason = transient ? `cannot watch "${transient}": only conclusion states are watchable. ` : ''
     throw new WorktreeError(
       WORKTREE_CODES.UNWATCHABLE_STATE,
-      `worktree_watch: ${fields}${invalid.length > 4 ? ' (more omitted)' : ''}: supply a non-empty array of the listed conclusion states. Watches unchanged.`,
+      `worktree_watch: ${fields}${invalid.length > 4 ? ' (more omitted)' : ''}: ${reason}Supply a non-empty array of the listed conclusion states. Watches unchanged.`,
       { data: { watchable: [...WATCHABLE] } },
     )
   }
