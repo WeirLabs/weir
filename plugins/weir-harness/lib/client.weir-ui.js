@@ -540,6 +540,8 @@ window.__ModuleLoader__.load({
 .weir-panel-warning { min-width: 0; max-width: 100%; padding: 2px 6px; background: transparent; border: none; text-align: start; }
 button.weir-panel-warning { cursor: pointer; }
 button.weir-panel-warning::after { content: ' ↗'; }
+.weir-panel-warning[data-compact] { display: block; box-sizing: border-box; max-width: min(36vw, 16em); padding: 0 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+button.weir-panel-warning[data-compact]::after { content: none; }
 button.weir-panel-warning:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .weir-status-dot { flex: none; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--dsw-alias-label-tertiary); }
 .weir-status-dot[data-size="lg"] { width: 8px; height: 8px; }

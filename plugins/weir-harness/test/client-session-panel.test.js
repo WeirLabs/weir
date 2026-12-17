@@ -79,3 +79,30 @@ test('board counts are scoped to both session and preset; empty is reachable, un
   props.preset = 'weir-creative'
   assert.equal(surface.SessionSurface(props), null)
 })
+
+test('a native question moves only independent warnings, then gives the dock back', () => {
+  const snapshot = { sessionId: 's', presetId: 'weir', isWeir: true, phase: 'waiting_user', children: [] }
+  const sessions = new Map([['s', { pendingInteraction: { kind: 'question' } }], ['other', { pendingInteraction: true }]])
+  const props = { sessionId: 's', preset: 'weir', model: status, ui, t, panelAvailable: true,
+    useSessionStatus: select => select(sessions), tabAction: () => undefined, childAction: () => undefined,
+    reader: { get: () => ({ getSnapshot: () => ({ snapshot }) }) } }
+  const lanes = { summary: { baseMoved: false, active: 1, mode: false } }
+  const render = header => {
+    const source = surface.SessionSurface({ ...props, warning: true, header })
+    const node = source.props.render(lanes)
+    return node.type(node.props)?.props ?? null
+  }
+  assert.deepEqual([render(false), render(true)], [null, null])
+  snapshot.children.push({ childId: 'worker', status: 'blocked' })
+  assert.equal(render(false), null)
+  assert.match(render(true).children, /受阻/)
+  lanes.summary.baseMoved = true
+  const combined = render(true)
+  assert.match(combined.children, /基线.*受阻/)
+  assert.match(combined['aria-label'], /车道基线变化.*1 项受阻.*会话面板/)
+  sessions.delete('s')
+  assert.equal(render(true), null)
+  assert.equal(render(false).children, combined['aria-label'])
+  const row = surface.SessionSurface(props).props.children[1].props.render(lanes)
+  assert.equal(row.props.detail, '1 条活跃车道')
+})

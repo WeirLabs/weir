@@ -5,10 +5,14 @@ window.__ModuleLoader__.load({
     const { useState, useMemo, useSyncExternalStore } = require("react");
     const { jsx, jsxs } = require("react/jsx-runtime");
     const empty = { snapshot: null, stale: false, receivedAt: 0, now: 0 };
+    function validChild(child) {
+      if (!child?.status || typeof child.status !== "string" || !(child.childId || child.jobId)) return false;
+      return [child.childId, child.jobId, child.group, child.label, child.lane].every(value => value == null || typeof value === "string");
+    }
     // Only committed panel subscribers need a clock; the dock observes facts.
     function createStatusReader({ model, fetchView, subscribeSession, document }) {
       const sessions = new Map();
-      function session(id) {
+      function session(id, preset) {
         let state = empty, timer, tickTimer, request, refreshPending = false, queued = false;
         const listeners = new Set();
         const clocks = new Set();
@@ -61,7 +65,13 @@ window.__ModuleLoader__.load({
           try {
             const raw = await fetchView(id, controller.signal);
             if (request !== controller) return;
-            if (raw?.sessionId !== id || typeof raw.isWeir !== "boolean") throw new Error("Invalid session snapshot");
+            if (raw?.sessionId !== id || raw.isWeir !== true || raw.presetId !== preset ||
+                !["weir", "weir-creative"].includes(preset) ||
+                typeof raw.phase !== "string" || !Object.hasOwn(model.phases, raw.phase) ||
+                !Array.isArray(raw.children) || !raw.children.every(validChild) ||
+                raw.children.filter(child => child.status === "blocked").length !== raw.blockedChildrenCount) {
+              throw new Error("Invalid session snapshot");
+            }
             const now = Date.now();
             const receivedAt = now - Math.floor(Math.max(0, now - startedAt) / 2);
             const snapshot = stabilizeSnapshot(state, raw);
@@ -92,6 +102,7 @@ window.__ModuleLoader__.load({
         };
         const onVisibility = () => { if (document.hidden) pause(); else refresh(); };
         const store = {
+          preset,
           getSnapshot: () => state,
           refresh,
           subscribe(listener, clock = true) {
@@ -123,9 +134,9 @@ window.__ModuleLoader__.load({
       }
       return {
         get: (id) => sessions.get(id),
-        acquire(id) {
+        acquire(id, preset) {
           let store = sessions.get(id);
-          if (!store) sessions.set(id, store = session(id));
+          if (!store || store.preset !== preset) sessions.set(id, store = session(id, preset));
           return store;
         },
       };
@@ -222,7 +233,7 @@ window.__ModuleLoader__.load({
       const compact = context?.compactionState === "pending" ? t("compactPending") : context?.compactionState === "blocked" && t("compactBlocked");
       const progress = Number.isInteger(todos?.completed) && todos.total > 0 && `${todos.completed}/${todos.total}`;
       const note = driver && (driver.retrying ? t("driverRetrying") : !driver.enabled ? t("driverOff") :
-        driver.pausedReason || !driver.armed ? join(t("driverPaused"), driver.pausedReason) : t("driverArmed"));
+        driver.pausedReason || !driver.armed ? t("driverPaused") : t("driverArmed"));
       const lines = [gate !== "gateClear" && t(gate), compact, mode?.label && join(t("modeLabel"), mode.label),
         (ratio || pressure) && join(t("contextLabel"), ratio, pressure), model.maskingSummary(context?.masking, t), note].filter(Boolean);
       const elapsed = snapshot.episode?.elapsedMs > 0 && model.formatDuration(snapshot.episode.elapsedMs, t);
@@ -248,21 +259,27 @@ window.__ModuleLoader__.load({
       ];
     }
 
-    function Warning({ blocked, lanes, t, childAction, tabAction, panelAvailable, stale }) {
+    // Keep both observers mounted across takeover: only the selected slot emits DOM.
+    function Warning({ sessionId, useSessionStatus, header = false, blocked, lanes, t, childAction, tabAction, panelAvailable, stale }) {
+      const pending = useSessionStatus?.(s => s.get(sessionId)?.pendingInteraction);
+      if (header !== Boolean(pending)) return null;
       const moved = lanes?.summary?.baseMoved === true;
       if (!moved && !blocked.length) return null;
       const action = moved ? !blocked.length && tabAction("weir-worktrees") : blocked.length === 1 && childAction(blocked[0].child.childId);
+      const outdated = (moved && lanes.stale) || (blocked.length && stale);
       const label = join(moved && t("moved"), blocked.length && t("blockedCount", { count: blocked.length }),
-        ((moved && lanes.stale) || (blocked.length && stale)) && t("stale"), !action && panelAvailable && t("location"));
+        outdated && t("stale"), !action && panelAvailable && t("location"));
       return jsx(action ? "button" : "span", { "data-weir-warning": "", className: "weir-panel-warning",
-        ...(action ? { type: "button", onClick: action } : {}), children: label });
+        ...(action ? { type: "button", onClick: action } : header ? { role: "note" } : {}),
+        ...(header ? { "data-compact": "", "aria-label": label, title: label } : {}),
+        children: header ? join(outdated && t("shortStale"), moved && t("shortMoved"), blocked.length && t("shortBlocked")) : label });
     }
 
     function SessionSurface({ reader, sessionId, preset, warning, model, t, ui, LaneSource, LeaseRow, ...navigation }) {
       const store = useMemo(() => ({
-        subscribe: listener => reader.acquire(sessionId).subscribe(listener, !warning),
+        subscribe: listener => reader.acquire(sessionId, preset).subscribe(listener, !warning),
         getSnapshot: () => reader.get(sessionId)?.getSnapshot() ?? empty,
-      }), [reader, sessionId, warning]);
+      }), [reader, sessionId, preset, warning]);
       const { snapshot, stale, receivedAt, now } = useSyncExternalStore(store.subscribe, store.getSnapshot);
       if (snapshot && (snapshot.sessionId !== sessionId || !snapshot.isWeir || snapshot.presetId !== preset)) return null;
       if (!snapshot && !stale) return null;
@@ -270,13 +287,13 @@ window.__ModuleLoader__.load({
       const count = snapshot?.telemetry?.blackboard?.entryCount;
       const board = join(t("blackboardLabel"), Number.isSafeInteger(count) && count >= 0 ? count && t("entries", { count }) : t("unknown"), stale && snapshot && t("stale"));
       const shared = { ...navigation, sessionId, ui, preset };
-      if (warning) return jsx(LaneSource, { ...shared, warning, render: lanes => jsx(Warning, { ...navigation, t, lanes, stale,
+      if (warning) return jsx(LaneSource, { ...shared, warning, render: lanes => jsx(Warning, { ...navigation, sessionId, t, lanes, stale,
         blocked: model.supervised(snapshot?.children).filter(({ child }) => child.status === "blocked") }) });
       return jsxs("div", { "data-weir-session": sessionId, children: [
         live ? jsx(Orchestration, { ...navigation, snapshot: live, stale, model, ui, t }) : jsx(ui.SessionRow, { kind: "run", label: t("unavailableData") }),
         jsx(LaneSource, { ...shared, render: lanes => {
           const s = lanes?.summary;
-          const detail = join(s?.mode && t("modeOn"), s?.active > 0 && t("active", { count: s.active }), s?.awaiting > 0 && t("awaiting", { count: s.awaiting }),
+          const detail = join(s?.mode && t("modeOn"), s?.active > 0 && t(s.active === 1 ? "activeLane" : "activeLanes", { count: s.active }), s?.awaiting > 0 && t("awaiting", { count: s.awaiting }),
             s?.movedIds?.join(", "), lanes?.stale ? t("stale") : !lanes ? t("loading") : s?.active == null || s.baseMoved == null || s.mode == null ? t("unavailableData") : null);
           return jsx(ui.SessionRow, { kind: "worktree", label: join("Worktree", s?.baseMoved && t("moved")), warning: s?.baseMoved,
             detail, wrap: true, action: lanes?.disabled || lanes?.view?.enabled === false ? undefined : navigation.tabAction("weir-worktrees") });

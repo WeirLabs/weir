@@ -437,7 +437,7 @@ describe('weir settings client half', () => {
       'conversation.input.left', 'settings.section',
       'conversation.chat.node', 'tool.call.toolview',
       'conversation.session.panel.section',
-      'conversation.composer.dock', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
+      'conversation.composer.dock', 'conversation.session.header.utilities', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
       'settings.section', 'settings.weir.item',
       // the model-routing page: its own section + item slot registrations
       'settings.section', 'settings.weir-routing.item',
@@ -917,6 +917,24 @@ describe('weir settings client half', () => {
     expect(render('s')).toBe(null)
     expect(slotRegistrations.some(r => r.definition.id === 'weir-lsp-toggle')).toBe(true)
   })
+  it('isolates failed section injection and header registration from the dock and sidebar', async () => {
+    const { surface } = await loadEntry()
+    const { ctx, slotInjects, slotRegistrations } = makeCtx()
+    const { inject, register } = ctx.slots
+    ctx.slots.inject = (name, fn) => {
+      if (name === 'conversation.session.panel.section') throw Error('missing section')
+      return inject(name, fn)
+    }
+    ctx.slots.register = (definition, component) => {
+      if (definition.id === 'weir-interaction-warning') throw Error('header unavailable')
+      return register(definition, component)
+    }
+    surface.apply(ctx)
+    for (const slot of slotInjects) slot.fn()
+    const ids = slotRegistrations.map(row => row.definition.id)
+    expect(ids).toContain('weir-session-warning')
+    expect(ids).toContain('weir-status-row-trailing')
+  })
   it('shares the native section, conditional warning and sidebar reads; verifies targets again on click', async (t) => {
     const { surface, reactStub, asyncCalls, statusViewChunk } = await loadEntry()
     const { ctx, slotInjects, slotRegistrations, localeRegistrations } = makeCtx()
@@ -947,6 +965,7 @@ describe('weir settings client half', () => {
     const settled = []
     for (const [name, id, order, key] of [
       ['conversation.composer.dock', 'weir-session-warning', 35, 'SessionSurface'],
+      ['conversation.session.header.utilities', 'weir-interaction-warning', 10, 'SessionSurface'],
       ['conversation.session.panel.section', 'weir-session', 50, 'SessionSurface'],
       ['sidebar.session.row.trailing', 'weir-status-row-trailing', 20, 'WeirSidebarRowTrailing'],
       ['sidebar.session.row.hover', 'weir-status-row-hover', 20, 'WeirSidebarRowHover'],
@@ -972,7 +991,10 @@ describe('weir settings client half', () => {
     }
     expect(asyncCalls.filter(name => name.startsWith('./client.status-'))).toEqual(['./client.status-view.js', './client.status-model.js'])
     expect(localeRegistrations.filter(({ ns }) => ns === 'settings.weir.status')).toHaveLength(1)
-    const [dock, panel, trailing, hover] = settled
+    const [dock, header, panel, trailing, hover] = settled
+    expect(header.reader).toBe(dock.reader)
+    expect(header.header).toBe(true)
+    expect(header.warning).toBe(true)
     expect(dock.reader).toBe(panel.reader)
     expect(dock.warning).toBe(true)
     expect(slotRegistrations.filter(r => r.definition.label === 'Weir')).toHaveLength(1)
@@ -1015,7 +1037,7 @@ describe('weir settings client half', () => {
       ...Array(7).fill('tool.call.toolview'), 'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main',
       'conversation.input.left', 'settings.section', 'conversation.chat.node', 'tool.call.toolview',
       'conversation.session.panel.section',
-      'conversation.composer.dock', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
+      'conversation.composer.dock', 'conversation.session.header.utilities', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
     ])
     slotInjects[0].fn()
     const { definition } = slotRegistrations[0]

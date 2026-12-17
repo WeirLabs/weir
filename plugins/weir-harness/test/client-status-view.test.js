@@ -32,12 +32,12 @@ test('panel and warning share one request, pause and recover without idle pollin
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 })
   const env = browser(), requests = []
   const reader = view.createStatusReader({ model, document: env.document, fetchView: (id, signal) => new Promise(resolve => requests.push({resolve, signal})) })
-  const store = reader.acquire('root')
+  const store = reader.acquire('root', 'weir')
   const off = store.subscribe(() => {}, false), close = store.subscribe(() => {})
   await flush()
   store.refresh(); store.refresh(); await flush()
   assert.equal(requests.length, 1)
-  const root = { sessionId: 'root', isWeir: true, phase: 'idle' }
+  const root = { sessionId: 'root', presetId: 'weir', isWeir: true, phase: 'idle', children: [], blockedChildrenCount: 0 }
   requests[0].resolve(root); await flush()
   requests[1].resolve({ ...root, sessionId: 'other' }); await flush()
   assert.equal(store.getSnapshot().stale, true)
@@ -123,6 +123,8 @@ test('run details explain holds and masking; supervision excludes native roster'
   assert.deepEqual(render({ phase: 'idle' }), [])
   const telemetry = { context: { masking: { maskedCount: 5, totalReclaimedTokens: 18400 } }, todos: { completed: 3, total: 5 } }
   assert.match(JSON.stringify(render({ phase: 'idle', telemetry })), /5 masked · ~18.4k/)
+  telemetry.todoDriver = { enabled: true, pausedReason: 'internal_code' }
+  assert.doesNotMatch(JSON.stringify(render({ phase: 'needs_adjudication', telemetry })), /internal_code/)
   const rows = render({ phase: 'waiting_children', notifyGate: { awaitingChildren: true }, telemetry, children: [
     { childId: 'native', status: 'running' }, { childId: 'retry', group: 'lane:x', status: 'retrying', retries: 2 }, { jobId: 'job', status: 'blocked', summary: 'long'.repeat(100) }] })
   assert.match(JSON.stringify(rows), /Completion notice waits/)
@@ -131,4 +133,26 @@ test('run details explain holds and masking; supervision excludes native roster'
   assert.equal(members.length, 2); assert.equal(members[0].props.action, undefined)
   assert.equal(members[1].props.warning, false); assert.match(members[1].props.detail, /lane:x.*Retry 2/)
   assert.match(render({ phase: 'needs_adjudication', telemetry: { context: { compactionState: 'pending' } } })[0].props.label, /compaction/)
+})
+
+test('malformed or mismatched status cannot clear a known blocker', async t => {
+  const valid = { sessionId: 's', presetId: 'weir', isWeir: true, phase: 'waiting_user', blockedChildrenCount: 1,
+    children: [{ childId: 'worker', status: 'blocked' }] }
+  let raw = valid
+  const reader = view.createStatusReader({ document: browser().document, model, fetchView: async () => raw })
+  const store = reader.acquire('s', 'weir')
+  t.after(store.subscribe(() => {}, false))
+  await flush()
+  for (const patch of [{ phase: 'invalid' }, { children: [] }, { children: [null] }, { presetId: 'weir-creative' }, { isWeir: false, presetId: null }]) {
+    raw = { ...valid, ...patch }
+    store.refresh(); await flush()
+    assert.equal(store.getSnapshot().stale, true)
+    assert.equal(store.getSnapshot().snapshot, valid)
+  }
+  raw = { ...valid, presetId: 'weir-creative' }
+  const switched = reader.acquire('s', 'weir-creative')
+  assert.equal(switched.getSnapshot().snapshot, null)
+  t.after(switched.subscribe(() => {}, false))
+  await flush()
+  assert.equal(switched.getSnapshot().snapshot, raw)
 })
