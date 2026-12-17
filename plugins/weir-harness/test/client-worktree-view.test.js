@@ -28,6 +28,8 @@ describe('client.worktree-view chunk: lanes panel runLine guards', () => {
     const reactState = []
     let hookCursor = 0
     const reactStub = {
+      useMemo: make => make(),
+      useSyncExternalStore: (_, get) => get(),
       reset() {
         reactState.length = 0
       },
@@ -87,6 +89,7 @@ describe('client.worktree-view chunk: lanes panel runLine guards', () => {
     const props = {
       t: (key) => key,
       model: effectiveModel,
+      sessionId: 's', getLanes: () => ({ get: () => ({ view: model.narrowView(viewPayload) }), refresh() {} }),
       fetchView: () => viewPayload,
       narrowView: model.narrowView,
       needsPolling: model.needsPolling,

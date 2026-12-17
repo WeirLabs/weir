@@ -47,6 +47,7 @@ describe('weir settings client half', () => {
       useRef: (initial) => ({ current: initial }),
       useCallback: fn => fn,
       useSyncExternalStore: (_subscribe, read) => read(),
+      useMemo: make => make(),
       Component: class {
         constructor(props) {
           this.props = props
@@ -127,7 +128,7 @@ describe('weir settings client half', () => {
     const hashEditModelChunk = { HASH_EDIT_TOOL: 'hash_edit', marker: 'hash-edit-model' }
     const worktreeViewChunk = {
       WorktreeRowMarker: (props) => ({ __worktreeMarker: props }),
-      WorktreeStatusPill: (props) => ({ __worktreePill: props }),
+      LaneSummary: () => null,
       LanesPanel: (props) => ({ __worktreePanel: props }),
       WorktreeToolRow: (props) => ({ __worktreeTool: props }),
     }
@@ -145,7 +146,7 @@ describe('weir settings client half', () => {
     const statusViewChunk = {
       createStatusReader: options => options,
       createSidebarReader: options => options,
-      WeirStatusDockBar: () => null,
+      SessionSurface: () => null,
       WeirSidebarRowTrailing: () => null,
       WeirSidebarRowHover: () => null,
     }
@@ -389,7 +390,7 @@ describe('weir settings client half', () => {
     expect(localeRegistrations[0].dicts.zh.loading).toBe('正在加载 Weir 设置…')
     expect(localeRegistrations[0].dicts.zh.loadFailed).toBe('Weir 设置加载失败：')
     // the tab titles / guide copy and the pre-arrival hash_edit fallback stay sync
-    for (const key of ['worktreeTabLabel', 'capabilityTabLabel', 'blackboardTabLabel', 'blackboardPillTitle', 'hashEditInput', 'hashEditOutput']) {
+    for (const key of ['worktreeTabLabel', 'capabilityTabLabel', 'blackboardTabLabel', 'hashEditInput', 'hashEditOutput']) {
       expect(typeof localeRegistrations[0].dicts.en[key], `en.${key} stays in NS`).toBe('string')
       expect(typeof localeRegistrations[0].dicts.zh[key], `zh.${key} stays in NS`).toBe('string')
     }
@@ -414,7 +415,7 @@ describe('weir settings client half', () => {
     // the entry renders none of them before the chunk arrives: every key it
     // reads is a data-face key, in both locales.
     const { exports: realFileLeaseBadge } = await loadClientChunk('lib/client.file-lease-badge.js', chunkRequire)
-    for (const key of ['fileLeaseLabel', 'fileLeaseTitle', 'fileLeasePanelTitle', 'fileLeaseState_holding', 'fileLeaseState_degraded', 'fileLeaseMine', 'fileLeaseOthers', 'fileLeaseEmpty', 'fileLeaseDegradedHint', 'fileLeaseRetainedFor']) {
+    for (const key of ['fileLeaseLabel', 'fileLeaseLoading', 'fileLeaseStale', 'fileLeaseUnknown', 'fileLeaseState_holding', 'fileLeaseState_degraded', 'fileLeaseMine', 'fileLeaseOthers', 'fileLeaseEmpty', 'fileLeaseDegradedHint', 'fileLeaseRetainedFor']) {
       expect(typeof realFileLeaseBadge.dictionaries.en[key], `en.${key} in the file-lease slice`).toBe('string')
       expect(typeof realFileLeaseBadge.dictionaries.zh[key], `zh.${key} in the file-lease slice`).toBe('string')
     }
@@ -426,20 +427,17 @@ describe('weir settings client half', () => {
     // model routing)
     whileServedCalls[0].register(new Set(['weir-settings']))
     expect(slotInjects.map((inject) => inject.name)).toEqual([
-      'conversation.input.right', 'tool.call.toolview', 'conversation.input.right',
-      // worktree surfaces (U1/U2/U6) register at apply, right after Edit Lock
-      'sidebar.session.row.leading', 'conversation.session.header.utilities',
+      'conversation.input.right', 'tool.call.toolview', 'sidebar.session.row.leading',
       'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview',
       // the session capability Badge (12.1): order 95, apply-level registration
       'conversation.input.right',
-      // the blackboard header quick entry (order 20, after the worktree pill)
-      'conversation.session.header.utilities',
       // the seven read-only edit-lock conversation cards (edit-lock-tool-cards D2)
       'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview',
       'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main',
       'conversation.input.left', 'settings.section',
       'conversation.chat.node', 'tool.call.toolview',
-      'conversation.composer.dock', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
+      'conversation.session.panel.section',
+      'conversation.composer.dock', 'conversation.session.header.utilities', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
       'settings.section', 'settings.weir.item',
       // the model-routing page: its own section + item slot registrations
       'settings.section', 'settings.weir-routing.item',
@@ -474,26 +472,10 @@ describe('weir settings client half', () => {
     expect(toolviewDef.locale).toBe('settings.weir')
     expect(typeof toolviewComponent).toBe('function')
 
-    // the file-lease ownership entry (edit-lock rebuild D13): read-only, so the
-    // injected props carry a session id and the one view read and NOTHING that
-    // could act — no command bridge, no verb, no acknowledgement path.
-    slotInjects[2].fn()
-    const leaseEntry = slotRegistrations.find((registration) => registration.definition.id === 'weir-file-lease')
-    expect(leaseEntry.definition.name).toBe('conversation.input.right')
-    expect(leaseEntry.definition.inject()).toEqual({})
-    const leaseProps = leaseEntry.definition.inject('s1')
-    expect(leaseProps.sessionId).toBe('s1')
-    expect(typeof leaseProps.fetchView).toBe('function')
-    expect(Object.keys(leaseProps).sort()).toEqual(['fetchView', 'sessionId'])
-
-    // the worktree surfaces: session row marker, header pill, and one keyed
-    // tool view per lane tool
-    for (const index of [3, 4, 5, 6, 7, 8, 9, 10, 11]) slotInjects[index].fn()
+    for (const index of [2, 3, 4, 5, 6, 7, 8, 9]) slotInjects[index].fn()
     const marker = slotRegistrations.find((registration) => registration.definition.id === 'weir-worktree-marker')
     expect(marker.definition.name).toBe('sidebar.session.row.leading')
     expect(marker.definition.inject('s1')).toEqual({ sessionId: 's1' })
-    const pill = slotRegistrations.find((registration) => registration.definition.id === 'weir-worktree-pill')
-    expect(pill.definition.name).toBe('conversation.session.header.utilities')
     const laneToolViews = slotRegistrations.filter(({ definition }) => definition.name === 'tool.call.toolview' && definition.key.startsWith('worktree_'))
     expect(laneToolViews.map((registration) => registration.definition.key).sort()).toEqual([
       'worktree_abandon', 'worktree_check', 'worktree_cleanup', 'worktree_land', 'worktree_open', 'worktree_scope', 'worktree_watch',
@@ -501,7 +483,7 @@ describe('weir settings client half', () => {
 
     // the edit-lock conversation cards: one keyed tool view per edit_lock_*
     // tool (indices 14..20), registered literally under the entry namespace
-    for (const index of [14, 15, 16, 17, 18, 19, 20]) slotInjects[index].fn()
+    for (const index of [11, 12, 13, 14, 15, 16, 17]) slotInjects[index].fn()
     const leaseToolViews = slotRegistrations.filter((registration) => registration.definition.name === 'tool.call.toolview' && registration.definition.key.startsWith('edit_lock_'))
     expect(leaseToolViews.map((registration) => registration.definition.key)).toEqual([
       'edit_lock_acquire', 'edit_lock_release', 'edit_lock_hold', 'edit_lock_status', 'edit_lock_try_steal', 'edit_lock_reply', 'edit_lock_watch',
@@ -575,7 +557,7 @@ describe('weir settings client half', () => {
     expect(slotRegistrations.find((registration) => registration.definition.name === 'plugins.item')).toBeUndefined()
 
     // the session capability Badge slot registration (12.1)
-    slotInjects[12].fn()
+    slotInjects[10].fn()
     const badgeEntry = slotRegistrations.find((registration) => registration.definition.id === 'weir-capability-badge')
     expect(badgeEntry.definition.name).toBe('conversation.input.right')
     expect(badgeEntry.definition.order).toBe(95)
@@ -917,20 +899,59 @@ describe('weir settings client half', () => {
     expect(styles.size).toBe(0)
   })
 
-  it('loads the three status surfaces once and binds read-only host channels', async (t) => {
+  it('keeps neighboring slots when panel is absent, remounted or fails to load', async () => {
+    const { surface, failChunk, reactStub } = await loadEntry()
+    const { ctx, slotInjects, slotRegistrations } = makeCtx()
+    surface.apply(ctx)
+    const section = slotInjects.find(s => s.name === 'conversation.session.panel.section')
+    for (const s of slotInjects) if (s !== section) s.fn()
+    expect(slotRegistrations.some(r => r.definition.id === 'weir-session-warning')).toBe(true)
+    const dispose = section.fn()
+    dispose()
+    section.fn()
+    const panel = slotRegistrations.find(r => r.definition.id === 'weir-session')
+    failChunk('./client.status-view.js', Error('offline'))
+    const render = sessionId => { reactStub.begin(); return panel.component({ sessionId, useProjection: () => 'weir' }) }
+    expect(render('')).toBe(null)
+    reactStub.reset(); render('s'); await flush()
+    expect(render('s')).toBe(null)
+    expect(slotRegistrations.some(r => r.definition.id === 'weir-lsp-toggle')).toBe(true)
+  })
+  it('isolates failed section injection and header registration from the dock and sidebar', async () => {
+    const { surface } = await loadEntry()
+    const { ctx, slotInjects, slotRegistrations } = makeCtx()
+    const { inject, register } = ctx.slots
+    ctx.slots.inject = (name, fn) => {
+      if (name === 'conversation.session.panel.section') throw Error('missing section')
+      return inject(name, fn)
+    }
+    ctx.slots.register = (definition, component) => {
+      if (definition.id === 'weir-interaction-warning') throw Error('header unavailable')
+      return register(definition, component)
+    }
+    surface.apply(ctx)
+    for (const slot of slotInjects) slot.fn()
+    const ids = slotRegistrations.map(row => row.definition.id)
+    expect(ids).toContain('weir-session-warning')
+    expect(ids).toContain('weir-status-row-trailing')
+  })
+  it('shares the native section, conditional warning and sidebar reads; verifies targets again on click', async (t) => {
     const { surface, reactStub, asyncCalls, statusViewChunk } = await loadEntry()
     const { ctx, slotInjects, slotRegistrations, localeRegistrations } = makeCtx()
     const actions = []
     const http = []
     let list = { byId: { root: { running: false } }, projectionsBySession: {} }
     let onList
+    let target = 'root', dismissals = 0
+    const address = { childSessionId: 'worker', parentSessionId: 'root', mode: 'continuable' }
     const services = {
-      sessions: { refreshProjections: id => actions.push(['projections', id]), list: {
+      sessions: { subagentAddress: () => address, refreshProjections: id => actions.push(['projections', id]), list: {
         getSnapshot: () => list,
         subscribe: fn => { onList = fn; return () => { onList = undefined } },
       } },
       uiWorkspace: { openSession: id => actions.push(['session', id]) },
-      sidebarRight: { openTab: id => actions.push(['tab', id]) },
+      sidebarRight: { mounted: { getSnapshot: () => target }, openTab: id => actions.push(['tab', id]) },
+      sidebarRightTabs: { get: () => true },
     }
     const originalGet = ctx.get
     ctx.get = name => services[name] ?? originalGet(name)
@@ -943,7 +964,9 @@ describe('weir settings client half', () => {
     for (const slot of slotInjects) slot.fn()
     const settled = []
     for (const [name, id, order, key] of [
-      ['conversation.composer.dock', 'weir-status-dock', 35, 'WeirStatusDockBar'],
+      ['conversation.composer.dock', 'weir-session-warning', 35, 'SessionSurface'],
+      ['conversation.session.header.utilities', 'weir-interaction-warning', 10, 'SessionSurface'],
+      ['conversation.session.panel.section', 'weir-session', 50, 'SessionSurface'],
       ['sidebar.session.row.trailing', 'weir-status-row-trailing', 20, 'WeirSidebarRowTrailing'],
       ['sidebar.session.row.hover', 'weir-status-row-hover', 20, 'WeirSidebarRowHover'],
     ]) {
@@ -952,6 +975,13 @@ describe('weir settings client half', () => {
       expect(definition.order).toBe(order)
       expect(definition.locale).toBe('settings.weir.status')
       const props = definition.inject?.('root') ?? { sessionId: 'root' }
+      if (definition.inject) {
+        for (const preset of [undefined, 'default', null]) {
+          reactStub.reset(); reactStub.begin(); expect(component({ ...props, useProjection: () => preset })).toBe(null)
+        }
+        props.useProjection = () => id === 'weir-session' ? 'weir-creative' : 'weir'
+        props.dismissOverlay = () => { dismissals++ }
+      }
       reactStub.reset(); reactStub.begin(); component(props)
       await flush()
       reactStub.begin()
@@ -961,16 +991,28 @@ describe('weir settings client half', () => {
     }
     expect(asyncCalls.filter(name => name.startsWith('./client.status-'))).toEqual(['./client.status-view.js', './client.status-model.js'])
     expect(localeRegistrations.filter(({ ns }) => ns === 'settings.weir.status')).toHaveLength(1)
-    const [dock, trailing, hover] = settled
+    const [dock, header, panel, trailing, hover] = settled
+    expect(header.reader).toBe(dock.reader)
+    expect(header.header).toBe(true)
+    expect(header.warning).toBe(true)
+    expect(dock.reader).toBe(panel.reader)
+    expect(dock.warning).toBe(true)
+    expect(slotRegistrations.filter(r => r.definition.label === 'Weir')).toHaveLength(1)
     expect(trailing.sidebar).toBe(hover.sidebar)
     expect(await dock.reader.fetchView('root')).toEqual({ sessionId: 'root' })
     expect(await trailing.sidebar.fetchSidebar(['root'])).toEqual({ root: { phase: 'idle' } })
     expect(http).toEqual([['api/weir-status/view', 'POST', { sessionId: 'root' }], ['api/weir-status/sidebar', 'POST', { sessionIds: ['root'] }]])
-    dock.openSession('worker')
-    dock.openWorktrees()
-    dock.openBlackboard()
+    await panel.childAction('worker')()
+    expect(panel.childAction('unrelated')).toBeUndefined()
+    await panel.tabAction('weir-worktrees')()
+    const board = panel.tabAction('weir-blackboard')
+    await board()
+    target = 'other'; await board()
+    expect(panel.tabAction('weir-blackboard')).toBeUndefined()
+    target = 'root'; delete services.sidebarRight.openTab; await board()
+    expect(dismissals).toBe(3)
     trailing.sidebar.refreshProjections('root')
-    expect(actions).toEqual([['session', 'worker'], ['tab', 'weir-worktrees'], ['tab', 'weir-blackboard'], ['projections', 'root']])
+    expect(actions).toEqual([['session', address], ['tab', 'weir-worktrees'], ['tab', 'weir-blackboard'], ['projections', 'root']])
     let refreshed = 0
     const off = dock.reader.subscribeSession('root', () => { refreshed++ })
     onList()
@@ -990,11 +1032,12 @@ describe('weir settings client half', () => {
     const { ctx, slotInjects, slotRegistrations, executed } = makeCtx()
     surface.apply(ctx)
     expect(slotInjects.map(inject => inject.name)).toEqual([
-      'conversation.input.right', 'tool.call.toolview', 'conversation.input.right', 'sidebar.session.row.leading', 'conversation.session.header.utilities',
-      ...Array(7).fill('tool.call.toolview'), 'conversation.input.right', 'conversation.session.header.utilities',
+      'conversation.input.right', 'tool.call.toolview', 'sidebar.session.row.leading',
+      ...Array(7).fill('tool.call.toolview'), 'conversation.input.right',
       ...Array(7).fill('tool.call.toolview'), 'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main',
       'conversation.input.left', 'settings.section', 'conversation.chat.node', 'tool.call.toolview',
-      'conversation.composer.dock', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
+      'conversation.session.panel.section',
+      'conversation.composer.dock', 'conversation.session.header.utilities', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
     ])
     slotInjects[0].fn()
     const { definition } = slotRegistrations[0]
@@ -1097,7 +1140,7 @@ describe('weir settings client half', () => {
     const { surface, reactStub, asyncCalls, fileLeaseToolViewChunk, fileLeaseToolModelChunk } = await loadEntry()
     const { ctx, slotInjects, slotRegistrations } = makeCtx()
     surface.apply(ctx)
-    for (const index of [14, 15, 16, 17, 18, 19, 20]) slotInjects[index].fn()
+    for (const index of [11, 12, 13, 14, 15, 16, 17]) slotInjects[index].fn()
     // registration carries the literal keys — no chunk pull just to register
     expect(asyncCalls.filter((spec) => spec !== NOTIFY_WEB_SPEC)).toEqual([])
     const { component } = slotRegistrations.find((registration) => registration.definition.key === 'edit_lock_acquire')
@@ -1144,10 +1187,10 @@ describe('weir settings client half', () => {
     surface.apply(ctx)
     // registration costs no chunk pull (the keyed tool views register literally)
     expect(asyncCalls.filter((spec) => spec !== NOTIFY_WEB_SPEC)).toEqual([])
-    slotInjects[3].fn()
+    slotInjects[2].fn()
     const marker = slotRegistrations.find((registration) => registration.definition.id === 'weir-worktree-marker')
     // the lane tool views are registered by their own injects (indices 5..10)
-    for (const index of [5, 6, 7, 8, 9, 10, 11]) slotInjects[index].fn()
+    for (const index of [3, 4, 5, 6, 7, 8, 9]) slotInjects[index].fn()
     const laneTool = slotRegistrations.find((registration) => registration.definition.key === 'worktree_land')
 
     // session row marker: renders nothing until the chunks arrive, then the view
@@ -1223,6 +1266,7 @@ describe('weir settings client half', () => {
       available: true,
       t: (key) => key,
       model: modelChunk,
+      sessionId: 'root', getLanes: () => ({ get: () => ({ view: modelChunk.narrowView(viewPayload) }), refresh() {} }),
       narrowView: modelChunk.narrowView,
       needsPolling: () => false,
       fetchView: async () => viewPayload,
@@ -1380,7 +1424,7 @@ describe('weir settings client half', () => {
 
     // with the tab mounted, the Badge's inject gains openPanel (D4) and it
     // opens exactly this tab
-    slotInjects[12].fn()
+    slotInjects[10].fn()
     const badgeEntry = slotRegistrations.find((registration) => registration.definition.id === 'weir-capability-badge')
     const badgeVerbs = badgeEntry.definition.inject('s0')
     expect(typeof badgeVerbs.openPanel).toBe('function')
@@ -1395,7 +1439,7 @@ describe('weir settings client half', () => {
     const { surface, presetChunk } = await loadEntry()
     const { ctx, slotInjects, slotRegistrations, executed } = makeCtx()
     surface.apply(ctx)
-    slotInjects[12].fn()
+    slotInjects[10].fn()
     const badge = slotRegistrations.find(row => row.definition.id === 'weir-capability-badge')
     const verbs = badge.definition.inject('s7')
     const module = await verbs.loadPresets()
@@ -1433,7 +1477,7 @@ describe('weir settings client half', () => {
     failChunk('./client.mcp-manager.js', new Error('mcp chunk down'))
     const { ctx, slotInjects, slotRegistrations, localeRegistrations } = makeCtx()
     surface.apply(ctx)
-    slotInjects[12].fn()
+    slotInjects[10].fn()
     const badge = slotRegistrations.find((registration) => registration.definition.id === 'weir-capability-badge')
     reactStub.begin()
     expect(badge.component({ sessionId: 's1' })).toBe(null)
@@ -1453,7 +1497,7 @@ describe('weir settings client half', () => {
     const { surface } = await loadEntry()
     const { ctx, slotInjects, slotRegistrations, executed, rpcCalls, connection, eventSubscriptions } = makeCtx()
     surface.apply(ctx)
-    slotInjects[12].fn()
+    slotInjects[10].fn()
     const badgeEntry = slotRegistrations.find((registration) => registration.definition.id === 'weir-capability-badge')
     const verbs = badgeEntry.definition.inject('s7')
 
@@ -1525,7 +1569,7 @@ describe('weir settings client half', () => {
       return { ok: false, error: { code: 'gateway/unknown', message: 'unknown endpoint' } }
     }
     surface.apply(ctx)
-    slotInjects[12].fn()
+    slotInjects[10].fn()
     const badgeEntry = slotRegistrations.find((registration) => registration.definition.id === 'weir-capability-badge')
     const verbs = badgeEntry.definition.inject('s7')
     const previewRequest = { action: 'preview', config: { secretValues: { env: { TOKEN: 'client-canary' } } } }
@@ -1554,7 +1598,7 @@ describe('weir settings client half', () => {
     expect(unhandled).toBeNull()
     // everything else still registered
     expect(localeRegistrations).toHaveLength(1)
-    slotInjects[12].fn()
+    slotInjects[10].fn()
     const badgeEntry = slotRegistrations.find((registration) => registration.definition.id === 'weir-capability-badge')
     const verbs = badgeEntry.definition.inject('s1')
     expect(await verbs.fetchReceipt('s1')).toBe(null)
@@ -1570,7 +1614,7 @@ describe('weir settings client half', () => {
       return { ok: true, value: { result: { kind: 'error', text: JSON.stringify({ status: 'rejected', reason: 'same-name-conflict', conflicts: [{ name: 'research' }] }) } } }
     }
     surface.apply(ctx)
-    slotInjects[12].fn()
+    slotInjects[10].fn()
     const badge = slotRegistrations.find(item => item.definition.id === 'weir-capability-badge')
     const verbs = badge.definition.inject('s1')
     expect(await verbs.applySelection('s1', { skills: ['research'] })).toEqual({ status: 'rejected', reason: 'same-name-conflict', conflicts: [{ name: 'research' }] })
@@ -1931,7 +1975,6 @@ describe('weir settings client half', () => {
     'blackboard.watchingState',
     'blackboardGuideDescription',
     'blackboardGuideTitle',
-    'blackboardPillTitle',
     'blackboardTabLabel',
     'capability.acceptedUnknown',
     'capability.applied',
@@ -2250,11 +2293,10 @@ describe('weir settings client half', () => {
     'fileLeaseLabel',
     'fileLeaseMine',
     'fileLeaseOthers',
-    'fileLeasePanelTitle',
+    'fileLeaseLoading', 'fileLeaseStale', 'fileLeaseUnknown',
     'fileLeaseRetainedFor',
     'fileLeaseState_degraded',
     'fileLeaseState_holding',
-    'fileLeaseTitle',
     'groupEditing',
     'groupGuard',
     'groupIntent',
@@ -2534,12 +2576,6 @@ describe('weir settings client half', () => {
     'worktreeNext_worktree_cleanup',
     'worktreeNext_worktree_land',
     'worktreeNoChanges',
-    'worktreePillAwaiting',
-    'worktreePillBaseMoved',
-    'worktreePillCount',
-    'worktreePillLanes',
-    'worktreePillMode',
-    'worktreePillTitle',
     'worktreeRecheck',
     'worktreeRefresh',
     'worktreeRetrySetup',

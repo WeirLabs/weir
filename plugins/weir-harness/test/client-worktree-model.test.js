@@ -22,7 +22,7 @@ describe('worktree view model', () => {
     expect(view.lanes).toHaveLength(1)
     expect(view.lanes[0].base).toBe('main')
     expect(view.lanes[0].actions.land).toEqual({ enabled: false, reason: 'not yet' })
-    expect(view.owned).toEqual(['a-001'])
+    expect(view.owned).toBe(null)
     expect(view.unmanaged).toEqual(['/r/x'])
     expect(view.repo.verification).toEqual({ enabled: true, commands: ['test'], error: null })
     expect(model.narrowView(undefined)).toBe(null)
@@ -56,7 +56,7 @@ describe('worktree view model', () => {
   it('summarizes the marker: owned lanes only, attention and base-moved flags', () => {
     const view = model.narrowView({
       available: true, mode: true, ownedBySession: ['a-001'],
-      lanes: [lane(), lane({ id: 'z-009', state: 'awaiting-approval', baseMoved: true }), lane({ id: 'h-003', state: 'cleaned' })],
+      lanes: [lane({ baseMoved: false }), lane({ id: 'z-009', state: 'awaiting-approval', baseMoved: true }), lane({ id: 'h-003', state: 'cleaned' })],
       repo: { branch: 'main' },
     })
     const owned = model.summaryOf(view, true)
@@ -68,7 +68,17 @@ describe('worktree view model', () => {
     expect(all.awaiting).toBe(1)
     expect(all.baseMoved).toBe(true)
     expect(all.mode).toBe(true)
-    expect(model.summaryOf(null).active).toBe(0)
+    expect(model.summaryOf(null).active).toBe(null)
+  })
+
+  it('never substitutes a foreign lane for missing, empty, historical or contradictory ownership', () => {
+    const lanes = [lane({ id: 'x', state: 'awaiting-approval', ownerSession: 'other', baseMoved: true })]
+    const summary = ownedBySession => model.summaryOf(model.narrowView({ available: true, lanes, ownedBySession }), true, 's')
+    expect(summary([]).active).toBe(0)
+    for (const ids of [undefined, ['x'], [42], ['missing']]) expect(summary(ids).active).toBe(null)
+    lanes.push(lane({ id: 'a', state: 'kept', ownerSession: 's', baseMoved: true }))
+    expect(summary(['a']).baseMoved).toBe(false)
+    expect(summary(['a']).awaiting).toBe(0)
   })
 
   it('polls only while a lane is in a host-side transition', () => {
@@ -84,13 +94,13 @@ describe('worktree view model', () => {
     const degraded = { available: false, enabled: true, mode: false, error: { code: 'SESSION_NOT_LIVE', message: 'x' } }
     for (const value of [degraded, { lanes: 'nope', owned: 1 }, 42, 'x', undefined]) {
       const summary = model.summaryOf(value)
-      expect(summary.active).toBe(0)
-      expect(summary.awaiting).toBe(0)
+      expect(summary.active).toBe(null)
+      expect(summary.awaiting).toBe(null)
       expect(model.needsPolling(value)).toBe(false)
     }
     const narrowed = model.narrowView(degraded)
     expect(narrowed.lanes).toEqual([])
-    expect(narrowed.owned).toEqual([])
+    expect(narrowed.owned).toBe(null)
     expect(model.summaryOf(narrowed).mode).toBe(false)
     expect(model.needsPolling(narrowed)).toBe(false)
   })

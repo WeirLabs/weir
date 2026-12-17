@@ -9,11 +9,7 @@ const jsx = (type, props, key) => ({ type, props, key })
 let hooks
 const requireStub = name => {
   if (name === 'react') return {
-    useId: () => hooks.id,
-    useRef: () => ({ current: hooks.ref }),
-    useMemo: build => build(),
-    useEffect: effect => hooks.effects?.push(effect),
-    useLayoutEffect: effect => hooks.layout.push(effect),
+    useState: init => [hooks.shift?.() ?? init, () => {}], useMemo: build => build(),
     useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
   }
   if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx }
@@ -26,182 +22,42 @@ const { exports: ui } = await loadClientChunk('lib/client.weir-ui.js', requireSt
 function browser() {
   const document = new EventTarget()
   const window = new EventTarget()
-  const observed = new Set()
-  const visualViewport = Object.assign(new EventTarget(), { width: 290, height: 400, offsetLeft: 4, offsetTop: 20 })
-  Object.assign(window, { visualViewport, ResizeObserver: class {
-    observe(node) { observed.add(node) }
-    disconnect() { observed.clear() }
-  } })
-  Object.assign(document, { hidden: false, body: {}, defaultView: window })
-  return {
-    document, observed,
-    trigger: (surface) => ({
-      ownerDocument: document, isConnected: true, focusCalls: 0,
-      getBoundingClientRect: () => ({ top: surface === 'dock' ? 342 : 65, bottom: surface === 'dock' ? 370 : 89, left: 12, right: 285 }),
-      focus() { this.focusCalls++ },
-    }),
-    panel: { focusCalls: 0, scrollHeight: 180, style: {}, focus() { this.focusCalls++ }, contains: () => false },
+  document.defaultView = window
+  return { document,
     setHidden(hidden) { document.hidden = hidden; document.dispatchEvent(new Event('visibilitychange')) },
   }
 }
 
-function mountReader(t, state, read = async response => response) {
-  const env = browser()
-  const calls = []
-  let response = state, refreshSession
-  const reader = view.createStatusReader({
-    model, document: env.document,
-    subscribeSession(_id, refresh) { refreshSession = refresh; return () => { refreshSession = undefined } },
-    async fetchView(sessionId, signal) { calls.push({ sessionId, signal }); return { ...await read(response), sessionId } },
-  })
-  const unsubscribe = reader.acquire('root').subscribe(() => {})
-  t.after(unsubscribe)
-  const render = (navigation = {}) => {
-    hooks = { id: 'dock' }
-    return view.WeirStatusDockBar({ sessionId: 'root', model, reader, t: translate, ui, ...navigation })
-  }
-  return { ...env, reader, calls, render, unsubscribe,
-    setResponse(next) { response = next },
-    notifySession() { refreshSession() },
-  }
-}
-const waiting = { isWeir: true, phase: 'waiting_children', episode: { elapsedMs: 125000 }, activeChildrenCount: 1, notifyGate: { awaitingChildren: true } }
-const button = tree => tree?.props.children[0]
-const popover = tree => tree?.props.children[1]
-
-function mountPopover(node, panel) {
-  hooks = { ref: panel, layout: [] }
-  const portal = node.type(node.props)
-  const teardown = hooks.layout.map(effect => effect())
-  return { portal, cleanup: () => teardown.forEach(dispose => dispose?.()) }
-}
-
-function collect(node, predicate) {
-  if (Array.isArray(node)) return node.flatMap(child => collect(child, predicate))
-  if (!node || typeof node !== 'object') return []
-  return [...(predicate(node) ? [node] : []), ...collect(node.props?.children, predicate)]
-}
-
-test('non-Weir suppresses dock badge, popover and both sidebar views', async t => {
-  const env = mountReader(t, { isWeir: false, phase: 'running' })
+test('panel and warning share one request, pause and recover without idle polling', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 })
+  const env = browser(), requests = []
+  const reader = view.createStatusReader({ model, document: env.document, fetchView: (id, signal) => new Promise(resolve => requests.push({resolve, signal})) })
+  const store = reader.acquire('root', 'weir')
+  const off = store.subscribe(() => {}, false), close = store.subscribe(() => {})
   await flush()
-  assert.equal(env.render(), null)
-  hooks = { layout: [] }
-  assert.equal(view.WeirStatusPopover({ anchor: env.trigger('dock'), snapshot: { isWeir: false } }), null)
-  const props = { sessionId: 'root', model, t: translate, sidebar: { getSnapshot: () => ({ isWeir: false, phase: 'waiting_children', retrying: true }) } }
-  assert.equal(view.WeirSidebarRowTrailing(props), null)
-  assert.equal(view.WeirSidebarRowHover(props), null)
-})
-
-test('dock badge opens a clamped body portal above itself; Escape, outside click and re-click restore focus', async t => {
-  const env = mountReader(t, waiting)
-  await flush()
-  const trigger = env.trigger('dock')
-  const triggerClick = () => button(env.render()).props.onClick({ currentTarget: trigger })
-  for (const dismiss of [
-    () => env.document.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Escape' })),
-    () => env.document.dispatchEvent(new Event('click')),
-    triggerClick,
-  ]) {
-    triggerClick()
-    const open = env.render()
-    assert.equal(button(open).props['aria-expanded'], true)
-    const { portal, cleanup } = mountPopover(popover(open), env.panel)
-    assert.equal(portal.target, env.document.body)
-    assert.equal(portal.content.props.role, 'dialog')
-    assert.deepEqual(env.panel.style, { width: '274px', left: '12px', top: '156px', maxHeight: '308px' })
-    assert.deepEqual([...env.observed], [trigger, env.panel])
-    dismiss()
-    assert.equal(button(env.render()).props['aria-expanded'], false)
-    cleanup()
-    assert.equal(env.observed.size, 0)
-  }
-  assert.equal(trigger.focusCalls, 3)
-  assert.equal(env.panel.focusCalls, 3)
-})
-
-test('popover renders focused hierarchy, telemetry metrics, and navigable shortcuts without idle noise', async t => {
-  const child = { childId: 'worker', jobId: 'job', label: 'Worker', status: 'retrying', lane: 'continuable', retries: 2, summary: 'Working through checks' }
-  const env = mountReader(t, { ...waiting, children: [child, child, { jobId: 'job', lane: 'one-shot' }, { jobId: 'starting', status: 'running', lane: 'one-shot' }],
-    telemetry: { mode: { label: 'Plan' }, todos: { completed: 2, total: 3 }, todoDriver: { enabled: true, retrying: true }, context: { ratio: 0.81, level: 'soft', masking: { enabled: true, maskedCount: 5, totalReclaimedTokens: 18400 } }, worktree: { activeCount: 2 }, blackboard: { entryCount: 3 } },
-  })
-  await flush()
-  const opened = []
-  const navigation = { openSession: id => opened.push(id), openWorktrees: () => opened.push('worktrees'), openBlackboard: () => opened.push('blackboard') }
-  for (const [index, expected] of ['worker', 'worktrees', 'blackboard'].entries()) {
-    const trigger = env.trigger('dock')
-    button(env.render()).props.onClick({ currentTarget: trigger })
-    const { portal, cleanup } = mountPopover(popover(env.render(navigation)), env.panel)
-    const details = portal.content.props.children
-    const rendered = details.type(details.props)
-    const actions = collect(rendered, node => typeof node.props?.onClick === 'function')
-    assert.equal(actions.length, 3)
-    const copy = JSON.stringify(rendered)
-    for (const text of ['Waiting for subagents', '2m 5s', 'Completion notice waits for subagents', 'Plan', '2/3', 'Auto-continue retrying', '81%', 'Elevated', 'Retry 2', child.summary, 'Worktrees', 'Blackboard', 'starting']) {
-      assert.ok(copy.includes(text), text)
-    }
-    const [contextMetric] = collect(rendered, node => node.key === 'context')
-    assert.match(JSON.stringify(contextMetric), /5 masked · ~18\.4k tokens reclaimed/)
-    actions[index].props.onClick()
-    assert.equal(opened.at(-1), expected)
-    assert.equal(popover(env.render()), false)
-    assert.equal(trigger.focusCalls, 1)
-    cleanup()
-  }
-})
-
-test('idle dock and popover omit zero-count and clear-gate noise', async t => {
-  const env = mountReader(t, {
-    isWeir: true, phase: 'idle', activeChildrenCount: 0, notifyGate: {},
-    telemetry: { mode: { label: 'Default' }, context: { ratio: 0.22, level: 'normal', masking: { enabled: false, maskedCount: 0 } }, todos: { completed: 4, total: 4 }, todoDriver: { enabled: true, armed: true } },
-  })
-  await flush()
-  const dockCopy = JSON.stringify(env.render())
-  assert.ok(dockCopy.includes('Ready'))
-  assert.ok(!dockCopy.includes('Default'))
-  assert.ok(!dockCopy.includes('Context 22%'))
-  assert.ok(!dockCopy.includes('0 active'))
-  assert.ok(!dockCopy.includes('Notifications active'))
-  assert.ok(!dockCopy.includes('—'))
-  const trigger = env.trigger('dock')
-  button(env.render()).props.onClick({ currentTarget: trigger })
-  const { portal, cleanup } = mountPopover(popover(env.render()), env.panel)
-  const details = portal.content.props.children
-  const popoverCopy = JSON.stringify(details.type(details.props))
-  assert.ok(!popoverCopy.includes('Notifications active'))
-  assert.ok(!popoverCopy.includes('Auto-continue ready'))
-  assert.doesNotMatch(popoverCopy, /Masking on|tokens reclaimed/)
-  cleanup()
-})
-
-test('session reader polls active or open views but pauses hidden and resumes immediately', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
-  const idle = { isWeir: true, phase: 'idle' }
-  const env = mountReader(t, idle)
-  await flush()
-  t.mock.timers.tick(5000)
-  await flush()
-  assert.equal(env.calls.length, 1)
-  env.setResponse(waiting)
-  env.notifySession()
-  await flush()
-  t.mock.timers.tick(2000)
-  await flush()
-  assert.equal(env.calls.length, 3)
-  env.setHidden(true)
-  env.notifySession()
-  t.mock.timers.tick(10000)
-  await flush()
-  assert.equal(env.calls.length, 3)
-  env.setResponse(idle)
-  env.setHidden(false)
-  await flush()
-  assert.equal(env.calls.length, 4)
-  button(env.render()).props.onClick({ currentTarget: env.trigger('dock') })
-  await flush()
-  t.mock.timers.tick(2000)
-  await flush()
-  assert.equal(env.calls.length, 6)
+  store.refresh(); store.refresh(); await flush()
+  assert.equal(requests.length, 1)
+  const root = { sessionId: 'root', presetId: 'weir', isWeir: true, phase: 'idle', children: [], blockedChildrenCount: 0 }
+  requests[0].resolve(root); await flush()
+  requests[1].resolve({ ...root, sessionId: 'other' }); await flush()
+  assert.equal(store.getSnapshot().snapshot, null)
+  t.mock.timers.tick(60000); await flush()
+  assert.equal(requests.length, 2)
+  env.setHidden(true); env.setHidden(false); await flush()
+  requests[2].resolve({ ...root, phase: 'running', episode: { elapsedMs: 1000 } }); await flush()
+  assert.equal(store.getSnapshot().stale, false)
+  t.mock.timers.tick(1000); await flush()
+  assert.equal(store.getSnapshot().now, 61000)
+  assert.equal(requests.length, 3)
+  t.mock.timers.tick(1000); await flush()
+  requests[3].resolve({ ...root, phase: 'running', episode: { elapsedMs: 1500 } }); await flush()
+  assert.equal(store.getSnapshot().snapshot.episode.elapsedMs, 3000)
+  close(); t.mock.timers.tick(2000); await flush()
+  assert.equal(store.getSnapshot().now, 62000)
+  env.setHidden(true); assert.equal(requests[4].signal.aborted, true)
+  t.mock.timers.tick(5000); await flush(); assert.equal(requests.length, 5)
+  off(); requests[4].resolve(root); await flush()
+  assert.equal(reader.get('root'), undefined)
 })
 
 test('sidebar batches mounted rows, dedupes hover seats and throttles native projection refresh', async t => {
@@ -223,8 +79,8 @@ test('sidebar batches mounted rows, dedupes hover seats and throttles native pro
   assert.deepEqual(refreshed, ['wait'])
   hooks = {}
   const props = { sidebar, sessionId: 'wait', model, t: translate }
-  assert.equal(view.WeirSidebarRowTrailing(props).props.title, 'Retrying')
-  assert.deepEqual(view.WeirSidebarRowHover(props).props.children.slice(1), ['Retrying', '1 active', '15s'])
+  assert.equal(view.WeirSidebarRowTrailing(props).props.title, 'Auto-retrying')
+  assert.deepEqual(view.WeirSidebarRowHover(props).props.children.slice(1), ['Auto-retrying', '1 active', '15s'])
   assert.equal(view.WeirSidebarRowTrailing({ ...props, sessionId: 'review' }).props.title, 'Needs review')
   assert.equal(view.WeirSidebarRowTrailing({ ...props, sessionId: 'other' }), null)
   t.mock.timers.tick(2000)
@@ -261,29 +117,41 @@ test('sidebar splits above the endpoint cap and backs off a failed initial batch
   assert.deepEqual(calls[2], ['id-100'])
 })
 
-test('badge and popover timers tick smoothly every 1s between 2s host polls without extra fetches or backward jumps', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 })
-  const active = { isWeir: true, phase: 'waiting_children', activeChildrenCount: 1, episode: { startedAt: 1000, elapsedMs: 125000 }, notifyGate: { awaitingChildren: true } }
-  const env = mountReader(t, active)
-  await flush()
-  assert.equal(env.calls.length, 1)
-  assert.ok(JSON.stringify(env.render()).includes('2m 5s'))
+test('run details explain holds and masking; supervision excludes native roster', () => {
+  const render = snapshot => { hooks = [true, true]; return view.Orchestration({ snapshot, ui, model, t: translate, childAction: id => id && (() => {}) }).filter(Boolean) }
+  assert.deepEqual(render({ phase: 'idle' }), [])
+  const telemetry = { context: { masking: { maskedCount: 5, totalReclaimedTokens: 18400 } }, todos: { completed: 3, total: 5 } }
+  assert.match(JSON.stringify(render({ phase: 'idle', telemetry })), /5 masked · ~18.4k/)
+  telemetry.todoDriver = { enabled: true, pausedReason: 'internal_code' }
+  assert.doesNotMatch(JSON.stringify(render({ phase: 'needs_adjudication', telemetry })), /internal_code/)
+  const rows = render({ phase: 'waiting_children', notifyGate: { awaitingChildren: true }, telemetry, children: [
+    { childId: 'native', status: 'running' }, { childId: 'retry', group: 'lane:x', status: 'retrying', retries: 2 }, { jobId: 'job', status: 'blocked', summary: 'long'.repeat(100) }] })
+  assert.match(JSON.stringify(rows), /Completion notice waits/)
+  assert.equal(rows.at(-1).props.label, 'Tasks · 3/5')
+  const members = rows.filter(r => r.props.kind === 'member')
+  assert.equal(members.length, 2); assert.equal(members[0].props.action, undefined)
+  assert.equal(members[1].props.warning, false); assert.match(members[1].props.detail, /lane:x.*Retry 2/)
+  assert.match(render({ phase: 'needs_adjudication', telemetry: { context: { compactionState: 'pending' } } })[0].props.label, /compaction/)
+})
 
-  t.mock.timers.tick(1000)
+test('malformed facts for the same identity cannot clear a known blocker', async t => {
+  const valid = { sessionId: 's', presetId: 'weir', isWeir: true, phase: 'waiting_user', blockedChildrenCount: 1,
+    children: [{ childId: 'worker', status: 'blocked' }] }
+  let raw = valid
+  const reader = view.createStatusReader({ document: browser().document, model, fetchView: async () => raw })
+  const store = reader.acquire('s', 'weir')
+  t.after(store.subscribe(() => {}, false))
   await flush()
-  assert.equal(env.calls.length, 1)
-  assert.ok(JSON.stringify(env.render()).includes('2m 6s'))
-
-  // Simulate slight RTT lag on the 2s host response: elapsed must never jump backwards.
-  env.setResponse({ ...active, episode: { startedAt: 1000, elapsedMs: 125950 } })
-  t.mock.timers.tick(1000)
+  for (const patch of [{ phase: 'invalid' }, { children: [] }, { children: [null] }]) {
+    raw = { ...valid, ...patch }
+    store.refresh(); await flush()
+    assert.equal(store.getSnapshot().stale, true)
+    assert.equal(store.getSnapshot().snapshot, valid)
+  }
+  raw = { ...valid, presetId: 'weir-creative' }
+  const switched = reader.acquire('s', 'weir-creative')
+  assert.equal(switched.getSnapshot().snapshot, null)
+  t.after(switched.subscribe(() => {}, false))
   await flush()
-  assert.equal(env.calls.length, 2)
-  assert.ok(JSON.stringify(env.render()).includes('2m 7s'))
-
-  env.setHidden(true)
-  t.mock.timers.tick(5000)
-  await flush()
-  assert.equal(env.calls.length, 2)
-  assert.ok(JSON.stringify(env.render()).includes('2m 7s'))
+  assert.equal(switched.getSnapshot().snapshot, raw)
 })

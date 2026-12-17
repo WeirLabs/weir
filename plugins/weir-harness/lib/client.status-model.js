@@ -3,14 +3,19 @@ window.__ModuleLoader__.load({
   chunk: "client.status-model.js",
   factory: (require) => {
     const en = {
-      title: "Weir session status",
+      details: "Run details", stale: "Out of date", unavailableData: "Unavailable", loading: "Loading…",
+      more: "Show more", less: "Show less", blockedCount: "{count} blocked", location: "Session panel › Weir",
+      shortMoved: "Base moved", shortStale: "Stale", shortLocation: "Weir panel",
+      activeLane: "{count} active lane", activeLanes: "{count} active lanes",
+      moved: "Lane base changed", modeOn: "Mode on", awaiting: "{count} awaiting approval", entries: "{count} entries",
+      compactPending: "Waiting for compaction", compactBlocked: "Compaction blocked", open: "Open {name}",
       running: "Running",
       waiting_children: "Waiting for subagents",
       waiting_user: "Waiting for you",
       needs_adjudication: "Needs review",
       error_stopped: "Stopped",
       idle: "Ready",
-      retrying: "Retrying",
+      retrying: "Auto-retrying",
       gateChildren: "Completion notice waits for subagents",
       gateChildrenShort: "Notify when done",
       gateUser: "Waiting for your response",
@@ -55,14 +60,19 @@ window.__ModuleLoader__.load({
       seconds: "{n}s",
     };
     const zh = {
-      title: "Weir 会话状态",
+      details: "运行详情", stale: "已过期", unavailableData: "暂不可用", loading: "加载中…",
+      more: "显示更多", less: "收起", blockedCount: "{count} 项受阻", location: "会话面板 › Weir",
+      shortMoved: "基线变动", shortStale: "过期", shortLocation: "Weir 分区",
+      activeLane: "{count} 条活跃车道", activeLanes: "{count} 条活跃车道",
+      moved: "车道基线变化", modeOn: "模式开启", awaiting: "{count} 待批准", entries: "{count} 条",
+      compactPending: "等待压缩", compactBlocked: "压缩受阻", open: "打开{name}",
       running: "运行中",
       waiting_children: "等待子代理",
       waiting_user: "等待你回复",
       needs_adjudication: "待裁决",
       error_stopped: "已停止",
       idle: "就绪",
-      retrying: "重试中",
+      retrying: "自动重试",
       gateChildren: "子代理全部完成后发送通知",
       gateChildrenShort: "完成后通知",
       gateUser: "等待你的确认或回复",
@@ -118,24 +128,21 @@ window.__ModuleLoader__.load({
     const childTones = {
       running: "activity",
       stopping: "activity",
-      retrying: "attention",
+      retrying: "activity",
       blocked: "attention",
       failed: "error",
       completed: "success",
     };
     const childTone = (status) => Object.hasOwn(childTones, status) ? childTones[status] : "neutral";
-    const childRank = (status) => status === "blocked" || status === "failed" ? 0
-      : status === "running" || status === "retrying" || status === "stopping" ? 1 : 2;
+    const childRank = status => status === "blocked" ? 0 : status === "retrying" ? 1 : isActiveChildStatus(status) ? 2 : 3;
     const POLL_MS = 2000;
     const TICK_MS = 1000;
     const isActiveChildStatus = (status) => status === "running" || status === "retrying" || status === "stopping";
-    const shouldPoll = ({ snapshot, popoverOpen, hidden }) => Boolean(!hidden && snapshot?.isWeir && (popoverOpen || snapshot.phase !== "idle"));
-    const shouldTick = ({ snapshot, popoverOpen, hidden }) => Boolean(
-      !hidden && snapshot?.isWeir && (
-        (snapshot.phase !== "idle" && Number.isFinite(snapshot.episode?.elapsedMs)) ||
-        (popoverOpen && Array.isArray(snapshot.children) && snapshot.children.some(child => isActiveChildStatus(child?.status) && Number.isFinite(child?.elapsedMs)))
-      ),
-    );
+    const isActive = snapshot => snapshot?.isWeir && ["running", "waiting_children", "waiting_user", "needs_adjudication"].includes(snapshot.phase);
+    const shouldPoll = ({ snapshot, hidden }) => Boolean(!hidden && isActive(snapshot));
+    const shouldTick = ({ snapshot, hidden }) => Boolean(!hidden && isActive(snapshot) && (
+      Number.isFinite(snapshot.episode?.elapsedMs) || supervised(snapshot.children).some(({ child }) => isActiveChildStatus(child.status) && Number.isFinite(child.elapsedMs))
+    ));
     function nextTickDelayMs(snapshot, deltaMs = 0) {
       const base = snapshot?.phase !== "idle" && Number.isFinite(snapshot?.episode?.elapsedMs)
         ? snapshot.episode.elapsedMs + Math.max(0, deltaMs)
@@ -146,7 +153,7 @@ window.__ModuleLoader__.load({
     }
     function projectLiveElapsed(snapshot, deltaMs = 0) {
       if (!snapshot?.isWeir || !Number.isFinite(deltaMs) || deltaMs <= 0) return snapshot;
-      const tickEpisode = snapshot.phase !== "idle" && Number.isFinite(snapshot.episode?.elapsedMs);
+      const tickEpisode = isActive(snapshot) && Number.isFinite(snapshot.episode?.elapsedMs);
       const hasTickingChild = Array.isArray(snapshot.children) && snapshot.children.some(child => isActiveChildStatus(child?.status) && Number.isFinite(child?.elapsedMs));
       if (!tickEpisode && !hasTickingChild) return snapshot;
       return {
@@ -185,21 +192,10 @@ window.__ModuleLoader__.load({
       return masking?.enabled === true ? t("maskingOn") : null;
     }
 
-    function dockSummary(snapshot, t = text) {
-      if (!snapshot?.isWeir) return [];
-      const parts = [];
-      const active = snapshot.activeChildrenCount ?? 0;
-      if (active > 0) parts.push(t("active", { count: active }));
-      if (snapshot.phase !== "idle" && Number.isFinite(snapshot.episode?.elapsedMs) && snapshot.episode.elapsedMs > 0) {
-        parts.push(formatDuration(snapshot.episode.elapsedMs, t));
-      }
-      if (parts.length === 0) {
-        const gate = snapshot.notifyGate;
-        if (gate?.waitingUser) parts.push(t("gateUser"));
-        else if (gate?.awaitingChildren) parts.push(t("gateChildrenShort"));
-        else if (gate?.settling) parts.push(t("gateSettling"));
-      }
-      return parts;
+    function supervised(children) {
+      return groupChildren(children).flatMap(([, items]) => items).filter(({ child }) =>
+        child.group || child.lane === "group" || child.lane?.startsWith?.("lane:") || ["blocked", "retrying"].includes(child.status)
+      ).sort((a, b) => childRank(a.child.status) - childRank(b.child.status));
     }
 
     function childSummary(child, t = text) {
@@ -223,13 +219,17 @@ window.__ModuleLoader__.load({
     // float urgent/active rows above settled ones without losing sibling order.
     function groupChildren(children) {
       const rows = Array.isArray(children) ? children.filter(child => child?.childId || child?.jobId) : [];
-      const identifiedJobs = new Set(rows.filter(child => child.childId && child.jobId).map(child => child.jobId));
-      const seen = new Set(), groups = new Map();
-      for (const child of rows) {
-        if (!child.childId && identifiedJobs.has(child.jobId)) continue;
-        const key = child.childId ? `child:${child.childId}` : `job:${child.jobId}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
+      const byJob = new Map(rows.filter(c => c.jobId && c.childId).map(c => [c.jobId, c.childId]));
+      const merged = new Map(), groups = new Map();
+      for (const row of rows) {
+        const id = row.childId || byJob.get(row.jobId);
+        const key = id ? `child:${id}` : `job:${row.jobId}`;
+        const prev = merged.get(key);
+        const preferPrevious = prev && (childRank(prev.status) < childRank(row.status) ||
+          (childRank(prev.status) === childRank(row.status) && (prev.group || !row.childId)));
+        merged.set(key, preferPrevious ? { ...row, ...prev } : { ...prev, ...row });
+      }
+      for (const [key, child] of merged) {
         const group = child.group ?? null;
         if (!groups.has(group)) groups.set(group, []);
         groups.get(group).push({ key, child });
@@ -246,7 +246,7 @@ window.__ModuleLoader__.load({
     return {
       en, zh, dictionaries: { en, zh }, phases, phasePresentation, childTone,
       POLL_MS, TICK_MS, shouldPoll, shouldTick, nextTickDelayMs, projectLiveElapsed,
-      formatDuration, notifyGateSummary, notifyGateTone, dockSummary, maskingSummary, childSummary, groupChildren,
+      formatDuration, notifyGateSummary, notifyGateTone, supervised, maskingSummary, childSummary, groupChildren,
     };
   },
 });

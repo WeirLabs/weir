@@ -44,6 +44,7 @@ flowchart LR
 - **委派出错时知道怎么改**：单项任务不会因附带空列表而被误拒；有冲突时会指出该改哪个参数，已经成功的任务不用重派。→ [工具调用与纠错](docs/features/tool-argument-contracts.md)
 - **模型各司其职**：九种任务类别加三个只读研究代理，各自绑定模型链，「Weir 模型路由」设置页可视化配置、可单独停用。
 - **后台委派**：耗时任务后台运行，完成后发简短通知；分组任务可分派到不同车道，重启后只有能确认原权限的子任务才可续聊。
+- **会话面板 › Weir**：查看当前在等谁、待办进度和监督异常。点 Worktree 或黑板行直达原右栏，点编辑锁就地展开。原顶栏与输入区的四个常驻入口已移到这里；窄屏先打开会话面板，跳转成功后浮层自动收起。→ [会话编排状态](docs/features/session-status.md)
 - **会话黑板**：子代理共享已验证的发现；可用多个关键词查找，沿取代关系查看最新结论，再由你决定哪些条目写入跨会话文档。→ [会话黑板](docs/features/blackboard.md)
 
 **兼容性变更**：Weir 与创造模式统一用 `delegate` 派任务，不再提供 `subagent`、`subagent_fork`、`list_subagent_models`、`workflow`。批量/分组委派不是 JavaScript workflow 脚本编排的等价替代；续聊追问和子代理控制仍保留。→ [分类委派](docs/features/category-delegation.md)

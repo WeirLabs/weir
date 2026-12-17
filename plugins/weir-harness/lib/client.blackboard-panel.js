@@ -715,6 +715,7 @@ window.__ModuleLoader__.load({
 							});
 							if (mode === "update") openDetail(payload.key);
 							else setRoute({ name: "list" });
+							props.onBoardChanged?.();
 							refreshList();
 							return;
 						}
@@ -772,6 +773,7 @@ window.__ModuleLoader__.load({
 						setDetail(null);
 						setRoute({ name: "list" });
 						setNotice({ tone: "ok", text: t("blackboard.deleted", "Entry deleted.") });
+						props.onBoardChanged?.();
 						refreshList();
 						return;
 					}

@@ -1,4 +1,4 @@
-// Weir client chunks: {"client.blackboard-model.js":"1407a5d19f93533aa16d6ea7ac58409713bb3fbd09fdabfb0eeb99d0f48e5405","client.blackboard-panel.js":"d8c37dd5d748d1eb0fd9d94718d06b367800b391a5850616cf4e1f87bc79823b","client.capability-badge.js":"9d7d0564dc10378e44b1c90095055a9dc0ff787073029dad68d98d0f3c250e7b","client.capability-manager.js":"84c5672e1afd6076def9d6528634378c49a37ac39de370df5001b4507a594d1d","client.capability-model.js":"2b318eb89d64d56c3f83e3ecc9f5f2d3dca8e132ddebf74fb6dfb0b28e4992f3","client.capability-presets.js":"11898f8b4d1827e77184a02cee989d10a74e07f07960a0f5f3c4482ad4b01852","client.chain-editor.js":"b383bc62b4773ad99bb78cf23686f23e1096ed26768e5a9e317a8a45881229dc","client.chain-model.js":"59df8cfd39508c2fcaa0f7578d18750c0ef04c56d4ddf2812e63a44b8e09bd13","client.disabled-categories-editor.js":"e41783d740be5f444e03572fc42e8e5336ff459a2a7d0e3415cfbd5fc7b2a2e9","client.file-lease-badge.js":"b48b77c28d55fa7f5072201c1f50372ab957609c835122db23edca740ee36533","client.file-lease-tool-model.js":"f72d87b049454ec489b4dffac1f32dabc273947b8a4c55fe07c91ddf320bd899","client.file-lease-tool-view.js":"04364925aff70be05cc21276e81974e778f1e73ae9a426231b5187266d18198f","client.hash-edit-model.js":"71727d47a6ef32ebd2abfb063fa93499a5e607d6716e3ec8983ae056c4fb317f","client.hash-edit-view.js":"a005c1c5bd3c918ffb5014d7f626ce3de4bc28136a40ccddafe7abbee6a472b5","client.lsp-model.js":"30943ed1ed11c1f2770a724da855ea2417c11566c2778c79e17cfc2de499cd80","client.lsp-panel.js":"269fa95270d7b37f740db031e9357faa4ff79871014ea174a925319b7cd05ac1","client.lsp-toggle.js":"ff0b09643a5dda934093821ddbb5c3978709e5fe01cf0a65c1beeea05eaec907","client.masking-model.js":"aa2225a5838f19fdb03682e4338000f943d079f604afc2ef31c1f7758abd80ec","client.masking-view.js":"45252e8d0c1e54406cdae3bee61e5ae227b83fabe0869f1a46856cea1eefa55f","client.mcp-manager.js":"e8a4ee40db8827c8b5ee3c5ee09edea05b3b9830e15f1028cf46f3398fc64b12","client.mode-model.js":"20c403d03494ccbfd50f15aecd2248b4a128cdaa6279429921dbe3ba42768f4b","client.mode-studio.js":"551dc573794d0e07f19bc416eb5f56a390c89f313282243916763197b63e8cf9","client.mode-switcher.js":"db05b981619a222223784962754a75ae496d3ca76ad2569bb9076b7f428e2170","client.model-picker.js":"1fc5af4e8e422b929b746bee64b3daf124539d944e0cbe61e3b8538d354307e6","client.notify-permissions.js":"c2fdfbc57de06ac943bcc5cd554ba3c2fd61c8715b5ade9646900bdf55f06b85","client.notify-web.js":"0943f67d5526ff0fb7cb4f69580e0a9ea54ed06465c513afc51a5a7fb1c55ccf","client.robash-editor.js":"4304e1b27b62563ddef083fc049c1b919cb531364c3c4104d1f99321d13bb7a8","client.robash-model.js":"f4395338a773e8bb48e4f96aeb737cd634edcca0b90af992a7dbbe47be42e451","client.settings-page.js":"95dd8cbc40da73140c06a72c2c610fa2839186758da594094e80b29f1a1c8215","client.status-model.js":"9ef2734317adba685d307c743b34205a4c4dcd773c07f33df88bd3b320b93284","client.status-view.js":"d16d74f0c5cb012a7e45f5c5cc528c68bfbf45a0ce2130f13071ade7eab73e38","client.taste-card.js":"31054d5f97c411b7ba278af90c77b6a72f7a91ceb49d8a743d6b05e67acc7a3d","client.taste-model.js":"27c296f4d7b53ac52408821a6f4e20f7a78ca22d572415ada7cfc7bd082e3ee4","client.taste-page.js":"cb3ecfbc69c251ba50dc85476139813fca6552bac91a51fba7c724804cee70aa","client.taste-toggle.js":"4ca655974c17432b330a15968fbe6d454c99b11b6c46350eed530cd7ab6cfed2","client.weir-ui.js":"8e2c5730993522d0d7053e1e9ad5b069cba7f2707a941dc7a61c46e39c9294c8","client.worktree-model.js":"a2a417c86740647d0e2c786f0f62dcfe1405c580d223f47ecd9c56437baca067","client.worktree-view.js":"218eb6e6fe32b4d07c2d7579526767df22992ac773b99303f322914536982c68"}
+// Weir client chunks: {"client.blackboard-model.js":"1407a5d19f93533aa16d6ea7ac58409713bb3fbd09fdabfb0eeb99d0f48e5405","client.blackboard-panel.js":"c1587baac67787963d5412b7dbf1f05aed49489a711087f6cc5a4f982ad4a35b","client.capability-badge.js":"9d7d0564dc10378e44b1c90095055a9dc0ff787073029dad68d98d0f3c250e7b","client.capability-manager.js":"84c5672e1afd6076def9d6528634378c49a37ac39de370df5001b4507a594d1d","client.capability-model.js":"2b318eb89d64d56c3f83e3ecc9f5f2d3dca8e132ddebf74fb6dfb0b28e4992f3","client.capability-presets.js":"11898f8b4d1827e77184a02cee989d10a74e07f07960a0f5f3c4482ad4b01852","client.chain-editor.js":"b383bc62b4773ad99bb78cf23686f23e1096ed26768e5a9e317a8a45881229dc","client.chain-model.js":"59df8cfd39508c2fcaa0f7578d18750c0ef04c56d4ddf2812e63a44b8e09bd13","client.disabled-categories-editor.js":"e41783d740be5f444e03572fc42e8e5336ff459a2a7d0e3415cfbd5fc7b2a2e9","client.file-lease-badge.js":"7739588528880c2f500a41f5374f5d3bfce8243875ec91e7fe0cf3c101665c82","client.file-lease-tool-model.js":"f72d87b049454ec489b4dffac1f32dabc273947b8a4c55fe07c91ddf320bd899","client.file-lease-tool-view.js":"04364925aff70be05cc21276e81974e778f1e73ae9a426231b5187266d18198f","client.hash-edit-model.js":"71727d47a6ef32ebd2abfb063fa93499a5e607d6716e3ec8983ae056c4fb317f","client.hash-edit-view.js":"a005c1c5bd3c918ffb5014d7f626ce3de4bc28136a40ccddafe7abbee6a472b5","client.lsp-model.js":"30943ed1ed11c1f2770a724da855ea2417c11566c2778c79e17cfc2de499cd80","client.lsp-panel.js":"269fa95270d7b37f740db031e9357faa4ff79871014ea174a925319b7cd05ac1","client.lsp-toggle.js":"ff0b09643a5dda934093821ddbb5c3978709e5fe01cf0a65c1beeea05eaec907","client.masking-model.js":"aa2225a5838f19fdb03682e4338000f943d079f604afc2ef31c1f7758abd80ec","client.masking-view.js":"45252e8d0c1e54406cdae3bee61e5ae227b83fabe0869f1a46856cea1eefa55f","client.mcp-manager.js":"e8a4ee40db8827c8b5ee3c5ee09edea05b3b9830e15f1028cf46f3398fc64b12","client.mode-model.js":"20c403d03494ccbfd50f15aecd2248b4a128cdaa6279429921dbe3ba42768f4b","client.mode-studio.js":"551dc573794d0e07f19bc416eb5f56a390c89f313282243916763197b63e8cf9","client.mode-switcher.js":"db05b981619a222223784962754a75ae496d3ca76ad2569bb9076b7f428e2170","client.model-picker.js":"1fc5af4e8e422b929b746bee64b3daf124539d944e0cbe61e3b8538d354307e6","client.notify-permissions.js":"c2fdfbc57de06ac943bcc5cd554ba3c2fd61c8715b5ade9646900bdf55f06b85","client.notify-web.js":"0943f67d5526ff0fb7cb4f69580e0a9ea54ed06465c513afc51a5a7fb1c55ccf","client.robash-editor.js":"4304e1b27b62563ddef083fc049c1b919cb531364c3c4104d1f99321d13bb7a8","client.robash-model.js":"f4395338a773e8bb48e4f96aeb737cd634edcca0b90af992a7dbbe47be42e451","client.settings-page.js":"95dd8cbc40da73140c06a72c2c610fa2839186758da594094e80b29f1a1c8215","client.status-model.js":"bba702835626737c5e14f0ca53c3a55c73a0c64adaa6148aacb2452b886ac16e","client.status-view.js":"414cbb2a0f924ffdbef2153c15c8bfec6718acb8c2a7ec0b515ace8d8ef0e0cd","client.taste-card.js":"31054d5f97c411b7ba278af90c77b6a72f7a91ceb49d8a743d6b05e67acc7a3d","client.taste-model.js":"27c296f4d7b53ac52408821a6f4e20f7a78ca22d572415ada7cfc7bd082e3ee4","client.taste-page.js":"cb3ecfbc69c251ba50dc85476139813fca6552bac91a51fba7c724804cee70aa","client.taste-toggle.js":"4ca655974c17432b330a15968fbe6d454c99b11b6c46350eed530cd7ab6cfed2","client.weir-ui.js":"0497a1d66c5b97796dbbbf0a14de70c5c5ed6cb1eb0515f6525a5e2178e3d898","client.worktree-model.js":"5a1a17535fe477f1a3d85fdee52008de08cd2f4637e47ff8b86f56d383f5b3e7","client.worktree-view.js":"1e5183ec8514631dea608b735b145977b1a1197cd15b37ce44392f9e28e4651f"}
 window.__ModuleLoader__.load({
 	id: "weir-harness",
 	factory: (require) => {
@@ -48,7 +48,7 @@ window.__ModuleLoader__.load({
 			// Worktree lanes: only the strings the entry’s own synchronous surfaces
 			// read stay in this namespace — the sidebar tab type’s title/guide thunks
 			// and the lanes panel’s pre-arrival loading state. Every lazily rendered
-			// string (the header pill included: its wrapper renders nothing until the
+			// string (the summary included: its wrapper renders nothing until the
 			// chunks arrive) lives in lib/client.worktree-model.js’s data face,
 			// registered under "settings.weir.worktree" on worktree-batch arrival.
 			// worktreeLoading is byte-identical in both homes — a documented
@@ -83,7 +83,6 @@ window.__ModuleLoader__.load({
 			blackboardTabLabel: "Blackboard",
 			blackboardGuideTitle: "Session blackboard",
 			blackboardGuideDescription: "Findings shared across this session: entries, usage counts, arbitrated editing.",
-			blackboardPillTitle: "Open the session blackboard",
 			"blackboard.loading": "Loading the board…",
 		};
 		const zh = {
@@ -105,7 +104,7 @@ window.__ModuleLoader__.load({
 			// Worktree lanes: only the strings the entry’s own synchronous surfaces
 			// read stay in this namespace — the sidebar tab type’s title/guide thunks
 			// and the lanes panel’s pre-arrival loading state. Every lazily rendered
-			// string (the header pill included: its wrapper renders nothing until the
+			// string (the summary included: its wrapper renders nothing until the
 			// chunks arrive) lives in lib/client.worktree-model.js’s data face,
 			// registered under "settings.weir.worktree" on worktree-batch arrival.
 			// worktreeLoading is byte-identical in both homes — a documented
@@ -133,7 +132,6 @@ window.__ModuleLoader__.load({
 			blackboardTabLabel: "黑板",
 			blackboardGuideTitle: "会话黑板",
 			blackboardGuideDescription: "本会话共享的发现：条目、用量计数与仲裁编辑。",
-			blackboardPillTitle: "打开会话黑板",
 			"blackboard.loading": "正在加载黑板…",
 		};
 		const NS = "settings.weir";
@@ -266,12 +264,6 @@ window.__ModuleLoader__.load({
 			chunkDictionaries.register?.("settings.weir.file-lease", chunk.dictionaries);
 			return chunk;
 		}));
-		/** Composer-bar file-lease entry: nothing until its chunk arrives. */
-		function FileLeaseBadgeWrapper(props) {
-			const arrival = useChunkArrival(loadFileLeaseChunk, typeof props.sessionId === "string" && props.sessionId !== "");
-			if (!arrival?.chunks) return null;
-			return react_jsx_runtime.jsx(arrival.chunks.FileLeaseBadge, { ...props, t: chunkDictionaries.fileLease ?? props.t });
-		}
 		// ---- Edit-lock conversation cards (edit-lock-tool-cards D2) ----
 		// One view chunk plus one model chunk carry the seven keyed tool cards;
 		// the dictionaries ride the view chunk and register under their own
@@ -378,35 +370,6 @@ window.__ModuleLoader__.load({
 			}
 			return WeirTabChipTitle;
 		};
-		// Blackboard session-header quick entry (D2): a bordered badge pill — glyph
-		// plus the localized tab label — so it reads as a control next to the
-		// worktree pill. No live lane state to poll, so no chunk and no model; hover
-		// paint follows the capability badge's inline-style pattern.
-		const blackboardPillStyle = {
-			display: "inline-flex", alignItems: "center", gap: "5px",
-			padding: "1px 7px", fontSize: "var(--dsw-font-xxxs-11-font-size)", lineHeight: "var(--dsw-font-xxxs-11-line-height)", fontWeight: 600,
-			color: "var(--dsw-alias-label-secondary)", cursor: "pointer", background: "none",
-			border: "0.5px solid var(--dsw-alias-border-l3)",
-			borderRadius: "var(--dsw-radius-sm)"
-		};
-		function BlackboardPill(props) {
-			const title = typeof props.t === "function" ? props.t("blackboardPillTitle") : "Open the session blackboard";
-			const label = typeof props.t === "function" ? props.t("blackboardTabLabel") : "Blackboard";
-			return react_jsx_runtime.jsxs("button", {
-				type: "button",
-				style: blackboardPillStyle,
-				onClick: () => props.openPanel?.(),
-				onMouseEnter: (event) => { event.currentTarget.style.background = "var(--dsw-alias-interactive-bg-hover)"; },
-				onMouseLeave: (event) => { event.currentTarget.style.background = "none"; },
-				title,
-				"aria-label": title,
-				"data-weir-blackboard-pill": "",
-				children: [
-					react_jsx_runtime.jsx(BlackboardGlyph, { size: 11 }, "icon"),
-					react_jsx_runtime.jsx("span", { children: label }, "label")
-				]
-			});
-		}
 		// ---- Worktree lanes surfaces ----
 		// One model chunk plus one view chunk carry every lane surface; the
 		// composition root binds them to the ctx closures below. A session needs
@@ -447,19 +410,12 @@ window.__ModuleLoader__.load({
 			const [view, model] = arrival.chunks;
 			return react_jsx_runtime.jsx(view.WorktreeRowMarker, worktreeFace(props, null, model));
 		}
-		/** Session-header status pill (U2). */
-		function WorktreePillWrapper(props) {
-			const arrival = useChunkArrival(loadWorktreeChunks, typeof props.sessionId === "string" && props.sessionId !== "");
-			if (!arrival?.chunks) return null;
-			const [view, model] = arrival.chunks;
-			return react_jsx_runtime.jsx(view.WorktreeStatusPill, worktreeFace(props, null, model));
-		}
 		/** Right-sidebar lanes panel (U3) and its tab body. */
 		function WorktreePanelWrapper(props) {
 			const arrival = useChunkArrival(loadWorktreeChunks);
 			if (!arrival?.chunks) return react_jsx_runtime.jsx("div", { style: settingsLoadingStyle, children: typeof props.t === "function" ? props.t("worktreeLoading") : "" });
 			const [view, model] = arrival.chunks;
-			return react_jsx_runtime.jsx(view.LanesPanel, worktreeFace(props, view, model));
+			return react_jsx_runtime.jsx(view.LanesPanel, worktreeFace(props, view, model), props.sessionId);
 		}
 		/** Conversation tool cards (U6). */
 		function WorktreeToolViewWrapper(props) {
@@ -822,29 +778,6 @@ window.__ModuleLoader__.load({
 				key: "hash_edit",
 				locale: NS
 			}, HashEditToolView)), "ui-weir-settings: hash_edit toolview");
-			// File-lease ownership entry (edit-lock rebuild D13): the read-only
-			// badge of the file-lease feature. It carries NO action verb and no
-			// command bridge — every ownership state resolves by itself (turn end,
-			// expiry, negotiation) — and its single read is the read-only view
-			// endpoint, so nothing in this surface can write to the conversation.
-			ctx.effect(() => ctx.slots.inject("conversation.input.right", () => ctx.slots.register({
-				name: "conversation.input.right",
-				id: "weir-file-lease",
-				order: 101,
-				locale: NS,
-				inject: (sessionId) => {
-					if (!sessionId) return {};
-					return {
-						sessionId,
-						// Structured view: read-only, never written to the conversation.
-						fetchView: async () => {
-							const result = await httpChannel("api/weir-edit-lock/view", { sessionId });
-							if (!result.ok) throw new Error(result.error.message);
-							return result.value;
-						}
-					};
-				}
-			}, FileLeaseBadgeWrapper)), "ui-weir-settings: file lease badge");
 			// ---- Worktree lane surfaces ----
 			// Each surface registers in its own effect so one failure cannot take
 			// down the others (same discipline as the hash_edit view). Reads go to
@@ -859,8 +792,8 @@ window.__ModuleLoader__.load({
 					return undefined;
 				}
 			};
-			const worktreeView = async (sessionId) => {
-				const result = await httpChannel("api/weir-worktree/view", { sessionId, locale: activeLocale() });
+			const worktreeView = async (sessionId, signal) => {
+				const result = await httpChannel("api/weir-worktree/view", { sessionId, locale: activeLocale() }, { signal });
 				if (!result.ok) throw new Error(result.error.message);
 				return result.value;
 			};
@@ -889,21 +822,17 @@ window.__ModuleLoader__.load({
 				locale: NS,
 				inject: (sessionId) => (sessionId ? { sessionId } : {})
 			}, WorktreeRowWrapper)), "ui-weir-settings: worktree session marker");
-			// U2: session header pill (click opens the panel).
-			ctx.effect(() => ctx.slots.inject("conversation.session.header.utilities", () => ctx.slots.register({
-				name: "conversation.session.header.utilities",
-				id: "weir-worktree-pill",
-				order: 10,
-				locale: NS,
-				inject: (sessionId) => (sessionId ? {
-					sessionId,
-					fetchView: () => worktreeView(sessionId),
-					commandsList: () => worktreeCommandsList(sessionId),
-					openPanel: () => {
-						try { ctx.get("sidebarRight")?.openTab?.("weir-worktrees"); } catch { /* no sidebar in this shell */ }
-					}
-				} : {})
-			}, WorktreePillWrapper)), "ui-weir-settings: worktree header pill");
+			let lanes;
+			const getLanes = (view, model) => lanes ??= view.createLaneReader({ model, document: hostDocument, fetchView: worktreeView,
+				commandsList: worktreeCommandsList, subscribe: (id, refresh) => {
+					const list = ctx.get("sessions")?.list;
+					const select = () => JSON.stringify(list?.getSnapshot()?.projectionsBySession?.[id]?.values?.weirWorktree);
+					let previous = select();
+					return list?.subscribe(() => {
+						const next = select();
+						if (next !== previous) { previous = next; refresh(); }
+					});
+				} });
 			// U6: one keyed tool view per lane tool (six), all backed by the same chunk.
 			for (const toolName of ["worktree_open", "worktree_check", "worktree_land", "worktree_cleanup", "worktree_abandon", "worktree_watch", "worktree_scope"]) {
 				ctx.effect(() => ctx.slots.inject("tool.call.toolview", () => ctx.slots.register({
@@ -937,7 +866,7 @@ window.__ModuleLoader__.load({
 					locale: NS,
 					inject: (sessionId) => (sessionId ? {
 						sessionId,
-						fetchView: () => worktreeView(sessionId),
+						getLanes, fetchView: () => worktreeView(sessionId),
 						fetchDiff: (lane) => worktreeDiff(sessionId, lane),
 						runWorktree: (line) => worktreeRun(sessionId, line),
 						commandsList: () => worktreeCommandsList(sessionId)
@@ -1129,7 +1058,7 @@ window.__ModuleLoader__.load({
 						...capabilityVerbs(sessionId),
 						// D4: with a mounted sidebar tab, activation opens the dedicated
 						// capabilities panel; the lookup stays call-time like the
-						// worktree pill's (the shell service may come and go).
+						// other tab shortcuts (the shell service may come and go).
 						...(capabilitySidebarTab ? {
 							openPanel: () => {
 								try { ctx.get("sidebarRight")?.openTab?.("weir-capabilities"); } catch { /* no sidebar in this shell */ }
@@ -1233,7 +1162,8 @@ window.__ModuleLoader__.load({
 					name: "sidebar.right.pane.tab",
 					key: tabId,
 					locale: NS,
-					inject: (sessionId) => (sessionId ? { sessionId, callBoard: blackboardChannel } : {})
+					inject: (sessionId) => (sessionId ? { sessionId, callBoard: blackboardChannel,
+						onBoardChanged: () => statusReader?.get(sessionId)?.refresh() } : {})
 				}, BlackboardPanelWrapper), "ui-weir-settings: blackboard panel body");
 				sidebarScope.effect(() => sidebarScope.slots.register({
 					name: "sidebar.right.pane.tab.title",
@@ -1241,21 +1171,6 @@ window.__ModuleLoader__.load({
 					locale: NS
 				}, tabChipTitle(BlackboardGlyph)), "ui-weir-settings: blackboard tab title");
 			});
-			// Blackboard quick entry in the session header utilities row (D2):
-			// order 20, after the worktree pill (order 10). A shell without the
-			// sidebar right package keeps the button; openPanel then no-ops.
-			ctx.effect(() => ctx.slots.inject("conversation.session.header.utilities", () => ctx.slots.register({
-				name: "conversation.session.header.utilities",
-				id: "weir-blackboard-pill",
-				order: 20,
-				locale: NS,
-				inject: (sessionId) => (sessionId ? {
-					sessionId,
-					openPanel: () => {
-						try { ctx.get("sidebarRight")?.openTab?.("weir-blackboard"); } catch { /* no sidebar in this shell */ }
-					}
-				} : {})
-			}, BlackboardPill)), "ui-weir-settings: blackboard header pill");
 			// Edit-lock conversation cards (edit-lock-tool-cards D2): one keyed,
 			// read-only tool view per edit_lock_* tool, each in its own effect so
 			// one registration failure cannot take down the others. Registration
@@ -1814,6 +1729,7 @@ window.__ModuleLoader__.load({
 				name: "tool.call.toolview", key: "reread_observation",
 			}, RereadObservationWrapper)), "ui-weir-settings: observation reread toolview");
 
+			let statusReader, leases;
 			const statusNs = "settings.weir.status";
 			const statusT = ctx.locale.bind(statusNs);
 			const readStatus = async (path, payload, signal) => {
@@ -1825,14 +1741,14 @@ window.__ModuleLoader__.load({
 				require.async("./client.status-view.js"), require.async("./client.status-model.js"), loadSharedUi(),
 			]).then(([view, model, ui]) => {
 				if (live) registerChunkDictionaries(statusNs, model.dictionaries);
-				const reader = view.createStatusReader({ model, document: hostDocument,
+				const reader = statusReader = view.createStatusReader({ model, document: hostDocument,
 					fetchView: (sessionId, signal) => readStatus("api/weir-status/view", { sessionId }, signal),
 					subscribeSession: (sessionId, refresh) => {
 						const list = ctx.get("sessions")?.list;
 						const select = () => {
 							const snapshot = list?.getSnapshot();
-							const row = snapshot?.byId[sessionId];
-							return [row?.running, row?.updatedAt, snapshot?.projectionsBySession[sessionId]?.values];
+							const row = snapshot?.byId?.[sessionId];
+							return [row?.running, row?.updatedAt, snapshot?.projectionsBySession?.[sessionId]?.values];
 						};
 						let previous = select();
 						return list?.subscribe(() => {
@@ -1847,13 +1763,82 @@ window.__ModuleLoader__.load({
 				});
 				return { view, model, ui, reader, sidebar };
 			}));
-			const statusNavigation = () => ({
-				openSession: (sessionId) => ctx.get("uiWorkspace")?.openSession?.(sessionId),
-				openWorktrees: () => ctx.get("sidebarRight")?.openTab?.("weir-worktrees"),
-				openBlackboard: () => ctx.get("sidebarRight")?.openTab?.("weir-blackboard"),
-			});
-			for (const [name, id, order, component, conversation] of [
-				["conversation.composer.dock", "weir-status-dock", 35, "WeirStatusDockBar", true],
+			function LaneSource(props) {
+				const arrival = useChunkArrival(loadWorktreeChunks);
+				if (!arrival?.chunks) return props.render(arrival?.error ? {} : null);
+				const [view, model] = arrival.chunks;
+				return react_jsx_runtime.jsx(view.LaneSummary, { ...props, reader: getLanes(view, model) });
+			}
+			function LeaseRow(props) {
+				const arrival = useChunkArrival(loadFileLeaseChunk);
+				if (!arrival?.chunks) return null;
+				const view = arrival.chunks;
+				leases ??= view.createLeaseReader({ document: hostDocument,
+					fetchView: props.fetchLease });
+				const cwd = ctx.get("sessions")?.list?.getSnapshot()?.byId?.[props.sessionId]?.cwd;
+				return react_jsx_runtime.jsx(view.FileLeaseRow, { ...props, cwd, reader: leases, t: chunkDictionaries.fileLease });
+			}
+			const panelListeners = new Set();
+			let available = false;
+			function setPanel(next) {
+				available = next;
+				for (const listener of panelListeners) listener();
+			}
+			const subscribePanel = listener => { panelListeners.add(listener); return () => panelListeners.delete(listener); };
+			const mounted = () => ctx.get("sidebarRight")?.mounted;
+			const subscribeTarget = listener => mounted()?.subscribe?.(listener) ?? (() => {});
+			function SessionWrapper({ sessionId, useProjection, useSessionStatus, dismissOverlay, warning, header, fetchLease }) {
+				const preset = useProjection?.("agentPreset");
+				const enabled = Boolean(sessionId) && (preset === "weir" || preset === "weir-creative");
+				const arrival = useChunkArrival(loadStatus, enabled);
+				const panelAvailable = react.useSyncExternalStore(subscribePanel, () => available);
+				react.useSyncExternalStore(subscribeTarget, () => mounted()?.getSnapshot());
+				if (!enabled || !arrival?.chunks) return null;
+				// Resolve again on activation: the mounted chat or optional service may have changed.
+				const guarded = resolve => {
+					try { if (!resolve()) return; } catch { return; }
+					return async () => {
+						try {
+							const open = resolve();
+							if (live && open && await open() !== false) dismissOverlay?.();
+						} catch { /* Keep the panel open if the destination disappeared. */ }
+					};
+				};
+				const tabAction = kind => guarded(() => {
+					const sidebar = ctx.get("sidebarRight");
+					if (sidebar?.mounted?.getSnapshot() === sessionId && sidebar.openTab && ctx.get("sidebarRightTabs")?.get?.(kind)) return () => sidebar.openTab(kind);
+				});
+				const childAction = id => guarded(() => {
+					if (!id || id === sessionId) return;
+					const address = ctx.get("sessions")?.subagentAddress?.(id);
+					const workspace = ctx.get("uiWorkspace");
+					if (address?.parentSessionId === sessionId && address.childSessionId === id && address.mode !== "external" && workspace?.openSession) return () => workspace.openSession(address);
+				});
+				const { view, ...props } = arrival.chunks;
+				return react_jsx_runtime.jsx(view.SessionSurface, { ...props, sessionId, preset, t: statusT, warning, header, useSessionStatus, panelAvailable,
+					LaneSource, LeaseRow, tabAction, childAction, fetchLease }, `${sessionId}:${preset}`);
+			}
+			const fetchLease = (sessionId, signal) => readStatus("api/weir-edit-lock/view", { sessionId }, signal);
+			const section = "conversation.session.panel.section";
+			const sessionSlot = (definition) => ctx.effect(() => {
+				try {
+					return ctx.slots.inject(definition.name, () => {
+						let dispose;
+						try { dispose = ctx.slots.register({ ...definition, locale: statusNs }, SessionWrapper); }
+						catch { return; } // An unavailable slot must not disable its siblings.
+						if (definition.name !== section) return dispose;
+						setPanel(true);
+						return () => { setPanel(false); dispose?.(); };
+					});
+				} catch { /* Optional host surface. */ }
+			}, `ui-weir-settings: ${definition.id}`);
+			sessionSlot({ name: section, id: "weir-session", order: 50, label: "Weir",
+				inject: sessionId => ({ sessionId, fetchLease }) });
+			sessionSlot({ name: "conversation.composer.dock", id: "weir-session-warning", order: 35,
+				inject: sessionId => ({ sessionId, warning: true }) });
+			sessionSlot({ name: "conversation.session.header.utilities", id: "weir-interaction-warning", order: 10,
+				inject: sessionId => ({ sessionId, warning: true, header: true }) });
+			for (const [name, id, order, component] of [
 				["sidebar.session.row.trailing", "weir-status-row-trailing", 20, "WeirSidebarRowTrailing", false],
 				["sidebar.session.row.hover", "weir-status-row-hover", 20, "WeirSidebarRowHover", false],
 			]) {
@@ -1862,13 +1847,10 @@ window.__ModuleLoader__.load({
 					const arrival = useChunkArrival(loadStatus, enabled);
 					if (!enabled || !arrival?.chunks) return null;
 					const { view, ...props } = arrival.chunks;
-					return react_jsx_runtime.jsx(view[component], { ...props, sessionId, t: statusT, ...(conversation ? statusNavigation() : {}) }, sessionId);
+					return react_jsx_runtime.jsx(view[component], { ...props, sessionId, t: statusT }, sessionId);
 				}
 				ctx.effect(() => ctx.slots.inject(name, () => ctx.slots.register({
 					name, id, order, locale: statusNs,
-					// Session slots get the scoped id at injection; root-scoped row
-					// slots already supply it in their owner props without retaining it.
-					...(conversation ? { inject: sessionId => ({ sessionId }) } : {}),
 				}, StatusWrapper)), `ui-weir-settings: ${id}`);
 			}
 		}

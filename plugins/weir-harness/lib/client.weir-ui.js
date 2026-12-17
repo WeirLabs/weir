@@ -527,15 +527,45 @@ window.__ModuleLoader__.load({
   .weir-mode-editor { padding: 12px; }
   .weir-mode-pill { max-width: min(132px, 100%); }
 }
-/* Session status: ambient composer badge and focused popover. */
-.weir-status-dock-shell { display: inline-flex; min-width: 0; font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px); line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px)); }
-.weir-status-dock { box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 1px 8px; border: 0; border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-tertiary); font: inherit; font-variant-numeric: tabular-nums; line-height: inherit; white-space: nowrap; cursor: pointer; transition: background .12s ease, color .12s ease; }
-.weir-status-dock[data-tone="activity"] { color: var(--dsw-alias-label-secondary); }
-.weir-status-dock[data-tone="attention"] { color: var(--dsw-alias-state-warn-label); }
-.weir-status-dock[data-tone="error"] { color: var(--dsw-alias-state-error-primary); }
-.weir-status-dock[aria-expanded="true"] { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); }
-.weir-status-dock-summary { min-width: 0; color: var(--dsw-alias-label-tertiary); font-variant-numeric: tabular-nums; }
-.weir-status-phase { flex: none; display: inline-flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; }
+/* The host owns row dimensions, hover, section spacing and scrolling. */
+[data-weir-row] { font-variant-numeric: tabular-nums; }
+[data-weir-row] [data-row-part="trailing"] { pointer-events: none; color: var(--dsw-alias-label-secondary); }
+[data-weir-row][data-warning] [data-row-part="content"], .weir-panel-warning { color: var(--dsw-alias-state-warn-label); }
+button.weir-panel-warning:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: -2px; }
+[data-weir-row] [data-row-part][data-wrap] { white-space: normal; overflow-wrap: anywhere; max-height: none; -webkit-line-clamp: unset; }
+[data-weir-row] > [data-row-part="body"]:has(> [data-wrap]) { min-height: 28px; height: auto; padding-block: 4px; box-sizing: border-box; }
+.weir-panel-detail, .weir-panel-warning { font-size: var(--dsw-font-xxs-12-font-size); line-height: var(--dsw-font-xxs-12-line-height); }
+.weir-panel-detail { overflow-wrap: anywhere; color: var(--dsw-alias-label-secondary); padding: 2px 8px 6px 30px; }
+.weir-panel-detail > * + * { margin-top: 4px; }
+/* Slot anchors use display:contents. Let the intact warning flow after the
+   host controls, on its own line if needed, only while the warning exists. */
+[data-composer-dock]:has([data-weir-warning="dock"]) { width: 100%; flex-wrap: wrap; row-gap: 2px; container-type: inline-size; }
+.weir-panel-warning { flex: none; white-space: nowrap; padding: 2px 4px; background: transparent; border: none; }
+.weir-panel-warning[data-weir-warning="dock"] { order: 1; }
+button.weir-panel-warning { cursor: pointer; }
+button.weir-panel-warning[data-weir-warning="dock"]::after { content: ' ↗'; }
+.weir-warning-full { display: none; }
+/* The title row is itself the query container. Only flatten its utilities
+   on narrow rows so the warning can flow after the corner, before tabs. */
+header :has(> [data-conversation-header-corner]):has([data-weir-warning="header"]) { flex-wrap: wrap; column-gap: 8px; }
+@container (width < 26rem) {
+  :has(+ [data-conversation-header-corner]):has([data-weir-warning="header"]) { display: contents; }
+  [data-weir-warning="header"] {
+    /* Window controls need their clearance on the first line only. */
+    --weir-inset: max(0px, calc(var(--dsh-frame-leading-clearance, 0px) - 20px));
+    order: 1; flex-basis: calc(100% + var(--weir-inset)); margin-inline-start: calc(-1 * var(--weir-inset));
+    box-sizing: border-box; text-align: center; -webkit-app-region: no-drag;
+  }
+}
+@container (width >= 26rem) {
+  [data-weir-warning="dock"] .weir-warning-brief { display: none; }
+  [data-weir-warning="dock"] .weir-warning-full { display: inline; }
+}
+@container (width >= 40rem) {
+  [data-weir-warning="header"] .weir-warning-brief { display: none; }
+  [data-weir-warning="header"] .weir-warning-full { display: inline; }
+}
+button.weir-panel-warning:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .weir-status-dot { flex: none; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--dsw-alias-label-tertiary); }
 .weir-status-dot[data-size="lg"] { width: 8px; height: 8px; }
 .weir-status-dot[data-tone="activity"] { background: var(--dsw-alias-state-business-primary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary) 18%, transparent); }
@@ -545,62 +575,6 @@ window.__ModuleLoader__.load({
 .weir-status-dot[data-tone="neutral"] { background: var(--dsw-alias-label-tertiary); }
 .weir-status-row-trailing { display: inline-flex; align-items: center; }
 .weir-status-hover-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--dsw-alias-label-secondary); font-size: var(--dsw-font-xxs-12-font-size); line-height: var(--dsw-font-xxs-12-line-height); }
-.weir-status-popover { position: fixed; inset: auto; z-index: 1200; margin: 0; padding: 14px 16px; border-radius: var(--dsw-radius-lg); overflow-y: auto; overscroll-behavior: contain; font-size: var(--dsw-font-xxs-12-font-size); line-height: var(--dsw-font-xxs-12-line-height); }
-.weir-status-popover:popover-open, .weir-status-popover:not([popover]) { display: flex; flex-direction: column; gap: 12px; }
-.weir-status-popover > * { flex: 0 0 auto; min-width: 0; }
-.weir-status-popover::backdrop { background: transparent; pointer-events: none; }
-.weir-status-hero { display: flex; flex-direction: column; gap: 8px; }
-.weir-status-hero-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; }
-.weir-status-hero-main { display: flex; align-items: center; gap: 9px; min-width: 0; }
-.weir-status-hero-title { font-size: var(--dsw-font-s-14-font-size); line-height: var(--dsw-font-s-14-line-height); font-weight: 600; color: var(--dsw-alias-label-primary); }
-.weir-status-hero-elapsed { flex: none; padding: 2px 7px; border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font-size: var(--dsw-font-xxs-12-font-size); line-height: var(--dsw-font-xxs-12-line-height); font-variant-numeric: tabular-nums; }
-.weir-status-banner { padding: 7px 10px; border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font-size: var(--dsw-font-xxs-12-font-size); line-height: var(--dsw-font-xxs-12-line-height); }
-.weir-status-banner[data-tone="activity"] { background: var(--dsw-alias-state-business-tertiary); color: var(--dsw-alias-state-business-primary); box-shadow: inset 2px 0 0 var(--dsw-alias-state-business-primary); }
-.weir-status-banner[data-tone="attention"] { background: var(--dsw-alias-state-warn-tertiary); color: var(--dsw-alias-state-warn-label); box-shadow: inset 2px 0 0 var(--dsw-alias-state-warn-primary); }
-.weir-status-section { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 0.5px solid var(--dsw-alias-border-l1); }
-.weir-status-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.weir-status-section-label { font-size: var(--dsw-font-xxxs-11-font-size); line-height: var(--dsw-font-xxxs-11-line-height); font-weight: 600; color: var(--dsw-alias-label-tertiary); letter-spacing: .02em; }
-.weir-status-section-count { font-size: var(--dsw-font-xxxs-11-font-size); line-height: var(--dsw-font-xxxs-11-line-height); font-weight: 500; color: var(--dsw-alias-label-tertiary); font-variant-numeric: tabular-nums; }
-.weir-status-section-count[data-tone="activity"] { color: var(--dsw-alias-state-business-primary); }
-.weir-status-empty { padding: 6px 2px; color: var(--dsw-alias-label-tertiary); font-size: var(--dsw-font-xxs-12-font-size); line-height: var(--dsw-font-xxs-12-line-height); }
-.weir-status-child-list { display: flex; flex-direction: column; gap: 6px; max-height: 184px; overflow-y: auto; overscroll-behavior: contain; }
-.weir-status-child-list > * { flex: 0 0 auto; }
-.weir-status-group { padding: 2px 2px 0; color: var(--dsw-alias-label-tertiary); font-size: var(--dsw-font-xxxs-11-font-size); line-height: var(--dsw-font-xxxs-11-line-height); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.weir-status-child { box-sizing: border-box; width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; border: 0; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font: inherit; text-align: start; transition: background .12s ease; }
-.weir-status-child[data-interactive="true"] { cursor: pointer; }
-.weir-status-child-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
-.weir-status-child-identity { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 auto; }
-.weir-status-child-name { font-size: var(--dsw-font-xs-13-font-size); line-height: var(--dsw-font-xs-13-line-height); font-weight: 500; color: var(--dsw-alias-label-primary); }
-.weir-status-child-status { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: var(--dsw-font-xxxs-11-font-size); line-height: var(--dsw-font-xxxs-11-line-height); }
-.weir-status-child-state { font-weight: 500; color: var(--dsw-alias-label-secondary); }
-.weir-status-child-state[data-tone="activity"] { color: var(--dsw-alias-state-business-primary); }
-.weir-status-child-state[data-tone="attention"] { color: var(--dsw-alias-state-warn-label); }
-.weir-status-child-state[data-tone="error"] { color: var(--dsw-alias-state-error-primary); }
-.weir-status-child-state[data-tone="success"] { color: var(--dsw-alias-state-success-primary); }
-.weir-status-child-elapsed { color: var(--dsw-alias-label-tertiary); font-variant-numeric: tabular-nums; }
-.weir-status-child-arrow { display: inline-flex; align-items: center; color: var(--dsw-alias-label-tertiary); }
-.weir-status-child-sub { padding-inline-start: 14px; color: var(--dsw-alias-label-tertiary); font-size: var(--dsw-font-xxxs-11-font-size); line-height: var(--dsw-font-xxxs-11-line-height); overflow-wrap: anywhere; }
-.weir-status-child-note { padding-inline-start: 14px; color: var(--dsw-alias-label-secondary); font-size: var(--dsw-font-xxs-12-font-size); line-height: var(--dsw-font-xxs-12-line-height); }
-.weir-status-footer { display: flex; flex-direction: column; gap: 10px; padding-top: 10px; border-top: 0.5px solid var(--dsw-alias-border-l1); }
-.weir-status-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.weir-status-metric { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.weir-status-metric-label { font-size: var(--dsw-font-xxxs-11-font-size); line-height: var(--dsw-font-xxxs-11-line-height); color: var(--dsw-alias-label-tertiary); }
-.weir-status-metric-value { font-size: var(--dsw-font-xs-13-font-size); line-height: var(--dsw-font-xs-13-line-height); font-weight: 500; color: var(--dsw-alias-label-primary); font-variant-numeric: tabular-nums; }
-.weir-status-metric-value[data-tone="attention"], .weir-status-metric-sub[data-tone="attention"] { color: var(--dsw-alias-state-warn-label); }
-.weir-status-metric-value[data-tone="error"], .weir-status-metric-sub[data-tone="error"] { color: var(--dsw-alias-state-error-primary); }
-.weir-status-metric-sub { font-size: var(--dsw-font-xxxs-11-font-size); line-height: var(--dsw-font-xxxs-11-line-height); color: var(--dsw-alias-label-tertiary); }
-.weir-status-shortcuts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.weir-status-shortcut { box-sizing: border-box; width: 100%; min-width: 0; min-height: 32px; display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0 10px; border: 0; border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: inherit; font-size: var(--dsw-font-xxs-12-font-size); line-height: var(--dsw-font-xxs-12-line-height); cursor: pointer; transition: background .12s ease, color .12s ease; }
-.weir-status-shortcut[data-static="true"] { cursor: default; }
-.weir-status-shortcut-label { font-weight: 500; }
-.weir-status-shortcut-right { flex: none; display: inline-flex; align-items: center; gap: 4px; }
-.weir-status-shortcut-count { color: var(--dsw-alias-label-primary); font-weight: 600; font-variant-numeric: tabular-nums; }
-.weir-status-shortcut-arrow { display: inline-flex; align-items: center; color: var(--dsw-alias-label-tertiary); }
-.weir-status-dock:focus-visible, .weir-status-child[data-interactive="true"]:focus-visible, .weir-status-shortcut:not([data-static="true"]):focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
-@media (hover: hover) {
-  .weir-status-dock:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); }
-  .weir-status-child[data-interactive="true"]:hover, .weir-status-shortcut:not([data-static="true"]):hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
-}
 /* Observation masking: compact transcript disclosure, visually aligned with native compaction. */
 .weir-masking-row { min-width: 0; color: var(--dsw-alias-label-secondary); font-size: var(--dsw-font-xxs-12-font-size); line-height: var(--dsw-font-xxs-12-line-height); }
 .weir-masking-head { display: flex; align-items: baseline; column-gap: 6px; row-gap: 2px; flex-wrap: wrap; width: 100%; box-sizing: border-box; min-height: 24px; padding: 2px 0; border: 0; border-radius: var(--dsw-radius-sm); background: transparent; color: inherit; font: inherit; text-align: start; }
@@ -1392,6 +1366,30 @@ button.weir-masking-path:hover { text-decoration: underline; }
       return portal ? require("react-dom").createPortal(content, anchorRef.current.ownerDocument.body) : content;
     }
 
+    const sessionPaths = {
+      run: "M1 8h3l2-5 4 10 2-5h3", supervision: "M2 4h12M4 8h8M6 12h4",
+      todos: "M2 4l1.5 1.5L6 2.5M8 4h6M2 11l1.5 1.5L6 9.5M8 11h6",
+      worktree: "M4 2v8m0 0c0-5 8-1 8-6m-10 8a2 2 0 1 0 4 0 2 2 0 1 0-4 0M10 3a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
+      blackboard: "M2 2h12v12H2zM5 6h6M5 10h4", lease: "M3 7h10v7H3zM5 7V5a3 3 0 1 1 6 0v2M8 10v1",
+      member: "M4 3v6h7M9 6l3 3-3 3", more: "M3 8h.3M8 8h.3M13 8h.3",
+      goto: "M4 12l8-8M5 4h7v7", closed: "M6 4l4 4-4 4", expanded: "M4 6l4 4 4-4",
+    };
+    const sessionIcon = name => jsx.jsx("svg", { width: 16, height: 16, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor",
+      strokeWidth: 1.45, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true, children: jsx.jsx("path", { d: sessionPaths[name] }) });
+    function SessionRow({ kind, label, detail, title, action, expanded, warning, wrap }) {
+      const name = [label, detail].filter(Boolean).join(" · ");
+      const content = jsx.jsx("span", { "data-row-part": "content", "data-wrap": wrap || undefined, children: label });
+      return jsx.jsxs("div", { "data-session-panel-row": "", "data-weir-row": kind, "data-warning": warning || undefined, children: [
+        jsx.jsxs(action ? "button" : "span", { "data-row-part": "body",
+          ...(action ? { type: "button", onClick: action, "aria-expanded": expanded, "aria-label": title ?? name, title: title ?? name } : {}),
+          children: [jsx.jsx("span", { "data-row-part": "icon", children: sessionIcon(kind) }),
+            detail ? jsx.jsxs("span", { "data-row-part": "lines", children: [content,
+              jsx.jsx("span", { "data-row-part": "detail", "data-wrap": wrap || undefined, children: detail })] }) : content] }),
+        action ? jsx.jsx("span", { "data-row-part": "trailing", "aria-hidden": true,
+          children: sessionIcon(expanded === undefined ? "goto" : expanded ? "expanded" : "closed") }) : null,
+      ] });
+    }
+    exports.SessionRow = SessionRow;
     exports.WEIR_UI_CSS = WEIR_UI_CSS;
     exports.WeirStyles = WeirStyles;
     exports.WeirIcon = WeirIcon;
