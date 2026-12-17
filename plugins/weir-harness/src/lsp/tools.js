@@ -12,9 +12,23 @@ import { isLeaseConflict } from '../file-lease/client.js'
 
 const SEVERITY = { 1: 'error', 2: 'warning', 3: 'information', 4: 'hint' }
 
-function zeroBased(value, name) {
-  if (!Number.isInteger(value) || value < 1) throw new Error(`lsp: ${name} must be a 1-based positive integer`)
-  return value - 1
+function positionalArgs(tool, args) {
+  const code = `${tool.toUpperCase()}_INVALID_ARGUMENTS`
+  if (!args || typeof args !== 'object' || Array.isArray(args)) {
+    throw new Error(`${code}: supply an arguments object. No request sent.`)
+  }
+  const issues = []
+  for (const field of ['line', 'character']) {
+    if (!Number.isInteger(args[field]) || args[field] < 1) issues.push(`Set ${field} to a 1-based positive integer.`)
+  }
+  if (tool === 'lsp_references' && args.includeDeclaration !== undefined && typeof args.includeDeclaration !== 'boolean') {
+    issues.push('Supply includeDeclaration as a boolean or omit for true.')
+  }
+  if (tool === 'lsp_rename' && (typeof args.new_name !== 'string' || !args.new_name.trim())) {
+    issues.push('Set new_name to a non-blank string.')
+  }
+  if (issues.length) throw new Error(`${code}: ${issues.join(' ')} No request sent, claim taken or file written.`)
+  return { line: args.line - 1, character: args.character - 1 }
 }
 
 function oneBasedLocation(uri, range) {
@@ -162,8 +176,8 @@ export function createLspTools({ manager, ctx, agent, leaseClient }) {
 
   const positionParams = {
     file_path: { type: 'string', description: 'File to inspect, resolved by the filesystem backend.' },
-    line: { type: 'number', description: '1-based line of the symbol.' },
-    character: { type: 'number', description: '1-based column of the symbol.' },
+    line: { type: 'integer', minimum: 1, description: '1-based line of the symbol.' },
+    character: { type: 'integer', minimum: 1, description: '1-based column of the symbol.' },
   }
 
   const tools = [
@@ -206,11 +220,10 @@ export function createLspTools({ manager, ctx, agent, leaseClient }) {
         render: (_args, value) => [{ type: 'text', text: value.text }],
       },
       async execute(args, exec) {
-        const line = zeroBased(args.line, 'line')
-        const character = zeroBased(args.character, 'character')
+        const position = positionalArgs('lsp_definition', args)
         const result = await resolveAndCall(args, exec, 'textDocument/definition', (uri) => ({
           textDocument: { uri },
-          position: { line, character },
+          position,
         }))
         const locations = asLocationArray(result)
         return {
@@ -236,12 +249,11 @@ export function createLspTools({ manager, ctx, agent, leaseClient }) {
         render: (_args, value) => [{ type: 'text', text: value.text }],
       },
       async execute(args, exec) {
-        const line = zeroBased(args.line, 'line')
-        const character = zeroBased(args.character, 'character')
+        const position = positionalArgs('lsp_references', args)
         const result = await resolveAndCall(args, exec, 'textDocument/references', (uri) => ({
           textDocument: { uri },
-          position: { line, character },
-          context: { includeDeclaration: args.includeDeclaration !== false },
+          position,
+          context: { includeDeclaration: args.includeDeclaration ?? true },
         }))
         const locations = asLocationArray(result)
         return {
@@ -282,7 +294,7 @@ export function createLspTools({ manager, ctx, agent, leaseClient }) {
         type: 'object',
         properties: {
           ...positionParams,
-          new_name: { type: 'string', description: 'The new symbol name (must be non-empty after trimming).' },
+          new_name: { type: 'string', pattern: '\\S', description: 'Non-blank symbol name. Surrounding whitespace is trimmed.' },
         },
         required: ['file_path', 'line', 'character', 'new_name'],
       },
@@ -291,10 +303,8 @@ export function createLspTools({ manager, ctx, agent, leaseClient }) {
         render: (_args, value) => [{ type: 'text', text: value.text }],
       },
       async execute(args, exec) {
-        const line = zeroBased(args.line, 'line')
-        const character = zeroBased(args.character, 'character')
-        const newName = typeof args.new_name === 'string' ? args.new_name.trim() : ''
-        if (newName.length === 0) throw new Error('lsp_rename: new_name must be a non-empty string')
+        const position = positionalArgs('lsp_rename', args)
+        const newName = args.new_name.trim()
 
         const { cwd, target, languageId } = await resolveTarget(args, exec)
         const capabilities = await manager.capabilitiesOf(languageId, cwd ?? '.', agent.id, exec.signal)
@@ -303,7 +313,7 @@ export function createLspTools({ manager, ctx, agent, leaseClient }) {
         }
         const workspaceEdit = await manager.requestOn(languageId, cwd ?? '.', target, agent.id, 'textDocument/rename', (uri) => ({
           textDocument: { uri },
-          position: { line, character },
+          position,
           newName,
         }), exec.signal)
 

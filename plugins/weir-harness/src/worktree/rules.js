@@ -195,16 +195,21 @@ function normalizeGlob(glob) {
 export function normalizeScope(input, tool) {
   const expanding = tool === 'worktree_scope'
   const parameter = expanding ? 'add' : 'scope'
-  const invalid = () => new WorktreeError(WORKTREE_CODES.INVALID_SCOPE,
-    `${tool}: ${parameter} must be ${expanding ? 'a non-empty' : 'an'} array of non-empty repository-relative path globs`, {
+  const invalid = (fields = parameter) => new WorktreeError(WORKTREE_CODES.INVALID_SCOPE,
+    `${tool}: ${fields}: use ${expanding ? 'a non-empty' : 'an'} array of non-empty repository-relative path globs. ${expanding ? 'Scope unchanged.' : 'No lane was created.'}`, {
       next: { hint: `Correct ${parameter}: supply repository-relative globs such as src/** or test/snapshot.test.js, without absolute paths or '..' segments${expanding ? '' : '; omit scope only if unrestricted writes are intended'}.` },
     })
   if (!Array.isArray(input) || (expanding && input.length === 0)) throw invalid()
-  return [...new Set(Array.from(input, (glob) => {
+  const paths = new Set()
+  const errors = []
+  for (const [index, glob] of input.entries()) {
     const normalized = typeof glob === 'string' ? normalizeGlob(glob) : null
-    if (!normalized) throw invalid()
-    return normalized
-  }))]
+    if (normalized) paths.add(normalized)
+    else if (errors.length < 4) errors.push(`${parameter}[${index}]`)
+    else throw invalid(`${errors.join(', ')} (more omitted)`)
+  }
+  if (errors.length) throw invalid(errors.join(', '))
+  return [...paths]
 }
 
 /** @param {string} glob */

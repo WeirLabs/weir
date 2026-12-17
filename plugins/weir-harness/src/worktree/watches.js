@@ -4,7 +4,7 @@
 // every mutation here is just an array transform the caller runs inside the
 // ledger lock. Pure module (no ctx, no node: imports).
 import { WORKTREE_CODES, WorktreeError } from './errors.js'
-import { WATCHABLE } from './state.js'
+import { TRANSIENT, WATCHABLE } from './state.js'
 
 /** Default watch lifetime in minutes (design decision 7); the settings key
  * worktreeWatchTimeoutMinutes overrides it, floored at one minute. */
@@ -31,18 +31,23 @@ export function watchTimeoutMinutesOf(settings) {
  * @returns {string[]}
  */
 export function normalizeWatchStates(states) {
-  const list = Array.isArray(states) ? [...new Set(states)] : []
-  const invalid = list.filter((state) => typeof state !== 'string' || !WATCHABLE.includes(state))
-  if (list.length === 0 || invalid.length > 0) {
+  const list = Array.isArray(states) ? states : []
+  const invalid = []
+  for (const [index, state] of list.entries()) {
+    if (!WATCHABLE.includes(state)) invalid.push(`states[${index}]`)
+    if (invalid.length > 4) break
+  }
+  if (!list.length || invalid.length) {
+    const fields = invalid.slice(0, 4).join(', ') || 'states must name at least one conclusion state'
+    const transient = TRANSIENT.find(state => list.includes(state))
+    const reason = transient ? `cannot watch "${transient}": only conclusion states are watchable. ` : ''
     throw new WorktreeError(
       WORKTREE_CODES.UNWATCHABLE_STATE,
-      invalid.length > 0
-        ? `cannot watch ${invalid.map((state) => JSON.stringify(state)).join(', ')}: only conclusion states are watchable (transient states — preparing, working, checking, awaiting-approval — always resolve on their own)`
-        : 'states must name at least one conclusion state',
+      `worktree_watch: ${fields}${invalid.length > 4 ? ' (more omitted)' : ''}: ${reason}Supply a non-empty array of the listed conclusion states. Watches unchanged.`,
       { data: { watchable: [...WATCHABLE] } },
     )
   }
-  return /** @type {string[]} */ (list)
+  return [...new Set(list)]
 }
 
 /**

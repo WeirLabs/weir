@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { describe, expect, it } from './helpers.js'
 import { createLeaseTools, DEFAULT_HOLD_MINUTES, MAX_HOLD_MINUTES, REPLY_TOOL, WATCH_TOOL } from '../src/file-lease/tools.js'
 import { createWatchCoordinator } from '../src/file-lease/watch.js'
@@ -248,6 +249,28 @@ describe('edit_lock_acquire', () => {
   })
 })
 
+it('distinguishes uncertain release and reply recovery without changing card outcomes', async () => {
+  const fail = () => { throw Object.assign(new Error('SECRET'), { code: 'transport' }) }
+  const client = createFakeClient({ release: fail, reply: fail })
+  const definitions = createLeaseTools({ client, ownerOf: () => OWNER })
+  for (const [name, args, recovery] of [
+    ['edit_lock_release', { paths: ['src/a.js'] }, /release was not confirmed.*edit_lock_status/],
+    [REPLY_TOOL, { request_id: 'r-1', decision: 'keep' }, /same request_id and decision.*only if.*pending.*authorized/],
+  ]) {
+    const definition = tool(definitions, name)
+    const value = await definition.execute(args, execFor(agentFor()))
+    assert.equal(value.degraded, true)
+    assert.equal(value.code, 'transport')
+    assert.match(value.message, recovery)
+    assert.doesNotMatch(value.message, /SECRET|Continue with the work/)
+    const before = structuredClone(value)
+    definition.output.presentationMeta(args, value)
+    assert.deepEqual(value, before)
+    assert.equal(definition.output.render(args, value)[0].text, value.message)
+  }
+  assert.deepEqual(client.calls.map(call => call.op), ['release', 'reply'])
+})
+
 describe('edit_lock_release', () => {
   it('reports notOwned without treating it as an error', async () => {
     const client = createFakeClient({
@@ -269,6 +292,24 @@ describe('edit_lock_release', () => {
 })
 
 describe('edit_lock_hold', () => {
+  it('sends only finite positive JSON minutes and clamps without rounding', async () => {
+    const client = createFakeClient()
+    const hold = tool(createLeaseTools({ client, ownerOf: () => OWNER }), 'edit_lock_hold')
+    const run = options => hold.execute(Object.freeze({ paths: ['src/a.js'], ...options }), execFor(agentFor()))
+    for (const minutes of [true, '15', null, 0, -1, [1], Infinity, NaN]) {
+      await assert.rejects(run({ minutes }), /EDIT_LOCK_HOLD_INVALID_ARGUMENTS.*minutes.*positive.*omit.*60.*unchanged/i)
+    }
+    assert.deepEqual(client.calls, [])
+    await run({})
+    await run({ minutes: 0.5 })
+    await run({ minutes: 600 })
+    assert.deepEqual(client.calls.map(call => call.minutes), [60, 0.5, 60])
+    const { minutes } = hold.parameters.properties
+    assert.equal(minutes.exclusiveMinimum, 0)
+    assert.equal(minutes.maximum, undefined)
+    assert.match(minutes.description, /positive.*clamp.*60.*omit.*60/i)
+  })
+
   it('describes expiry as reaching only an explicit release subscriber', () => {
     const description = tool(tools(), 'edit_lock_hold').description
     expect(description).toContain('only to a session that explicitly subscribed')

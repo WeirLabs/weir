@@ -3,6 +3,7 @@
 // carries its stable code and the recovery step. Successful root calls
 // persist `meta.worktree` for the conversation views and the session
 // projection (tool/result meta is the only durable channel a plugin has).
+import { WATCHABLE } from './state.js'
 import { WorktreeError } from './errors.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
 import { APPROVAL_TOOL_GUIDANCE, renderNext } from './prompts.js'
@@ -45,6 +46,12 @@ export function createWorktreeTools(service) {
   })
   const laneParam = { lane: { type: 'string', description: 'Lane id (e.g. fix-login-001).' } }
 
+  const requireObject = (args, tool) => {
+    if (!args || typeof args !== 'object' || Array.isArray(args)) {
+      throw new Error(`${tool} INVALID_ARGUMENTS: supply an arguments object. No operation started.`)
+    }
+  }
+
   return [
     {
       name: 'worktree_open',
@@ -53,13 +60,14 @@ export function createWorktreeTools(service) {
         type: 'object',
         properties: {
           title: { type: 'string', description: 'Short title of the lane work (becomes the lane id slug).' },
-          scope: { type: 'array', items: { type: 'string' }, description: 'Optional path globs (repository-relative) the lane may write. Parallel lanes with overlapping scopes are refused.' },
+          scope: { type: 'array', items: { type: 'string' }, description: 'Non-blank repository-relative write globs. Omit or pass [] for unrestricted paths inside the lane only and no path reservation. Overlapping reservations are refused.' },
         },
         required: ['title'],
       },
       output: { schema: { type: 'object' }, render, presentationMeta: meta('worktree_open') },
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
         mainOnly(exec, 'worktree_open')
+        requireObject(args, 'worktree_open')
         return service.open(exec.agent.session, args).catch(rethrow)
       },
     },
@@ -68,12 +76,16 @@ export function createWorktreeTools(service) {
       description: 'Re-run the lane check by hand (mandatory preconditions, plus the repository\'s verification commands when configured). Normally unnecessary: the host checks a lane automatically when its bound worker settles.',
       parameters: {
         type: 'object',
-        properties: { ...laneParam, verification_only: { type: 'boolean', description: 'Only meaningful when verification is configured; fails with VERIFICATION_DISABLED otherwise.' } },
+        properties: { ...laneParam, verification_only: { type: 'boolean', description: 'Omit or pass false for ordinary checks. True requires configured verification or fails with VERIFICATION_DISABLED.' } },
         required: ['lane'],
       },
       output: { schema: { type: 'object' }, render, presentationMeta: meta('worktree_check') },
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
         mainOnly(exec, 'worktree_check')
+        requireObject(args, 'worktree_check')
+        if (args.verification_only !== undefined && typeof args.verification_only !== 'boolean') {
+          throw new Error('WORKTREE_CHECK_INVALID_ARGUMENTS: supply verification_only as a boolean or omit it. No check started.')
+        }
         const before = (await service.view(exec.agent.session)).lanes?.find((/** @type {any} */ lane) => lane.id === args.lane)?.state
         const value = await service.check(exec.agent.session, args.lane, { verificationOnly: args.verification_only === true }).catch(rethrow)
         return { ...value, from: before }
@@ -126,13 +138,14 @@ export function createWorktreeTools(service) {
         type: 'object',
         properties: {
           ...laneParam,
-          states: { type: 'array', items: { type: 'string' }, description: 'Conclusion states to watch (e.g. ["landable", "abandoned"]). The lifetime comes from the worktreeWatchTimeoutMinutes setting (default 6 hours) — there is deliberately no timeout parameter.' },
+          states: { type: 'array', minItems: 1, items: { type: 'string', enum: [...WATCHABLE] }, description: 'One or more conclusion states to watch (e.g. ["landable", "abandoned"]). The lifetime comes from the worktreeWatchTimeoutMinutes setting (default 6 hours) — there is deliberately no timeout parameter.' },
         },
         required: ['lane', 'states'],
       },
       output: { schema: { type: 'object' }, render, presentationMeta: meta('worktree_watch') },
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
         mainOnly(exec, 'worktree_watch')
+        requireObject(args, 'worktree_watch')
         return service.watch(exec.agent.session, args).catch(rethrow)
       },
     },
@@ -141,12 +154,13 @@ export function createWorktreeTools(service) {
       description: 'Append missing paths to a lane you own. The lane must be idle and dispatchable, not awaiting approval. Changes apply to future bindings only and cannot overlap another active reservation.',
       parameters: {
         type: 'object',
-        properties: { ...laneParam, add: { type: 'array', items: { type: 'string' }, description: 'One or more non-empty repository-relative path globs. * and ? match within a segment; a whole ** segment matches any depth.' } },
+        properties: { ...laneParam, add: { type: 'array', minItems: 1, items: { type: 'string' }, description: 'One or more non-blank repository-relative path globs. Cannot narrow an unrestricted lane. * and ? match within a segment; a whole ** segment matches any depth.' } },
         required: ['lane', 'add'],
       },
       output: { schema: { type: 'object' }, render, presentationMeta: meta('worktree_scope') },
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
         if (isDelegatedChild(exec)) throw new Error('MAIN_AGENT_ONLY: report omitted paths to the lane owner; only the main agent may call worktree_scope')
+        requireObject(args, 'worktree_scope')
         return service.expandScope(exec.agent.session, args.lane, args.add).catch(rethrow)
       },
     },

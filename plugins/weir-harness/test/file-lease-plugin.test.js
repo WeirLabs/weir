@@ -853,7 +853,8 @@ describe('dynamic edit_lock_reply registration', () => {
     const failed = await execute(replyTool, { request_id: 'r-1', decision: 'keep' }, { agent })
     expect(failed.degraded).toBe(true)
     expect(failed.code).toBe('transport')
-    expect(failed.message).toContain('the answer was not delivered')
+    expect(failed.message).toContain('unclear whether the answer was delivered')
+    expect(failed.message).toContain('only if still pending and authorized')
     expect(agent.ctx.tools.get('edit_lock_reply')).toBeTruthy()
 
     await execute(agent.ctx.tools.get('edit_lock_reply'), { request_id: 'r-2', decision: 'release' }, { agent })
