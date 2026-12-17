@@ -80,6 +80,36 @@ test('board counts are scoped to both session and preset; empty is reachable, un
   assert.equal(surface.SessionSurface(props), null)
 })
 
+test('panel and warnings require matching identity before and after a verified response', async () => {
+  const valid = { sessionId: 's', presetId: 'weir', isWeir: true, phase: 'idle', blockedChildrenCount: 1,
+    children: [{ childId: 'worker', status: 'blocked' }] }
+  const offline = Error('offline')
+  for (const invalid of [null, {}, offline, ...[{ sessionId: 'other' }, { presetId: 'weir-creative' },
+    { presetId: null }, { isWeir: false }, { isWeir: 'true' }, { sessionId: undefined }].map(patch => ({ ...valid, ...patch }))]) {
+    let raw = invalid
+    const reader = surface.createStatusReader({ model: status, document: new EventTarget(),
+      fetchView: async () => { if (raw === offline) throw offline; return raw } })
+    const store = reader.acquire('s', 'weir')
+    const off = store.subscribe(() => {}, false)
+    const render = warning => surface.SessionSurface({ reader, sessionId: 's', preset: 'weir', model: status, ui, t,
+      warning, tabAction: kind => () => kind, childAction: () => undefined })
+    const hidden = () => { assert.equal(render(false), null); assert.equal(render(true), null) }
+    const refresh = async value => { raw = value; store.refresh(); await flush() }
+    await flush(); hidden()
+    await refresh(valid)
+    assert.equal(render(false).props.children[2].props.action(), 'weir-blackboard')
+    await refresh(offline)
+    const warning = render(true).props.render(null)
+    assert.match(warning.type(warning.props).props['aria-label'], /受阻.*过期/)
+    if (invalid !== offline) {
+      await refresh(invalid); hidden()
+      await refresh(offline); hidden()
+      await refresh(valid); assert.ok(render(false)); assert.ok(render(true))
+    }
+    off()
+  }
+})
+
 test('a native question moves only independent warnings, then gives the dock back', () => {
   const snapshot = { sessionId: 's', presetId: 'weir', isWeir: true, phase: 'waiting_user', children: [] }
   const sessions = new Map([['s', { pendingInteraction: { kind: 'question' } }], ['other', { pendingInteraction: true }]])

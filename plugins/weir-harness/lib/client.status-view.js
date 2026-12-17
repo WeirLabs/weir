@@ -5,6 +5,10 @@ window.__ModuleLoader__.load({
     const { useState, useMemo, useSyncExternalStore } = require("react");
     const { jsx, jsxs } = require("react/jsx-runtime");
     const empty = { snapshot: null, stale: false, receivedAt: 0, now: 0 };
+    function matchesSession(raw, id, preset) {
+      return Boolean(id) && (preset === "weir" || preset === "weir-creative") &&
+        raw?.sessionId === id && raw.isWeir === true && raw.presetId === preset;
+    }
     function validChild(child) {
       if (!child?.status || typeof child.status !== "string" || !(child.childId || child.jobId)) return false;
       return [child.childId, child.jobId, child.group, child.label, child.lane].every(value => value == null || typeof value === "string");
@@ -65,9 +69,12 @@ window.__ModuleLoader__.load({
           try {
             const raw = await fetchView(id, controller.signal);
             if (request !== controller) return;
-            if (raw?.sessionId !== id || raw.isWeir !== true || raw.presetId !== preset ||
-                !["weir", "weir-creative"].includes(preset) ||
-                typeof raw.phase !== "string" || !Object.hasOwn(model.phases, raw.phase) ||
+            if (!matchesSession(raw, id, preset)) {
+              clearTimeout(tickTimer);
+              publish(empty);
+              return;
+            }
+            if (typeof raw.phase !== "string" || !Object.hasOwn(model.phases, raw.phase) ||
                 !Array.isArray(raw.children) || !raw.children.every(validChild) ||
                 raw.children.filter(child => child.status === "blocked").length !== raw.blockedChildrenCount) {
               throw new Error("Invalid session snapshot");
@@ -78,7 +85,7 @@ window.__ModuleLoader__.load({
             publish({ snapshot, receivedAt, now, stale: false });
             scheduleTick();
           } catch {
-            if (request === controller) publish({ ...state, stale: true });
+            if (request === controller && state.snapshot) publish({ ...state, stale: true });
           }
           finally {
             if (request === controller) {
@@ -294,10 +301,9 @@ window.__ModuleLoader__.load({
         getSnapshot: () => reader.get(sessionId)?.getSnapshot() ?? empty,
       }), [reader, sessionId, preset, warning]);
       const { snapshot, stale, receivedAt, now } = useSyncExternalStore(store.subscribe, store.getSnapshot);
-      if (snapshot && (snapshot.sessionId !== sessionId || !snapshot.isWeir || snapshot.presetId !== preset)) return null;
-      if (!snapshot && !stale) return null;
-      const live = snapshot && model.projectLiveElapsed(snapshot, Math.max(0, now - receivedAt));
-      const count = snapshot?.telemetry?.blackboard?.entryCount;
+      if (!matchesSession(snapshot, sessionId, preset)) return null;
+      const live = model.projectLiveElapsed(snapshot, Math.max(0, now - receivedAt));
+      const count = snapshot.telemetry?.blackboard?.entryCount;
       const board = join(t("blackboardLabel"), Number.isSafeInteger(count) && count >= 0 ? count && t("entries", { count }) : t("unknown"), stale && snapshot && t("stale"));
       const shared = { ...navigation, sessionId, ui, preset };
       if (warning) return jsx(LaneSource, { ...shared, warning, render: lanes => jsx(Warning, { ...navigation, sessionId, t, lanes, stale,

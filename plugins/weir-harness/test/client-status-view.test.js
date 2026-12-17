@@ -40,8 +40,7 @@ test('panel and warning share one request, pause and recover without idle pollin
   const root = { sessionId: 'root', presetId: 'weir', isWeir: true, phase: 'idle', children: [], blockedChildrenCount: 0 }
   requests[0].resolve(root); await flush()
   requests[1].resolve({ ...root, sessionId: 'other' }); await flush()
-  assert.equal(store.getSnapshot().stale, true)
-  assert.equal(store.getSnapshot().snapshot, root)
+  assert.equal(store.getSnapshot().snapshot, null)
   t.mock.timers.tick(60000); await flush()
   assert.equal(requests.length, 2)
   env.setHidden(true); env.setHidden(false); await flush()
@@ -135,7 +134,7 @@ test('run details explain holds and masking; supervision excludes native roster'
   assert.match(render({ phase: 'needs_adjudication', telemetry: { context: { compactionState: 'pending' } } })[0].props.label, /compaction/)
 })
 
-test('malformed or mismatched status cannot clear a known blocker', async t => {
+test('malformed facts for the same identity cannot clear a known blocker', async t => {
   const valid = { sessionId: 's', presetId: 'weir', isWeir: true, phase: 'waiting_user', blockedChildrenCount: 1,
     children: [{ childId: 'worker', status: 'blocked' }] }
   let raw = valid
@@ -143,7 +142,7 @@ test('malformed or mismatched status cannot clear a known blocker', async t => {
   const store = reader.acquire('s', 'weir')
   t.after(store.subscribe(() => {}, false))
   await flush()
-  for (const patch of [{ phase: 'invalid' }, { children: [] }, { children: [null] }, { presetId: 'weir-creative' }, { isWeir: false, presetId: null }]) {
+  for (const patch of [{ phase: 'invalid' }, { children: [] }, { children: [null] }]) {
     raw = { ...valid, ...patch }
     store.refresh(); await flush()
     assert.equal(store.getSnapshot().stale, true)
