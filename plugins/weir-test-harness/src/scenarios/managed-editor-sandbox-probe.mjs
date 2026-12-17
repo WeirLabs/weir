@@ -24,7 +24,7 @@ export function apply(ctx) {
       const { session } = agent
       try {
         const policy = ctx.sandboxPolicy.resolve({ session })
-        const approval = ctx.approval.effectivePolicy(session)
+        const approval = ctx.approval.overrideOf(session)
         const start = session.seq
         agent.followup(userTextMessage('managed-editor-sandbox:exercise', 'user'))
         await agent.whenIdle()

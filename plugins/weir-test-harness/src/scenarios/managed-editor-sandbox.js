@@ -34,7 +34,10 @@ function decide(options, obs) {
 function observe(obs) {
   const tool = obs.messages.findLast(m => m.role === 'tool')
   return { sessionId: obs.sessionId,
-    managedToolInRequest: obs.toolDefs.filter(t => t.name === 'write').map(t => t.description.includes('through the file lease')),
+    // Schema proves the request surface; the echo rejection below distinguishes Weir from stock.
+    managedToolInRequest: obs.toolDefs.filter(t => t.name === 'write').map(({ parameters }) =>
+      parameters?.type === 'object' && ['file_path', 'content', 'sandbox_permissions', 'justification']
+        .every(key => Object.hasOwn(parameters.properties ?? {}, key))),
     managedResult: tool && { callId: tool.toolCallId, text: blockText(tool), error: !!tool.isError } }
 }
 
@@ -44,7 +47,8 @@ async function run(driver) {
   const boot = preset => driver.runProductionPreset(scenario, preset, 'preset-delegation-surface-probe.js', [{ id: 'editor-probe', name: probe }])
   const first = await boot('weir')
   const second = await boot('weir-creative')
-  return { ...first, trace2: second.trace, code: first.code || second.code, stderr: first.stderr + second.stderr }
+  const code = first.code === 0 && second.code === 0 ? 0 : 1
+  return { ...first, trace2: second.trace, code, stderr: first.stderr + second.stderr }
 }
 
 function assert(run) {
@@ -58,19 +62,25 @@ function assert(run) {
     if (!root) continue
     check('full access, never, no policy changes or approvals', root.scoped && root.mode === 'danger-full-access' && root.approval === 'never' && equal(root.policyEvents, []))
     const requests = records.filter(r => r.sessionId === root.session && r.purpose === 'main')
-    check('one managed writer throughout', requests.length === 5 && requests.every(r => equal(r.managedToolInRequest, [true])))
+    check('one sandbox-aware writer throughout', requests.length === 5 && requests.every(r =>
+      r.tools?.filter(name => name === 'write').length === 1 && equal(r.managedToolInRequest, [true])))
     const tools = root.tools ?? []
     check('four calls and four results', tools.length === 8)
     const lines = anchors.exec(tools[3]?.text)
     const cases = [
-      ['write', { file_path: 'create.txt', content: 'new\n', ...pair }, /^Created file: .*create\.txt/],
+      ['write', { file_path: 'create.txt', content: 'new\n' }, /^Created file: .*create\.txt/],
       ['read', { file_path: 'edit.txt' }, anchors],
-      ['hash_edit', { file_path: 'edit.txt', edits: [{ op: 'replace', pos: lines?.[1], text: 'beta' }], ...pair }, /^hash_edit applied 1 op\(s\).*\n-alpha\n\+beta/s],
-      ['write', { file_path: 'echo.txt', content: lines?.[0], ...pair }, /write: anchor echo/],
+      ['hash_edit', { file_path: 'edit.txt', edits: [{ op: 'replace', pos: lines?.[1], text: 'beta' }] }, /^hash_edit applied 1 op\(s\).*\n-alpha\n\+beta/s],
+      ['write', { file_path: 'echo.txt', content: lines?.[0] }, /write: anchor echo/],
     ]
     cases.forEach(([name, args, pattern], i) => {
       const callId = `${root.session}-${i}`
       const result = tools[2 * i + 1]
+      if (name !== 'read') {
+        const justification = tools[2 * i]?.args?.justification
+        check(`${args.file_path} nonblank reason`, typeof justification === 'string' && /\S/.test(justification))
+        Object.assign(args, { sandbox_permissions: 'workspace-write', justification })
+      }
       check(`${args.file_path} ${name} arguments`, equal(requests[i]?.emittedNames, [name]) &&
         equal(tools[2 * i], { type: 'tool/call', callId, name, args }))
       check(`${args.file_path} ${name} result reached next request`, result?.type === 'tool/result' && result.callId === callId &&
