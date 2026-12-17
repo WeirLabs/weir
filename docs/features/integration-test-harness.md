@@ -183,6 +183,12 @@ patch 层把 compaction 子组嵌入 editing 组，在外层统一 isolate `comp
 - 目录归属检查在原生会话创建的 `setup` 中先挂载预设，确保 `agent/created` 能安装托管 `write`；对照预设 `qa-foreign` 仅继承宿主写入器且无 `delegate`。创建后才选预设的 `preset-delegation-surface` 只能证明其自身检查的委派表面，不能证明托管写入器来源。
 - `test/fixtures/traces/delegate-contracts/` 只保留回放所需的脱敏事实。离线测试还会改坏回执关联、写入器来源、任务正文、启动数量和顺序等证据，确认断言能发现回归。模拟模型按提示改参不代表线上模型一定会自行纠错。
 
+### 托管编辑器的沙箱权限
+
+运行 `node plugins/weir-test-harness/run.mjs managed-editor-sandbox hashline editlock-hashline-negatives`。只有新场景的隔离子进程设置完整访问。`weir` 和 `weir-creative` 分别在新目录、新会话的 `setup` 中挂载生产预设。探针按会话解析 `danger-full-access` 和审批策略 `never`，检查回合内策略未切换、会话中没有 `approval/asked` 或 `approval/decided`。`never` 表示拒绝审批请求，并非自动批准。
+
+模型用 `write` 创建文件，再从另一文件的 `read` 结果复制锚点执行 `hash_edit`。两次写入都带 `workspace-write` 和非空理由。最后把读取的连续两行连同前缀交给 `write`，要求托管写入器拒绝回显且不创建第三个文件。每步只尝试一次，按调用 ID 核对参数、工具结果和下一请求中的回执，另从磁盘核对最终字节。原有场景仍检查窄沙箱和编辑保护。离线夹具仅保留脱敏证据；删除结果、替换生效模式或改坏回执都会让回放失败。
+
 ### 通用测试
 
 - 单元测试（`plugins/weir-test-harness/test/`）：`shell.test.js` —— 钉死平台工具名、五个操作的 POSIX/win32 命令字面量、输入卫生（未知操作/未知平台/非法秒数/可夹带语法的标记与路径一律抛错），以及**三张表键集一致**（每个动词在两侧都有 builder、且都有校验器）；期望值是独立字面量而非重算。`scenario-registry.test.js` —— registry 条目齐备性（id/prompt/decide/assert、id === 文件名、id 集与顺序钉死）。`decide-brains.test.js` —— 进程内直调各场景 `decide`，断言 chunk 序列关键点（不启动 headless profile；mock 的 decide 逻辑首次有单测）。`assert-replay.test.js` —— 录制 trace（`test/fixtures/traces/`，入库）经 `makeRunView` 回放各场景 `assert`，结论与原始运行一致，且 fixture 的 trace key 集与当前 writer 一致性校验（形状漂移即红）。`audit-types.test.js` —— 三路 conformance：tap 订阅集 === `Object.values(AUDIT_TYPES)` + `AUDIT_SUBTYPES` 展开、产品 emit 文件不得携带注册表外字面量、协调器 `onFact` kind 集 === `AUDIT_SUBTYPES.supervision`。`trace-extract.test.js` —— 每请求恰好一次 extract、trace record key 集与迁移前一致。`jsonl.test.js` 与 `message-text.test.js` —— 共享 helper 的容错与双形态语义。
