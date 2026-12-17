@@ -3,6 +3,7 @@
 // carries its stable code and the recovery step. Successful root calls
 // persist `meta.worktree` for the conversation views and the session
 // projection (tool/result meta is the only durable channel a plugin has).
+import { WATCHABLE } from './state.js'
 import { WorktreeError } from './errors.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
 import { APPROVAL_TOOL_GUIDANCE, renderNext } from './prompts.js'
@@ -75,12 +76,16 @@ export function createWorktreeTools(service) {
       description: 'Re-run the lane check by hand (mandatory preconditions, plus the repository\'s verification commands when configured). Normally unnecessary: the host checks a lane automatically when its bound worker settles.',
       parameters: {
         type: 'object',
-        properties: { ...laneParam, verification_only: { type: 'boolean', description: 'Only meaningful when verification is configured; fails with VERIFICATION_DISABLED otherwise.' } },
+        properties: { ...laneParam, verification_only: { type: 'boolean', description: 'Omit or pass false for ordinary checks. True requires configured verification or fails with VERIFICATION_DISABLED.' } },
         required: ['lane'],
       },
       output: { schema: { type: 'object' }, render, presentationMeta: meta('worktree_check') },
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
         mainOnly(exec, 'worktree_check')
+        requireObject(args, 'worktree_check')
+        if (args.verification_only !== undefined && typeof args.verification_only !== 'boolean') {
+          throw new Error('WORKTREE_CHECK_INVALID_ARGUMENTS: supply verification_only as a boolean or omit it. No check started.')
+        }
         const before = (await service.view(exec.agent.session)).lanes?.find((/** @type {any} */ lane) => lane.id === args.lane)?.state
         const value = await service.check(exec.agent.session, args.lane, { verificationOnly: args.verification_only === true }).catch(rethrow)
         return { ...value, from: before }
@@ -133,13 +138,14 @@ export function createWorktreeTools(service) {
         type: 'object',
         properties: {
           ...laneParam,
-          states: { type: 'array', items: { type: 'string' }, description: 'Conclusion states to watch (e.g. ["landable", "abandoned"]). The lifetime comes from the worktreeWatchTimeoutMinutes setting (default 6 hours) — there is deliberately no timeout parameter.' },
+          states: { type: 'array', minItems: 1, items: { type: 'string', enum: [...WATCHABLE] }, description: 'One or more conclusion states to watch (e.g. ["landable", "abandoned"]). The lifetime comes from the worktreeWatchTimeoutMinutes setting (default 6 hours) — there is deliberately no timeout parameter.' },
         },
         required: ['lane', 'states'],
       },
       output: { schema: { type: 'object' }, render, presentationMeta: meta('worktree_watch') },
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
         mainOnly(exec, 'worktree_watch')
+        requireObject(args, 'worktree_watch')
         return service.watch(exec.agent.session, args).catch(rethrow)
       },
     },

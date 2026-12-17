@@ -1696,6 +1696,32 @@ describe('worktree lane service: watches', () => {
     }
   })
 
+  it('preserves the existing watch on invalid subscriptions and describes all alternatives', async () => {
+    const h = harness()
+    try {
+      const { lane } = await h.service.open(h.session, { title: 'Watch' })
+      const tool = createWorktreeTools(h.service).find(t => t.name === 'worktree_watch')
+      const watch = states => tool.execute(Object.freeze({ lane, states }), { agent: h.agent })
+      await watch(['landable', 'landable'])
+      const before = await watchesOf(h, lane)
+      assert.deepEqual(before[0].states, ['landable'])
+      for (const states of [[], null, ['ready', 'ready', 'working', 'SECRET']]) {
+        await assert.rejects(watch(states), error => {
+          assert.match(error.message, /UNWATCHABLE_STATE.*worktree_watch.*states.*unchanged.*landable/is)
+          if (states?.length) assert.match(error.message, /states\[2\].*states\[3\]/)
+          assert.doesNotMatch(error.message, /SECRET/)
+          return true
+        })
+        assert.deepEqual(await watchesOf(h, lane), before)
+      }
+      assert.equal((await watch(['ready', 'ready'])).hit, 'ready')
+      const { states, timeout } = tool.parameters.properties
+      assert.equal(timeout, undefined)
+      assert.equal(states.minItems, 1)
+      assert.deepEqual(states.items.enum, ['setup-failed', 'ready', 'dirty', 'no-commits', 'branch-moved', 'check-failed', 'landable', 'conflicted', 'declined', 'landed', 'kept', 'cleaned', 'abandoned'])
+    } finally { h.cleanup() }
+  })
+
   it('hits immediately when the lane already sits in a target state, storing nothing', async () => {
     const h = harness()
     try {
@@ -2124,4 +2150,21 @@ describe('worktree lane service: auto-approve modes', () => {
       plain.cleanup()
     }
   })
+})
+
+it('checks verification_only before reading the view or starting a check', async () => {
+  const calls = []
+  const tool = createWorktreeTools({
+    async view() { calls.push('view'); return {} },
+    async check(session, lane, options) { calls.push(options.verificationOnly); return {} },
+  }).find(t => t.name === 'worktree_check')
+  const run = options => tool.execute({ lane: 'test', ...options }, { agent: { session: {} } })
+  for (const verification_only of ['true', 'false', null, 1]) {
+    await assert.rejects(run({ verification_only }), /WORKTREE_CHECK_INVALID_ARGUMENTS.*verification_only.*boolean.*No check/)
+  }
+  assert.deepEqual(calls, [])
+  await run({})
+  await run({ verification_only: false })
+  await run({ verification_only: true })
+  assert.deepEqual(calls, ['view', false, 'view', false, 'view', true])
 })
