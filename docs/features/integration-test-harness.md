@@ -176,6 +176,15 @@ patch 层把 compaction 子组嵌入 editing 组，在外层统一 isolate `comp
 
 ## 测试
 
+### 工具目录与委派纠错
+
+- 产品侧的 `test/tool-contract-inventory.test.js` 按两个生产预设的插件行分别收集注册来源，逐名对照 38 个自有工具的独立声明与正反例。`test/tool-contract-gates.test.js` 在隔离会话中检查条件工具的可见性、查询和撤权后保留的执行入口。单次请求中的工具数不能代替这个并集。
+- `pnpm --filter weir-test-harness run test:integration delegate-contracts` 运行真实隔离宿主，以确定性模型分别驱动两个生产预设。每个预设独立测试单项空占位、双目标拒绝后只删 `agent`、非法末项、普通批量部分成功。逐次核对调用 ID、下一请求可见结果、子代原任务和回执、Job 注册与监督及车道审计。
+- 目录归属检查在原生会话创建的 `setup` 中先挂载预设，确保 `agent/created` 能安装托管 `write`；对照预设 `qa-foreign` 仅继承宿主写入器且无 `delegate`。创建后才选预设的 `preset-delegation-surface` 只能证明其自身检查的委派表面，不能证明托管写入器来源。
+- `test/fixtures/traces/delegate-contracts/` 只保留回放所需的脱敏事实。离线测试还会改坏回执关联、写入器来源、任务正文、启动数量和顺序等证据，确认断言能发现回归。模拟模型按提示改参不代表线上模型一定会自行纠错。
+
+### 通用测试
+
 - 单元测试（`plugins/weir-test-harness/test/`）：`shell.test.js` —— 钉死平台工具名、五个操作的 POSIX/win32 命令字面量、输入卫生（未知操作/未知平台/非法秒数/可夹带语法的标记与路径一律抛错），以及**三张表键集一致**（每个动词在两侧都有 builder、且都有校验器）；期望值是独立字面量而非重算。`scenario-registry.test.js` —— registry 条目齐备性（id/prompt/decide/assert、id === 文件名、id 集与顺序钉死）。`decide-brains.test.js` —— 进程内直调各场景 `decide`，断言 chunk 序列关键点（不启动 headless profile；mock 的 decide 逻辑首次有单测）。`assert-replay.test.js` —— 录制 trace（`test/fixtures/traces/`，入库）经 `makeRunView` 回放各场景 `assert`，结论与原始运行一致，且 fixture 的 trace key 集与当前 writer 一致性校验（形状漂移即红）。`audit-types.test.js` —— 三路 conformance：tap 订阅集 === `Object.values(AUDIT_TYPES)` + `AUDIT_SUBTYPES` 展开、产品 emit 文件不得携带注册表外字面量、协调器 `onFact` kind 集 === `AUDIT_SUBTYPES.supervision`。`trace-extract.test.js` —— 每请求恰好一次 extract、trace record key 集与迁移前一致。`jsonl.test.js` 与 `message-text.test.js` —— 共享 helper 的容错与双形态语义。
 `fixture-selfcontainment.test.js` —— 回放夹具自包含 conformance（契约见「边界与失败语义」）：通配忽略规则对每个已注册场景的夹具 ws 恰好放行枚举内状态文件种类、夹具消费文件全部受 git 跟踪、`ws/.weir/` 下无枚举外未忽略文件。
 `wait-primitive.test.js` —— 交错容忍等待原语直测：标记出现即 advance、未现即 wait（盖递增 `WEIR_WAIT_<n>` 标记）、预算耗尽才 exhausted、重试计数从历史重建、尾随快照不错位。`run-lock.test.js` —— 咨询锁行为：占用分流（含响亮提示行）、残锁/垃圾锁静默接管、退出只删自己的锁、显式 `WEIR_IT_ROOT` 绕过（源码钉住 run.mjs 接线）。`launcher.test.js` —— dsh launcher 发现契约：`WEIR_IT_DSH_EXEC` > `WEIR_IT_DSH` > 候选的优先级、显式覆盖不检查存在性、POSIX/win32 候选顺序与 `source` 命中标签、全部落空时错误消息包含两条变量与每个真实尝试路径；全部用例注入 `env`/`platform`/`exists`/`home`，不 spawn 任何进程。
