@@ -77,6 +77,7 @@ EXPECTED_ORDER.push('delegate-parallel')
 EXPECTED_ORDER.push('taste-injection', 'taste-capture', 'taste-auto-answer')
 EXPECTED_ORDER.push('custom-modes')
 EXPECTED_ORDER.push('mcp-connectors-dual-mode')
+EXPECTED_ORDER.push('delegate-contracts')
 
 describe('scenario registry', () => {
   it('holds exactly the registered scenarios, in the historical order (append-only)', () => {
@@ -185,7 +186,7 @@ describe('scenario registry', () => {
   // Scenarios whose preconditions need driver-side work: rehydrate boots twice
   // with one session id; worktree initializes a git repository in the workspace.
   const RUN_OVERRIDE = ['blackboard-persistence', 'rehydrate', 'worktree', 'cold-session', 'lifecycle-inheritance', 'mcp-gateway', 'mcp-defer-loading', 'mcp-management', 'preset-defaults', 'capability-presets-surface', 'resume-incarnation', 'worktree-watch', 'notify-worktree', 'notify-orchestration', 'worktree-auto-approve', 'capability-remote', 'zombie-lane', 'lane-resumable']
-  RUN_OVERRIDE.push('preset-delegation-surface', 'grouped', 'escalate', 'robash')
+  RUN_OVERRIDE.push('preset-delegation-surface', 'delegate-contracts', 'grouped', 'escalate', 'robash')
   RUN_OVERRIDE.push('planned-compaction-handoff', 'native-auto-handoff')
   RUN_OVERRIDE.push('observation-masking', 'observation-masking-high')
   RUN_OVERRIDE.push('editlock-lsp-rename', 'editlock-lsp-uncertain')
