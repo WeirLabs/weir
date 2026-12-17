@@ -35,6 +35,21 @@ test('inline lease row distinguishes loading, empty, degraded, stale and exact p
   }
 })
 
+test('withheld leases are unknown, not empty, until live project scope is verified', () => {
+  expanded = true
+  const empty = { mine: [], others: [], arbiter: 'ok' }
+  for (const options of [{ live: false }, { live: undefined }, { cwd: undefined }]) {
+    const confirmed = render({ view: empty }, options)
+    assert.equal(confirmed[0].label, '编辑锁')
+    assert.match(JSON.stringify(confirmed[1]), /暂无文件占用/)
+    for (const key of ['mine', 'others']) {
+      const row = render({ view: { ...empty, [key]: [file('private')] } }, options)
+      assert.doesNotMatch(JSON.stringify(row), /private|暂无文件占用/)
+      assert.match(row[0].label, /未知/)
+      assert.match(JSON.stringify(row[1]), /未知/)
+    }
+  }
+})
 test('reopening refreshes without polling and old generations cannot overwrite a remount', async ctx => {
   ctx.mock.timers.enable({ apis: ['setTimeout'] })
   const pending = [], document = new EventTarget()

@@ -84,7 +84,8 @@ window.__ModuleLoader__.load({
 			const degraded = view && view.arbiter !== "ok";
 			const hidden = view && (mine.length !== view.mine.length || others.length !== view.others.length);
 			const suffix = !state ? t("fileLeaseLoading") : state.failed ? t(view ? "fileLeaseStale" : "fileLeaseUnknown") :
-				degraded ? t("fileLeaseState_degraded") : mine.length ? t("fileLeaseState_holding", { n: mine.length }) : "";
+				degraded ? t("fileLeaseState_degraded") : hidden && (!mine.length || mine.length !== view.mine.length) ? t("fileLeaseUnknown") :
+				mine.length ? t("fileLeaseState_holding", { n: mine.length }) : "";
 			const lines = [];
 			if (!state || state.failed) lines.push(suffix);
 			if (degraded) lines.push(t("fileLeaseDegradedHint"));
@@ -95,7 +96,7 @@ window.__ModuleLoader__.load({
 			}
 			if (others.length) lines.push(t("fileLeaseOthers"));
 			for (const file of others) lines.push([file.path, file.holder?.label || file.holder?.session].filter(Boolean).join(" · "));
-			if (hidden && live) lines.push(t("fileLeaseUnknown"));
+			if (hidden) lines.push(t("fileLeaseUnknown"));
 			if (!lines.length) lines.push(t("fileLeaseEmpty"));
 			return jsxs(react.Fragment, { children: [
 				jsx(ui.SessionRow, { kind: "lease", label: [t("fileLeaseLabel"), suffix].filter(Boolean).join(" · "), expanded, wrap: true,
