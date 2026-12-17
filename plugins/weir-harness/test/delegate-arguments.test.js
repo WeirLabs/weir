@@ -156,6 +156,14 @@ test('inherited conflicts count once before the diagnostic cap', async () => {
     /^DELEGATE_INVALID_ARGUMENTS: top-level category conflicts with top-level agent.*\ntasks\[4\]: .*object.*\nNo child/)
 })
 
+for (const prompt of [null, 'SECRET']) {
+  test(`bounded item errors follow a ${prompt === null ? 'malformed' : 'conflicting'} top-level prompt`, async () => {
+    const tasks = [{ category: 'quick', prompt: 'a' }, null, { category: 'quick', agent: 'advisor', prompt: 'SECRET' }]
+    await harness().refuse({ prompt, tasks },
+      /: .*prompt.*\ntasks\[1\]: .*object.*\ntasks\[2\]\.category conflicts with tasks\[2\]\.agent.*omit.*\nNo child/)
+  })
+}
+
 test('malformed forms retain unrelated option errors without inspecting oversized batches', async () => {
   const { refuse } = harness()
   await refuse({ tasks: null, mode: false }, /tasks: .*array.*\nmode: .*\nNo child/)
