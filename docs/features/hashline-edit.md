@@ -13,8 +13,9 @@
   `end` 只适用于 `replace` 的闭区间。单行替换省略 `end`；空串、非法锚点或插入时携带 `end` 均拒绝。
 - 每个操作的内容由 `text` 给出：**单个字符串**，行之间用两字符转义 `\n`（如 `"text": "a\nb"`）。空串有特殊语义：`replace` 下删除锚点区间，`append`/`prepend` 下为无操作。（原 `lines` 字符串数组通道已移除，属 breaking 变更。）
 - 有改动时返回 unified diff 和 `Updated anchors`：显示变更附近的当前锚点，可直接把它们用于下一次 `hash_edit`。结构化 diff 元数据 `meta.diffs` 仍以 diff 面板呈现（见 [hash-edit-diff-view.md](hash-edit-diff-view.md)）。
-- 任一锚点失效时，`>>> mismatch` 报告点名失效锚点；若相同校验码出现在其他行，最多提示 5 个候选位置。`Current anchors near mismatch` 显示当前文件的附近锚点；候选不是自动定位结果，工具不会自行迁移或重试编辑。
-- 报告按 `edits[0]` 起算，点名操作与字段。参数形状错误先改参数；重叠操作应合并，或拆分并确保每次使用一致的快照；锚点过期时才需要重读。托管 `write` 可显式传 `content: ""` 写空文件，缺失正文则拒绝。两种编辑器都不会用不完整的升权参数申请审批或占锁。
+- 根对象、路径、正文、编辑列表或升权参数的入口校验失败时，托管 `write` 和 `hash_edit` 分别返回 `WRITE_INVALID_ARGUMENTS` 和 `HASH_EDIT_INVALID_ARGUMENTS`。例如，`content: ""` 可写空文件，缺失 `content` 则拒绝；不完整的升权参数不会触发审批、占锁或写入。
+- `>>> mismatch` 报告从 `edits[0]` 起算。字段格式错误先改参数；重叠操作应合并，或拆分并确保每次使用一致的快照。锚点过期时重读，工具不会自行迁移或重试编辑。
+- 每个过期锚点最多列出 5 个校验码相同的候选行号，不会因前面已有 4 条错误而省略。`Current anchors near mismatch` 合并相关行的当前锚点，总计最多 30 行、4,096 字节。
 - 默认阻止 `hash_edit` 修改或受管 `write` 覆盖自动生成的文件。请修改源文件并重新生成；确需手改时，可在 **Weir 设置 → 编辑** 关闭「保护自动生成的文件」，即时生效。受管 `write` 新建文件不受此开关限制。
 - 两个 Weir 预设均将 `tool-fs` 配置为 `applyPatch: false`，默认隐藏 stock `edit`、`write` 与 `apply_patch`，并以受管 `write` 替换 stock `write`（同时对 `apply_patch` 注册执行守卫拒绝调用）；关闭 `hashlineHideStockEdit` 后，`hash_edit` 可与 `edit`/`write` 共存（`apply_patch` 在 Weir 预设中仍保持禁用）。其他预设不受影响。
 
