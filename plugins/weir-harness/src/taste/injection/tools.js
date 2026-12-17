@@ -2,7 +2,13 @@ import { isDelegatedChild } from '../../shared/child-scope.js'
 import { TASTE_CATEGORIES, TASTE_SCOPES, TASTE_TIERS, TUPLE_LIMITS, TasteContractError, canonicalText } from '../store/contracts.js'
 
 const objectSchema = (properties, required) => ({ type: 'object', properties, required, additionalProperties: false })
-const tupleProperties = Object.fromEntries(Object.entries(TUPLE_LIMITS).map(([key, maxLength]) => [key, { type: 'string', minLength: 1, maxLength }]))
+const tupleDescriptions = {
+  when: 'Situation in which this preference applies.',
+  prefer: 'Preferred action or outcome.',
+  over: 'Alternative to avoid.',
+  because: 'Reason for this preference.',
+}
+const tupleProperties = Object.fromEntries(Object.entries(TUPLE_LIMITS).map(([key, maxLength]) => [key, { type: 'string', minLength: 1, maxLength, description: tupleDescriptions[key] }]))
 const text = value => [{ type: 'text', text: value }]
 
 function rememberSession(agent) {
@@ -24,9 +30,13 @@ export function createTasteTools(getBroker) {
   }
   return [
     {
-      name: 'taste_recall', description: 'Recall active or trial user preferences relevant to this workspace. Use an empty query to list preferences by category or scope.',
-      parameters: objectSchema({ query: { type: 'string', maxLength: 1000 }, category: { type: 'string', enum: TASTE_CATEGORIES },
-        scope: { type: 'string', enum: TASTE_SCOPES }, limit: { type: 'integer', minimum: 1, maximum: 20 } }, ['query']),
+      name: 'taste_recall', description: 'Recall active or trial user preferences relevant to this workspace.',
+      parameters: objectSchema({
+        query: { type: 'string', maxLength: 1000, description: 'Search text. An empty string lists preferences subject to category and scope filters.' },
+        category: { type: 'string', enum: TASTE_CATEGORIES, description: 'Only preferences tagged with this category.' },
+        scope: { type: 'string', enum: TASTE_SCOPES, description: 'Omit for global and current workspace. Workspace-only returns nothing if unbound.' },
+        limit: { type: 'integer', minimum: 1, maximum: 20, description: 'Maximum matches (default 8).' },
+      }, ['query']),
       isConcurrencySafe: () => true,
       output: { schema: { type: 'object' }, render: (_args, value) => text(value.entries.length ? JSON.stringify(value.entries) : 'No matching preferences.') },
       async execute(args, exec) {
@@ -38,9 +48,11 @@ export function createTasteTools(getBroker) {
     {
       name: 'taste_remember', description: 'Save an active preference only when the user explicitly asks you to remember it. A matching preference is updated rather than duplicated.',
       parameters: objectSchema({
-        ...tupleProperties, exceptions: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 400 }, maxItems: 32 },
-        scope: { type: 'string', enum: TASTE_SCOPES }, categories: { type: 'array', items: { type: 'string', enum: TASTE_CATEGORIES } },
-        tier: { type: 'string', enum: TASTE_TIERS },
+        ...tupleProperties,
+        exceptions: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 400 }, maxItems: 32, description: 'Merge unique exceptions on update; [] keeps existing exceptions.' },
+        scope: { type: 'string', enum: TASTE_SCOPES, description: 'Default global; workspace requires a bound workspace.' },
+        categories: { type: 'array', items: { type: 'string', enum: TASTE_CATEGORIES }, description: 'Omit for general on creation or to keep categories on update. Supply a replacement list or [] to clear.' },
+        tier: { type: 'string', enum: TASTE_TIERS, description: 'Omit for auto on creation or to keep the current tier on update.' },
       }, Object.keys(TUPLE_LIMITS)),
       output: { schema: { type: 'object', properties: { entryId: { type: 'string' } } }, render: (_args, value) => text(`Preference saved (${value.entryId}).`) },
       async execute(args, exec) {
