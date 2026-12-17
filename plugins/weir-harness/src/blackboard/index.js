@@ -26,6 +26,7 @@ import { DOCTRINE_SECTION_ORDER } from '../core/doctrine.js'
 import { AUDIT_TYPES } from '../shared/audit.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
 import { includeConditionalTools } from '../shared/conditional-tools.js'
+import { isRecord } from '../shared/tool-arguments.js'
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { trusted, decodeRecord } from './storage.js'
@@ -92,7 +93,7 @@ function registerTools(ctx, service, promotionArmed) {
   const enumSchema = { type: 'string', enum: [...ENTRY_TYPES] }
   function checkArgs(verb, args) {
     const issues = []
-    if (!args || typeof args !== 'object' || Array.isArray(args)) {
+    if (!isRecord(args)) {
       issues.push('arguments: supply a JSON object.')
     } else if (verb === 'LIST') {
       if (args.query !== undefined && typeof args.query !== 'string') issues.push('query: supply a string or omit it.')

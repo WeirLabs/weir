@@ -9,22 +9,23 @@ import { applyTextEdits, detectLineEndings, extractChanges, normalizeLineEndings
 import { unifiedDiff } from '../hashline-edit/diff.js'
 import { createEditorLease } from '../file-lease/singleton.js'
 import { isLeaseConflict } from '../file-lease/client.js'
+import { isBoolean, isRecord, nonBlank } from '../shared/tool-arguments.js'
 
 const SEVERITY = { 1: 'error', 2: 'warning', 3: 'information', 4: 'hint' }
 
 function positionalArgs(tool, args) {
   const code = `${tool.toUpperCase()}_INVALID_ARGUMENTS`
-  if (!args || typeof args !== 'object' || Array.isArray(args)) {
+  if (!isRecord(args)) {
     throw new Error(`${code}: supply an arguments object. No request sent.`)
   }
   const issues = []
   for (const field of ['line', 'character']) {
     if (!Number.isInteger(args[field]) || args[field] < 1) issues.push(`Set ${field} to a 1-based positive integer.`)
   }
-  if (tool === 'lsp_references' && args.includeDeclaration !== undefined && typeof args.includeDeclaration !== 'boolean') {
+  if (tool === 'lsp_references' && args.includeDeclaration !== undefined && !isBoolean(args.includeDeclaration)) {
     issues.push('Supply includeDeclaration as a boolean or omit for true.')
   }
-  if (tool === 'lsp_rename' && (typeof args.new_name !== 'string' || !args.new_name.trim())) {
+  if (tool === 'lsp_rename' && !nonBlank(args.new_name)) {
     issues.push('Set new_name to a non-blank string.')
   }
   if (issues.length) throw new Error(`${code}: ${issues.join(' ')} No request sent, claim taken or file written.`)
