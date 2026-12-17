@@ -5,6 +5,12 @@
 // ladder, same approval ordering, same model-facing denial markers. All
 // texts are copied verbatim from the host package and pinned by unit tests.
 
+import { argumentError } from '../shared/tool-arguments.js'
+
+export function editorArgumentError(tool, issue) {
+  return argumentError(`${tool.toUpperCase()}_INVALID_ARGUMENTS`, [issue], 'No write attempted.')
+}
+
 /** The closed escalation-target vocabulary advertised on a confining backend. */
 export const ESCALATION_TARGETS = ['workspace-write', 'danger-full-access']
 
@@ -23,7 +29,7 @@ export const WIDER_MODES = {
  * justification must be a non-empty sentence.
  */
 export function validateEscalationArgs(sandboxPermissions, justification, tool = 'editor') {
-  const reject = reason => { throw new Error(`${tool}: ${reason}. Supply both valid fields for escalation or omit both. No write attempted.`) }
+  const reject = reason => { throw editorArgumentError(tool, `${reason}. Supply both valid fields for escalation or omit both.`) }
   if (sandboxPermissions !== undefined && justification === undefined) {
     reject('invalid escalation: sandbox_permissions requires a justification')
   }

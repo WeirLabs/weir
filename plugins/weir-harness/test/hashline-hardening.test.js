@@ -615,7 +615,7 @@ test('managed editors preserve empty data, not missing data or malformed approva
   const h = mount({ initial: { a: 'alpha\nbeta' }, approval: { request() { approvals++; return 'granted' } } })
   const at = opAt(['alpha', 'beta'])
   const edits = [at('replace', 1, '')]
-  for (const [tool, data] of [[h.write, { content: '' }], [h.hashEdit, { edits }]]) {
+  for (const [tool, data, code] of [[h.write, { content: '' }, 'WRITE_INVALID_ARGUMENTS'], [h.hashEdit, { edits }, 'HASH_EDIT_INVALID_ARGUMENTS']]) {
     for (const pair of [
       { justification: 'reason' }, { sandbox_permissions: 'danger-full-access' },
       { sandbox_permissions: 'danger-full-access', justification: '  ' },
@@ -623,14 +623,17 @@ test('managed editors preserve empty data, not missing data or malformed approva
       { sandbox_permissions: 'SENTINEL', justification: 'reason' },
     ]) {
       await assert.rejects(tool.execute(Object.freeze({ file_path: 'a', ...data, ...pair }), h.run), ({ message }) => {
-        assert.match(message, new RegExp(`${tool.name}.*(justification|sandbox_permissions).*no write`, 'i'))
+        assert.ok(message.startsWith(`${code}:`), message)
+        assert.match(message, /(justification|sandbox_permissions).*omit both\.\s+No write attempted/)
         assert.doesNotMatch(message, /SENTINEL/)
         return true
       })
     }
-    await assert.rejects(tool.execute(null, h.run), /arguments.*object/i)
+    await assert.rejects(tool.execute(null, h.run), { message: new RegExp(`^${code}: .*arguments.*object\\.\\s+No write attempted`) })
+    await assert.rejects(tool.execute({ file_path: '', ...data }, h.run), { message: new RegExp(`^${code}: .*file_path.*\\s+No write attempted`) })
   }
-  await assert.rejects(h.write.execute({ file_path: 'a' }, h.run), /content.*string.*no write/i)
+  await assert.rejects(h.write.execute({ file_path: 'a' }, h.run), { message: /^WRITE_INVALID_ARGUMENTS: .*content.*string.*\s+No write attempted/ })
+  await assert.rejects(h.edit('a', {}), { message: /^HASH_EDIT_INVALID_ARGUMENTS: .*edits.*corrected shape\.\s+No write attempted/ })
   assert.equal(approvals, 0)
   assert.deepEqual([h.reads.length, h.claims.length, h.attempts.length], [0, 0, 0])
   for (const op of ['prepend', 'append']) assert.equal((await h.edit('a', [at(op, 1, '')])).changed, false)

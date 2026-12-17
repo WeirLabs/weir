@@ -8,7 +8,7 @@ import { anchorGrepContent } from './grep-anchors.js'
 import { detectLineEnding, joinLogicalLines, normalizeToLF, restoreLineEnding, splitLogicalLines } from './line-endings.js'
 import { isReplaceFileContention, writeWithRetry } from './write-retry.js'
 import { xxh32 } from './xxhash32.js'
-import { escalationHintMarker, probeEscalation, resolveCallPolicy, sandboxDenialMarker } from './sandbox.js'
+import { editorArgumentError, escalationHintMarker, probeEscalation, resolveCallPolicy, sandboxDenialMarker } from './sandbox.js'
 import { createManagedWriteTool, MANAGED_WRITE_NAME } from './write-tool.js'
 import { createEditorLease } from '../file-lease/singleton.js'
 import { isLeaseConflict } from '../file-lease/client.js'
@@ -224,9 +224,9 @@ const apply = (ctx, config = {}) => {
       presentationMeta: (_args, value) => ({ diffs: Array.isArray(value.fragments) ? value.fragments : [] }),
     },
     async execute(args, exec) {
-      if (!isRecord(args)) throw new Error('hash_edit: supply arguments as an object. No write attempted.')
+      if (!isRecord(args)) throw editorArgumentError('hash_edit', 'supply arguments as an object.')
       if (typeof args.file_path !== 'string' || args.file_path.length === 0) {
-        throw new Error('hash_edit: file_path must be a non-empty string; supply a path. No write attempted.')
+        throw editorArgumentError('hash_edit', 'file_path must be a non-empty string; supply a path.')
       }
       if (!Array.isArray(args.edits) || args.edits.length === 0) {
         // No target was resolved, so reset only this session's bounded history.
@@ -234,7 +234,7 @@ const apply = (ctx, config = {}) => {
         for (const key of noOps.keys()) {
           if (key.startsWith(prefix)) noOps.delete(key)
         }
-        throw new Error('hash_edit: edits must be a non-empty array of edit objects — call again with the corrected shape. No write attempted.')
+        throw editorArgumentError('hash_edit', 'edits must be a non-empty array of edit objects — call again with the corrected shape.')
       }
 
       // One-shot escalation (mirrors the stock resolvePolicy): the malformed
