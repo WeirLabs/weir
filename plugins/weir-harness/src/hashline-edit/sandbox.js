@@ -86,18 +86,19 @@ export function probeEscalation(fs, subject = 'operation') {
   }
 }
 /**
- * Resolve a sandbox permission request before execution. Repeating the call's
- * effective mode returns it without approval. A strictly wider mode requires
- * approval and applies only to this call. Narrower or unsupported targets,
- * missing approval services or agents for widening, and non-grant outcomes
- * throw before execution.
+ * Equal or weaker advertised targets keep the effective mode without approval.
+ * Only a strictly wider request needs approval, for this call alone. Unsupported
+ * targets, missing approval services or agents for widening, and non-grant
+ * outcomes throw before execution.
  * @param request - { requestedMode, effectiveMode, justification, subject }
  * @param approval - { approver, agent, toolName, callId?, signal? }
  * @returns the granted mode, consumed by the one call that asked.
  */
 export async function approveEscalation(request, approval) {
   const { requestedMode: mode, effectiveMode, justification, subject } = request
-  if (mode === effectiveMode) return effectiveMode
+  if (ESCALATION_TARGETS.includes(mode) && (mode === effectiveMode || (WIDER_MODES[mode] ?? []).includes(effectiveMode))) {
+    return effectiveMode
+  }
   if (!(WIDER_MODES[effectiveMode] ?? []).includes(mode)) {
     throw new Error(`sandbox escalation to "${mode}" is not strictly wider than this call's current "${effectiveMode}" mode`)
   }
@@ -135,8 +136,8 @@ export async function approveEscalation(request, approval) {
  * Resolve the policy for one whole tool call, mirroring the stock tools'
  * resolvePolicy ordering exactly: standing policy first (S23, computed per
  * call), then the escalation pairing validation, then the no-capability
- * gate, then the approval ask, then the one-shot merge. A same-mode repeat
- * rides the standing policy without asking; a strictly wider grant widens
+ * gate, then the approval ask, then the one-shot merge. Equal or weaker
+ * requests keep the standing policy without asking; a wider grant widens
  * THIS call only. ctx-free by construction so unit tests drive it with
  * plain fakes.
  * @param args - raw tool arguments (only sandbox_permissions / justification are read)

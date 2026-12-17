@@ -102,12 +102,11 @@ describe('approveEscalation', () => {
     }
   })
 
-  it('rejects narrower and unknown targets before any approval', async () => {
+  it('rejects non-advertised targets before any approval', async () => {
     const { approval, requests } = approvalOf([])
-    await expect(async () => approveEscalation(request('workspace-write', 'danger-full-access'), approval)).rejects
-      .toThrow(/not strictly wider/)
-    await expect(async () => approveEscalation(request('sideways', 'workspace-write'), approval)).rejects
-      .toThrow(/not strictly wider/)
+    for (const target of ['sideways', 'read-only']) {
+      await expect(async () => approveEscalation(request(target), approval)).rejects.toThrow(/not strictly wider/)
+    }
     expect(requests).toHaveLength(0)
   })
 
@@ -212,25 +211,43 @@ describe('resolveCallPolicy', () => {
     expect(result.resolveCwd).toBe('/session-cwd')
   })
 
-  it('repeats the effective mode without an approval request', async () => {
-    const { env, requests } = envOf()
-    const result = await resolveCallPolicy(
-      { sandbox_permissions: 'workspace-write', justification: 'still inside the workspace' },
-      env,
-    )
-    expect(requests).toHaveLength(0)
-    expect(result.policy).toEqual({ mode: 'workspace-write', workspaceRoot: '/ws', sessionId: 's1' })
-    expect(result.resolveCwd).toBe('/ws')
+  for (const [mode, target, expected, asks] of [
+    ['read-only', 'workspace-write', 'workspace-write', 1],
+    ['read-only', 'danger-full-access', 'danger-full-access', 1],
+    ['workspace-write', 'workspace-write', 'workspace-write', 0],
+    ['workspace-write', 'danger-full-access', 'danger-full-access', 1],
+    ['danger-full-access', 'workspace-write', 'danger-full-access', 0],
+    ['danger-full-access', 'danger-full-access', 'danger-full-access', 0],
+  ]) {
+    it(`${mode} requesting ${target} uses ${expected} for this call with ${asks} approval requests`, async () => {
+      const policy = Object.freeze({ ...standing, mode, additionalWritableRoots: ['/extra'] })
+      const { env, requests } = envOf({ sandboxPolicy: { resolve: () => policy } })
+      const args = { sandbox_permissions: target, justification: 'Edit the fixture.' }
+      const result = await resolveCallPolicy(args, env)
+      expect(result.policy).toEqual({ ...policy, mode: expected })
+      expect(result.resolveCwd).toBe('/ws')
+      expect((await resolveCallPolicy({}, env)).policy).toEqual(policy)
+      expect(requests).toHaveLength(asks)
+      if (asks) expect(requests[0].reason).toContain(args.justification)
+    })
+  }
+
+  const retry = { sandbox_permissions: 'workspace-write', justification: 'Edit the fixture.' }
+
+  it('requires approval again after the session tightens, even without an approval service', async () => {
+    let mode = 'danger-full-access'
+    const { env } = envOf({ sandboxPolicy: { resolve: () => ({ ...standing, mode }) }, approval: { toolName: 'write' } })
+    expect((await resolveCallPolicy(retry, env)).policy.mode).toBe('danger-full-access')
+    mode = 'read-only'
+    await expect(async () => resolveCallPolicy(retry, env)).rejects.toThrow(/no approval service/)
   })
 
-  it('merges the granted mode over the standing policy on a strictly wider grant', async () => {
-    const { env, requests } = envOf()
-    const result = await resolveCallPolicy(
-      { sandbox_permissions: 'danger-full-access', justification: 'the report must land outside the workspace' },
-      env,
-    )
-    expect(requests).toHaveLength(1)
-    expect(result.policy).toEqual({ mode: 'danger-full-access', workspaceRoot: '/ws', sessionId: 's1' })
+  it('rejects a request without a known effective mode before approval', async () => {
+    for (const sandboxPolicy of [undefined, { resolve: () => ({ mode: 'unknown' }) }]) {
+      const { env, requests } = envOf({ sandboxPolicy })
+      await expect(async () => resolveCallPolicy(retry, env)).rejects.toThrow(/not strictly wider/)
+      expect(requests).toHaveLength(0)
+    }
   })
 
   it('gates escalation before the approval ask when no sandboxing filesystem exists', async () => {

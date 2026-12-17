@@ -275,23 +275,23 @@ test('diffResult identifies post-edit spans without changing unified diff or fra
   assert.equal(formatUpdatedAnchors(['a'], []), '')
 })
 
-function mount({ initial = {}, config = {}, settings, writeError, approval } = {}) {
+function mount({ initial = {}, config = {}, settings, writeError, approval, sandboxMode,
+  policy = { mode: 'workspace-write', workspaceRoot: '/ws' }, unobserved = false } = {}) {
   const files = new Map(Object.entries(initial))
   const tools = new Map()
   const hooks = new Map()
   const claims = [], attempts = [], observed = [], reads = []
-  const policy = { mode: 'workspace-write', workspaceRoot: '/ws' }
   const version = (path) => `v:${files.get(path)}`
   const ctx = {
     tools: { register: (tool) => tools.set(tool.name, tool) },
     get: (key) => key === 'approval' ? approval : key === 'weirSettings' && settings ? { get: () => settings() } : undefined,
     on: (key, handler) => hooks.set(key, handler),
     inject: (_deps, cb) => cb({ sandboxPolicy: { resolve: () => policy } }),
-    waterfall: async (_event, target) => files.has(target.targetKey)
+    waterfall: async (_event, target) => unobserved ? undefined : files.has(target.targetKey)
       ? { kind: 'replaceIfVersion', version: version(target.targetKey) } : { kind: 'createIfAbsent' },
     emit: (...args) => observed.push(args),
     fs: {
-      sandboxMode: approval ? 'workspace-write' : undefined,
+      sandboxMode,
       resolve: async (path) => {
         reads.push('resolve')
         return { displayPath: path, targetKey: path.replace(/^\.\//, '') }
@@ -631,9 +631,69 @@ test('hash_edit separates snapshot conflicts from stale anchors', async () => {
   assert.equal(h.attempts.length, 0)
 })
 
+const fullAccess = Object.freeze({
+  mode: 'danger-full-access', workspaceRoot: '/ws', additionalWritableRoots: ['/extra'], sessionId: 'main',
+})
+const workspaceRequest = { sandbox_permissions: 'workspace-write', justification: 'Edit the fixture.' }
+
+for (const name of ['hash_edit', 'write']) {
+  test(`${name} publishes once under the full session policy despite a weaker request`, async () => {
+    let approvals = 0
+    const h = mount({
+      initial: { a: 'alpha' }, sandboxMode: 'workspace-write', policy: fullAccess,
+      approval: name === 'write' ? undefined : { request() { approvals++; return 'rejected' } },
+    })
+    const args = { file_path: 'a', ...workspaceRequest }
+    if (name === 'hash_edit') {
+      const edits = [opAt(['alpha'])('replace', 1, 'beta')]
+      const result = await h.hashEdit.execute({ ...args, edits }, h.run)
+      assert.match(result.diff, /beta/)
+    } else {
+      const result = await h.write.execute({ ...args, content: 'beta' }, h.run)
+      assert.equal(result.operation, 'update')
+      assert.equal(h.observed.length, 1)
+      assert.equal(h.observed[0][0], 'fs/observed')
+      assert.deepEqual(h.observed[0][2], { kind: 'present', version: 'v:beta' })
+    }
+    assert.equal(approvals, 0)
+    assert.equal(h.claims.length, 1)
+    assert.equal(h.attempts.length, 1)
+    assert.deepEqual(h.attempts[0].effectivePolicy, fullAccess)
+    assert.deepEqual(h.attempts[0].intent, { kind: 'replaceIfVersion', version: 'v:alpha' })
+    assert.equal(h.files.get('a'), 'beta')
+  })
+}
+
+test('a weaker request still requires valid anchors and an observed overwrite', async () => {
+  const h = mount({ initial: { a: 'alpha' }, sandboxMode: 'workspace-write', policy: fullAccess, unobserved: true })
+  const args = { file_path: 'a', ...workspaceRequest }
+  const edits = [opAt(['stale'])('replace', 1, 'beta')]
+  await assert.rejects(h.hashEdit.execute({ ...args, edits }, h.run), />>> mismatch/)
+  await assert.rejects(h.write.execute({ ...args, content: 'beta' }, h.run), /explicit observation guard/)
+  assert.equal(h.claims.length, 0)
+  assert.equal(h.attempts.length, 0)
+  assert.equal(h.files.get('a'), 'alpha')
+})
+
+test('both editors stop before the lease when a wider request is rejected', async () => {
+  const asks = []
+  const h = mount({
+    initial: { a: 'alpha' }, sandboxMode: 'workspace-write', policy: { mode: 'read-only', workspaceRoot: '/ws' },
+    approval: { request({ toolName }) { asks.push(toolName); return 'rejected' } },
+  })
+  const edits = [opAt(['alpha'])('replace', 1, 'beta')]
+  await assert.rejects(h.hashEdit.execute({ file_path: 'a', edits, ...workspaceRequest }, h.run), /user rejected/)
+  await assert.rejects(h.write.execute({ file_path: 'new', content: 'beta', ...workspaceRequest }, h.run), /user rejected/)
+  assert.deepEqual(asks, ['hash_edit', 'write'])
+  assert.deepEqual([h.reads.length, h.claims.length, h.attempts.length], [0, 0, 0])
+  assert.equal(h.files.get('a'), 'alpha')
+  assert.equal(h.files.has('new'), false)
+})
+
 test('managed editors preserve empty data, not missing data or malformed approval pairs', async () => {
   let approvals = 0
-  const h = mount({ initial: { a: 'alpha\nbeta' }, approval: { request() { approvals++; return 'granted' } } })
+  const h = mount({ initial: { a: 'alpha\nbeta' }, sandboxMode: 'workspace-write', policy: fullAccess,
+    approval: { request() { approvals++; return 'allowed-once' } } })
   const at = opAt(['alpha', 'beta'])
   const edits = [at('replace', 1, '')]
   for (const [tool, data, code] of [[h.write, { content: '' }, 'WRITE_INVALID_ARGUMENTS'], [h.hashEdit, { edits }, 'HASH_EDIT_INVALID_ARGUMENTS']]) {
@@ -641,6 +701,8 @@ test('managed editors preserve empty data, not missing data or malformed approva
       { justification: 'reason' }, { sandbox_permissions: 'danger-full-access' },
       { sandbox_permissions: 'danger-full-access', justification: '  ' },
       { sandbox_permissions: 'danger-full-access', justification: null },
+      { ...workspaceRequest, justification: 1 }, { ...workspaceRequest, justification: '  ' },
+      { sandbox_permissions: 'read-only', justification: 'reason' },
       { sandbox_permissions: 'SENTINEL', justification: 'reason' },
     ]) {
       await assert.rejects(tool.execute(Object.freeze({ file_path: 'a', ...data, ...pair }), h.run), ({ message }) => {
