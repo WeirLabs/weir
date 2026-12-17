@@ -232,6 +232,27 @@ test('mismatches name relocated candidates and render merged current and tail wi
   assert.match(byteBound, /omitted/)
 })
 
+test('hash_edit retains stale pos and end candidates beyond the structural issue limit', async () => {
+  const original = ['alpha', 'beta', 'gamma', ...Array(6).fill('shifted')].join('\n')
+  const h = mount({ initial: { a: original } })
+  const replace = { op: 'replace', text: '' }
+  const edits = [90, 91, 92, 93].map(n => ({ ...replace, pos: `${n}#ZZ` }))
+  edits.push({ ...replace, pos: anchorFor(1, 'shifted'), end: anchorFor(2, 'gamma') },
+    { ...replace, pos: anchorFor(3, 'alpha') }, { ...replace, pos: 'invalid' })
+  await assert.rejects(h.edit('a', edits), ({ message }) => {
+    assert.match(message, /^>>> mismatch.*NOT modified/)
+    assert.match(message, /edits\[4\]\.pos.*currently appears at line\(s\) 4, 5, 6, 7, 8$/m)
+    assert.match(message, /edits\[4\]\.end.*currently appears at line\(s\) 3$/m)
+    assert.match(message, /edits\[5\]\.pos.*currently appears at line\(s\) 1$/m)
+    assert.equal(message.match(/currently appears/g).length, 3)
+    assert.doesNotMatch(message, /edits\[6\]/)
+    assert.match(message, /Additional issues omitted[\s\S]*Current anchors near mismatch:[\s\S]*Re-read/)
+    return true
+  })
+  assert.deepEqual([h.claims.length, h.attempts.length], [0, 0])
+  assert.equal(h.files.get('a'), original)
+})
+
 test('diffResult identifies post-edit spans without changing unified diff or fragments', () => {
   const before = 'a\nb\nc\nd\ne\nf\ng\nh\ni\n'
   const after = 'a\nB\nC\nd\ne\nf\ng\nh\nI\nJ\n'
