@@ -4,6 +4,7 @@
 // capabilitiesOf } and deliberately carries NO record field shapes (no
 // client/diagnostics/capabilities fields) — the encapsulation invariant is
 // pinned by construction here.
+import assert from 'node:assert/strict'
 import { describe, expect, it } from './helpers.js'
 import { createLspTools } from '../src/lsp/tools.js'
 
@@ -53,16 +54,40 @@ function toolsUnder(handlers) {
 }
 
 describe('lsp tools over named operations', () => {
-  it('rejects non-1-based line/character before any manager operation', async () => {
-    const { byName, calls } = toolsUnder()
-    const definition = byName('lsp_definition')
-    await expect(async () => definition.execute({ file_path: '/ws/a.ts', line: 0, character: 5 }, exec)).rejects.toThrow(/1-based/)
-    await expect(async () => definition.execute({ file_path: '/ws/a.ts', line: 3, character: 0 }, exec)).rejects.toThrow(/1-based/)
-    await expect(async () => definition.execute({ file_path: '/ws/a.ts', line: 1.5, character: 5 }, exec)).rejects.toThrow(/1-based/)
-    const rename = byName('lsp_rename')
-    await expect(async () => rename.execute({ file_path: '/ws/a.ts', line: 1, character: 7, new_name: '' }, exec)).rejects.toThrow(/new_name/)
-    await expect(async () => rename.execute({ file_path: '/ws/a.ts', line: 1, character: 7, new_name: '   ' }, exec)).rejects.toThrow(/new_name/)
-    expect(calls).toHaveLength(0)
+  it('validates positional options before server requests, claims or writes', async () => {
+    const { manager, calls } = fakeManager({ capabilitiesResult: { renameProvider: true } })
+    const ctx = fakeCtx()
+    ctx.fs.writeText = async () => calls.push('write')
+    const leaseClient = { withLeases: async () => calls.push('claim') }
+    const tools = createLspTools({ manager, ctx, agent, leaseClient })
+    const tool = name => tools.find(t => t.name === name)
+    const start = { file_path: '/ws/a.ts', line: 1, character: 1 }
+    const references = tool('lsp_references')
+    for (const includeDeclaration of ['false', null, 0]) {
+      await assert.rejects(references.execute({ ...start, includeDeclaration }, exec), /LSP_REFERENCES_INVALID_ARGUMENTS.*includeDeclaration.*boolean.*No request/)
+    }
+    for (const name of ['lsp_definition', 'lsp_references', 'lsp_rename']) {
+      const { execute, parameters } = tool(name)
+      await assert.rejects(execute(null, exec), /INVALID_ARGUMENTS.*object/)
+      for (const field of ['line', 'character']) {
+        assert.equal(parameters.properties[field].type, 'integer')
+        assert.equal(parameters.properties[field].minimum, 1)
+        for (const value of [0, 1.5, '1']) {
+          const args = { ...start, [field]: value }
+          if (name === 'lsp_rename') args.new_name = 'ok'
+          await assert.rejects(execute(Object.freeze(args), exec), new RegExp(`${name.toUpperCase()}_INVALID_ARGUMENTS.*${field}.*1-based positive integer.*No request`))
+        }
+      }
+    }
+    const rename = tool('lsp_rename')
+    for (const new_name of ['', '  ', 1]) {
+      await assert.rejects(rename.execute({ ...start, new_name }, exec), /new_name.*non-blank.*No request/)
+    }
+    await assert.rejects(rename.execute({ line: 0, character: null, new_name: '' }, exec), /line.*character.*new_name/)
+    assert.deepEqual(calls, [])
+    await rename.execute({ ...start, new_name: ' newSymbol ' }, exec)
+    assert.deepEqual(calls[1].params.position, { line: 0, character: 0 })
+    assert.equal(calls[1].params.newName, 'newSymbol')
   })
 
   it('definition builds 0-based params from 1-based input and renders 1-based locations', async () => {
