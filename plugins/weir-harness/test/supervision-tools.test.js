@@ -147,3 +147,40 @@ it('refuses ambiguous names in both tools, prefers exact ids, and never resumes 
   assert.deepEqual(interrupted, [])
   assert.deepEqual(other.snapshot().children.map(({ status }) => status), ['running', 'running'])
 })
+
+it('refuses malformed supervision requests before coordinator lookup', async () => {
+  const deps = fakeCoordinatorFor()
+  for (const tool of [createResumeTool(deps), createTerminateTool(deps)]) {
+    const invalid = [null, [], { agent: '  ', context: 'go' }, { agent: 'x', context: '', reason: null }]
+    for (const args of invalid) {
+      await assert.rejects(tool.execute(args, execAt(0)), error => {
+        assert.match(error.message, new RegExp(`^${tool.name.toUpperCase()}_INVALID_ARGUMENTS: .*No child`, 's'))
+        assert.match(error.message, !args || Array.isArray(args) ? /object/ : args.agent.trim() ? /context|reason/ : /agent/)
+        return true
+      })
+    }
+  }
+  assert.deepEqual(deps.parents, [])
+  assert.deepEqual(deps.calls, [])
+})
+
+for (const blocked of [false, true]) {
+  it(`blank termination reason preserves the default report (blocked=${blocked})`, async () => {
+    const interrupted = []
+    const coordinator = createGroupCoordinator({ interruptChild: id => interrupted.push(id), schedule() {} })
+    const tool = createTerminateTool({ coordinatorFor: () => coordinator })
+    for (const id of ['omit', 'blank']) {
+      coordinator.registerMember({ id, name: id, group: 'g' })
+      if (blocked) {
+        coordinator.noteAssistantText(id, 'STATUS: blocked')
+        await coordinator.onTurnEnd(id, { kind: 'completed' })
+      }
+      const result = await tool.execute(id === 'omit' ? { agent: id } : { agent: id, reason: '  ' }, execAt(0))
+      assert.equal(result.interrupted, !blocked)
+    }
+    const [first, second] = coordinator.snapshot().children
+    assert.ok(first.report.trim())
+    assert.equal(second.report, first.report)
+    assert.deepEqual(interrupted, blocked ? [] : ['omit', 'blank'])
+  })
+}

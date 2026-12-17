@@ -2,6 +2,12 @@
 // (delegation depth 0 only). Same factory pattern as status-tool.js —
 // createStatusTool(deps) — returning pure-object ToolDefinitions whose
 // parameters stay object-rooted JSON Schemas (S12).
+import { argumentError, isRecord, nonBlank } from '../shared/tool-arguments.js'
+
+function supervisionIssues(args) {
+  if (!isRecord(args)) return ['Supply an arguments object with an agent reference.']
+  return nonBlank(args.agent) ? [] : ['agent must be a non-empty string. Supply a non-blank child name or id.']
+}
 
 /**
  * When a rebuilt registry cannot find a named child but the DSH catalog shows
@@ -30,8 +36,8 @@ export function createResumeTool({ coordinatorFor }) {
     parameters: {
       type: 'object',
       properties: {
-        agent: { type: 'string', description: 'Name or id of the blocked supervised child.' },
-        context: { type: 'string', description: 'Unblocking context delivered to the child (what changed, what to do next).' },
+        agent: { type: 'string', description: 'Non-blank name or id of the blocked supervised child.' },
+        context: { type: 'string', description: 'Non-blank unblocking context delivered to the child (what changed, what to do next).' },
       },
       required: ['agent', 'context'],
     },
@@ -42,8 +48,9 @@ export function createResumeTool({ coordinatorFor }) {
     async execute(args, exec) {
       const depth = exec.agent?.session?.header?.delegationDepth ?? 0
       if (depth >= 1) throw new Error('resume_agent: only the main agent may resume supervised children')
-      if (typeof args.agent !== 'string' || args.agent.length === 0) throw new Error('resume_agent: agent must be a non-empty string')
-      if (typeof args.context !== 'string' || args.context.trim().length === 0) throw new Error('resume_agent: context must be a non-empty string')
+      const issues = supervisionIssues(args)
+      if (isRecord(args) && !nonBlank(args.context)) issues.push('context must be a non-empty string. Describe what changed to unblock the child.')
+      if (issues.length) throw argumentError('RESUME_AGENT_INVALID_ARGUMENTS', issues, 'No child was resumed.')
       const coordinator = await coordinatorFor(exec.agent)
       try {
         return await coordinator.resume(args.agent, args.context)
@@ -66,8 +73,8 @@ export function createTerminateTool({ coordinatorFor }) {
     parameters: {
       type: 'object',
       properties: {
-        agent: { type: 'string', description: 'Name or id of the supervised child to terminate.' },
-        reason: { type: 'string', description: 'Optional termination reason, recorded as the child\'s report.' },
+        agent: { type: 'string', description: 'Non-blank name or id of the supervised child to terminate.' },
+        reason: { type: 'string', description: 'Optional report. Blank or omitted uses the default report for the current state.' },
       },
       required: ['agent'],
     },
@@ -78,10 +85,12 @@ export function createTerminateTool({ coordinatorFor }) {
     async execute(args, exec) {
       const depth = exec.agent?.session?.header?.delegationDepth ?? 0
       if (depth >= 1) throw new Error('terminate_agent: only the main agent may terminate supervised children')
-      if (typeof args.agent !== 'string' || args.agent.length === 0) throw new Error('terminate_agent: agent must be a non-empty string')
+      const issues = supervisionIssues(args)
+      if (isRecord(args) && args.reason !== undefined && typeof args.reason !== 'string') issues.push('reason: supply a string or omit it.')
+      if (issues.length) throw argumentError('TERMINATE_AGENT_INVALID_ARGUMENTS', issues, 'No child was interrupted or marked terminated.')
       const coordinator = await coordinatorFor(exec.agent)
       try {
-        return coordinator.terminate(args.agent, args.reason)
+        return coordinator.terminate(args.agent, nonBlank(args.reason) ? args.reason : undefined)
       } catch (error) {
         throw withUntrackedHint(error, coordinator)
       }
