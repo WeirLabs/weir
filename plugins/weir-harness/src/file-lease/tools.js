@@ -554,7 +554,8 @@ export function createLeaseTools({ client, ownerOf, deliverNotice = () => {}, wa
           paths: pathList('Paths to keep, absolute or relative to the session working directory. They must already be owned.'),
           minutes: {
             type: 'number',
-            description: `How long to keep them, counted from now; clamped to ${MAX_HOLD_MINUTES}. Omit for the full ${DEFAULT_HOLD_MINUTES} minutes.`,
+            exclusiveMinimum: 0,
+            description: `Finite positive number of minutes from now (fractions allowed); clamped to ${MAX_HOLD_MINUTES}. Omit for the full ${DEFAULT_HOLD_MINUTES} minutes.`,
           },
         },
         required: ['paths'],
@@ -563,9 +564,14 @@ export function createLeaseTools({ client, ownerOf, deliverNotice = () => {}, wa
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
         const owner = ownerOf(exec?.agent)
         const cwd = requireCwd(exec)
-        const paths = absoluteBatch(args?.paths, cwd)
-        const requested = args?.minutes === undefined || args?.minutes === null ? DEFAULT_HOLD_MINUTES : Number(args.minutes)
-        if (!Number.isFinite(requested) || requested <= 0) throw new Error('minutes must be a positive number of minutes')
+        if (!args || typeof args !== 'object' || Array.isArray(args)) {
+          throw new Error('EDIT_LOCK_HOLD_INVALID_ARGUMENTS: supply an arguments object. Retention unchanged.')
+        }
+        const requested = args.minutes === undefined ? DEFAULT_HOLD_MINUTES : args.minutes
+        if (!Number.isFinite(requested) || requested <= 0) {
+          throw new Error(`EDIT_LOCK_HOLD_INVALID_ARGUMENTS: supply minutes as a finite positive JSON number or omit for ${DEFAULT_HOLD_MINUTES} minutes. Retention unchanged.`)
+        }
+        const paths = absoluteBatch(args.paths, cwd)
         const minutes = Math.min(MAX_HOLD_MINUTES, requested)
         let reply
         try {
