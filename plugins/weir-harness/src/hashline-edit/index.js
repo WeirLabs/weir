@@ -82,14 +82,14 @@ function installManagedEditors(ctx, lease, sandboxPolicy, shouldBlockAutoGenerat
 
 export const HASH_EDIT_DESCRIPTION = `Edit a UTF-8 text file through hash anchors (\`LINE#ID\`) from read output.
 
-SNAPSHOT: All edits in one call reference the ORIGINAL file state. Anchors MUST be copied exactly from a recent read result — never hand-transcribed, never guessed. Any stale or mismatched anchor rejects the WHOLE call with a \`>>> mismatch\` report and leaves the file byte-identical (zero writes). Invalid-JSON arguments fail the ENTIRE turn before this tool runs — no write, no report.
+SNAPSHOT: All edits in one call reference the ORIGINAL file state. Copy anchors verbatim from recent read output; never guess. Any stale or mismatched anchor rejects the WHOLE call with a \`>>> mismatch\` report and leaves the file byte-identical (zero writes). Invalid-JSON arguments fail the ENTIRE turn before this tool runs — no write, no report.
 
 Operations (\`text\`: one string, \\n between lines, e.g. "a\\nb"):
 - replace: { op:'replace', pos:'N#XX', end?:'N#YY', text:'...' } — replace the anchored line, or the inclusive pos..end range; text:'' deletes the range.
-- append: { op:'append', pos:'N#XX', text:'...' } — insert AFTER the anchored line (never empty).
-- prepend: { op:'prepend', pos:'N#XX', text:'...' } — insert BEFORE the anchored line (never empty).
+- append: { op:'append', pos:'N#XX', text:'...' } — insert AFTER the anchored line.
+- prepend: { op:'prepend', pos:'N#XX', text:'...' } — insert BEFORE the anchored line.
 
-On a mismatch report, re-read the file and copy the current anchors verbatim before retrying.`
+For append and prepend, text:'' inserts nothing. If anchors are stale or unavailable, re-read the file and copy the current anchors verbatim.`
 
 /** Rewrite a read result's content lines with `N#XX|` anchors. */
 export function anchorReadContent(value, content) {
@@ -191,14 +191,15 @@ const apply = (ctx, config = {}) => {
         file_path: { type: 'string', description: 'Path to edit, resolved by the filesystem backend.' },
         edits: {
           type: 'array',
+          minItems: 1,
           description: 'One or more anchored edit operations, applied against the original file state.',
           items: {
             type: 'object',
             properties: {
               op: { type: 'string', enum: ['replace', 'append', 'prepend'] },
               pos: { type: 'string', description: 'Anchor N#XX copied from read output.' },
-              end: { type: 'string', description: 'Inclusive end anchor for replace ranges.' },
-              text: { type: 'string', description: 'Content as one string, lines joined by the two-character escape \\n. Empty string deletes the anchored range under replace.' },
+              end: { type: 'string', description: 'Replace only: supply an inclusive N#XX end for ranges; omit for one line or insertions.' },
+              text: { type: 'string', description: 'Content as one string, lines joined by the two-character escape \\n. Empty string deletes the range under replace and inserts nothing under append or prepend.' },
             },
             required: ['op', 'pos', 'text'],
           },
@@ -222,8 +223,9 @@ const apply = (ctx, config = {}) => {
       presentationMeta: (_args, value) => ({ diffs: Array.isArray(value.fragments) ? value.fragments : [] }),
     },
     async execute(args, exec) {
+      if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('hash_edit: supply arguments as an object. No write attempted.')
       if (typeof args.file_path !== 'string' || args.file_path.length === 0) {
-        throw new Error('hash_edit: file_path must be a non-empty string')
+        throw new Error('hash_edit: file_path must be a non-empty string; supply a path. No write attempted.')
       }
       if (!Array.isArray(args.edits) || args.edits.length === 0) {
         // No target was resolved, so reset only this session's bounded history.
@@ -231,7 +233,7 @@ const apply = (ctx, config = {}) => {
         for (const key of noOps.keys()) {
           if (key.startsWith(prefix)) noOps.delete(key)
         }
-        throw new Error('hash_edit: edits must be a non-empty array of edit objects — call again with the corrected shape')
+        throw new Error('hash_edit: edits must be a non-empty array of edit objects — call again with the corrected shape. No write attempted.')
       }
 
       // One-shot escalation (mirrors the stock resolvePolicy): the malformed
@@ -270,7 +272,7 @@ const apply = (ctx, config = {}) => {
       const validation = validateOps(args.edits, lines)
       if (!validation.ok) {
         noOps.delete(key)
-        throw new Error(renderMismatch(validation.mismatches, validation.context))
+        throw new Error(renderMismatch(validation))
       }
 
       const normalizedAfter = joinLogicalLines(applyOps(lines, args.edits), trailingNewline)

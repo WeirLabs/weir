@@ -22,15 +22,19 @@ export const WIDER_MODES = {
  * `sandbox_permissions` and `justification` travel together, and the
  * justification must be a non-empty sentence.
  */
-export function validateEscalationArgs(sandboxPermissions, justification) {
+export function validateEscalationArgs(sandboxPermissions, justification, tool = 'editor') {
+  const reject = reason => { throw new Error(`${tool}: ${reason}. Supply both valid fields for escalation or omit both. No write attempted.`) }
   if (sandboxPermissions !== undefined && justification === undefined) {
-    throw new Error('invalid escalation: sandbox_permissions requires a justification')
+    reject('invalid escalation: sandbox_permissions requires a justification')
   }
   if (justification !== undefined && sandboxPermissions === undefined) {
-    throw new Error('invalid escalation: justification is only valid together with sandbox_permissions')
+    reject('invalid escalation: justification is only valid together with sandbox_permissions')
   }
-  if (justification !== undefined && justification.trim().length === 0) {
-    throw new Error('invalid justification: expected a non-empty sentence')
+  if (justification !== undefined && (typeof justification !== 'string' || !justification.trim())) {
+    reject('invalid justification: expected a non-empty sentence')
+  }
+  if (sandboxPermissions !== undefined && !ESCALATION_TARGETS.includes(sandboxPermissions)) {
+    reject('invalid sandbox_permissions: expected workspace-write or danger-full-access')
   }
 }
 
@@ -135,7 +139,7 @@ export async function approveEscalation(request, approval) {
  */
 export async function resolveCallPolicy(args, env) {
   const standingPolicy = env.sandboxPolicy?.resolve({ session: env.session })
-  validateEscalationArgs(args.sandbox_permissions, args.justification)
+  validateEscalationArgs(args.sandbox_permissions, args.justification, env.approval?.toolName)
   let policy = standingPolicy
   if (args.sandbox_permissions !== undefined || args.justification !== undefined) {
     if (env.escalation === null) {

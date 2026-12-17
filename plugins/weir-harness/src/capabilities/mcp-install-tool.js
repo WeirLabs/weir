@@ -1,7 +1,7 @@
 // Primary-Orchestrator MCP installation. Preview is inert; install executes only
 // the Host-stored plan approved through userQuestions, never post-answer model input.
 import { connectorsInstallDigest, OFFICIAL_SERVER_ROW_NAME } from './connectors-mcp.js'
-import { parseMcpDocument, fingerprintMcpEntry } from './mcp-config.js'
+import { McpConfigError, parseMcpDocument, fingerprintMcpEntry } from './mcp-config.js'
 import { mcpDiagnostic, sanitizeMcpPayload } from './mcp-diagnostics.js'
 
 export const MCP_INSTALL_TOOL_NAME = 'mcp_install'
@@ -67,6 +67,43 @@ export const MCP_INSTALL_PARAMETERS = {
     },
   },
   required: ['action', 'plan'], additionalProperties: false,
+}
+
+// McpConfigError.field can contain arbitrary keys, including dots. Only emit
+// exact known paths, parser-generated array indices and safe map parents.
+const PLAN_FIXES = new Map([
+  ['identity', 'Provide a stable server identity.'],
+  ['label', 'Use a non-blank label of at most 512 bytes or omit it.'],
+  ['transport', 'Select stdio or streamable-http.'],
+  ['serverName', 'Use 1–32 letters, digits, underscores or hyphens.'],
+  ['command', 'Provide a non-blank stdio executable.'],
+  ['args', 'Use an array of up to 128 strings or credential references.'],
+  ['cwd', 'Provide a directory path string.'],
+  ['env', 'Use an object mapping environment names to credential references.'],
+  ['headers', 'Use an object mapping HTTP header names to credential references.'],
+  ['secretArgs', 'Map each valid argument index to a credential reference.'],
+  ['url', 'Provide an absolute HTTP(S) URL or a credential reference for sensitive URLs.'],
+  ['toolLoading', 'Select eager or on-demand.'],
+  ['toolCallTimeoutMs', 'Supply a positive finite number.'],
+  ['maxInstructionBytes', 'Supply a positive integer.'],
+  ['reconnect', 'Provide an object with only supported reconnect fields.'],
+  ['reconnect.enabled', 'Supply a boolean.'],
+  ['reconnect.initialDelayMs', 'Supply a positive delay no greater than maxDelayMs.'],
+  ['reconnect.maxDelayMs', 'Supply a positive delay at least as large as initialDelayMs.'],
+  ['reconnect.maxAttempts', 'Supply a positive integer.'],
+])
+
+function planCorrection(field) {
+  if (PLAN_FIXES.has(field)) return `plan.${field}: ${PLAN_FIXES.get(field)}`
+  // The parser rejects transport-incompatible fields at its client allowlist.
+  if (/^client\.(command|args|env|secretArgs|cwd)$/.test(field)) return `plan.${field.slice(7)}: Remove this stdio field for HTTP.`
+  if (/^client\.(url|headers)$/.test(field)) return `plan.${field.slice(7)}: Remove this HTTP field for stdio.`
+  const arg = /^args\.(\d{1,3})(?:\.|$)/.exec(field)
+  if (arg) return `plan.args[${arg[1]}]: Supply a non-secret string or a credential reference.`
+  for (const parent of ['env', 'headers', 'secretArgs', 'url', 'reconnect']) {
+    if (field.startsWith(`${parent}.`)) return `plan.${parent}: ${PLAN_FIXES.get(parent)}`
+  }
+  return 'plan: Provide one server object using only supported fields and credential references.'
 }
 
 function failure(status, code, message, extra = {}) {
@@ -201,7 +238,17 @@ export function createMcpInstallTool(dependencies) {
       try {
         const activeMode = dependencies.isConnectorsMode?.() === true
         const operations = dependencies.operationsFor(session)
-        const parsed = parseMcpDocument(args.plan, { surface: 'refs' })
+        let parsed
+        try {
+          parsed = parseMcpDocument(args.plan, { surface: 'refs' })
+        } catch (cause) {
+          if (!(cause instanceof McpConfigError)) throw cause
+          const message = `mcp_install: ${planCorrection(cause.field)} No confirmation, probe or write occurred.`
+          return {
+            status: 'validation-failed', saved: false,
+            error: mcpDiagnostic(new Error(message), { code: cause.code, hint: 'Correct the plan and preview again.', action: 'preview-again' }),
+          }
+        }
         if (parsed.entries.length !== 1) return failure('validation-failed', 'invalid-config', 'mcp_install accepts exactly one server plan.')
         const normalized = parsed.entries[0]
         const identity = normalized.entry.identity
