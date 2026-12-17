@@ -17,6 +17,7 @@
 - [分类委派](docs/features/category-delegation.md)：单项 `prompt` 搭配 `tasks: []`、未使用的目标或模型填了空字符串时，不再误报冲突。批量参数错误会在启动前定位到具体字段，普通前台批次的运行期部分成功仍逐项保留。
 - 监督操作拒绝空白子代标识和空恢复上下文；空白阻塞理由不再关闭 [todo 续推](docs/features/todo-continuation.md)。
 - [锚点编辑](docs/features/hashline-edit.md)区分参数格式、操作重叠和锚点过期；[黑板](docs/features/blackboard.md)拒绝非法读取批次时不再部分计数；[MCP 安装](docs/features/mcp-server-management.md)在解析失败时提示可安全披露的字段和修正办法。
+- [锚点编辑和文件写入](docs/features/hashline-edit.md)：会话已有完整访问权限时，模型附带有效的工作区写入请求不再导致 `hash_edit` 和托管 `write` 反复报错。真正扩大权限仍需单次审批。
 
 ## [3.0.1] - 2026-12-15
 
