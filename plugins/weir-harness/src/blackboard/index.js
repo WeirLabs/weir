@@ -17,7 +17,7 @@
 // serve the future side panel against the same arbitration kernel.
 
 import { runtimeBlackboard, createRuntimeMount, installForkProvenance } from './durable.js'
-import { ENTRY_TYPES, PROMOTION_DESTINATIONS } from './kernel.js'
+import { ENTRY_TYPES, KEY_PATTERN, KEY_RULE, PROMOTION_DESTINATIONS, SUMMARY_RULE } from './kernel.js'
 import { BLACKBOARD_READONLY_CONTRACT, BLACKBOARD_RETRIEVAL_SECTION, BLACKBOARD_SECTION_NAME, BLACKBOARD_SECTION_ORDER_OFFSET, BLACKBOARD_VARIABLE_NAME, BLACKBOARD_WORKER_SECTION_NAME, BLACKBOARD_WORKER_SECTION_ORDER, BLACKBOARD_WORKER_VARIABLE_NAME, BLACKBOARD_WRITE_CONTRACT } from './contracts.js'
 import { createReleaseNotifier } from './notify.js'
 import { createPromotionRequester } from './promote.js'
@@ -72,7 +72,7 @@ const DISCRIMINATORS = ENTRY_TYPE_LINES.join('; ')
 const SEARCH_BEFORE_CREATE = 'Search before create: run blackboard_list first and reuse or extend a nearby existing key instead of minting a duplicate; similar existing keys are reported as a hint.'
 
 /** The one-shot token contract, shared by apply/write/delete descriptions. */
-const ONE_SHOT = 'The authority is one-shot: every blackboard_write or blackboard_delete consumes the token, so re-apply before each mutation.'
+const ONE_SHOT = 'The authority is one-shot: every successful blackboard_write or blackboard_delete consumes the token, so re-apply before each mutation.'
 
 /** @param {any} agent */
 function isRootPromotionTarget(agent) {
@@ -88,7 +88,21 @@ function isRootPromotionTarget(agent) {
  */
 function registerTools(ctx, service, promotionArmed) {
   const text = (/** @type {string} */ value) => ({ schema: { type: 'object' }, render: (/** @type {any} */ _args, /** @type {any} */ result) => [{ type: 'text', text: result[value] }] })
+  const keySchema = { type: 'string', pattern: KEY_PATTERN.source, description: KEY_RULE }
   const enumSchema = { type: 'string', enum: [...ENTRY_TYPES] }
+  function checkArgs(verb, args) {
+    const issues = []
+    if (!args || typeof args !== 'object' || Array.isArray(args)) {
+      issues.push('arguments: supply a JSON object.')
+    } else if (verb === 'LIST') {
+      if (args.query !== undefined && typeof args.query !== 'string') issues.push('query: supply a string or omit it.')
+      if (args.entryType !== undefined && !ENTRY_TYPES.includes(args.entryType)) issues.push(`entryType must be one of: ${ENTRY_TYPES.join(', ')}.`)
+    } else if (verb !== 'READ' && verb !== 'WRITE') {
+      if (typeof args.key !== 'string' || !KEY_PATTERN.test(args.key)) issues.push(`key: ${KEY_RULE}`)
+      if (verb === 'MARK_PROMOTED' && !PROMOTION_DESTINATIONS.includes(args.destination)) issues.push(`destination must be one of: ${PROMOTION_DESTINATIONS.join(', ')}.`)
+    }
+    if (issues.length) throw new Error(`BLACKBOARD_${verb}_INVALID_ARGUMENTS: ${issues.join(' ')} No board changes, reads or token operations.`)
+  }
   return [
     ctx.tools.register({
       name: 'blackboard_list',
@@ -96,14 +110,15 @@ function registerTools(ctx, service, promotionArmed) {
       parameters: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: 'Optional whitespace-separated terms. Every term must match somewhere in the key or summary, ignoring case.' },
+          query: { type: 'string', description: 'Optional whitespace-separated terms; empty means no keyword filter. Every term must match somewhere in the key or summary, ignoring case.' },
           entryType: { ...enumSchema, description: 'Optional exact type filter from the closed entryType set.' },
         },
         required: [],
       },
       output: text('message'),
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
-        const query = typeof args?.query === 'string' ? args.query.trim() : ''
+        checkArgs('LIST', args)
+        const query = args.query?.trim() ?? ''
         const entryType = args?.entryType
         const { entries, total } = await service.list(exec, { query, entryType })
         if (total === 0) return { entries, message: 'The board is empty.' }
@@ -127,12 +142,13 @@ function registerTools(ctx, service, promotionArmed) {
       parameters: {
         type: 'object',
         properties: {
-          keys: { type: 'array', items: { type: 'string' }, description: 'Blackboard keys to read; full content is returned per existing key.' },
+          keys: { type: 'array', minItems: 1, items: keySchema, description: 'One or more keys to read; full content is returned per existing key.' },
         },
         required: ['keys'],
       },
       output: text('message'),
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
+        checkArgs('READ', args)
         const result = await service.read(exec, args?.keys)
         const blocks = result.found.map((/** @type {any} */ entry) => {
           const promoted = entry.promoted ? `\nPromoted: ${entry.promoted.destination}` : ''
@@ -150,12 +166,13 @@ function registerTools(ctx, service, promotionArmed) {
       parameters: {
         type: 'object',
         properties: {
-          key: { type: 'string', description: 'Blackboard key to acquire write authority for.' },
+          key: keySchema,
         },
         required: ['key'],
       },
       output: text('message'),
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
+        checkArgs('APPLY', args)
         const result = await service.apply(exec, args?.key)
         if (result.status === 'promoted') throw new Error(`Blackboard key "${result.key}" is promoted (${result.destination}) and read-only.`)
         if (result.status === 'contended') {
@@ -171,20 +188,21 @@ function registerTools(ctx, service, promotionArmed) {
       parameters: {
         type: 'object',
         properties: {
-          key: { type: 'string', description: 'Short ASCII blackboard key; a pure identifier, never a classification carrier.' },
+          key: keySchema,
           entryType: { ...enumSchema, description: `Closed taxonomy — pick the discriminating line that fits best (when several apply, prefer the costliest to rediscover: deadend > contract > wiring > map). ${DISCRIMINATORS}.` },
           summary: {
             type: 'string',
-            description: 'Free-text summary, one or two sentences (max 500 chars). Guidance: name the finding, what it cost to learn, and how to re-verify it; the detail lives in content.',
+            description: SUMMARY_RULE,
           },
-          content: { type: 'string', description: 'Full information: evidence, scripts, full output. Only served through blackboard_read.' },
-          supersedes: { type: 'array', items: { type: 'string' }, description: 'Optional existing keys this entry replaces. Omit to keep existing links on update; pass an empty array to clear them.' },
+          content: { type: 'string', description: 'Supply a non-blank string with full information: evidence, scripts, full output. Only served through blackboard_read.' },
+          supersedes: { type: 'array', items: { type: 'string' }, description: `Optional existing keys this entry replaces. ${KEY_RULE} Omit to keep existing links on update; pass an empty array to clear them.` },
         },
         required: ['key', 'entryType', 'summary', 'content'],
       },
       output: text('message'),
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
-        const result = await service.write(exec, args ?? {})
+        checkArgs('WRITE', args)
+        const result = await service.write(exec, args)
         if (result.status === 'promoted') throw new Error(`Blackboard key "${result.key}" is promoted (${result.destination}) and read-only.`)
         if (result.status === 'contended') {
           throw new Error(`Creating "${result.key}" failed: the key's write authority is held by another agent until ${new Date(result.expiresAt).toISOString()}. You are subscribed to this key and will be notified when it is released.`)
@@ -202,12 +220,13 @@ function registerTools(ctx, service, promotionArmed) {
       parameters: {
         type: 'object',
         properties: {
-          key: { type: 'string', description: 'Blackboard key to delete.' },
+          key: keySchema,
         },
         required: ['key'],
       },
       output: text('message'),
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
+        checkArgs('DELETE', args)
         const result = await service.deleteKey(exec, args?.key)
         if (result.status === 'promoted') throw new Error(`Blackboard key "${result.key}" is promoted (${result.destination}) and read-only.`)
         if (result.status === 'missing') throw new Error(`Blackboard key "${result.key}" does not exist.`)
@@ -225,7 +244,7 @@ function registerTools(ctx, service, promotionArmed) {
       parameters: {
         type: 'object',
         properties: {
-          key: { type: 'string', description: 'Blackboard key of the adjudicated entry.' },
+          key: keySchema,
           destination: { type: 'string', enum: [...PROMOTION_DESTINATIONS], description: 'The durable document the entry landed in, from the closed destination set.' },
         },
         required: ['key', 'destination'],
@@ -234,6 +253,7 @@ function registerTools(ctx, service, promotionArmed) {
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
         if (!isRootPromotionTarget(exec?.agent)) throw new Error('blackboard_mark_promoted is reserved for the conversation main agent: promotion is adjudicated by the user, not by delegated children')
         if (!promotionArmed.has(exec.agent.id)) throw new Error('blackboard_mark_promoted requires the user to request a promotion evaluation for this session')
+        checkArgs('MARK_PROMOTED', args)
         const result = await service.markPromoted(exec, { key: args?.key, destination: args?.destination })
         if (result.status === 'missing') throw new Error(`Blackboard key "${result.key}" does not exist.`)
         if (result.status === 'already-promoted') {

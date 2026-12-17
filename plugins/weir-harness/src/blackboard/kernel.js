@@ -36,10 +36,30 @@ export const ENTRY_TYPES = Object.freeze(['map', 'contract', 'deadend', 'wiring'
 export const PROMOTION_DESTINATIONS = Object.freeze(['docs/spikes.md', 'runtime-map', 'agents-pointer'])
 
 /** Short ASCII identifier: letter/digit first, then letters, digits and . _ - / */
-const KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,159}$/
+export const KEY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,159}$/
+
+export const KEY_RULE = 'For each key use a non-empty ASCII identifier (1-160 characters): start with a letter or digit, then use letters, digits, . _ - /.'
+
+/** @param {unknown[]} keys @param {'keys' | 'supersedes'} field */
+function invalidKeys(keys, field, limit = 4) {
+  const paths = []
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]
+    if (typeof key === 'string' && KEY_PATTERN.test(key)) continue
+    if (paths.length === limit) return `${paths.join(', ')} (more omitted): ${KEY_RULE}`
+    paths.push(`${field}[${i}]`)
+  }
+  return paths.length ? `${paths.join(', ')}: ${KEY_RULE}` : ''
+}
 
 /** Free-text summary cap; the detail belongs in content. */
 const SUMMARY_MAX_LENGTH = 500
+export const SUMMARY_RULE = `summary: supply non-blank free text (1-${SUMMARY_MAX_LENGTH} UTF-16 code units after trimming).`
+
+/** @param {string} issue */
+function invalidWrite(issue) {
+  return new Error(`BLACKBOARD_WRITE_INVALID_ARGUMENTS: ${issue} No entry changed; no token was consumed.`)
+}
 
 /**
  * Validate one entryType against the closed enum. Throws on anything else:
@@ -49,7 +69,7 @@ const SUMMARY_MAX_LENGTH = 500
  */
 export function validateEntryType(entryType) {
   if (typeof entryType !== 'string' || !ENTRY_TYPES.includes(entryType)) {
-    throw new Error(`blackboard: entryType must be one of: ${ENTRY_TYPES.join(', ')} (got ${JSON.stringify(entryType)})`)
+    throw new Error(`blackboard: entryType must be one of: ${ENTRY_TYPES.join(', ')}`)
   }
   return entryType
 }
@@ -62,7 +82,7 @@ export function validateEntryType(entryType) {
  */
 export function validatePromotionDestination(destination) {
   if (typeof destination !== 'string' || !PROMOTION_DESTINATIONS.includes(destination)) {
-    throw new Error(`blackboard: destination must be one of: ${PROMOTION_DESTINATIONS.join(', ')} (got ${JSON.stringify(destination)})`)
+    throw new Error(`blackboard: destination must be one of: ${PROMOTION_DESTINATIONS.join(', ')}`)
   }
   return destination
 }
@@ -77,14 +97,15 @@ export function validatePromotionDestination(destination) {
  * @returns {string} the normalized summary
  */
 export function validateSummary(summary) {
-  if (typeof summary !== 'string' || summary.trim().length === 0) {
-    throw new Error('blackboard: summary must be a non-empty free-text string (one or two sentences; keep the detail in content)')
-  }
-  const trimmed = summary.trim()
-  if (trimmed.length > SUMMARY_MAX_LENGTH) {
-    throw new Error(`blackboard: summary must be at most ${SUMMARY_MAX_LENGTH} characters (got ${trimmed.length}); keep the detail in content`)
-  }
+  const trimmed = normalizedSummary(summary)
+  if (!trimmed) throw new Error(`blackboard: summary must be non-blank and at most ${SUMMARY_MAX_LENGTH} characters (UTF-16 code units after trimming).`)
   return trimmed
+}
+
+/** @param {unknown} summary */
+function normalizedSummary(summary) {
+  const trimmed = typeof summary === 'string' ? summary.trim() : ''
+  return trimmed.length <= SUMMARY_MAX_LENGTH ? trimmed : ''
 }
 
 /**
@@ -94,27 +115,23 @@ export function validateSummary(summary) {
  * @returns {string} the validated key
  */
 export function validateKey(key) {
-  if (typeof key !== 'string' || key.trim().length === 0) throw new Error('blackboard: key must be a non-empty string')
-  if (!KEY_PATTERN.test(key)) {
-    throw new Error(`blackboard: key must be a short ASCII identifier starting with a letter or digit (allowed: letters, digits, . _ - /), got ${JSON.stringify(key)}`)
-  }
+  if (typeof key !== 'string' || !KEY_PATTERN.test(key)) throw new Error(`blackboard: key: ${KEY_RULE}`)
   return key
 }
 
-/** @param {Map<string, Entry>} entries @param {string} key @param {unknown} supersedes */
+/** @param {Map<string, Entry>} entries @param {string} key @param {string[]} supersedes */
 function validateSupersedes(entries, key, supersedes) {
-  if (!Array.isArray(supersedes)) throw new Error('blackboard: supersedes must be an array of key strings')
-  const targets = [...new Set(Array.from(supersedes, validateKey))].sort()
-  for (const target of targets) {
-    if (target === key) throw new Error('blackboard: supersedes cannot reference its own key')
-    if (!entries.has(target)) throw new Error(`blackboard: supersedes target "${target}" does not exist`)
+  const targets = [...new Set(supersedes)].sort()
+  for (const [i, target] of supersedes.entries()) {
+    if (target === key) throw invalidWrite(`supersedes[${i}]: remove the entry's own key.`)
+    if (!entries.has(target)) throw invalidWrite(`supersedes[${i}]: supersedes target does not exist. Use an existing key.`)
   }
   const pending = [...targets]
   const visited = new Set()
   while (pending.length) {
     const target = pending.pop()
     if (target === undefined) break
-    if (target === key) throw new Error('blackboard: supersedes cycle detected')
+    if (target === key) throw invalidWrite('supersedes cycle detected. Remove links leading back to this entry.')
     if (visited.has(target)) continue
     visited.add(target)
     for (const next of entries.get(target)?.supersedes ?? []) pending.push(next)
@@ -316,13 +333,13 @@ export function createBlackboardKernel({ now = Date.now, setTimer, clearTimer } 
      * @param {string} boardId @param {string[]} keys @param {{ count?: boolean }} [options]
      */
     read(boardId, keys, { count = true } = {}) {
-      if (!Array.isArray(keys) || keys.length === 0) throw new Error('blackboard: keys must be a non-empty array of key strings')
+      const issue = !Array.isArray(keys) || !keys.length ? 'keys: supply a non-empty array of key strings.' : invalidKeys(keys, 'keys')
+      if (issue) throw new Error(`BLACKBOARD_READ_INVALID_ARGUMENTS: ${issue} No read counts changed.`)
       const state = board(boardId)
       const lineage = lineageOf(state.entries)
       const found = []
       const missing = []
-      for (const raw of keys) {
-        const key = validateKey(raw)
+      for (const key of keys) {
         const entry = state.entries.get(key)
         if (!entry) { missing.push(key); continue }
         if (count) entry.readCount += 1
@@ -377,10 +394,17 @@ export function createBlackboardKernel({ now = Date.now, setTimer, clearTimer } 
      */
     write(boardId, { holderId, key, entryType, summary, content, ttlMs, supersedes }, at = now()) {
       if (typeof holderId !== 'string' || holderId.length === 0) throw new Error('blackboard: session identity unavailable')
-      key = validateKey(key)
-      validateEntryType(entryType)
-      const normalized = validateSummary(summary)
-      if (typeof content !== 'string' || content.trim().length === 0) throw new Error('blackboard: content must be a non-empty string')
+      const issues = []
+      if (typeof key !== 'string' || !KEY_PATTERN.test(key)) issues.push(`key: ${KEY_RULE}`)
+      if (!ENTRY_TYPES.includes(entryType)) issues.push(`entryType must be one of: ${ENTRY_TYPES.join(', ')}.`)
+      const normalized = normalizedSummary(summary)
+      if (!normalized) issues.push(SUMMARY_RULE)
+      if (typeof content !== 'string' || !content.trim()) issues.push('content: supply a non-blank string.')
+      if (supersedes !== undefined) {
+        const issue = !Array.isArray(supersedes) ? 'supersedes: supply an array of keys.' : invalidKeys(supersedes, 'supersedes', 4 - issues.length)
+        if (issue) issues.push(issue)
+      }
+      if (issues.length) throw invalidWrite(issues.slice(0, 4).join(' ') + (issues.length > 4 ? ' More omitted.' : ''))
       if (typeof ttlMs !== 'number' || !Number.isFinite(ttlMs) || ttlMs <= 0) throw new Error('blackboard: ttlMs must be a positive number')
       const state = board(boardId)
       settle(boardId, key, at)
