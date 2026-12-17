@@ -30,6 +30,7 @@
 import { basename, relative, resolve } from 'node:path'
 import { isLeaseConflict } from './client.js'
 import { createWatchCoordinator } from './watch.js'
+import { isRecord, positiveNumber } from '../shared/tool-arguments.js'
 
 /** Retention bound in minutes; the protocol clamps here and so does the tool. */
 export const MAX_HOLD_MINUTES = 60
@@ -564,11 +565,11 @@ export function createLeaseTools({ client, ownerOf, deliverNotice = () => {}, wa
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
         const owner = ownerOf(exec?.agent)
         const cwd = requireCwd(exec)
-        if (!args || typeof args !== 'object' || Array.isArray(args)) {
+        if (!isRecord(args)) {
           throw new Error('EDIT_LOCK_HOLD_INVALID_ARGUMENTS: supply an arguments object. Retention unchanged.')
         }
         const requested = args.minutes === undefined ? DEFAULT_HOLD_MINUTES : args.minutes
-        if (!Number.isFinite(requested) || requested <= 0) {
+        if (!positiveNumber(requested)) {
           throw new Error(`EDIT_LOCK_HOLD_INVALID_ARGUMENTS: supply minutes as a finite positive JSON number or omit for ${DEFAULT_HOLD_MINUTES} minutes. Retention unchanged.`)
         }
         const paths = absoluteBatch(args.paths, cwd)

@@ -6,6 +6,7 @@
 import { WATCHABLE } from './state.js'
 import { WorktreeError } from './errors.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
+import { isBoolean, isRecord } from '../shared/tool-arguments.js'
 import { APPROVAL_TOOL_GUIDANCE, renderNext } from './prompts.js'
 
 /** @param {any} service */
@@ -47,7 +48,7 @@ export function createWorktreeTools(service) {
   const laneParam = { lane: { type: 'string', description: 'Lane id (e.g. fix-login-001).' } }
 
   const requireObject = (args, tool) => {
-    if (!args || typeof args !== 'object' || Array.isArray(args)) {
+    if (!isRecord(args)) {
       throw new Error(`${tool} INVALID_ARGUMENTS: supply an arguments object. No operation started.`)
     }
   }
@@ -83,7 +84,7 @@ export function createWorktreeTools(service) {
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
         mainOnly(exec, 'worktree_check')
         requireObject(args, 'worktree_check')
-        if (args.verification_only !== undefined && typeof args.verification_only !== 'boolean') {
+        if (args.verification_only !== undefined && !isBoolean(args.verification_only)) {
           throw new Error('WORKTREE_CHECK_INVALID_ARGUMENTS: supply verification_only as a boolean or omit it. No check started.')
         }
         const before = (await service.view(exec.agent.session)).lanes?.find((/** @type {any} */ lane) => lane.id === args.lane)?.state

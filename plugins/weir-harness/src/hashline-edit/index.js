@@ -13,6 +13,7 @@ import { createManagedWriteTool, MANAGED_WRITE_NAME } from './write-tool.js'
 import { createEditorLease } from '../file-lease/singleton.js'
 import { isLeaseConflict } from '../file-lease/client.js'
 import { includeConditionalTools } from '../shared/conditional-tools.js'
+import { isRecord } from '../shared/tool-arguments.js'
 
 const name = 'weir-hashline-edit'
 const inject = ['tools', 'fs']
@@ -223,7 +224,7 @@ const apply = (ctx, config = {}) => {
       presentationMeta: (_args, value) => ({ diffs: Array.isArray(value.fragments) ? value.fragments : [] }),
     },
     async execute(args, exec) {
-      if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('hash_edit: supply arguments as an object. No write attempted.')
+      if (!isRecord(args)) throw new Error('hash_edit: supply arguments as an object. No write attempted.')
       if (typeof args.file_path !== 'string' || args.file_path.length === 0) {
         throw new Error('hash_edit: file_path must be a non-empty string; supply a path. No write attempted.')
       }

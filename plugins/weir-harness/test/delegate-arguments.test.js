@@ -150,6 +150,20 @@ test('group is call-only and incompatible with explicit modes and background', a
   await refuse({ run_in_background: true, tasks: [{ ...item, mode: 'continuable' }] }, /tasks\[0\].mode.*run_in_background/)
 })
 
+test('inherited conflicts count once before the diagnostic cap', async () => {
+  const tasks = [{ prompt: 'A' }, { prompt: 'B' }, { prompt: 'C' }, { prompt: 'D' }, null]
+  await harness().refuse({ category: 'quick', agent: 'advisor', tasks },
+    /^DELEGATE_INVALID_ARGUMENTS: top-level category conflicts with top-level agent.*\ntasks\[4\]: .*object.*\nNo child/)
+})
+
+test('malformed forms retain unrelated option errors without inspecting oversized batches', async () => {
+  const { refuse } = harness()
+  await refuse({ tasks: null, mode: false }, /tasks: .*array.*\nmode: .*\nNo child/)
+  const tasks = Array(17).fill(null)
+  Object.defineProperty(tasks, 0, { get: () => assert.fail('oversized batch inspected') })
+  await refuse({ tasks, group: null }, /tasks is capped.*\ngroup: .*string.*\nNo child/)
+})
+
 test('diagnostics cap issues in input order and omit untrusted keys, modes and prompts', async () => {
   const secret = 'SECRET\n'.repeat(1000)
   const tasks = Array(6).fill({ category: 'quick', mode: secret, prompt: secret, [secret]: true })
