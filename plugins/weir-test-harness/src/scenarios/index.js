@@ -64,6 +64,7 @@ import blackboard from './blackboard.js'
 import blackboardPromotion from './blackboard-promotion.js'
 import blackboardPersistence from './blackboard-persistence.js'
 import blackboardFork from './blackboard-fork.js'
+import delegateContracts from './delegate-contracts.js'
 import presetDelegationSurface from './preset-delegation-surface.js'
 import customSkillPaths from './custom-skill-paths.js'
 import delegateParallel from './delegate-parallel.js'
@@ -148,6 +149,7 @@ SCENARIOS.push(delegateParallel)
 SCENARIOS.push(tasteInjection, tasteCapture, tasteAutoAnswer)
 SCENARIOS.push(customModes)
 SCENARIOS.push(mcpConnectorsDualMode)
+SCENARIOS.push(delegateContracts)
 
 /**
  * Find a scenario entry by id.
