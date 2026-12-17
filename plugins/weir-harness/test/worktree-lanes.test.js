@@ -129,17 +129,28 @@ it('refuses invalid scope arguments through the model tools without ledger, audi
       [expand, { lane, add: ['  '] }, 'add'],
       [open, { title: 'Invalid scope', scope: ['../outside'] }, 'scope'],
       [open, { title: 'Invalid scope', scope: null }, 'scope'],
+      [open, { title: 'Invalid scope', scope: 'src/**' }, 'scope'],
+      [open, { title: 'Invalid scope', scope: ['src/**', ' ', '../SECRET'] }, 'scope'],
     ]
     for (const [tool, args, parameter] of cases) {
       await assert.rejects(tool.execute(args, exec), (error) => {
         assert.equal(error.code, 'INVALID_SCOPE')
         assert.match(error.message, /^INVALID_SCOPE:/)
+        assert.match(error.message, /No lane was created|Scope unchanged/)
+        assert.doesNotMatch(error.message, /SECRET/)
+        if (args[parameter]?.length === 3) assert.match(error.message, /scope\[1\].*scope\[2\]/)
         assert.match(error.message, new RegExp(`\\nnext:.*${parameter}.*repository-relative`))
         assert.doesNotMatch(error.message, /\nnext: worktree_(scope|open)\(/)
         return true
       })
     }
     assert.deepEqual(snapshot(), before)
+    assert.match(open.parameters.properties.scope.description, /omit.*\[\].*unrestricted.*inside.*no path reservation/i)
+    assert.equal(expand.parameters.properties.add.minItems, 1)
+    for (const options of [{}, { scope: [] }]) {
+      const result = await open.execute({ title: 'Broad', ...options }, exec)
+      assert.deepEqual((await laneOf(h, result.lane)).scope, [])
+    }
   } finally { h.cleanup() }
 })
 describe('first worktree board assembly after resume (real git)', () => {

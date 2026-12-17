@@ -45,6 +45,12 @@ export function createWorktreeTools(service) {
   })
   const laneParam = { lane: { type: 'string', description: 'Lane id (e.g. fix-login-001).' } }
 
+  const requireObject = (args, tool) => {
+    if (!args || typeof args !== 'object' || Array.isArray(args)) {
+      throw new Error(`${tool} INVALID_ARGUMENTS: supply an arguments object. No operation started.`)
+    }
+  }
+
   return [
     {
       name: 'worktree_open',
@@ -53,13 +59,14 @@ export function createWorktreeTools(service) {
         type: 'object',
         properties: {
           title: { type: 'string', description: 'Short title of the lane work (becomes the lane id slug).' },
-          scope: { type: 'array', items: { type: 'string' }, description: 'Optional path globs (repository-relative) the lane may write. Parallel lanes with overlapping scopes are refused.' },
+          scope: { type: 'array', items: { type: 'string' }, description: 'Non-blank repository-relative write globs. Omit or pass [] for unrestricted paths inside the lane only and no path reservation. Overlapping reservations are refused.' },
         },
         required: ['title'],
       },
       output: { schema: { type: 'object' }, render, presentationMeta: meta('worktree_open') },
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
         mainOnly(exec, 'worktree_open')
+        requireObject(args, 'worktree_open')
         return service.open(exec.agent.session, args).catch(rethrow)
       },
     },
@@ -141,12 +148,13 @@ export function createWorktreeTools(service) {
       description: 'Append missing paths to a lane you own. The lane must be idle and dispatchable, not awaiting approval. Changes apply to future bindings only and cannot overlap another active reservation.',
       parameters: {
         type: 'object',
-        properties: { ...laneParam, add: { type: 'array', items: { type: 'string' }, description: 'One or more non-empty repository-relative path globs. * and ? match within a segment; a whole ** segment matches any depth.' } },
+        properties: { ...laneParam, add: { type: 'array', minItems: 1, items: { type: 'string' }, description: 'One or more non-blank repository-relative path globs. Cannot narrow an unrestricted lane. * and ? match within a segment; a whole ** segment matches any depth.' } },
         required: ['lane', 'add'],
       },
       output: { schema: { type: 'object' }, render, presentationMeta: meta('worktree_scope') },
       async execute(/** @type {any} */ args, /** @type {any} */ exec) {
         if (isDelegatedChild(exec)) throw new Error('MAIN_AGENT_ONLY: report omitted paths to the lane owner; only the main agent may call worktree_scope')
+        requireObject(args, 'worktree_scope')
         return service.expandScope(exec.agent.session, args.lane, args.add).catch(rethrow)
       },
     },
