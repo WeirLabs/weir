@@ -4,34 +4,26 @@
 import { parseEscalation } from './escalate.js'
 import { continuableLane, oneShotLane, spawnGuardedChild, supervisedLane } from './spawn-adapter.js'
 import { contentText } from '../shared/content-text.js'
+import { BATCH_LIMIT, delegatePlan, IMPLICIT_GROUP_PREFIX, MODES } from './arguments.js'
 
 export const DELEGATE_TOOL_NAME = 'delegate'
-export const BATCH_LIMIT = 16
 
-/** Reserved group-name prefix of a lane-bound continuable dispatch's implicit supervised group ('lane:<laneId>'). */
-export const IMPLICIT_GROUP_PREFIX = 'lane:'
+export const DELEGATE_DESCRIPTION = `Delegate a self-contained assignment. Illustrative calls (replace the prompts and use available targets):
+delegate({"category":"general-low","prompt":"TASK: Compute 37 × 24 + 11."})
+delegate({"agent":"finder","prompt":"TASK: Locate the parser."})
+delegate({"tasks":[{"category":"quick","prompt":"TASK: Check totals."},{"agent":"advisor","prompt":"TASK: Review the design."}]})
 
-export const DELEGATE_DESCRIPTION = `Delegate work to a specialist child agent. Spawn one child or fan out a batch.
+Omit unused fields. Use either prompt or tasks. Each effective item needs exactly one of category or agent. For category routing there is no default: a category name must always be supplied (see orchestrator:delegate-targets). Never combine model with category. Curated agents include finder (code search), scholar (research), advisor (architecture); they are read-only with a fail-closed bash whitelist. Children cannot delegate further.
 
-Each call item MUST provide exactly one of category or agent (never both, never neither):
-- category: routed through the category registry; the child's model comes from the category's resolved chain. The category lane has no default — a category name must always be supplied. Available categories and their routing guidance are listed in the injected prompt section "orchestrator:delegate-targets".
-- agent: a curated read-only specialist by name: finder (codebase search), scholar (docs/OSS research), advisor (architecture advice).
+Batch items inherit top-level options by field; non-blank values override matching defaults. Blank target, model, name, task_summary, group and worktree strings count as omitted, not as clearing defaults. To mix target kinds or bound and unbound work, omit those defaults and specify them per item.
 
-NEVER pass model together with category: category-routed children take their model from the registry. model is honored for agent spawns only.
+Use 'one-shot' for a single delivery or large fan-out. 'continuable' immediately returns a childId and addressable agent name; the result arrives in a settlement notice. Only continuable children retain context for send_message follow-ups or interrupt_agent. Explicit mode never combines with group; neither group nor continuable accepts background jobs.
 
-Options: run_in_background (return a job id immediately; the completion arrives as a compact notice and you pull the report with job_output), load_skills (skill bodies prepended to the child's prompt), name (stable handle), task_summary (one-line label), group (supervised group: all items of THIS call form one group whose members run as supervised continuable children; groups never accept later insertion; when every member settles you receive ONE group-settled signal — each member's terminal report arrives individually in that member's settlement notice).
+Supervised members report completed or blocked individually; one group-settled signal follows when all settle. Resume a blocked member with resume_agent and unblocking context, or terminate it with terminate_agent and delegate afresh if direction changes. A lane-bound continuable runs supervised in the implicit group 'lane:<laneId>', keeps its lane while blocked and settles it on terminal report. The host adds the lane contract, guards workdir/writes/branch and checks the lane on writer settlement. One writer per lane; writing categories require worktree in Worktree mode.
 
-Mode: 'one-shot' (the default) waits for each child's result and returns it — the lane for single-delivery work and large fan-out. 'continuable' returns immediately with a stable childId and directly addressable agent name; the result arrives later in a built-in settlement notice, and the child keeps its context, so you can follow up with send_message (mid-course correction, a missing deliverable, post-completion questions) or interrupt its current turn with interrupt_agent. A follow-up to the same child is only possible with continuable children. mode never combines with group (a supervised group already runs continuable members); continuable never combines with run_in_background (a continuable child is already asynchronous — the jobs wrapper adds nothing). continuable combines with worktree: a lane-bound continuable worker runs supervised in the implicit group 'lane:<laneId>' — it keeps its lane while blocked and settles the lane on its terminal report.
+Ordinary foreground batches (including mixed modes) start items concurrently. One-shot results and continuable children each retain input-relative order. Resolution/start failures and one-shot settlement failures return status: 'error' without cancelling siblings; inspect every item. Only published children have ids; a failed continuable with an id is possibly residual and needs cleanup. Single-prompt failures still reject the whole call. Whole-batch preflight failures still spawn nothing. Supervised groups reserve lanes before starting members concurrently; background batches validate and reserve all lanes before starting jobs.
 
-Supervised children report a binary terminal status (completed or blocked). A member's terminal report reaches you in its settlement notice; resume a blocked member with resume_agent (attach unblocking context) or terminate it with terminate_agent. Terminate a blocked child and delegate a fresh one when the task's direction changed substantially.
-
-Batch form: tasks (1-16 items) shares top-level options; an item-level run_in_background must agree with the top level, while item-level mode, worktree, and model override the top level. Ordinary foreground batches (including mixed one-shot/continuable batches) start items concurrently. One-shot results and continuable children each retain input-relative order. Item resolution/start failures and one-shot settlement failures return status: 'error' entries without cancelling siblings; inspect every item. A child id appears only if a child was actually published; a failed continuable item with an id is possibly residual and needs cleanup. Single-prompt failures still reject the whole call. Whole-batch preflight failures still spawn nothing. Supervised groups reserve lanes before starting members concurrently; background batches validate every item and reserve all lanes before starting any job.
-
-Every child prompt MUST be self-contained and start with TASK: <imperative>, then name DELIVERABLE, SCOPE, VERIFY, and STOP WHEN. Prompts are executable assignments, not context handoffs: include only what the child needs.
-
-Worktree lanes: worktree (a lane id from worktree_open) binds each item to its effective lane — the host adds the lane contract to the prompt, guards the child's workdir/writes/branch, and checks the lane when the writer settles. A lane-bound continuable worker runs supervised (implicit group 'lane:<laneId>'): it keeps the lane while blocked — resume_agent continues it in place — and its terminal report settles the lane. One writing child per lane at a time. In Worktree mode, writing categories require worktree.
-
-Children cannot delegate further. Curated agents are read-only and never write files; their bash access is guarded by a fail-closed read-only whitelist.`
+Start each prompt with TASK: <imperative>, then specify DELIVERABLE, SCOPE, VERIFY, and STOP WHEN. Include only what the child needs.`
 
 /**
  * @typedef {object} DelegateDeps
@@ -55,40 +47,39 @@ Children cannot delegate further. Curated agents are read-only and never write f
  * @param {DelegateDeps} deps
  */
 export function createDelegateTool(deps) {
+  const options = {
+    category: { type: 'string', description: 'Category route; exclude agent and model.' },
+    agent: { type: 'string', description: 'Curated specialist; exclude category.' },
+    model: { type: 'string', description: 'Agent-only model id override on its provider.' },
+    run_in_background: { type: 'boolean', description: 'Default false. True returns job ids; pull reports with job_output after notification.' },
+    load_skills: { type: 'array', items: { type: 'string' }, description: 'Non-blank skill names to prepend; [] clears inherited skills.' },
+    name: { type: 'string', description: 'Stable child handle and label.' },
+    task_summary: { type: 'string', description: 'One-line label when name is omitted.' },
+    worktree: { type: 'string', description: 'Lane id from worktree_open; blank inherits.' },
+    mode: { type: 'string', enum: MODES, description: 'Default one-shot waits; continuable returns immediately. Omit for group.' },
+  }
   return {
     name: DELEGATE_TOOL_NAME,
     description: DELEGATE_DESCRIPTION,
     parameters: {
       type: 'object',
       properties: {
-        prompt: { type: 'string', description: 'The delegation prompt (single form).' },
+        ...options,
+        prompt: { type: 'string', description: 'Non-blank single assignment. Omit for a batch; blank is ignored with populated tasks.' },
         tasks: {
-          type: 'array',
-          description: 'Batch form: 1-16 delegation items.',
+          type: 'array', maxItems: BATCH_LIMIT,
+          description: `Batch of 1-${BATCH_LIMIT} items. Omit for a single prompt; [] is ignored with a populated prompt.`,
           items: {
             type: 'object',
             properties: {
-              prompt: { type: 'string' },
-              category: { type: 'string' },
-              agent: { type: 'string' },
-              load_skills: { type: 'array', items: { type: 'string' } },
-              name: { type: 'string' },
-              task_summary: { type: 'string' },
-              mode: { type: 'string', enum: ['one-shot', 'continuable'] },
+              ...options,
+              prompt: { type: 'string', description: 'Non-blank assignment for this item.' },
+              run_in_background: { type: 'boolean', description: 'Omit or match the top-level flag (default false).' },
             },
             required: ['prompt'],
           },
         },
-        category: { type: 'string', description: 'Category route (single form).' },
-        agent: { type: 'string', description: 'Curated agent name (single form).' },
-        model: { type: 'string', description: 'Explicit model override (agent spawns only).' },
-        run_in_background: { type: 'boolean', description: 'Return a job id immediately instead of waiting.' },
-        load_skills: { type: 'array', items: { type: 'string' }, description: 'Skills to prepend to the child prompt.' },
-        name: { type: 'string', description: 'Stable handle for the child.' },
-        task_summary: { type: 'string', description: 'One-line label (<=80 chars) for the UI.' },
-        group: { type: 'string', description: "Supervised group name: every item of this call joins the group (no later insertion); a one-line group-settled signal arrives when all members settle. Names with the reserved 'lane:' prefix are rejected — they belong to the implicit group of a lane-bound continuable dispatch." },
-        worktree: { type: 'string', description: 'Default lane id (from worktree_open); batch items can override it.' },
-        mode: { type: 'string', enum: ['one-shot', 'continuable'], description: "Delegation lane: 'one-shot' (default; waits for the result) or 'continuable' (returns a childId and addressable agent name immediately; the result arrives in a settlement notice; the child accepts send_message follow-ups). A batch item's mode overrides this value. With worktree, a continuable child runs supervised in the implicit group lane:<laneId> — it keeps its lane while blocked and settles it on the terminal report." },
+        group: { type: 'string', description: `Call-only supervised group name. No later insertion. The ${IMPLICIT_GROUP_PREFIX} prefix is reserved.` },
       },
       required: [],
     },
@@ -97,28 +88,6 @@ export function createDelegateTool(deps) {
       render: (_args, value) => [{ type: 'text', text: renderDelegateResult(value) }],
     },
     async execute(args, exec) {
-      const items = normalizeItems(args)
-      const background = Boolean(args.run_in_background)
-
-      // Mode mutexes (design D1/D4 + resumable-lane-workers D3), before any
-      // preflight/spawn so a rejected call leaks zero children and zero lane
-      // reservations: continuable is already asynchronous (no jobs wrapper);
-      // a supervised group already runs continuable members; the 'lane:'
-      // group-name prefix is reserved for the implicit supervised group a
-      // lane-bound continuable dispatch runs under.
-      const groupName = typeof args.group === 'string' && args.group.length > 0 ? args.group : null
-      const modeProvided = items.some((item) => item.mode !== undefined)
-      const anyContinuable = items.some((item) => item.mode === 'continuable')
-      if (anyContinuable && background) {
-        throw new Error('delegate: mode "continuable" and run_in_background cannot be combined (a continuable child is already asynchronous; the jobs wrapper adds nothing)')
-      }
-      if (modeProvided && groupName) {
-        throw new Error('delegate: mode and group cannot be combined (a supervised group already runs continuable members)')
-      }
-      if (groupName?.startsWith(IMPLICIT_GROUP_PREFIX)) {
-        throw new Error(`delegate: group "${groupName}" uses the reserved "${IMPLICIT_GROUP_PREFIX}" prefix — those names belong to the implicit supervised group of a lane-bound continuable dispatch; pick another name`)
-      }
-
       // Depth guard: workers spawned by a preset child composition must not
       // delegate. Defense-in-depth: spawnGuardedChild already strips `delegate`
       // (and every other orchestrator-only tool) from each child's tool catalog
@@ -129,6 +98,8 @@ export function createDelegateTool(deps) {
         throw new Error('delegate: delegation depth limit reached — category workers and curated agents cannot delegate')
       }
 
+      const { batch, background, groupName, items } = delegatePlan(args)
+
       // Batch preflight (task 7.2): one snapshot revision for the whole
       // batch, ANY load_skills failure rejects everything with zero spawns —
       // a supervision group name is never sealed by a rejected batch.
@@ -136,7 +107,6 @@ export function createDelegateTool(deps) {
 
       // Supervised group lane: all items of this call form one supervised group.
       if (groupName) {
-        if (background) throw new Error('delegate: group and run_in_background cannot be combined (supervised groups are continuable children)')
         return spawnSupervisedGroup(groupName, items, deps, exec)
       }
 
@@ -152,7 +122,7 @@ export function createDelegateTool(deps) {
       if (background) return spawnBackgroundBatch(items, deps, exec)
       // Single-prompt calls keep their whole-call exception contract. Batch
       // items settle independently so one failure cannot erase sibling work.
-      if (args.tasks === undefined) {
+      if (!batch) {
         const item = items[0]
         if (item.mode === 'continuable') return { continuable: true, children: [await spawnContinuable(item, deps, exec)] }
         return { background: false, results: [await spawnForeground(item, deps, exec)] }
@@ -178,39 +148,6 @@ export function createDelegateTool(deps) {
       return { background: false, results }
     },
   }
-}
-
-/** Normalize single/batch call forms into a validated item list. */
-export function normalizeItems(args) {
-  if (args.prompt !== undefined && args.tasks !== undefined) {
-    throw new Error('delegate: provide either prompt (single) or tasks (batch), not both')
-  }
-  const rawItems = args.tasks !== undefined ? args.tasks : [{ ...args }]
-  if (!Array.isArray(rawItems)) throw new Error('delegate: tasks must be an array')
-  if (rawItems.length === 0) throw new Error('delegate: tasks must not be empty')
-  if (rawItems.length > BATCH_LIMIT) throw new Error(`delegate: tasks is capped at ${BATCH_LIMIT} items`)
-  return rawItems.map((item, index) => {
-    const merged = { ...stripUndefined(args), ...stripUndefined(item) }
-    if (merged.mode !== undefined && merged.mode !== 'one-shot' && merged.mode !== 'continuable') {
-      throw new Error(`delegate: item ${index + 1} has unknown mode ${JSON.stringify(merged.mode)} (expected 'one-shot' or 'continuable')`)
-    }
-    if (typeof merged.prompt !== 'string' || merged.prompt.trim().length === 0) {
-      throw new Error(`delegate: item ${index + 1} needs a non-empty prompt`)
-    }
-    const hasCategory = typeof merged.category === 'string' && merged.category.length > 0
-    const hasAgent = typeof merged.agent === 'string' && merged.agent.length > 0
-    if (hasCategory === hasAgent) {
-      throw new Error(`delegate: item ${index + 1} must provide exactly one of category or agent`)
-    }
-    if (hasCategory && typeof merged.model === 'string') {
-      throw new Error(`delegate: item ${index + 1} must not combine model with category`)
-    }
-    return merged
-  })
-}
-
-function stripUndefined(object) {
-  return Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined))
 }
 
 /** Convert one rejected batch item into its ordered, model-readable outcome. */

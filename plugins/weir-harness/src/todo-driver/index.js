@@ -9,6 +9,7 @@ import { userTextMessage } from '../shared/user-message.js'
 import { injectOrWarn, isGenuineUserMessage, overlayConfig } from '../shared/runtime-messages.js'
 import { registerStatusProbe } from '../status/bridge.js'
 import { liveProjection } from '../shared/session-state.js'
+import { argumentError, isRecord, nonBlank } from '../shared/tool-arguments.js'
 
 const name = 'weir-todo-driver'
 const inject = ['tools', 'agents']
@@ -183,7 +184,7 @@ const apply = (ctx, config = {}) => {
     parameters: {
       type: 'object',
       properties: {
-        reason: { type: 'string', description: 'The concrete blocker that prevents progress.' },
+        reason: { type: 'string', description: 'State the concrete blocker in a non-blank string.' },
       },
       required: ['reason'],
     },
@@ -193,7 +194,12 @@ const apply = (ctx, config = {}) => {
     },
     async execute(args, exec) {
       if (!exec.agent) throw new Error('stop_continuation requires an owning agent session')
-      const reason = typeof args.reason === 'string' && args.reason.trim().length > 0 ? args.reason.trim() : 'unspecified'
+      if (!isRecord(args) || !nonBlank(args.reason)) {
+        throw argumentError('STOP_CONTINUATION_INVALID_REASON',
+          ['Supply an object with reason: a non-blank string describing the concrete blocker.'],
+          'This request did not stop continuation.')
+      }
+      const reason = args.reason.trim()
       stateOf(exec.agent.id).onStopContinuation(reason)
       cancelTimer(exec.agent.id)
       providerErrorPending.delete(exec.agent.id)

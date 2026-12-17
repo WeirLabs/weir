@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict'
+import { readStatusProbe } from '../src/status/bridge.js'
 import { describe, expect, it } from './helpers.js'
 import {
   backoffDelay,
@@ -233,9 +235,10 @@ describe('todo-driver plugin', () => {
     const followups = []
     const appended = []
     const emitted = []
+    const agents = new Map()
     const ctx = {
       tools: { register: (tool) => registered.push(tool) },
-      agents: { get: (id) => harness0.agents.get(id) },
+      agents,
       get: () => undefined,
       on: (event, handler) => {
         handlers[event] = handler
@@ -243,7 +246,7 @@ describe('todo-driver plugin', () => {
       emit: (type, record) => emitted.push({ type, record }),
       logger: { warn: () => {} },
     }
-    return { handlers, registered, steers, followups, appended, emitted, agents: new Map(), ctx }
+    return { handlers, registered, steers, followups, appended, emitted, agents, ctx }
   }
 
   function fakeSession(id, todos) {
@@ -314,6 +317,50 @@ describe('todo-driver plugin', () => {
     harness0.dispose()
   })
 
+  it('refuses invalid blockers without stopping, auditing or rearming an interrupted session', async () => {
+    const { registered, session, agent, emitted, handlers, steers } = setup()
+    const stop = args => registered.find(t => t.name === 'stop_continuation').execute(args, { agent })
+    const status = () => readStatusProbe('todoDriver', { agent, sessionId: session.id })
+    for (const args of [{ reason: '  ' }, {}, null, [], { reason: null }, { reason: 0 }, { reason: '' }]) {
+      await assert.rejects(stop(args), /STOP_CONTINUATION_INVALID_REASON: .*reason.*concrete blocker.*did not stop continuation/s)
+    }
+    handlers['agent/turn-stopping']({ agent })
+    assert.equal(steers.length, 1)
+    handlers['session/event'](session, { type: 'turn/end', data: { reason: { kind: 'aborted', reason: { kind: 'user' } } } })
+    const interrupted = status()
+    assert.equal(interrupted.armed, false)
+    await assert.rejects(stop({}), /INVALID_REASON/)
+    assert.deepEqual(status(), interrupted)
+    assert.deepEqual(emitted, [])
+  })
+
+  it('only a corrected blocker cancels retry, audits once and waits for genuine input', async () => {
+    const { ctx, registered, session, agent, emitted, handlers, steers, dispose } = setup()
+    const stop = reason => registered.find(t => t.name === 'stop_continuation').execute({ reason }, { agent })
+    const status = () => readStatusProbe('todoDriver', { agent, sessionId: session.id })
+    const timers = []
+    ctx.setTimeout = (fn, ms) => timers.push({ fn, ms })
+    const error = { status: 503 }
+    handlers['agent/error']({ agent, error })
+    handlers['session/event'](session, { type: 'turn/end', data: { reason: { kind: 'error', error } } })
+    const retry = status()
+    assert.ok(retry.retrying && retry.retryAt && retry.consecutive > 0)
+    await assert.rejects(stop(false), /INVALID_REASON/)
+    handlers['agent/turn-stopping']({ agent })
+    assert.deepEqual(status(), retry)
+    assert.equal(timers.length, 1)
+    assert.equal(steers.length, 0)
+    const reason = 'Waiting for the user to select a target.'
+    assert.deepEqual(await stop(`  ${reason}  `), { stopped: true, reason })
+    assert.equal(status().retrying, false)
+    assert.deepEqual(emitted.map(e => [e.type, e.record.data]), [['weir/continuation-stop', { reason }]])
+    for (const kind of ['runtime', 'user']) {
+      handlers['session/event'](session, { type: 'user/message', data: { source: { kind } } })
+      handlers['agent/turn-stopping']({ agent })
+      assert.equal(steers.length, kind === 'user' ? 1 : 0)
+    }
+    dispose()
+  })
   it('stop_continuation disarms and records the reason', async () => {
     const { registered, session, agent, emitted, handlers } = setup()
     const tool = registered.find((t) => t.name === 'stop_continuation')
