@@ -535,3 +535,38 @@ test('the confirmation card shows the exact non-secret argv and the plan digest 
   expect(stored.client.args).toEqual(['--port=8080', 'FOO=bar', ''])
   expect(stored.secretRefs.args[2].ref).toBe('MCP_CLI_TOKEN')
 })
+
+test('preview and install return only safe plan paths and corrections on parser rejection', async () => {
+  const h = harness()
+  const http = { identity: 'docs', transport: 'streamable-http', url: 'https://example.invalid/SENTINEL' }
+  const key = 'SENTINEL.args.0\ncommand'
+  for (const [bad, correction] of [
+    [{ identity: 'docs', transport: 'stdio' }, /plan\.command.*provide.*stdio/i],
+    [{ ...http, args: [] }, /plan\.args.*remove.*HTTP/i],
+    [{ ...plan(), label: ' ' }, /plan\.label.*non-blank/i],
+    [{ ...http, headers: { [key]: 'SENTINEL' } }, /plan\.headers:.*credential reference/i],
+    [{ ...plan(), env: { [key]: { ref: 'bad ref' } } }, /plan\.env:.*credential reference/i],
+    [{ ...plan(), args: ['ok', { ref: 'bad ref' }] }, /plan\.args\[1\].*credential reference/i],
+    [{ ...plan(), secretArgs: { [key]: 'SENTINEL' } }, /plan\.secretArgs:.*index/i],
+    [{ ...plan(), reconnect: { [key]: true } }, /plan\.reconnect:/],
+    [{ ...plan(), [key.repeat(200)]: true }, /plan:.*supported/i],
+  ]) {
+    for (const action of ['preview', 'install']) {
+      const args = Object.freeze({ action, plan: Object.freeze(bad) })
+      const result = await h.tool.execute(args, h.exec)
+      expect(result.status).toBe('validation-failed')
+      expect(result.saved).toBe(false)
+      expect(result.error.code).toBe('invalid-config')
+      const text = h.tool.output.render(args, result)[0].text
+      expect(text).toMatch(correction)
+      expect(text).toMatch(/mcp_install.*preview/i)
+      expect(text.length <= 1024).toBe(true)
+      expect(text).not.toContain('SENTINEL')
+      expect(text).not.toContain('example.invalid')
+    }
+  }
+  expect(h.calls.preview).toBe(0)
+  expect(h.calls.ask).toBe(0)
+  expect(h.audit).toEqual([])
+  expectNoExecution(h)
+})
