@@ -544,13 +544,18 @@ button.weir-panel-warning:focus-visible { outline: 2px solid var(--dsw-alias-sta
 .weir-panel-warning[data-weir-warning="dock"] { order: 1; }
 button.weir-panel-warning { cursor: pointer; }
 button.weir-panel-warning[data-weir-warning="dock"]::after { content: ' ↗'; }
-.weir-warning-mini, .weir-warning-full { display: none; }
-/* Match the host title row, not the viewport: sidebars and macOS window
-   controls subtract from the available space before utilities are laid out. */
+.weir-warning-full { display: none; }
+/* The title row is itself the query container. Only flatten its utilities
+   on narrow rows so the warning can flow after the corner, before tabs. */
+header :has(> [data-conversation-header-corner]):has([data-weir-warning="header"]) { flex-wrap: wrap; column-gap: 8px; }
 @container (width < 26rem) {
-  [data-weir-warning="header"] { padding-inline: 0; }
-  [data-weir-warning="header"] .weir-warning-brief { display: none; }
-  .weir-warning-mini { display: inline-flex; align-items: center; gap: 1px; font-size: var(--dsw-font-xxxs-11-font-size); }
+  :has(+ [data-conversation-header-corner]):has([data-weir-warning="header"]) { display: contents; }
+  [data-weir-warning="header"] {
+    /* Window controls need their clearance on the first line only. */
+    --weir-inset: max(0px, calc(var(--dsh-frame-leading-clearance, 0px) - 20px));
+    order: 1; flex-basis: calc(100% + var(--weir-inset)); margin-inline-start: calc(-1 * var(--weir-inset));
+    box-sizing: border-box; text-align: center; -webkit-app-region: no-drag;
+  }
 }
 @container (width >= 26rem) {
   [data-weir-warning="dock"] .weir-warning-brief { display: none; }

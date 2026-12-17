@@ -125,7 +125,7 @@ test('a native question moves only independent warnings, then gives the dock bac
   assert.deepEqual([render(false), render(true)], [null, null])
   snapshot.children.push({ childId: 'worker', status: 'blocked' })
   assert.equal(render(false), null)
-  assert.match(render(true).children[2].props.children[0], /受阻/)
+  assert.match(render(true).children[1].props.children, /受阻/)
   lanes.summary.baseMoved = true
   const combined = render(true)
   assert.match(combined.children[1].props.children, /基线.*受阻.*Weir/)
@@ -137,9 +137,9 @@ test('a native question moves only independent warnings, then gives the dock bac
   assert.equal(row.props.detail, '1 条活跃车道')
 })
 
-for (const [language, tiny, brief, full] of [
-  ['en', 'Base↑', 'Base moved · 2 blocked · Stale · Weir panel', 'Lane base changed · 2 blocked · Out of date · Session panel › Weir'],
-  ['zh', '基线↑', '基线变动 · 2 项受阻 · 过期 · Weir 分区', '车道基线变化 · 2 项受阻 · 已过期 · 会话面板 › Weir'],
+for (const [language, brief, full] of [
+  ['en', 'Base moved · 2 blocked · Stale · Weir panel', 'Lane base changed · 2 blocked · Out of date · Session panel › Weir'],
+  ['zh', '基线变动 · 2 项受阻 · 过期 · Weir 分区', '车道基线变化 · 2 项受阻 · 已过期 · 会话面板 › Weir'],
 ]) test(`compact ${language} warnings keep both causes, age and full accessible destination`, () => {
   const props = { blocked: [{}, {}], lanes: { summary: { baseMoved: true } }, panelAvailable: true,
     t: (key, args) => status[language][key].replace('{count}', args?.count) }
@@ -150,15 +150,7 @@ for (const [language, tiny, brief, full] of [
     assert.equal(warning['data-weir-warning'], header ? 'header' : 'dock')
     assert.equal(warning['aria-label'], full)
     assert.equal(warning.title, full)
-    const [wide, compact, mini] = warning.children
-    assert.equal(wide.props.children, full)
-    assert.equal(compact.props.children, brief)
-    if (!header) { assert.equal(mini, null); continue }
-    const [base, blocked, clock] = mini.props.children
-    assert.equal(base, tiny)
-    assert.equal(blocked.type, 'svg')
-    assert.equal(clock.type, 'svg')
-    assert.notDeepEqual(blocked, clock)
-    assert.equal(render(false).children[2].props.children[2], null)
+    assert.deepEqual(Array.from(warning.children, node => node?.props.children), [full, brief])
+    assert.equal(render(false).children[1].props.children, brief.replace(/(Stale|过期) · /, ''))
   }
 })

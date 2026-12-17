@@ -5,8 +5,7 @@ window.__ModuleLoader__.load({
     const en = {
       details: "Run details", stale: "Out of date", unavailableData: "Unavailable", loading: "Loading…",
       more: "Show more", less: "Show less", blockedCount: "{count} blocked", location: "Session panel › Weir",
-      shortMoved: "Base moved", shortBlocked: "Blocked", shortStale: "Stale",
-      tinyMoved: "Base↑", shortLocation: "Weir panel",
+      shortMoved: "Base moved", shortStale: "Stale", shortLocation: "Weir panel",
       activeLane: "{count} active lane", activeLanes: "{count} active lanes",
       moved: "Lane base changed", modeOn: "Mode on", awaiting: "{count} awaiting approval", entries: "{count} entries",
       compactPending: "Waiting for compaction", compactBlocked: "Compaction blocked", open: "Open {name}",
@@ -63,8 +62,7 @@ window.__ModuleLoader__.load({
     const zh = {
       details: "运行详情", stale: "已过期", unavailableData: "暂不可用", loading: "加载中…",
       more: "显示更多", less: "收起", blockedCount: "{count} 项受阻", location: "会话面板 › Weir",
-      shortMoved: "基线变动", shortBlocked: "受阻", shortStale: "过期",
-      tinyMoved: "基线↑", shortLocation: "Weir 分区",
+      shortMoved: "基线变动", shortStale: "过期", shortLocation: "Weir 分区",
       activeLane: "{count} 条活跃车道", activeLanes: "{count} 条活跃车道",
       moved: "车道基线变化", modeOn: "模式开启", awaiting: "{count} 待批准", entries: "{count} 条",
       compactPending: "等待压缩", compactBlocked: "压缩受阻", open: "打开{name}",
