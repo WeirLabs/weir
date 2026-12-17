@@ -20,8 +20,9 @@
   - 原生上下文压缩成功后，下一次系统提示词组装会以最新的完整品味卡重新建立基线并冻结，不重发已纳入新基线的变更。压缩失败不重置；冷恢复创建新的 `Session` 对象，首次组装时也会建立新基线。
   - 委派给子代理时，根品味卡自动抑制，改为按目标类别/代理注入裁剪后的 `<User_Taste_Slice>`（例如 `visual`/`artistry` 聚焦 `ui`/`general`，`finder`/`scholar` 聚焦 `communication`/`workflow` 且收紧上限），冷恢复（cold-resume）时从 SQLite `child_taste_slices` 原样重放。
 - **按需召回与显式记住**：
-  - 模型可调用只读并发安全的 `taste_recall({ query, category?, scope?, limit? })` 检索工作区可见的 `active`/`trial` 偏好。
+  - `taste_recall({ query, category?, scope?, limit? })` 只检索工作区可见的 `active`/`trial` 偏好。`query: ""` 可用于列举，不会绕过分类、作用域与工作区限制。
   - 用户明确要求记住偏好时，根会话可调用 `taste_remember` 工具或直接执行 `/remember <preference>`（也支持直接传四元组 JSON），命中同指纹条目时更新而非重复创建；子代理禁止调用 `taste_remember` / `/remember`。
+  - `taste_remember` 新建时省略 `categories` 默认 `general`；更新时省略则保留原分类，显式列表替换，`[]` 清空。`exceptions` 始终合并去重，传 `[]` 不删除已有例外。
   - 同一会话的 `taste_remember` 调用与结果已在模型历史中，因此不会再为该工具刚保存的同一条修订发提醒；尚未送达的其他变化不受影响。`/remember` 不记录命令输入（`recordInput: false`），若改变了 Tier 1，仍由下一步骤的增量提醒送达。
 - **自然捕捉与轻量提醒**：
   - 确定性触发器识别 5 类信号：`user_interrupt_correction`（用户打断后纠偏）、`explicit_preference`（显式偏好语句）、`debate_settlement`（多轮推回后定案）、`grace_card_override`（宽限卡改选/事后纠正）、实质性 `question_answer`（过滤程序性/寒暄问答）。

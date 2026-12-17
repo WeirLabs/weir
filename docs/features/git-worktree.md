@@ -11,6 +11,7 @@
 ## 用户可见行为
 
 - **开车道**：主代理调用 `worktree_open({ title, scope? })`。首次使用时宿主向 `.git/info/exclude` 追加 `/.weir/`（带 Weir 标记注释，不改 `.gitignore`、不影响远端）。`.weir/` 是 Weir 的运行时目录（车道、账本、审计日志、Edit Lock 数据、笔记），从不需要版本控制，因此整体本地忽略；车道根若配置在 `.weir/` 之外，再追加该根目录一条，然后建分支与 worktree；仓库有 lockfile 时在后台安装依赖（车道处于 `preparing`，完成后通知主代理）。
+- **路径预约**：省略 `scope` 与 `scope: []` 都允许车道内的任意路径，不预约任何路径，不允许写到车道外。要限制范围，就在创建时明确给出非空的仓库相对 glob。`worktree_scope.add` 不能为空，也不能把无限制车道改为受限车道。
 - **派工**：`delegate({ ..., worktree: <lane> })` 把子代理绑定到车道。子代理提示词末尾自动附上车道契约（车道绝对路径、`workdir` 规则、写范围、"结束前提交"），子代理标签显示为 `<类别> · lane:<id>`。同一车道同时只允许一个写入子代理（`LANE_BUSY`）；只读精选代理可以绑定车道做调查，不改变车道状态。绑定车道的 continuable 子代理（`mode: 'continuable'` × `worktree`）以**隐式受监督组** `lane:<laneId>` 运行——终态契约、`resume_agent`/`terminate_agent`/`supervised_status` 全套可用（见 [category-delegation.md](category-delegation.md)）；`lane:` 是保留组名前缀，显式 `group` 使用即报错。
 - **批量分派**：`tasks[i].worktree` 覆盖顶层默认车道。一个显式监督组可以覆盖多个独立车道；组和后台批量均先预约写入车道，再启动成员或 job，避免预约失败留下部分工作。
 - **冷恢复与绑定交接**：重启后 `resume_agent` 只续推 blocked 的原工人。宿主核对 profile 私有回执和实时账本，重挂原车道的路径及写范围守卫后才允许执行。证据不全时提示重新委派，但不会释放原绑定、删除 worktree 或改变已有提交；应先保留现场，再按监督裁决与车道恢复流程处理。一次性可写 `deep` 升级到 `deep-plus` 时，只在账本仍为 `working` 且 `boundChild` 仍是旧工人的条件下原子换绑，写审计；最终仅按当前绑定工人的结算触发宿主检查。
@@ -18,6 +19,7 @@
 - **追加写范围**：`worktree_scope({ lane, add: ["test/snapshot.test.js"] })` 只允许车道属主的主代理在车道空闲且可派工时调用。它只追加规范化、去重后的新条目，不改变车道状态及已检查的树，也不改动现有子代理守卫。与其他活跃车道有重叠则整批拒绝；原来未限范围（`[]`）的车道仍不限范围。
 - **自动检查**：绑定车道的写入子代理到达**终态**时（前台、后台 job、受监督成员三条路径都覆盖；受监督成员的终态指 `completed`/`terminated`——`blocked` 不是终态，它是"待命"：车道保持 `working`、绑定保留，其他写入者仍被 `LANE_BUSY` 拒绝，`resume_agent` 就地续推后成员的终态报告才触发检查），宿主自动检查车道：有未提交改动 → `dirty`；HEAD 不在车道分支 → `branch-moved`；相对 base 没有新提交 → `no-commits`；都通过 → `landable`（启用验证时先跑验证）。结论以一条紧凑通知送达主代理，正文就是下一步，例如 `[worktree] lane fix-login-001 landable@3fa2c1 → next: worktree_land({"lane":"fix-login-001"})`。前台与后台委派把这条结论直接附在委派结果里。
 - **可选验证**：仓库本地配置 `.weir/worktrees/.config.json` 声明了 `check` 时，宿主在车道里按顺序执行这些命令（首个失败即停、每条有超时、日志落盘），验证命令改动了已跟踪文件也算失败；未声明 `check` 是正常状态，不提醒、不报警。
+  `worktree_check.verification_only` 省略或 `false` 时执行普通检查；`true` 要求已配置验证，否则返回 `VERIFICATION_DISABLED`。字符串（包括 `"false"`）不启动检查。
 - **合并**：`worktree_land({ lane })` 依次做新鲜度校验、`git merge-tree` 无副作用冲突预检、主仓前置检查，手动档在输入框位置弹出批准卡片（分支、提交列表、diffstat、预检结论、验证结果）。只有选中 **Merge into \<base\> (--no-ff)** 才合并；"Not now"、自由文本、关闭卡片、取消、无应答方一律不合并（车道变为 `declined`，自由文本作为反馈回传）。预检期间若已有新工人绑定，或批准期间主仓或车道的 HEAD 已变化，宿主以 `STALE_LANDABLE` 拒绝合并并给出下一步；别的车道更新、当前空闲车道仅追加后续写范围，不会单独使合并结论失效。
 - **收尾**：手动档合并成功后弹出第二张卡片，由你三选一：保留 worktree / 清理 worktree（保留分支）/ 清理 worktree 和分支。清理前先把车道里的 `.weir/` scratch 复制到主仓 `.weir/lanes/<lane-id>/`。移除**绝不静默 `--force`**：车道 worktree 有未提交内容时，卡片披露修改/未跟踪计数并明示破坏选项将永久删除它们——选中破坏选项即你的知情显式放行（按 `--force` 移除）；删除被阻止时以简洁原因报告（不裸显 git `fatal:` 原文），并给出确切的 `--force` 重试命令作为下一步。
 - **Edit Lock 残留警示**：删除 worktree 之前（收尾或放弃），宿主对主仓管理域的 Edit Lock 权威做一次**只读**检查（有界读取 `.weir/edit-lock/snapshot.json`，不打开运行时、不触碰预约）：该车道的属主会话仍有未决操作（prepared/publishing/unknown）或持有锁时，收尾/放弃卡片追加一段警示并给出结算路径（锁由 stale-lock 自动清扫回收；未决发布由崩溃自愈（进程死亡时）或 Edit Lock 维护面板的一键恢复结清），直接命令路径的英文结果摘要同样附上警示。警示**绝不阻断**清理、绝不修改权威；权威缺失、损坏或读取失败一律静默通过（best-effort）。
@@ -26,6 +28,7 @@
 - **Worktree 模式**：`/worktree on|off` 切换会话级模式。开启后主代理的写类工具一律被拒、shell 只允许只读命令（与只读子代理同一份白名单），写类委派必须带 `worktree`，否则 `WORKTREE_REQUIRED`。关闭只解除守卫，不影响已有车道。模式为可选纪律，车道能力不依赖模式开启。
 - **车道看板**：每次请求组装时，运行时上下文里展示会话生效 `approve` 档位（`manual` 会询问、`auto-keep` 跳过卡片并保留分支、`auto-clean` 跳过卡片并删除分支），并实时列出本仓库每条活跃车道一行 `id · state · next`，模型无需查询工具。恢复主会话时，首个可调用工具的请求就能看到已有车道和生效授权档位，即使 Worktree 模式关闭；无活跃车道且 Worktree 模式关闭时不显示看板。有活跃订阅的车道追加 `· N watching` 计数。**看板 context（`weir:worktree-board`）与 `orchestrator:worktree-lanes` 提示词段落都是仅编排者可见**：委派子代的装配上下文里两者渲染为空（子代判定见 [category-delegation.md](category-delegation.md)「子代提示词构成」）；绑定车道的子代理经其委派提示词末尾的车道契约获得所需的全部车道信息，并无损失。
 - **车道订阅**：主代理调用 `worktree_watch({ lane, states })` 订阅同仓库任意车道（包括别的会话开的车道）的一组**结论态**（过渡态 `preparing`/`working`/`checking`/`awaiting-approval` 不可订阅，报 `UNWATCHABLE_STATE`）。车道进入其中任一状态时，订阅者会话收到恰好一条通知并被续推（跨会话投递给订阅者，不是车道属主）；超时未到达也收到恰好一条过期通知——订阅是一次性的，命中或超时即自动解除，同一会话对同一车道重复订阅时旧订阅被替换。建立订阅时车道已在目标状态的立即命中；订阅随账本持久化，重启后未过期的继续有效。
+  `states` 必须是非空数组，允许值见工具的结论态枚举。重复状态会去重，非法状态或空列表不会覆盖旧订阅。
 - **用户命令**：`/worktree` 命令族让你不经过模型直接操作（见下表），GUI 按钮也都执行这些命令；你发起的 `/worktree land` 本身就是批准，不再弹卡片。
 
 | 命令 | 作用 |

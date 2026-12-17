@@ -7,6 +7,17 @@
 
 ## [Unreleased]
 
+### Changed
+
+- [工具调用与纠错](docs/features/tool-argument-contracts.md)：后台委派、车道验证和引用查询的开关须使用 JSON 布尔值；编辑锁保留时长须用正数，LSP 行列须用正整数。子项空车道表示继承，不能用来解除绑定。
+- [编辑锁](docs/features/edit-lock.md)在释放未确认时提示核对归属；答复送达情况不明时，只有仍获授权且请求仍待答，才可重试原决定。
+
+### Fixed
+
+- [分类委派](docs/features/category-delegation.md)：单项 `prompt` 搭配 `tasks: []`、未使用的目标或模型填了空字符串时，不再误报冲突。批量参数错误会在启动前定位到具体字段，普通前台批次的运行期部分成功仍逐项保留。
+- 监督操作拒绝空白子代标识和空恢复上下文；空白阻塞理由不再关闭 [todo 续推](docs/features/todo-continuation.md)。
+- [锚点编辑](docs/features/hashline-edit.md)区分参数格式、操作重叠和锚点过期；[黑板](docs/features/blackboard.md)拒绝非法读取批次时不再部分计数；[MCP 安装](docs/features/mcp-server-management.md)在解析失败时提示可安全披露的字段和修正办法。
+
 ## [3.0.1] - 2026-12-15
 
 ### Changed

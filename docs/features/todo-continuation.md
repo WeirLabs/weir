@@ -15,7 +15,7 @@ agent 回合正常结束但 todo 清单还有未完成项时，续推驱动器�
 - 供应商错误（如 429/5xx/断网）→ 不立即重试，按退避策略延迟续推（默认 30s 起步、翻倍至 5 分钟封顶），连续失败计数到上限（默认 5）即放弃并记录阻塞。
 - 任意成功回合或你的新消息 → 失败计数归零。
 - 连续自动续推最多 8 次（无用户输入时），防失控空转。
-- 模型判断真的推不动时可调用 `stop_continuation` 声明阻塞（原因经冷读安全审计通道持久记录，见 AGENTS.md §3.6），你的下一条消息重新武装续推。
+- 模型判断确实无法继续时可调用 `stop_continuation`，用非空白字符串 `reason` 说明阻塞。有效理由去掉首尾空白后记录一次停止审计，只有新的真实用户消息才重新启用续推。
 
 ## 配置
 
@@ -40,6 +40,8 @@ agent 回合正常结束但 todo 清单还有未完成项时，续推驱动器�
 - 计划压缩使用同 realm 的 `weirCompactionCoordinator`：先等待 `evaluateBoundary` 再判断 `blocksContinuation`，不依赖两个监听器的先后顺序。`turn/end` 中等待/阻塞不改变计数，但 aborted 的中断记账仍优先；timer fire 再查压缩禁令。
 
 ## 边界与失败语义
+
+- `reason` 缺失、全空白或类型不正确时，返回 `STOP_CONTINUATION_INVALID_REASON`，只说明本次请求没有停止续推。已有停止状态、重试计时器、待重试事实与预算均不变，也不会写停止成功记录。
 
 - **Edit Lock 联动（仅当开发组合启用 [edit-lock](edit-lock.md) 时）**：会话被 Stop 持久中断后，steer 续推与 provider 错误重试都不触发，直到可信恢复：`/edit-lock resume`，或 `editLockAutoResume` 开启（默认）时一条真实用户消息——后者等价于 Continue，重新武装编辑续推；开关关闭时普通用户消息不恢复编辑续推。未启用 Edit Lock 时行为不变。
 - todo 全完成时不续推（不会无事生非）。

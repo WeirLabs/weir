@@ -10,10 +10,11 @@
 
 - `grep` 命中完整行时可直接用锚点编辑，无须先 `read`。`read` 和 `grep` 截短的预览行不带校验码；需要编辑时请获取完整行。
 - `hash_edit` 支持 `replace`（锚点区间）、`append`（锚点之后）、`prepend`（锚点之前），一次调用可携带多个操作，自底向上应用（同一调用内的行号都基于同一快照）。
-  `end` 仅用于 `replace`；插入操作传入 `end` 会被拒绝。
+  `end` 只适用于 `replace` 的闭区间。单行替换省略 `end`；空串、非法锚点或插入时携带 `end` 均拒绝。
 - 每个操作的内容由 `text` 给出：**单个字符串**，行之间用两字符转义 `\n`（如 `"text": "a\nb"`）。空串有特殊语义：`replace` 下删除锚点区间，`append`/`prepend` 下为无操作。（原 `lines` 字符串数组通道已移除，属 breaking 变更。）
 - 有改动时返回 unified diff 和 `Updated anchors`：显示变更附近的当前锚点，可直接把它们用于下一次 `hash_edit`。结构化 diff 元数据 `meta.diffs` 仍以 diff 面板呈现（见 [hash-edit-diff-view.md](hash-edit-diff-view.md)）。
 - 任一锚点失效时，`>>> mismatch` 报告点名失效锚点；若相同校验码出现在其他行，最多提示 5 个候选位置。`Current anchors near mismatch` 显示当前文件的附近锚点；候选不是自动定位结果，工具不会自行迁移或重试编辑。
+- 报告按 `edits[0]` 起算，点名操作与字段。参数形状错误先改参数；重叠操作应合并，或拆分并确保每次使用一致的快照；锚点过期时才需要重读。托管 `write` 可显式传 `content: ""` 写空文件，缺失正文则拒绝。两种编辑器都不会用不完整的升权参数申请审批或占锁。
 - 默认阻止 `hash_edit` 修改或受管 `write` 覆盖自动生成的文件。请修改源文件并重新生成；确需手改时，可在 **Weir 设置 → 编辑** 关闭「保护自动生成的文件」，即时生效。受管 `write` 新建文件不受此开关限制。
 - 两个 Weir 预设均将 `tool-fs` 配置为 `applyPatch: false`，默认隐藏 stock `edit`、`write` 与 `apply_patch`，并以受管 `write` 替换 stock `write`（同时对 `apply_patch` 注册执行守卫拒绝调用）；关闭 `hashlineHideStockEdit` 后，`hash_edit` 可与 `edit`/`write` 共存（`apply_patch` 在 Weir 预设中仍保持禁用）。其他预设不受影响。
 
@@ -58,7 +59,7 @@
 
 ## 测试
 
-- 单元测试：`test/` 覆盖锚点确定性、三类操作、多操作原子性、mismatch 报告、diff 输出（含 `diffFragments` 结构化 hunk 与 `presentationMeta` 持久化/拒绝无元数据）、`text` 切分规则（尾部空元素/内部空行/空串）、空串删除的字节断言、缺失/错类型 `text` 先于锚点校验的拒绝顺序与自纠措辞、schema 单通道形状（`required: ['op','pos','text']`、无 `lines`、无 `oneOf`）、工具描述内容锁定（`\n` 示例 / invalid-JSON 整轮警告 / 空串删除说明 / mismatch 段不变 / 无数组通道 / 长度上限）、`hideStockEdit` 逐 agent 机制（逐 agent 限制 / 存在性检查的 agent 视角 / 无 stock edit 豁免）。`test/hashline-planned-fragments.test.js` 覆盖计划预览契约三节（src 单测 / chunk↔src 等价钉 / planned↔applied 对账）。`test/sandbox.test.js` 锁定升权词汇文本、严格更宽表、参数配对、审批四结局、缺服务/缺 agent，并新增 `probeEscalation` 能力两态与 `resolveCallPolicy` 全链路钉（无参时 policy 与 standing 引用相等、`resolve({session})` 入参形状、门控先于审批的顺序、合并形状、`advertisedFields` 同源）；`test/hashline-edit.test.js` 覆盖 schema 门控两态、升权成功路径的 writeText 策略断言（S23 五参形态）、malformed 前置失败、拒绝标记与提示、非拒绝错误透传。
+- `test/hashline-edit.test.js` 覆盖锚点、原始快照、多操作原子性、拒绝报告、结构化 diff、`text` 单通道与 981 字符描述上限、逐 agent 托管编辑器及沙箱能力声明。`test/hashline-planned-fragments.test.js` 对照预览与实际变更，`test/sandbox.test.js` 验证升权参数配对、策略与审批。
 - 单元测试：`test/hashline-hardening.test.js` 覆盖 CRLF 往返、生成文件识别与在线开关、冲突/回显拒绝、无变化防循环、锚点窗口与搜索预览、两类写入的重试和取消。
 - 集成测试：`hashline` 场景覆盖 `read` → 多操作编辑、`grep` → 直接编辑、`Updated anchors` → 无须重读的链式编辑、字节级落盘及 `meta.diffs`；同时检查工具目录与升权字段，以及真实沙箱拒绝和升权提示（部署回退根故意不含测试工作区，回归 S23）。
 - 集成测试：`editlock-hashline-negatives`（`WEIR_IT_EDIT_LOCK=1`）验证租约组合下的成功发布、锚点失配与目录拒绝、真实沙箱拒绝，以及 `hash_edit` 后受管 `write` 的旧版本 CAS 拒绝；所有拒绝均核对目标字节或目录状态。两个场景均通过 `WEIR_IT_DSH_EXEC=<安装版 CLI> <bundled-node> plugins/weir-test-harness/run.mjs <场景名>` 运行。

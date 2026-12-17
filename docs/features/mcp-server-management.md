@@ -187,6 +187,7 @@ GUI 启动环境 PATH 通过既有 `resolveExecutable`/`spawnArgv`/`childEnviron
 
 | 状态 | 确切含义与恢复 |
 |---|---|
+| `validation-failed` | `mcp_install` 配置解析失败返回 `saved: false`、`invalid-config`。按提示补齐 `plan.command` 或移除 HTTP 计划的 `plan.args`，再预览。动态头名等只显示安全父字段（如 `plan.headers`），不回显值。此时尚未确认、探测或写入；不能据此推断执行后的未知状态。 |
 | `mounted` | 严格 mount/readback 成功；只有它算 operation 成功 |
 | `saved-degraded` | 配置已保存（`saved:true`）但 mount 失败，准入保持 closed；Edit/Test/Restart 修复 |
 | `revision-conflict` / `conflict` | revision、目标 fingerprint、identity 或 namespace 冲突；重新 preview，不覆盖外部修改 |

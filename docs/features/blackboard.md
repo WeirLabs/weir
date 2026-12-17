@@ -53,7 +53,7 @@
 
 每个条目包含以下字段：
 
-- **key**：简短英文 id，纯标识符，不承载分类语义（身份与分类解耦，改类型不改键）。
+- **key**：1–160 个 ASCII 字符，以字母或数字开头，后续还可用 `. _ - /`，不含空格。键是标识符，不承载分类语义。
 - **entryType**：封闭枚举，schema 级强制（object-rooted JSON Schema `enum`，严格供应商校验不合规直接拒绝——约定靠祈祷，枚举靠机制）：
 
 | 值 | 判别线（不相交） |
@@ -65,8 +65,8 @@
 | `recipe`（操作流程） | 怎么操作：昂贵的多步操作配方 |
 | `why`（设计缘由） | 当初为何如此：代码只展示 what，rationale 不重查即永久丢失 |
 
-- **summary**：自由文本摘要（一到两句话，≤500 字符）。写作指引（工具描述层，非 schema 强制）：说明发现是什么、代价几何、如何复核——没有核验入口的条目是信条不是知识。
-- **content**：完整信息（证据、脚本、输出全文），只在 read 时进场。
+- **summary**：非空白摘要，去掉首尾空白后最多 500 个 UTF-16 码元。建议用一两句话说明发现、代价和复验办法。
+- **content**：非空白正文（证据、脚本、输出全文），保留原文，只在 read 时返回。参数校验失败不会消耗已有写令牌。
 - **计数**：read/subscribe 次数随条目累积，是晋升评估的排序依据。**只有 Agent 工具的读取计数**；用户在面板查看条目属审计行为，不计数。
 - **`supersedes`**（可选）：当前条目取代的已有条目的 key 数组。`supersededBy` 是 list/read 时派生的反向关系，指向所有声明取代当前条目的存活条目，按 key 字典序排列；没有有效关联时省略对应字段。
 
@@ -75,7 +75,7 @@
 模型可见的工具（描述模板一律英文，纪律见 AGENTS.md §3.7）：
 
 - `blackboard_list`：按 key + entryType + summary 列出条目，支持精确的 `entryType` 过滤。`query` 忽略首尾及多余空白，按空白拆词；每个词都必须出现在同一条目的 key 或摘要中，不区分大小写，不要求词项相邻或按输入顺序出现。例如 `writer layout` 可匹配 key `writer.key`、摘要含 `runtime layout` 的条目。只有全板没有条目才返回 `The board is empty.`；筛选无命中时报告生效的筛选条件、全板总数，并提示放宽或移除筛选；部分命中时附 `Showing <matched> of <total> entries.`。先 list 缩小范围，再 read 正文。
-- `blackboard_read`：读取指定 key 的完整信息，支持一次传多个 key 批量读取。
+- `blackboard_read`：`keys` 为非空数组，整批验键后才增加读取计数；格式合法但不存在的键仍列入 `missing`。`blackboard_list` 传 `query: ""` 不限制关键词，仍保留类型筛选。
 - `blackboard_apply`：申请目标键写入权。写入权一次性、带 TTL（默认 60 分钟，可配）；键被占用时申请失败并**自动订阅**该条目，解锁/删除时收到状态更新。
 - `blackboard_write` / `blackboard_delete`：创建、更新、删除均须持有目标键的有效写入权，否则显式失败。创建即对新键先取得写入权。
 - `blackboard_mark_promoted`：仅向已武装的根会话主 Agent 提供，用于在获准晋升的条目落盘后记录去向。

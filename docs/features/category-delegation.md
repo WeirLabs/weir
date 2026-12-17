@@ -8,7 +8,8 @@
 
 ## 用户可见行为
 
-- 主 agent 调用 `delegate({ category, prompt })` 或 `delegate({ agent, prompt })`（两者必须且只能给其一），也可用 `tasks` 批量派发。
+- 主 agent 选 `delegate({ category, prompt })`、`delegate({ agent, prompt })` 或含 1–16 项的 `delegate({ tasks })`。只填写有用的字段。`tasks: []` 不会将单项转成批量，空白的顶层 `prompt` 不会阻止批量调用。详见[最小示例与旧调用迁移](tool-argument-contracts.md)。
+- 子项按字段继承。空白目标、模型、名称、摘要或车道不覆盖默认值；`load_skills: []` 则明确不加载技能。混用类别和专员、绑定和不绑定时，去掉相应顶层默认值，逐项指定。`run_in_background` 必须是布尔值，省略默认为前台；子项只能省略或与顶层一致。
 - **主循环优先、按具体收益委派**：DIRECT 是共享判断、数据或上下文的紧耦合工作的默认拓扑，不因任务可拆、跨文件或规模较大就自动委派。只有真正独立且上下文可丢弃的并行工作、fresh-context containment、工具/权限/指令隔离或独立黑盒验证等收益成立时，才选择 SINGLE/FAN-OUT；FAN-OUT 还必须有真实的独立并行收益，PIPELINE 仍须读取并验证前置结果。写面不相交只是并发写入的安全前提，绝不是充分的委派理由。
 - **quick 以委派判断成立为前提**：仅在已经决定委派后，`quick` 才用于边界明确的机械单文件任务；“可拆成多个 quick 子任务”本身不再构成 fan-out 建议。
 - **普通前台批量并发与有序逐项结果**：无 `group`、非 background、且未进入车道隐式受监督分派的 `tasks` 批量会并发解析并启动各 item；one-shot 等待各自结果，continuable 完成启动即交回稳定 id，混合调用在两类工作都到达各自边界后返回。`results` 中 one-shot 项与 `children` 中 continuable 项分别保持输入相对顺序，完成、审计或 childId 分配顺序都不是结果顺序。普通项的解析/启动失败与 one-shot 执行失败成为该位置的 `status: 'error'` 结果，兄弟项继续且报告保留；单 prompt 仍整次抛错（`tasks: [one]` 属于批量逐项语义），整批 Skill 预检失败仍零 spawn。显式监督组、后台 job 与车道绑定隐式监督组的既有调度/结算路径不变。
@@ -74,8 +75,8 @@
 
 ## 设计细节
 
-- 模块布局（`weir-harness/delegate`）：`index.js` 是组合根，实际职责分住六个命名模块——`settings-overlay.js`（delegate 专属的设置覆盖层工厂：三层 append/去重与整链替换语义，刻意不套用 shared `overlayConfig` 的浅合并模型）、`target-resolver.js`（「item + 父路由 → persona/options/filter/label」唯一脊柱，provider 快照缓存闭包化）、`child-composition.js`（创建窗口垫片，见下条）、`supervision-mount.js`（协调器工厂与六个效应器）、`supervision-tools.js`（`resume_agent`/`terminate_agent` 定义，object-rooted schema）、`audit-readers.js`（监督重建的三个冷读读取器）；派发走 `ctx.subagents.startActivation`（单一入口），每次调用携带 `{ provider: 'spawn', label, childId（Weir 预留）, parent, prompt, agentOptions（钉模型与推理档）, maxDepth: 1（禁止再委派——该拓扑契约全仓只剩一处）, signal, delivery }`——一次性道 `delivery: 'caller'`（Weir 自行 await 结果），continuable/受监督道 `delivery: 'parent'`（内建结算通知）；**激活载荷同时以扁平字段与 `request: { prompt, parent, agentOptions, maxDepth }` 旧信封双写**（S52）：DSH `0.2.2-rc.2` 起宿主只读扁平字段（`startActivation` 的 live-parent 守卫首句就是 `spec.parent.id`，嵌套-only 规格会当场抛 `Cannot read properties of undefined (reading 'id')` 且不产生子代理），`0.2.2-rc.1`/`0.2.1` 只读 `request` 信封；两套值逐字相同，一份规格覆盖 `engines.dsh` 全区间。
-- spawn 道轴收编在 `spawn-adapter.js`：`spawnGuardedChild` 让「started ⇒ 组合已应用 + 已挂守卫」成为不变量，四条道（一次性/后台 job 包装/受监督/continuable）按 lane policy（`delivery`/`laneName`/`toolFilterFor`/`personaFor`/守卫句柄/拆除/`cancelOnAbort`）参数化共享同一份 activation 装配与守卫核心；返回句柄规范化为 `{ id, childId, agent, result, dispose, messageId? }`（`id` 别名 `childId`；`agent` 在 spawn 当场经 `agents.get(childId)` 捕获——0.2.1 的 `result` 在 dispose 后才 resolve，事后查不到活句柄）。编排层（escalation 重派、两阶段/回滚/seal、mode 分发与互斥校验）留在 `tool.js`。
+- `delegate/index.js` 装配设置、目标解析、子代组合和监督服务。`tool.js` 先检查委派深度，再由 `arguments.js` 的 `delegatePlan` 一次性判定单项或批量、解析继承与互斥。技能预检、标签、路由和派发共用有效任务，调度不回读原始 `tasks`。
+- `spawn-adapter.js` 的 `spawnGuardedChild` 统一调用 `ctx.subagents.startActivation`，在激活规格顶层传递 `prompt`、`parent`、`agentOptions` 与 `maxDepth: 1`。一次性结果走 `delivery: 'caller'`；续聊和监督走 `delivery: 'parent'`。创建时捕获子代句柄并挂守卫；派发、升级、回滚及封组由 `tool.js` 编排。
 - **普通前台调度与错误投影**：`tool.js` 在整批参数互斥、深度检查与 `load_skills` 预检之后，以 `items.map(...)` 启动逐项自包含的异步操作，再用 `Promise.all` 等待内部捕获过项目错误的 outcome；最终按原数组顺序分别投影 one-shot `results` 与 continuable `children`。单 prompt 在该映射之前走原直接路径，因此 start/settle 错误仍整次抛出。共享 caller `signal` 不变，普通业务错误不会转成兄弟取消；显式 group、background 与 `worktree + continuable` 均在此调度器之前提前返回。
 - **continuable 派遣道**（`continuableLane()`，非车道 `mode: 'continuable'` 专用——车道绑定的 continuable item 在 execute 分发层改走受监督道，见「车道绑定 continuable 子代理以受监督运行」）：与受监督道同形地走 `startActivation` + `delivery: 'parent'`（预留 `childId` 使返回携带 `messageId`，与旧 `startContinuable` 返回形状对齐）；`toolFilterFor` 恒等（`send_message` 已在公共 `CHILD_DENY_TOOLS` 里，由装配点统一并入，子→父通道对所有道保持关闭）；只读 shell 守卫在 `agent/created` 串行创建窗口内挂载，失败即拒绝启动；结果送达、追问、打断、cold-resume 全部落在 DSH 内建通道上，Weir 零新增通知基建。
 - **创建窗口垫片**（`child-composition.js`，DSH 0.2.1 移除请求级 `persona`/`toolFilter` 后的替代机制）：每次 spawn 先以 `crypto.randomUUID()` 预留 `childId` 并同步登记 pending 组合 `{persona, toolFilter, lane}`（同时写入冷安全审计通道的 `weir/delegate/spawn` 事实，S13 纪律不走会话日志）；`agent/created` 监听器在子代创建窗口内同步挂载已解析的只读 shell 守卫，再应用 persona（`deployment:persona-prefix` section）与 `tools.restrict`——时序上 factory 的 create 先完成 setup、串行 await announce（监听器在此运行）、返回后 subagent 运行时方才投递初始消息，故垫片严格先于子代首个回合，无竞态。应用失败即 fail-closed：创建被拒（运行时拆除未发布子代），spawn 侧再核对裁决兜底拆除。宿主重启后，监听器在 `agent/created` 内从宿主 profile 的私有回执恢复角色、工具限制和明确的有／无车道信息；`.weir/audit.jsonl` 只是诊断镜像，不能授权。只读子代使用当前守卫规则；若守卫已关闭则不提供 shell。绑定子代须匹配现行车道路径、写范围和权限后重挂守卫。写入者回执声明无车道时（包括受监督成员），也须经独立的仓库车道账本确认没有该子代的绑定；冲突或无法核验均拒绝。已知 Weir 子代的可信证据缺失、过旧、损坏，或角色、工具与车道互相矛盾时，在投递输入前拒绝并提示重新委派；不清理历史、绑定、worktree 或提交。非 Weir 预设不受影响。另：0.2.1 的 activation `signal` 只管发布前取消，一次性道的中断语义由 `cancelOnAbort`（abort → `dispose()`，同步取消子代、turn 以 `aborted{parent}` 收尾）显式承接 0.2.0 的驱动行为；continuable/受监督道刻意不接（子代寿命长于调用窗口）。
@@ -87,7 +88,7 @@
 - 可见性三处收口：指引清单过滤 `disabled`；派发路径复用既有 unavailable 错误；`unknown_target` 的 available 名单只列启用目标。
 - 后台道一律走 one-shot job（拉取语义），保证报告全文不自动入上下文。
 - **`load_skills` 批量预检**（会话能力管理器）：所有 Skill 消费者（模型目录、`skill` 工具、slash、委派、意图门）共享预设层选择 provider 的同一份「已选 + 可用 + 调用权限」视图；委派在派发前把整批 `load_skills` 对父会话该视图一次性预检（单一快照 revision），任一未选/不可模型调用即**整批零 spawn**——监督组名在预检失败时根本不被注册，可立即重用；`maxDepth: 1` 与精选只读契约不变。
-- 类别与 `model` 同时提供会被拒绝（类别已含路由，不允许二义）。
+- 生效的类别与非空 `model` 互斥。空白 `name` 不会遮住可用的 `task_summary` 或默认标签。
 - 多 Agent 协作全部自研，不依赖 DSH 官方 experimental Agent Team 插件。
 - 只读 bash 守卫：派生只读子代理（精选代理或 `readOnly` 类别）时，在 `agent/created` 内将 `tools.guard` 注册到其作用域，逐命令校验——管道/序列/命令替换逐段解析（含 `$(...)`/反引号递归）、basename 归一、git 子命令门控（`-c alias.*` 注入显式拒绝）、写重定向仅放行 `/dev/null` 与 fd 复制、heredoc/进程替换/子 shell 分组 fail-closed；守卫挂载失败则销毁子代理并报错（只读代理绝不无守卫运行）。**参数维度的危险 flag 表**（`DANGEROUS_FLAGS`）：白名单只决定「哪个二进制可以跑」，而**参数**可能把一个只读命令变成写盘或任意执行原语，故逐命令声明危险参数——`find` 的 `-delete`/`-exec` 家族、`sort` 的 `-o`/`--output`（含 `-ofile` 粘连与 `--output=` 等号形式）、`rg` 的 `--pre`/`--pre-glob`/`--hostname-bin`（在每个文件上执行任意命令）与 `--sort`/`--sort-files`、`date` 的 `-s`/`--set`/`-f`/`--file`；另有 `positionalWrite` 规则用于**第二个位置参数即输出文件**的命令（`uniq in.txt out.txt`；守卫场景下 stdin 不可用，故单个文件参数是读、第二个必然是写）。新增二进制只需在表里加一行。
 - 受监督分组（`src/delegate/group-coordinator.js`）：组内成员经 `startActivation` + `delivery: 'parent'` 派发（persona 附终态契约段，工具面强制 deny `send_message`）；协调器经 `session/event` 过滤子会话的 `assistant/message`（终态解析）与 `turn/end`（分类：completed+终态→定案 / completed 无终态→催促 / error→退避计时器 sendMessage / aborted(user)→记 blocked 不自动续推 / 其余 aborted→terminated）；成员终态感知由 DSH 内建结算通知承担（即时、携带终态全文），协调器不再生成逐成员通知；**父面唯一自产通知**是组全员终态后的一行 group-settled 信号，经 `deps.notifyParent` 效应器以 timer 延迟投递、**镜像 DSH 内建结算通道（`sendWaking`）语义**——父忙→`steer` 同轮紧随注入、父闲→`followup` 唤醒；步边界准入不打断流式响应；在线投递有顺序门控：协调器在父会话日志观察到组内全部成员的终态结算通知（`subagent-settled` 源、且到达于该成员终态之后）才放行；通知缺失时 1s 兜底。冷恢复使用同一组结算决策和信号队列，不把回放事实当作已观察到的成员通知，也不重新等待旧计时器。挂载层每条信号至多尝试 3 次，最终失败写审计 note，销毁时取消待投递项——此前的 outbox/busy 台账/turn-stopping 冲刷已全部退役（与 todo-driver 的边界竞争随之消除）；`resume_agent` 经 `sendMessage` 注入续推上下文并翻转 running（投递失败回退 blocked 并报错）；`terminate_agent` 运行中经 `interrupt`（ancestor 授权）真打断、非运行中仅簿记；催促/退避投递失败降级为 blocked 并审计；监督审计走冷安全通道（`src/shared/audit.js`）：每次状态迁移发出**结构化事实**——`weir/supervision/spawn`（成员登记）、`weir/supervision/seal`（组封口，含 memberIds）、`weir/supervision/settle`（终态定案，含 status/report）、`weir/supervision/resume`（续推）、`weir/supervision/terminate`（终止，含 reason）、`weir/supervision/group-settled`（组全员终态）、`weir/supervision/group-released`（失败批次释放组名）；另有一个兄弟事实 `weir/delegate/spawn`（创建窗口垫片的每次 spawn 记录，含 lane/persona/toolFilter）——监督重建的目录交叉检查以它的 lane 判定孤儿（DSH 0.2.1 起目录 mode 恒为 `continuable`，不再具判别力）：一次性/普通 continuable 子代不被误提升为受监督成员，无事实孤儿维持既有 promoted/recovered 语义。
@@ -97,14 +98,15 @@
 
 - **组结算事实不是送达回执**：事实在投递前记录。若写入后、送达前宿主中断，重启只要读到本批事实就不补发；看不到事实也不能证明之前从未送达（审计尾读有界、写入尽力而为）。因此不保证跨重启唤醒。组状态仍可用 `supervised_status` 查看；成员报告、终态和车道释放不以组信号是否被父会话接受为条件。
 - DIRECT/SINGLE/FAN-OUT/PIPELINE 与 `quick` 的上述判据是模型提示词指导，不是运行时委派硬门；普通前台并发、逐项部分失败和子代抑制等硬行为仍由原有实现与测试保证。mock 场景不能证明真实模型质量或成本已经改善。
-- 参数二义（`category` 与 `agent` 同给或都不给）→ invalid-arguments 错误。
+- `DELEGATE_INVALID_ARGUMENTS`：如 `tasks[1].agent` 与顶层 `category` 冲突，错误指出来源和修正动作。任何一项参数非法都在创建子代、Job、监督组与车道预约之前拒绝；只在这种情况下可安全地修正后重交整批。
+- `resume_agent`、`terminate_agent` 都要求非空白的 `agent` 名称或 ID，恢复还需非空白 `context`。终止的可选 `reason` 必须是字符串，空白按省略处理，保留运行中断或仅记账各自的默认报告。
 - 类别整链不可解析 → 显式 "category unavailable" 错误，点名类别与档位。
 - **普通批量部分失败**：错误项含最佳可用 `label`（目标已解析则用解析标签，否则回退 `name`/`task_summary`/请求目标）、`status: 'error'` 与可读 `text`，不会丢弃成功兄弟。one-shot 错误只在错误携带真实已发布 id 时保留 `id`；continuable 错误同样只在已有真实发布身份时保留 `childId`，解析失败、spawn 前失败与容量拒绝绝不伪造 id。带 `childId` 的 continuable 错误在渲染中明确标记该子代可能残留且需要清理，即使 best-effort interrupt 失败也不会丢失这个身份。
 - 只读代理的写/编辑调用 → 拒绝并注明只读原因；精选代理调 `delegate` → 深度限制错误。
 - **保证**：子代理永不可再委派（拓扑深度恒为 1）。
 - 设置提交的**原子边界**：一次委派内的工具面与守卫列表来自同一份解析结果；提交只影响**此后**的委派，以及**已建立**协调器的**后续**续推判定。已派发代理已拿到的工具面不被回溯收改（与只读守卫「挂载即生效、逐调用判定」的既有语义一致）。
 - 精选 agent 整链不可解析 → 显式错误点名 agent 与尝试过的档位，**不回退**到继承路由；只有空链才继承。
-- 停用目标**保证**不出现在任何模型可见面（指引清单、工具描述、报错名单）；注册表级 `disabled` 不可被设置面解除（设置面只能追加停用）。
+- 停用目标不会出现在动态目标指引或错误的可用目标名单里；工具的静态示例不代表当前可用性。注册表级 `disabled` 不可被设置面解除（设置面只能追加停用）。
 - `worktree` 参数：能力关闭 → `WORKTREE_DISABLED`；车道不存在 → `UNKNOWN_LANE`；车道不可派工 → `LANE_NOT_DISPATCHABLE`（附下一步）；已有写入者 → `LANE_BUSY`；spawn 失败时车道预留被回滚，不会卡在 `working`。
 - **`mode` 互斥表**（均在 execute 入口、任何 preflight/spawn 之前拒绝，invalid-arguments 错误且零子代泄漏；`mode` 未知值同样拒绝）：
 
@@ -112,6 +114,7 @@
   |---|---|
   | `mode: 'continuable'` × `run_in_background: true` | 拒绝（continuable 本身即异步，jobs 包装冗余） |
   | `mode`（任一值）× `group` | 拒绝（受监督组已隐含 continuable 成员） |
+  | `group` × `run_in_background: true` 或子项提供 `group` | 拒绝（只允许在调用级设置监督组，不能后台派发） |
   | `mode: 'continuable'` × `worktree` | **允许**：隐式受监督派发（见「车道绑定 continuable 子代理以受监督运行」；此前因「车道假定恰好结算一次的 worker」而拒绝） |
   | `group` 名带保留前缀 `lane:`（无论是否带 `worktree`） | 拒绝（该前缀属于车道绑定 continuable 派发的隐式组名——换个名字） |
 
@@ -130,6 +133,7 @@
 
 ## 测试
 
+- `test/delegate-arguments.test.js` 用冻结输入检查占位、单批差异、字段继承、互斥、声明示例及绑定次数。`test/supervision-tools.test.js` 检查非法参数不会请求协调器，以及终止的两种默认报告。
 - 单元测试：`test/` 覆盖参数校验、链解析（含死链报错）、变体选择、ESCALATE 重派、批量默认值；五个布局模块各有直测套件——`settings-overlay.test.js`（三层 append/去重语义与平台注入）、`target-resolver.test.js`（解析脊柱与「每次解析恰好一次覆盖层」）、`supervision-tools.test.js`（schema 形状与 depth 门）、`supervision-mount.test.js`（notifyParent 策略与 feed 路由，真实短定时器）、`audit-readers.test.js`（临时目录 JSONL 夹具），spawn 道轴由 `spawn-adapter.test.js`（装配形状/两种拆除语义/调用次序/禁用边角/CHILD_DENY_TOOLS 合并与 allow 不动/persona 契约装饰）钉住；子代提示词构成由 `test/child-scope.test.js`（`isDelegatedChild` 真值表、`childToolFilter` 合并与 restrictable 求交、`WORKER_CONTRACT` 逐字钉死）与各处「静态裸变量引用 + provider 抑制」的渲染断言（`core.test.js`/`delegate.test.js`/`worktree-surfaces.test.js`）及 `targets.test.js` 的 `renderDelegateTargetsSection` 组合一致性钉住；守卫采用「一个深核心 + 两个薄壳适配器」结构——`src/delegate/robash-guard-core.js` 收编全部跨壳共享策略（canonical 白名单 `DEFAULT_TABLES`、git 门控、`GIT_CONFIG_*` 拒绝、递归预算、重定向 sink 策略、`gateExecutable` 判定尾段、按壳键控的 `DANGEROUS_FLAGS` 与共享理由模板 `reasons`），`robash-guard.js`/`robash-guard-pwsh.js` 分别处理壳词法（Bash 将实际操作符与引号内字面参数分开；可证明为字面量的 Git pathspec 保留传入的字符，无法确定的参数形式拒绝；PowerShell 独立解析及展开别名）并各导出同一签名 `check(command, lists)`；`test/robash-guard.test.js` 与 `test/robash-guard-pwsh.test.js` 的语料覆盖放行、拒绝、字面参数语法和自定义列表；`test/robash-whitelist-parity.test.js` 缩为「`whitelist-defaults.json` ↔ `DEFAULT_TABLES`」单组比对 + 行内不得出现白名单键的既有不变式；`test/group-coordinator.test.js` 覆盖协调器全分支（组登记/禁插入/终态解析/催促/退避/耗尽/打断分类/resume/terminate/group-settled 信号渲染/失败批次释放组名/各投递失败降级）与挂载层（组派发、两阶段解析、回滚与组名复用、只读成员守卫、延迟 followup 投递）；**volatile 热更新**由 `test/delegate.test.js` 的四条 `hot reload:` 用例（提交后新委派的守卫行为与服务面立即改变、提交后新委派 fail-closed、提交不回溯收改已派发代理、dispose 退订）与两条挂载层用例（提交抵达**已建立**协调器、提交改变下一次受监督派发的只读面）覆盖；`test/group-coordinator.test.js` 另有 `setSupervision` 三条用例（收紧上限、重调退避而不动登记状态、忽略三个调参键之外的键）。
 - 新增 `test/targets.test.js`：指引渲染（启用过滤 / 注册表顺序 / 空集合与全停用兜底 / 模板只引用已注册变量）；`target-resolver.test.js` 补 agent 链解析、`model` 覆盖、effort 支持度、报错 available 名单过滤；`settings-overlay.test.js` 补 `agentsNow()` 与 `disabledCategories` 合并；`settings.test.js` 补两个新键的解析与坏 JSON 报错。
 - `test/worktree-surfaces.test.js`：`worktree` 参数的绑定、标签、契约、结算附带、spawn 失败回滚、`WORKTREE_REQUIRED`/`WORKTREE_DISABLED`/`LANE_BUSY` 透传，以及 spawn 道车道守卫在一次性与受监督两条通道上的挂载与 fail-closed 拆除。

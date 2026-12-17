@@ -19,7 +19,7 @@ Weir 的 LSP 集成把五个语义工具带给单个会话：四个只读查询�
 - 模型也可以自行调用 `lsp {enabled: true/false}` 切换，与面板开关共享同一状态。
 - 设置关闭时正在启用的会话被立即清理（工具注销、服务器关停、开关消失）；重新开启后会话回到默认关。
 - 会话级状态持久化：会话重启/应用重启后，之前点亮 LSP 的会话自动恢复五个工具。
-- 工具都以 1-based 位置入参，回答结构化的 `路径:行:列` 结果；文档在查询前自动全文同步。
+- `lsp_definition`、`lsp_references` 和 `lsp_rename` 的 `line` 与 `character` 从 1 开始，只接受正整数。`lsp_references.includeDeclaration` 省略时包含声明，传 `false` 排除声明。字符串 `"false"`、非法坐标或去掉首尾空白后为空的 `new_name` 会在发请求、取得租约或写入前被拒绝。
 - **`lsp_rename` 语义重命名**：以 1-based 位置与 `new_name` 调用，语言服务器算出跨文件的全部改动位置（WorkspaceEdit），插件经 fs 版本护栏落盘——先对**每个**目标文件预检（解析/stat/读取/合成新全文），全部通过才逐文件原子写回；写盘后逐文件渲染 unified diff 与「N edit(s) across M file(s)」汇总。服务器不支持 rename、返回 `documentChanges`（文件移动/删除）、或符号无改动时，分别报错/拒绝/报空操作，均零写入。
 - 语言服务器二进制缺失时，工具返回含安装指引的可读错误（如 `npm install -g typescript-language-server typescript`），不崩溃、不毁回合。
 - **PATH 扩展解析与用户前缀**：GUI 进程 PATH 仅含系统目录（macOS 上由 LaunchServices 启动），nvm/Homebrew/cargo/go 的 bin 不在其中；服务器与安装器解析在服务失败后自动扫描常见安装目录（nvm 优先），子进程注入扩展 PATH（`env node` 脚本可用），npm 安装统一落用户可写前缀；安装完成后即刻可被识别。**Windows 走独立方言**：扫描 `%APPDATA%\npm`（npm 全局前缀，`.cmd`/`.ps1` shim 所在）与 `~/.npm-global`，裸名按 `PATHEXT` 探测，PATH 用 `;` 拼接，npm 安装前缀为 `%APPDATA%\npm`；`.cmd` 经 `cmd.exe` 启动（CreateProcess 不执行批处理）。
