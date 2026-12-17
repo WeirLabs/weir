@@ -267,12 +267,25 @@ window.__ModuleLoader__.load({
       if (!moved && !blocked.length) return null;
       const action = moved ? !blocked.length && tabAction("weir-worktrees") : blocked.length === 1 && childAction(blocked[0].child.childId);
       const outdated = (moved && lanes.stale) || (blocked.length && stale);
-      const label = join(moved && t("moved"), blocked.length && t("blockedCount", { count: blocked.length }),
-        outdated && t("stale"), !action && panelAvailable && t("location"));
-      return jsx(action ? "button" : "span", { "data-weir-warning": "", className: "weir-panel-warning",
-        ...(action ? { type: "button", onClick: action } : header ? { role: "note" } : {}),
-        ...(header ? { "data-compact": "", "aria-label": label, title: label } : {}),
-        children: header ? join(outdated && t("shortStale"), moved && t("shortMoved"), blocked.length && t("shortBlocked")) : label });
+      const location = !action && panelAvailable;
+      const count = blocked.length && t("blockedCount", { count: blocked.length });
+      const label = join(moved && t("moved"), count, outdated && t("stale"), location && t("location"));
+      const brief = join(moved && t("shortMoved"), count, outdated && t("shortStale"), location && t("shortLocation"));
+      // The narrowest title row has only ~60px. Keep a word, with a stop sign
+      // for concurrent blockage and a clock for stale data. Never truncate a cause.
+      const mark = path => jsx("svg", { width: 13, height: 13, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", strokeWidth: 1.5,
+        children: jsx("path", { d: `M14.5 8a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0Z ${path}` }) });
+      return jsxs(action ? "button" : "span", { "data-weir-warning": header ? "header" : "dock", className: "weir-panel-warning",
+        ...(action ? { type: "button", onClick: action } : { role: "note" }), "aria-label": label, title: label,
+        children: [
+          jsx("span", { className: "weir-warning-full", "aria-hidden": true, children: label }),
+          jsx("span", { className: "weir-warning-brief", "aria-hidden": true, children: brief }),
+          header ? jsxs("span", { className: "weir-warning-mini", "aria-hidden": true, children: [
+            moved ? t("tinyMoved") : t("shortBlocked"),
+            moved && blocked.length ? mark("M3.5 3.5l9 9") : null,
+            outdated ? mark("M8 3.5V8l3 2") : null,
+          ] }) : null,
+        ] });
     }
 
     function SessionSurface({ reader, sessionId, preset, warning, model, t, ui, LaneSource, LeaseRow, ...navigation }) {

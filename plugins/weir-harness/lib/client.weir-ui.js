@@ -531,17 +531,35 @@ window.__ModuleLoader__.load({
 [data-weir-row] { font-variant-numeric: tabular-nums; }
 [data-weir-row] [data-row-part="trailing"] { pointer-events: none; color: var(--dsw-alias-label-secondary); }
 [data-weir-row][data-warning] [data-row-part="content"], .weir-panel-warning { color: var(--dsw-alias-state-warn-label); }
-[data-weir-row] button:focus-visible, button.weir-panel-warning:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: -2px; }
+button.weir-panel-warning:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: -2px; }
 [data-weir-row] [data-row-part][data-wrap] { white-space: normal; overflow-wrap: anywhere; max-height: none; -webkit-line-clamp: unset; }
 [data-weir-row] > [data-row-part="body"]:has(> [data-wrap]) { min-height: 28px; height: auto; padding-block: 4px; box-sizing: border-box; }
-.weir-panel-detail, .weir-panel-warning { font-size: var(--dsw-font-xxs-12-font-size); line-height: var(--dsw-font-xxs-12-line-height); overflow-wrap: anywhere; }
-.weir-panel-detail { color: var(--dsw-alias-label-secondary); padding: 2px 8px 6px 30px; }
+.weir-panel-detail, .weir-panel-warning { font-size: var(--dsw-font-xxs-12-font-size); line-height: var(--dsw-font-xxs-12-line-height); }
+.weir-panel-detail { overflow-wrap: anywhere; color: var(--dsw-alias-label-secondary); padding: 2px 8px 6px 30px; }
 .weir-panel-detail > * + * { margin-top: 4px; }
-.weir-panel-warning { min-width: 0; max-width: 100%; padding: 2px 6px; background: transparent; border: none; text-align: start; }
+/* Slot anchors use display:contents. Let the intact warning flow after the
+   host controls, on its own line if needed, only while the warning exists. */
+[data-composer-dock]:has([data-weir-warning="dock"]) { width: 100%; flex-wrap: wrap; row-gap: 2px; container-type: inline-size; }
+.weir-panel-warning { flex: none; white-space: nowrap; padding: 2px 4px; background: transparent; border: none; }
+.weir-panel-warning[data-weir-warning="dock"] { order: 1; }
 button.weir-panel-warning { cursor: pointer; }
-button.weir-panel-warning::after { content: ' ↗'; }
-.weir-panel-warning[data-compact] { display: block; box-sizing: border-box; max-width: min(36vw, 16em); padding: 0 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-button.weir-panel-warning[data-compact]::after { content: none; }
+button.weir-panel-warning[data-weir-warning="dock"]::after { content: ' ↗'; }
+.weir-warning-mini, .weir-warning-full { display: none; }
+/* Match the host title row, not the viewport: sidebars and macOS window
+   controls subtract from the available space before utilities are laid out. */
+@container (width < 26rem) {
+  [data-weir-warning="header"] { padding-inline: 0; }
+  [data-weir-warning="header"] .weir-warning-brief { display: none; }
+  .weir-warning-mini { display: inline-flex; align-items: center; gap: 1px; font-size: var(--dsw-font-xxxs-11-font-size); }
+}
+@container (width >= 26rem) {
+  [data-weir-warning="dock"] .weir-warning-brief { display: none; }
+  [data-weir-warning="dock"] .weir-warning-full { display: inline; }
+}
+@container (width >= 40rem) {
+  [data-weir-warning="header"] .weir-warning-brief { display: none; }
+  [data-weir-warning="header"] .weir-warning-full { display: inline; }
+}
 button.weir-panel-warning:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .weir-status-dot { flex: none; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--dsw-alias-label-tertiary); }
 .weir-status-dot[data-size="lg"] { width: 8px; height: 8px; }

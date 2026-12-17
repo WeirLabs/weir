@@ -182,9 +182,18 @@ test('design system: taste scrolling stacks obey S50 flex-column + non-shrinking
 test('design system: session rows preserve native scroll and visible focus', () => {
   const css = readFileSync(new URL('client.weir-ui.js', LIB), 'utf8')
   assert.doesNotMatch(css, /weir-status-(popover|dock|child-list)/)
-  assert.match(css, /\[data-weir-row\] button:focus-visible/)
+  assert.doesNotMatch(css, /\[data-weir-row\] button:focus-visible/)
+  assert.match(css, /button\.weir-panel-warning:focus-visible \{ outline:/)
   assert.match(css, /\[data-row-part="trailing"\] \{ pointer-events: none/)
   assert.doesNotMatch(css, /weir-panel-detail[^}]*overflow-y/)
+})
+
+test('warnings use slot width and wrap the dock only around intact entries', () => {
+  const css = readFileSync(new URL('client.weir-ui.js', LIB), 'utf8')
+  assert.match(css, /\[data-composer-dock\]:has\(\[data-weir-warning="dock"\]\) \{[^}]*flex-wrap: wrap;[^}]*container-type: inline-size/)
+  assert.match(css, /\.weir-panel-warning \{ flex: none; white-space: nowrap/)
+  assert.match(css, /@container \(width < [^)]+\) \{[^@]+\.weir-warning-mini \{ display: inline-flex/)
+  assert.doesNotMatch(css, /\.weir-panel-warning[^{]*\{[^}]*(ellipsis|overflow: hidden|\dvw)/)
 })
 
 test('design system: masking details scroll in a non-shrinking flex column', () => {

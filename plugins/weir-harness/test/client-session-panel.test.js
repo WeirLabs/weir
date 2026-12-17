@@ -51,8 +51,8 @@ test('warning combines facts only, never reassigning a multi-target click', () =
   assert.equal(surface.Warning(props).type, 'button')
   props.blocked = [{ child: { childId: 'a' } }]
   assert.equal(surface.Warning(props).type, 'span')
-  assert.match(surface.Warning(props).props.children, /基线变化.*1 项受阻.*过期.*会话面板/)
-  assert.doesNotMatch(surface.Warning({ ...props, panelAvailable: false }).props.children, /会话面板/)
+  assert.match(surface.Warning(props).props['aria-label'], /基线变化.*1 项受阻.*过期.*会话面板/)
+  assert.doesNotMatch(surface.Warning({ ...props, panelAvailable: false }).props['aria-label'], /会话面板/)
   assert.equal(surface.Warning({ ...props, lanes: null }).type, 'button')
 })
 
@@ -95,14 +95,40 @@ test('a native question moves only independent warnings, then gives the dock bac
   assert.deepEqual([render(false), render(true)], [null, null])
   snapshot.children.push({ childId: 'worker', status: 'blocked' })
   assert.equal(render(false), null)
-  assert.match(render(true).children, /受阻/)
+  assert.match(render(true).children[2].props.children[0], /受阻/)
   lanes.summary.baseMoved = true
   const combined = render(true)
-  assert.match(combined.children, /基线.*受阻/)
+  assert.match(combined.children[1].props.children, /基线.*受阻.*Weir/)
   assert.match(combined['aria-label'], /车道基线变化.*1 项受阻.*会话面板/)
   sessions.delete('s')
   assert.equal(render(true), null)
-  assert.equal(render(false).children, combined['aria-label'])
+  assert.equal(render(false)['aria-label'], combined['aria-label'])
   const row = surface.SessionSurface(props).props.children[1].props.render(lanes)
   assert.equal(row.props.detail, '1 条活跃车道')
+})
+
+for (const [language, tiny, brief, full] of [
+  ['en', 'Base↑', 'Base moved · 2 blocked · Stale · Weir panel', 'Lane base changed · 2 blocked · Out of date · Session panel › Weir'],
+  ['zh', '基线↑', '基线变动 · 2 项受阻 · 过期 · Weir 分区', '车道基线变化 · 2 项受阻 · 已过期 · 会话面板 › Weir'],
+]) test(`compact ${language} warnings keep both causes, age and full accessible destination`, () => {
+  const props = { blocked: [{}, {}], lanes: { summary: { baseMoved: true } }, panelAvailable: true,
+    t: (key, args) => status[language][key].replace('{count}', args?.count) }
+  for (const header of [true, false]) {
+    const render = stale => surface.Warning({ ...props, stale, header, useSessionStatus: () => header }).props
+    const warning = render(true)
+    assert.equal(warning.role, 'note')
+    assert.equal(warning['data-weir-warning'], header ? 'header' : 'dock')
+    assert.equal(warning['aria-label'], full)
+    assert.equal(warning.title, full)
+    const [wide, compact, mini] = warning.children
+    assert.equal(wide.props.children, full)
+    assert.equal(compact.props.children, brief)
+    if (!header) { assert.equal(mini, null); continue }
+    const [base, blocked, clock] = mini.props.children
+    assert.equal(base, tiny)
+    assert.equal(blocked.type, 'svg')
+    assert.equal(clock.type, 'svg')
+    assert.notDeepEqual(blocked, clock)
+    assert.equal(render(false).children[2].props.children[2], null)
+  }
 })
