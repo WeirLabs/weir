@@ -45,7 +45,7 @@ export function createManagedWriteTool(ctx, lease, sandboxPolicy, shouldBlockAut
     description: 'Create or fully replace a UTF-8 text file through the file lease. Read an existing file before overwriting it.',
     parameters: { type: 'object', properties: {
       file_path: { type: 'string', description: 'Path to write, resolved by the filesystem backend.' },
-      content: { type: 'string', description: 'Full UTF-8 text content to write.' },
+      content: { type: 'string', description: 'Full UTF-8 text content to write. Supply an empty string for an empty file.' },
       ...(escalation?.fields ?? {}),
     }, required: ['file_path', 'content'] },
     output: {
@@ -54,7 +54,9 @@ export function createManagedWriteTool(ctx, lease, sandboxPolicy, shouldBlockAut
       presentationMeta: (/** @type {any} */ _args, /** @type {any} */ value) => ({ diffs: value.fragments }),
     },
     async execute(/** @type {any} */ args, /** @type {any} */ exec) {
-      if (typeof args.file_path !== 'string' || !args.file_path.trim() || typeof args.content !== 'string') throw new Error('write requires file_path and content strings')
+      if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('write: supply arguments as an object. No write attempted.')
+      if (typeof args.file_path !== 'string' || !args.file_path.trim()) throw new Error('write: supply a non-blank file_path string. No write attempted.')
+      if (typeof args.content !== 'string') throw new Error('write: supply content as a string, even for an empty file. No write attempted.')
       const { policy, resolveCwd } = await resolveCallPolicy(args, {
         escalation, sandboxPolicy, session: exec.agent?.session, sessionCwd: exec.agent?.session?.header?.cwd,
         approval: { approver: ctx.get?.('approval'), agent: exec.agent, toolName: MANAGED_WRITE_NAME,
