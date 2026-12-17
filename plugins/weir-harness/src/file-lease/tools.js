@@ -533,7 +533,7 @@ export function createLeaseTools({ client, ownerOf, deliverNotice = () => {}, wa
         try {
           reply = await client.release(owner, paths)
         } catch (error) {
-          if (isTransport(error)) return presentDegraded(unavailable(error, 'the release was not confirmed'), { paths: paths.map((path) => shortName(path, cwd)) })
+          if (isTransport(error)) return presentDegraded(unavailable(error, 'the release was not confirmed', 'Check central ownership with edit_lock_status when the arbiter is reachable.'), { paths: paths.map((path) => shortName(path, cwd)) })
           throw error
         }
         const released = (Array.isArray(reply?.released) ? reply.released : []).map((/** @type {any} */ path) => shortName(String(path), cwd))
@@ -672,7 +672,7 @@ export function createLeaseTools({ client, ownerOf, deliverNotice = () => {}, wa
           if (code === 'expired') throw Object.assign(new Error(`Request ${requestId} has expired and ownership is unchanged. The requester can ask again later if it still needs the path.`), { code })
           if (code === 'stale') throw Object.assign(new Error(`Request ${requestId} is stale: ownership changed before the answer arrived, so nothing was transferred.`), { code })
           if (code === 'not-holder') throw Object.assign(new Error(`Request ${requestId} is not addressed to this session; only the current holder can answer it.`), { code })
-          if (isTransport(error)) return presentDegraded(unavailable(error, 'the answer was not delivered'), { requestId, decision })
+          if (isTransport(error)) return presentDegraded(unavailable(error, 'it is unclear whether the answer was delivered', 'Do not assume success. Retry edit_lock_reply with the same request_id and decision only if still pending and authorized.'), { requestId, decision })
           throw error
         }
         const state = text(reply?.state) ?? 'declined'
@@ -785,19 +785,19 @@ export function createLeaseTools({ client, ownerOf, deliverNotice = () => {}, wa
 }
 
 /**
- * The one non-verdict answer: the arbiter could not be reached, so nothing was
- * decided. It is explicitly not a refusal — managed edits proceed unowned while
+ * The arbiter could not be reached; the outcome may be unknown. It is explicitly not a refusal — managed edits proceed unowned while
  * the arbiter is down (D7), and telling the model otherwise would stop work for
  * an infrastructure blip.
  * @param {any} error
  * @param {string} outcome
+ * @param {string} [recovery]
  * @returns {{ degraded: true, code: string, message: string }}
  */
-function unavailable(error, outcome) {
+function unavailable(error, outcome, recovery = 'This is not a conflict: managed edits proceed without ownership while the arbiter is down, and nothing needs clearing afterwards. Continue with the work.') {
   const code = codeOf(error)
   return {
     degraded: true,
     code,
-    message: `The ownership arbiter is unreachable (${code}), so ${outcome}. This is not a conflict: managed edits proceed without ownership while the arbiter is down, and nothing needs clearing afterwards. Continue with the work.`,
+    message: `The ownership arbiter is unreachable (${code}), so ${outcome}. ${recovery}`,
   }
 }

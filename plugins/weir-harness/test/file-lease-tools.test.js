@@ -249,6 +249,28 @@ describe('edit_lock_acquire', () => {
   })
 })
 
+it('distinguishes uncertain release and reply recovery without changing card outcomes', async () => {
+  const fail = () => { throw Object.assign(new Error('SECRET'), { code: 'transport' }) }
+  const client = createFakeClient({ release: fail, reply: fail })
+  const definitions = createLeaseTools({ client, ownerOf: () => OWNER })
+  for (const [name, args, recovery] of [
+    ['edit_lock_release', { paths: ['src/a.js'] }, /release was not confirmed.*edit_lock_status/],
+    [REPLY_TOOL, { request_id: 'r-1', decision: 'keep' }, /same request_id and decision.*only if.*pending.*authorized/],
+  ]) {
+    const definition = tool(definitions, name)
+    const value = await definition.execute(args, execFor(agentFor()))
+    assert.equal(value.degraded, true)
+    assert.equal(value.code, 'transport')
+    assert.match(value.message, recovery)
+    assert.doesNotMatch(value.message, /SECRET|Continue with the work/)
+    const before = structuredClone(value)
+    definition.output.presentationMeta(args, value)
+    assert.deepEqual(value, before)
+    assert.equal(definition.output.render(args, value)[0].text, value.message)
+  }
+  assert.deepEqual(client.calls.map(call => call.op), ['release', 'reply'])
+})
+
 describe('edit_lock_release', () => {
   it('reports notOwned without treating it as an error', async () => {
     const client = createFakeClient({
