@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [3.0.2] - 2026-12-18
+
 ### Changed
 
 - [工具调用与纠错](docs/features/tool-argument-contracts.md)：后台委派、车道验证和引用查询的开关须使用 JSON 布尔值；编辑锁保留时长须用正数，LSP 行列须用正整数。子项空车道表示继承，不能用来解除绑定。
