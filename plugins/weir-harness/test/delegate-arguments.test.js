@@ -173,3 +173,25 @@ for (const forced of [false, true]) {
     }
   })
 }
+
+test('declaration shows executable minimal examples and all effective item fields', async () => {
+  const { tool, run } = harness()
+  const { description, parameters } = tool
+  assert.equal(parameters.type, 'object')
+  const { tasks, ...fields } = parameters.properties
+  assert.equal(tasks.maxItems, 16)
+  assert.ok(!tasks.minItems)
+  assert.deepEqual(tasks.items.required, ['prompt'])
+  assert.equal(tasks.items.properties.group, undefined)
+  for (const key of ['category', 'agent', 'name', 'task_summary', 'model', 'worktree', 'prompt', 'mode', 'run_in_background', 'load_skills']) {
+    const expected = key === 'load_skills' ? 'array' : key === 'run_in_background' ? 'boolean' : 'string'
+    for (const props of [fields, tasks.items.properties]) assert.equal(props[key].type, expected)
+  }
+  assert.deepEqual(tasks.items.properties.mode.enum, ['one-shot', 'continuable'])
+  assert.match(description, /omit unused fields/i)
+  assert.match(description, /model.*category/i)
+  assert.match(description, /TASK:.*DELIVERABLE.*SCOPE.*VERIFY.*STOP WHEN/)
+  const examples = [...description.matchAll(/delegate\((\{.*\})\)/g)].map(match => JSON.parse(match[1]))
+  assert.deepEqual(examples.map(e => Object.keys(e).sort()), [['category', 'prompt'], ['agent', 'prompt'], ['tasks']])
+  for (const example of examples) assert.equal((await run(example)).background, false)
+})
