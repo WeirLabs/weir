@@ -218,7 +218,7 @@ test('mismatches name relocated candidates and render merged current and tail wi
   assert.match(result.mismatches[0], /currently appears at line\(s\) 10\b/)
   assert.match(result.mismatches[2], /99 is out of range/)
   assert.deepEqual([...result.context.matchAll(/^(\d+)#/gm)].map((m) => Number(m[1])), [1, 2, 3, 4, 5, 6, 7, 20, 21, 22, 23, 24, 25])
-  const report = renderMismatch(result.mismatches, result.context)
+  const report = renderMismatch(result)
   assert.ok(report.startsWith('>>> mismatch — hash_edit refused the call; the file was NOT modified.'))
   assert.ok(report.includes(`Current anchors near mismatch:\n${result.context}`))
   assert.ok(report.endsWith('Re-read the file and copy the current anchors verbatim before retrying.'))
@@ -485,7 +485,7 @@ test('insertion edits reject any supplied end anchor, before taking a lease', as
   const pos = anchorFor(1, 'alpha')
   for (const [op, end] of [['append', '99#ZZ'], ['prepend', pos]]) {
     const edit = { op, pos, end, text: 'x' }
-    assert.deepEqual(validateOps([edit], ['alpha']), { ok: false, mismatches: [`edit 1 (${op}): end anchor is only valid for replace ops`] })
+    assert.equal(validateOps([edit], ['alpha']).ok, false)
     await assert.rejects(h.edit('a', [edit]), /end anchor is only valid for replace ops/)
   }
   assert.equal(h.claims.length, 0)
@@ -560,4 +560,51 @@ test('full deletion renders an explicit empty-file anchor notice', async () => {
   assert.equal(h.files.get('a'), '')
   assert.equal(result.changed, true)
   assert.ok(h.hashEdit.output.render({}, result)[0].text.endsWith('\n\nUpdated anchors:\n(file is empty; no anchors remain)'))
+})
+
+test('hash_edit gives indexed, bounded shape corrections without echoing inputs or claiming a lease', async () => {
+  const h = mount({ initial: { a: 'alpha' } })
+  const edit = { op: 'replace', pos: anchorFor(1, 'alpha'), text: '' }
+  const secret = 'SENTINEL\n'.repeat(500)
+  for (const [bad, fix] of [
+    ...['', null, false, secret].map(end => [{ ...edit, end }, /edits\[1\]\.end.*replace.*omit end.*one line.*inclusive/]),
+    [{ ...edit, op: 'prepend', end: '' }, /edits\[1\]\.end.*prepend.*remove end/],
+    [{ ...edit, text: [secret] }, /edits\[1\]\.text.*replace.*string/],
+    [{ ...edit, op: secret }, /edits\[1\]\.op.*replace.*append.*prepend/],
+    [{ ...edit, pos: secret }, /edits\[1\]\.pos.*N#XX/],
+    [null, /edits\[1\].*object/],
+  ]) {
+    await assert.rejects(h.edit('a', [edit, bad]), ({ message }) => {
+      assert.match(message, />>> mismatch.*hash_edit.*NOT modified/)
+      assert.match(message, fix)
+      assert.match(message, /call again with the corrected shape/i)
+      assert.doesNotMatch(message, /re-read|SENTINEL/i)
+      return true
+    })
+  }
+  await assert.rejects(h.edit('a', Array(10).fill({ ...edit, text: null })), ({ message }) => {
+    assert.ok(message.length <= 1024)
+    assert.match(message, /edits\[3\]\.text[\s\S]*omitted/)
+    assert.doesNotMatch(message, /edits\[4\]/)
+    return true
+  })
+  assert.equal(h.claims.length, 0)
+  assert.equal(h.attempts.length, 0)
+  assert.equal(h.files.get('a'), 'alpha')
+})
+
+test('hash_edit separates snapshot conflicts from stale anchors', async () => {
+  const h = mount({ initial: { a: 'alpha\nbeta' } })
+  const at = opAt(['alpha', 'beta'])
+  const pair = [at('append', 1), at('prepend', 2)]
+  await assert.rejects(h.edit('a', [...pair, at('replace', 2), at('replace', 2)]), ({ message }) => {
+    assert.match(message, /edits\[0\].*conflicts with edits\[1\]/)
+    assert.match(message, /edits\[2\].*conflicts with edits\[3\]/)
+    assert.match(message, /merge.*split.*snapshot/i)
+    assert.doesNotMatch(message, /re-read/i)
+    return true
+  })
+  await assert.rejects(h.edit('a', [{ ...at('replace', 1), end: '99#ZZ' }]), /edits\[0\]\.end.*out of range[\s\S]*Current anchors near mismatch:[\s\S]*Re-read/)
+  assert.equal(h.claims.length, 0)
+  assert.equal(h.attempts.length, 0)
 })

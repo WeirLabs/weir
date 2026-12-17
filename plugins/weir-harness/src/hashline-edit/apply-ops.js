@@ -29,27 +29,37 @@ export function splitText(text) {
  * Validate shape and payloads first, then the anchors and operation footprint.
  * @param {HashEditOp[]} ops
  * @param {string[]} lines
- * @returns {{ ok: true } | { ok: false, mismatches: string[], context?: string }}
+ * @returns {{ ok: true } | { ok: false, category: 'shape' | 'anchor' | 'conflict', mismatches: string[], context?: string }}
  */
 export function validateOps(ops, lines) {
   const mismatches = []
-  const where = (index) => `edit ${index + 1} (${ops[index]?.op})`
+  const where = (index, field = '') => `edits[${index}]${field} — edit ${index + 1} (${ops[index].op})`
   for (const [index, op] of ops.entries()) {
-    if (!op || !['replace', 'append', 'prepend'].includes(op.op)) {
-      mismatches.push(`${where(index)}: unknown op ${JSON.stringify(op?.op)}`)
-    } else if (typeof op.text !== 'string') {
-      mismatches.push(`${where(index)}: text must be a string (one string, \\n between lines) — call again with the corrected shape`)
-    } else if (op.op !== 'replace' && op.end !== undefined) {
-      mismatches.push(`${where(index)}: end anchor is only valid for replace ops`)
+    if (mismatches.length > 4) break
+    if (!op || typeof op !== 'object' || Array.isArray(op)) {
+      mismatches.push(`edits[${index}]: supply an edit object with op, pos and text`)
+      continue
+    }
+    if (!['replace', 'append', 'prepend'].includes(op.op)) {
+      mismatches.push(`edits[${index}].op: unknown op; use replace, append or prepend`)
+      continue
+    }
+    if (typeof op.text !== 'string') {
+      mismatches.push(`${where(index, '.text')}: text must be a string (one string, \\n between lines) — call again with the corrected shape`)
+    }
+    if (op.end !== undefined && op.op !== 'replace') {
+      mismatches.push(`${where(index, '.end')}: end anchor is only valid for replace ops; remove end`)
+    } else if (op.end !== undefined && !parseAnchor(op.end)) {
+      mismatches.push(`${where(index, '.end')}: malformed anchor; omit end for one line or supply an inclusive N#XX end for a range`)
     }
   }
-  if (mismatches.length) return { ok: false, mismatches }
+  if (mismatches.length) return { ok: false, category: 'shape', mismatches }
 
   for (const [index, op] of ops.entries()) {
     const echo = findAnchorEcho(splitText(op.text), lines)
-    if (echo) mismatches.push(`${where(index)}: anchor echo (${echo}|) in text — supply bare file content without N#XX| prefixes`)
+    if (echo) mismatches.push(`${where(index, '.text')}: anchor echo in text — supply bare file content without N#XX| prefixes`)
   }
-  if (mismatches.length) return { ok: false, mismatches }
+  if (mismatches.length) return { ok: false, category: 'shape', mismatches }
 
   /** @type {import('./anchors.js').LineRange[]} */
   const ranges = []
@@ -58,7 +68,7 @@ export function validateOps(ops, lines) {
   const check = (index, field, raw) => {
     const anchor = parseAnchor(raw)
     if (!anchor) {
-      mismatches.push(`${where(index)}: ${field} anchor ${JSON.stringify(raw)} is malformed (expected N#XX)`)
+      mismatches.push(`${where(index, `.${field}`)}: malformed anchor; supply N#XX`)
       return null
     }
     const result = validateAnchor(anchor, lines)
@@ -66,7 +76,7 @@ export function validateOps(ops, lines) {
     const n = anchor.line
     const shifted = result.found ? findShiftCandidates(anchor.id, lines, n) : []
     const hint = shifted.length ? `; id ${anchor.id} currently appears at line(s) ${shifted.join(', ')}` : ''
-    mismatches.push(`${where(index)}: ${result.reason}${hint}`)
+    mismatches.push(`${where(index, `.${field}`)}: ${result.reason}${hint}`)
     ranges.push(n > lines.length ? [Math.max(1, lines.length - 5), lines.length] : [n - 3, n + 3])
     return null
   }
@@ -76,7 +86,7 @@ export function validateOps(ops, lines) {
     const end = op.op === 'replace' && op.end !== undefined ? check(index, 'end', op.end) : pos
     if (pos === null || end === null) continue
     if (end < pos) {
-      mismatches.push(`${where(index)}: end anchor ${op.end} precedes pos anchor ${op.pos}`)
+      mismatches.push(`${where(index, '.end')}: end precedes pos; supply an inclusive end at or after pos`)
       continue
     }
     // Inclusive integer ranges are replacements; half-integer points are
@@ -86,17 +96,19 @@ export function validateOps(ops, lines) {
   }
   if (mismatches.length) {
     const context = formatAnchorWindow(lines, ranges, { maxLines: 30, maxBytes: 4096 })
-    return context ? { ok: false, mismatches, context } : { ok: false, mismatches }
+    return { ok: false, category: ranges.length ? 'anchor' : 'shape', mismatches, context }
   }
 
   footprints.sort((a, b) => a.start - b.start)
-  for (let i = 1; i < footprints.length; i++) {
-    const left = footprints[i - 1]
-    const right = footprints[i]
-    if (right.start <= left.end) {
-      return { ok: false, mismatches: [`${where(left.index)} conflicts with ${where(right.index)}: overlapping replacements or insertion slots`] }
+  for (let i = 0; i < footprints.length && mismatches.length <= 4; i++) {
+    const left = footprints[i]
+    for (let j = i + 1; j < footprints.length && mismatches.length <= 4; j++) {
+      const right = footprints[j]
+      if (right.start > left.end) break
+      mismatches.push(`${where(left.index)} conflicts with ${where(right.index)}: overlapping replacements or insertion slots`)
     }
   }
+  if (mismatches.length) return { ok: false, category: 'conflict', mismatches }
   return { ok: true }
 }
 
@@ -119,7 +131,8 @@ export function applyOps(lines, ops) {
     if (!pos) continue
     if (op.op === 'replace') {
       const endAnchor = op.end === undefined ? null : parseAnchor(op.end)
-      const endLine = endAnchor === null ? pos.line : endAnchor.line
+      if (op.end !== undefined && !endAnchor) throw new Error('Invalid replace end anchor')
+      const endLine = endAnchor?.line ?? pos.line
       planned.push({ at: pos.line, deleteCount: endLine - pos.line + 1, insert: splitText(op.text) })
     } else if (op.op === 'append') {
       planned.push({ at: pos.line + 1, deleteCount: 0, insert: splitText(op.text) })
@@ -139,13 +152,22 @@ export function applyOps(lines, ops) {
 }
 
 /** Render the fail-closed mismatch report (English template). */
-export function renderMismatch(mismatches, contextBlock = '') {
-  return [
-    '>>> mismatch — hash_edit refused the call; the file was NOT modified.',
-    '',
-    ...mismatches.map((mismatch) => `>>> ${mismatch}`),
-    ...(contextBlock ? ['', 'Current anchors near mismatch:', contextBlock] : []),
-    '',
-    'Re-read the file and copy the current anchors verbatim before retrying.',
-  ].join('\n')
+export function renderMismatch({ category, mismatches, context }) {
+  const advice = {
+    shape: 'Fix the indicated fields and call again with the corrected shape.',
+    anchor: 'Re-read the file and copy the current anchors verbatim before retrying.',
+    conflict: 'Merge overlapping edits or split them into calls using a consistent snapshot per call.',
+  }
+  const header = '>>> mismatch — hash_edit refused the call; the file was NOT modified.'
+  let report = header
+  let shown = 0
+  for (const mismatch of mismatches) {
+    const next = `${report}\n>>> ${mismatch}`
+    if (shown === 4 || next.length + advice[category].length + 40 > 1024) break
+    report = next
+    shown++
+  }
+  if (shown < mismatches.length) report += '\n>>> Additional issues omitted.'
+  if (context) report += `\n\nCurrent anchors near mismatch:\n${context}`
+  return `${report}\n\n${advice[category]}`
 }

@@ -152,7 +152,7 @@ describe('validateOps + applyOps', () => {
   })
 
   it('renders the fail-closed mismatch report', () => {
-    const report = renderMismatch(['edit 1 (replace): anchor 3#VK is stale'])
+    const report = renderMismatch({ category: 'anchor', mismatches: ['edit 1 (replace): anchor 3#VK is stale'] })
     expect(report).toContain('>>> mismatch')
     expect(report).toContain('NOT modified')
     expect(report).toContain('Re-read')
@@ -589,6 +589,9 @@ describe('hash_edit tool', () => {
     const items = tool.parameters.properties.edits.items
     expect(items.required).toEqual(['op', 'pos', 'text'])
     expect(items.properties.text.type).toBe('string')
+    expect(tool.parameters.properties.edits.minItems).toBe(1)
+    expect(items.properties.end.description).toContain('omit')
+    expect(items.properties.text.description).toContain('inserts nothing')
     expect(items.properties.lines).toBeUndefined()
     expect(JSON.stringify(tool.parameters)).not.toContain('oneOf')
   })
@@ -597,7 +600,8 @@ describe('hash_edit tool', () => {
     expect(HASH_EDIT_DESCRIPTION).toContain('e.g. "a\\nb"')
     expect(HASH_EDIT_DESCRIPTION).toContain('Invalid-JSON arguments fail the ENTIRE turn')
     expect(HASH_EDIT_DESCRIPTION).toContain("text:'' deletes the range")
-    expect(HASH_EDIT_DESCRIPTION).toContain('On a mismatch report, re-read the file and copy the current anchors verbatim before retrying.')
+    expect(HASH_EDIT_DESCRIPTION).toContain('If anchors are stale or unavailable, re-read the file and copy the current anchors verbatim.')
+    expect(HASH_EDIT_DESCRIPTION).toContain("text:'' inserts nothing")
     expect(HASH_EDIT_DESCRIPTION).not.toContain('`lines`')
     expect(HASH_EDIT_DESCRIPTION).not.toContain('lines:[')
     // Pre-change length: 818; cap is 120% (two spec-mandated additions).
