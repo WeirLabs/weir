@@ -29,7 +29,7 @@ export function splitText(text) {
  * Validate shape and payloads first, then the anchors and operation footprint.
  * @param {HashEditOp[]} ops
  * @param {string[]} lines
- * @returns {{ ok: true } | { ok: false, category: 'shape' | 'anchor' | 'conflict', mismatches: string[], context?: string }}
+ * @returns {{ ok: true } | { ok: false, category: 'shape' | 'anchor' | 'conflict', mismatches: string[], staleIndices?: Set<number>, context?: string }}
  */
 export function validateOps(ops, lines) {
   const mismatches = []
@@ -63,6 +63,7 @@ export function validateOps(ops, lines) {
 
   /** @type {import('./anchors.js').LineRange[]} */
   const ranges = []
+  const staleIndices = new Set()
   /** @type {{ start: number, end: number, index: number }[]} */
   const footprints = []
   const check = (index, field, raw) => {
@@ -76,6 +77,7 @@ export function validateOps(ops, lines) {
     const n = anchor.line
     const shifted = result.found ? findShiftCandidates(anchor.id, lines, n) : []
     const hint = shifted.length ? `; id ${anchor.id} currently appears at line(s) ${shifted.join(', ')}` : ''
+    if (result.found) staleIndices.add(mismatches.length)
     mismatches.push(`${where(index, `.${field}`)}: ${result.reason}${hint}`)
     ranges.push(n > lines.length ? [Math.max(1, lines.length - 5), lines.length] : [n - 3, n + 3])
     return null
@@ -96,7 +98,7 @@ export function validateOps(ops, lines) {
   }
   if (mismatches.length) {
     const context = formatAnchorWindow(lines, ranges, { maxLines: 30, maxBytes: 4096 })
-    return { ok: false, category: ranges.length ? 'anchor' : 'shape', mismatches, context }
+    return { ok: false, category: ranges.length ? 'anchor' : 'shape', mismatches, staleIndices, context }
   }
 
   footprints.sort((a, b) => a.start - b.start)
@@ -152,7 +154,7 @@ export function applyOps(lines, ops) {
 }
 
 /** Render the fail-closed mismatch report (English template). */
-export function renderMismatch({ category, mismatches, context }) {
+export function renderMismatch({ category, mismatches, staleIndices, context }) {
   const advice = {
     shape: 'Fix the indicated fields and call again with the corrected shape.',
     anchor: 'Re-read the file and copy the current anchors verbatim before retrying.',
@@ -160,14 +162,23 @@ export function renderMismatch({ category, mismatches, context }) {
   }
   const header = '>>> mismatch — hash_edit refused the call; the file was NOT modified.'
   let report = header
+  // Stale anchors carry their own bounded relocation evidence, not shape errors.
+  let remaining = 1024 - header.length - advice[category].length - 40
   let shown = 0
-  for (const mismatch of mismatches) {
-    const next = `${report}\n>>> ${mismatch}`
-    if (shown === 4 || next.length + advice[category].length + 40 > 1024) break
-    report = next
-    shown++
+  let omitted = false
+  for (const [index, mismatch] of mismatches.entries()) {
+    const line = `\n>>> ${mismatch}`
+    if (!staleIndices?.has(index)) {
+      if (omitted || shown === 4 || line.length > remaining) {
+        omitted = true
+        continue
+      }
+      remaining -= line.length
+      shown++
+    }
+    report += line
   }
-  if (shown < mismatches.length) report += '\n>>> Additional issues omitted.'
+  if (omitted) report += '\n>>> Additional issues omitted.'
   if (context) report += `\n\nCurrent anchors near mismatch:\n${context}`
   return `${report}\n\n${advice[category]}`
 }

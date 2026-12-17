@@ -232,6 +232,27 @@ test('mismatches name relocated candidates and render merged current and tail wi
   assert.match(byteBound, /omitted/)
 })
 
+test('hash_edit retains stale pos and end candidates beyond the structural issue limit', async () => {
+  const original = ['alpha', 'beta', 'gamma', ...Array(6).fill('shifted')].join('\n')
+  const h = mount({ initial: { a: original } })
+  const replace = { op: 'replace', text: '' }
+  const edits = [90, 91, 92, 93].map(n => ({ ...replace, pos: `${n}#ZZ` }))
+  edits.push({ ...replace, pos: anchorFor(1, 'shifted'), end: anchorFor(2, 'gamma') },
+    { ...replace, pos: anchorFor(3, 'alpha') }, { ...replace, pos: 'invalid' })
+  await assert.rejects(h.edit('a', edits), ({ message }) => {
+    assert.match(message, /^>>> mismatch.*NOT modified/)
+    assert.match(message, /edits\[4\]\.pos.*currently appears at line\(s\) 4, 5, 6, 7, 8$/m)
+    assert.match(message, /edits\[4\]\.end.*currently appears at line\(s\) 3$/m)
+    assert.match(message, /edits\[5\]\.pos.*currently appears at line\(s\) 1$/m)
+    assert.equal(message.match(/currently appears/g).length, 3)
+    assert.doesNotMatch(message, /edits\[6\]/)
+    assert.match(message, /Additional issues omitted[\s\S]*Current anchors near mismatch:[\s\S]*Re-read/)
+    return true
+  })
+  assert.deepEqual([h.claims.length, h.attempts.length], [0, 0])
+  assert.equal(h.files.get('a'), original)
+})
+
 test('diffResult identifies post-edit spans without changing unified diff or fragments', () => {
   const before = 'a\nb\nc\nd\ne\nf\ng\nh\ni\n'
   const after = 'a\nB\nC\nd\ne\nf\ng\nh\nI\nJ\n'
@@ -615,7 +636,7 @@ test('managed editors preserve empty data, not missing data or malformed approva
   const h = mount({ initial: { a: 'alpha\nbeta' }, approval: { request() { approvals++; return 'granted' } } })
   const at = opAt(['alpha', 'beta'])
   const edits = [at('replace', 1, '')]
-  for (const [tool, data] of [[h.write, { content: '' }], [h.hashEdit, { edits }]]) {
+  for (const [tool, data, code] of [[h.write, { content: '' }, 'WRITE_INVALID_ARGUMENTS'], [h.hashEdit, { edits }, 'HASH_EDIT_INVALID_ARGUMENTS']]) {
     for (const pair of [
       { justification: 'reason' }, { sandbox_permissions: 'danger-full-access' },
       { sandbox_permissions: 'danger-full-access', justification: '  ' },
@@ -623,14 +644,17 @@ test('managed editors preserve empty data, not missing data or malformed approva
       { sandbox_permissions: 'SENTINEL', justification: 'reason' },
     ]) {
       await assert.rejects(tool.execute(Object.freeze({ file_path: 'a', ...data, ...pair }), h.run), ({ message }) => {
-        assert.match(message, new RegExp(`${tool.name}.*(justification|sandbox_permissions).*no write`, 'i'))
+        assert.ok(message.startsWith(`${code}:`), message)
+        assert.match(message, /(justification|sandbox_permissions).*omit both\.\s+No write attempted/)
         assert.doesNotMatch(message, /SENTINEL/)
         return true
       })
     }
-    await assert.rejects(tool.execute(null, h.run), /arguments.*object/i)
+    await assert.rejects(tool.execute(null, h.run), { message: new RegExp(`^${code}: .*arguments.*object\\.\\s+No write attempted`) })
+    await assert.rejects(tool.execute({ file_path: '', ...data }, h.run), { message: new RegExp(`^${code}: .*file_path.*\\s+No write attempted`) })
   }
-  await assert.rejects(h.write.execute({ file_path: 'a' }, h.run), /content.*string.*no write/i)
+  await assert.rejects(h.write.execute({ file_path: 'a' }, h.run), { message: /^WRITE_INVALID_ARGUMENTS: .*content.*string.*\s+No write attempted/ })
+  await assert.rejects(h.edit('a', {}), { message: /^HASH_EDIT_INVALID_ARGUMENTS: .*edits.*corrected shape\.\s+No write attempted/ })
   assert.equal(approvals, 0)
   assert.deepEqual([h.reads.length, h.claims.length, h.attempts.length], [0, 0, 0])
   for (const op of ['prepend', 'append']) assert.equal((await h.edit('a', [at(op, 1, '')])).changed, false)
