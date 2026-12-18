@@ -127,6 +127,16 @@ const apply = (ctx, config = {}) => {
     bindingLiveness: createBindingLiveness(ctx),
     logger: ctx.logger,
   })
+  // Observe actual land attempts (tool and command), not speculative calls
+  // in the session log. Failure before a state transition still counts.
+  const land = service.land
+  service.land = (agent, id, options) => {
+    try {
+      const delivery = deliveryEvidence(statusRepos.get(agent.session), agent.session, id)
+      if (delivery?.child) ctx.get?.('weirSupervisionEvidence')?.landRequested?.(agent, id, delivery.child)
+    } catch { /* Evidence collection cannot authorize or interfere with Git. */ }
+    return land(agent, id, options)
+  }
   // Service API for the delegate plugin (same realm; see the row comment).
   ctx.reflect?.provide?.(WORKTREE_SERVICE, {
     enabled: () => settingsNow().enabled,

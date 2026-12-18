@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createSpawnHarness } from './helpers/spawn-harness.js'
+import { createHandlerRecorder, createSpawnHarness, createSpawnSurface } from './helpers/spawn-harness.js'
 import { createDelegateTool } from '../src/delegate/tool.js'
+import { apply } from '../src/delegate/index.js'
+import { apply as mountWorktree } from '../src/worktree/index.js'
+import { makeRepo, nodeGitRun, sh } from './helpers/worktree-fixtures.js'
+import { writeFileSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import { join } from 'node:path'
 
 const parent = { id: 'parent-session', session: { id: 'parent-session', header: {} } }
 const ref = (...tasks) => ({ tree: 'T', tasks })
@@ -97,9 +103,6 @@ test('a failed background report stays in job_output, not in the notice detail',
   assert.doesNotMatch(h.render(result) + end.detail, /PRIVATE/)
 })
 
-import { apply } from '../src/delegate/index.js'
-import { createHandlerRecorder, createSpawnSurface } from './helpers/spawn-harness.js'
-
 function mounted(t, options = {}) {
   const scope = initialScope()
   const { handlers, on } = createHandlerRecorder()
@@ -131,7 +134,7 @@ function mounted(t, options = {}) {
   t.after(dispose)
   const evidence = services.weirSupervisionEvidence
   const call = (name, args) => registered[name].execute(args, { agent: parent })
-  return { ...surface, services, sent, jobs, pending, scope, call, withdraw, guards, contexts, run: args => call('delegate', args),
+  return { ...surface, ctx, services, sent, jobs, pending, scope, call, withdraw, guards, contexts, run: args => call('delegate', args),
     change: () => listeners.forEach(fn => fn(parent)), facts: () => evidence.tasksFor(parent, scope),
     update: ids => evidence.tasksUpdated(parent, scope, ids), evidence }
 }
@@ -258,9 +261,6 @@ test('current writer checks gate acceptance; conflict, approval and actual merge
   lane.tree = 'rev2'
   assert.notDeepEqual(h.facts().evidence, check)
   assert.deepEqual(h.facts().review, ['a'])
-  h.scope.requireMerge = ['a']
-  h.update(['a'])
-  assert.deepEqual(h.facts().review, ['a'])
   lane.state = 'landed'; lane.merge = 'merge-commit'
   h.update(['a'])
   assert.deepEqual(h.facts().review, [])
@@ -312,11 +312,11 @@ test('a later turn of a continuable supersedes a prior delivery, not a newer run
 
 test('unknown supervision in backoff cannot certify independence; an explicit sibling can run beside known work', async t => {
   const h = mounted(t)
-  await h.run({ group: 'g', tasks: [{ ...item, timeline: ref('a') }, item] })
-  const [worker, unbound] = h.children.map(child => child.agent)
+  await h.run({ group: 'g', tasks: [{ ...item, timeline: ref('a') }, { ...item, timeline: ref('b') }, item] })
+  const [worker, sibling, unbound] = h.children.map(child => child.agent)
   end(h, worker, 'error')
   end(h, unbound, 'error')
-  h.scope.independent = ['b']
+  end(h, sibling, 'completed', 'STATUS: completed\nREPORT: ready')
   assert.deepEqual(h.facts().independent, [])
   end(h, unbound, 'completed', 'STATUS: completed\nREPORT: report', 2)
   assert.deepEqual(h.facts().independent, ['b'])
@@ -384,4 +384,72 @@ test('a stale activation end does not prove quiescence for a replacement run', a
   h.handlers['subagent/end'](event)
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(settled, [agent.id])
+})
+
+test('only a completed parallel peer is reviewable, not a separate batch, a pending leaf or the busy peer', async t => {
+  const h = mounted(t)
+  h.scope.eligible.push('c', 'd')
+  await h.run({ group: 'parallel', tasks: [{ ...item, timeline: ref('a') }, { ...item, timeline: ref('b') }] })
+  await h.run({ group: 'other', ...item, timeline: ref('c') })
+  const [first, second, third] = h.children.map(child => child.agent)
+  assert.deepEqual(h.facts().independent, [])
+  end(h, first, 'completed', 'STATUS: completed\nREPORT: available')
+  assert.deepEqual(h.facts().independent, [])
+  end(h, third, 'completed', 'STATUS: completed\nREPORT: available')
+  assert.deepEqual(h.facts().waiting, ['b'])
+  assert.deepEqual(h.facts().review, ['a', 'c'])
+  assert.deepEqual(h.facts().independent, ['a'])
+  h.update(['a'])
+  assert.deepEqual(h.facts().independent, [])
+  end(h, second, 'completed', 'STATUS: completed\nREPORT: ready')
+  assert.deepEqual(h.facts().waiting, [])
+})
+
+test('real land attempt requires actual merge even after failed preflight, decline and recheck', async t => {
+  const f = makeRepo()
+  t.after(f.cleanup)
+  parent.session.header.cwd = f.repo
+  t.after(() => { delete parent.session.header.cwd })
+  let path, approved = false
+  const h = mounted(t, { result: () => {
+    writeFileSync(join(path, 'a.txt'), 'delivery')
+    sh(path, 'commit', '-qam', 'delivery')
+    return { stopReason: 'completed', output: [{ type: 'text', text: 'delivered' }] }
+  } })
+  h.ctx.subprocess = { spawn({ argv, cwd }) {
+    const stdout = new EventEmitter(), stderr = new EventEmitter()
+    const done = nodeGitRun(argv, { cwd }).then(result => {
+      stdout.emit('data', result.stdout); stderr.emit('data', result.stderr)
+      return { exitCode: result.code }
+    })
+    return { stdout, stderr, done }
+  } }
+  h.services.weirSettings = { get: () => ({ autoApprove: 'manual' }) }
+  h.services.userQuestions = { ask: async ({ questions: [q] }) => ({ answers: [{ id: q.id, selected: [q.options[approved ? 0 : 1].label] }] }) }
+  t.after(mountWorktree(h.ctx))
+  const opened = await h.call('worktree_open', { title: 'evidence' })
+  path = opened.path
+  const lane = opened.lane
+  await h.run({ ...item, timeline: ref('a'), worktree: lane })
+  const accept = async () => {
+    await h.handlers['tools/pre-execute']({ name: 'timeline_tasks', agent: parent }, async () => ({}))
+    h.update(['a'])
+    return h.facts().review
+  }
+  assert.deepEqual(await accept(), [])
+  writeFileSync(join(f.repo, 'extra'), 'staged')
+  sh(f.repo, 'add', 'extra')
+  await assert.rejects(h.call('worktree_land', { lane }), { code: 'MAIN_STAGED' })
+  assert.equal(h.services.weirWorktreeLanes.deliveryFor(parent.session, lane).state, 'landable')
+  assert.deepEqual(await accept(), ['a'])
+  assert.match(h.contexts[0].text({ agent: parent }), /"mergeRequested":true/)
+  sh(f.repo, 'commit', '-qm', 'unrelated')
+  assert.equal((await h.call('worktree_land', { lane })).state, 'declined')
+  await h.call('worktree_check', { lane })
+  assert.deepEqual(await accept(), ['a'])
+  assert.equal(sh(f.repo, 'show', 'HEAD:a.txt'), 'a')
+  approved = true
+  await h.call('worktree_land', { lane })
+  assert.equal(sh(f.repo, 'show', 'HEAD:a.txt'), 'delivery')
+  assert.deepEqual(await accept(), [])
 })

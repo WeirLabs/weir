@@ -137,6 +137,9 @@ async function dispatch(items, batch, background, groupName, deps, exec) {
   if (items.some((item) => item.mode === 'continuable' && worktreeOf(item))) {
     return spawnLaneBoundContinuables(items, deps, exec)
   }
+  // The mixed implicit-lane path above is sequential. Only these schedulers
+  // and each individual supervised group start siblings concurrently.
+  if (batch) markParallel(items)
   if (background) return spawnBackgroundBatch(items, deps, exec)
   // Single-prompt calls keep their whole-call exception contract. Batch
   // items settle independently so one failure cannot erase sibling work.
@@ -472,7 +475,13 @@ async function delivery(started, item, originalTarget, deps, exec, binding, row)
 // assignments of the same group name on the same coordinator.
 const startingGroups = new WeakMap()
 
+function markParallel(items) {
+  const cohort = Symbol('parallel dispatch')
+  for (const item of items) if (item.assignment) item.assignment.cohort = cohort
+}
+
 async function spawnSupervisedGroup(groupName, items, deps, exec) {
+  if (items.length > 1) markParallel(items)
   for (const item of items) assertCurrent(item.assignment, deps, exec.agent)
   const coordinator = await deps.coordinatorFor(exec.agent)
   coordinator.assertGroupAvailable(groupName)

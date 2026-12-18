@@ -92,6 +92,7 @@ export function createTimelineEvidence(ctx, scopeFor, receiptFor) {
     const agent = ctx.get('agents')?.get(id)
     if (agent) protect(agent, parent, assignment)
     row.run = (prior?.run ?? 0) + 1
+    row.mergeRequested = prior?.mergeRequested
     row.lane = prior?.lane ?? (!receipt?.readOnly ? receipt?.worktree?.laneId : undefined)
     return { check, rollback() {
       const rows = parents.get(parent)
@@ -117,6 +118,7 @@ export function createTimelineEvidence(ctx, scopeFor, receiptFor) {
     const turn = event.data.turn
     if (event.type === 'turn/start') {
       if (!Number.isSafeInteger(turn) || turn <= row.turn) return
+      if (row.run || row.status !== 'running') row.assignment.cohort = undefined
       row.turn = turn
       row.run++
       row.status = 'running'
@@ -141,6 +143,12 @@ export function createTimelineEvidence(ctx, scopeFor, receiptFor) {
     const row = { assignment: item.assignment, id: started.id, channel, jobId,
       lane: binding && !binding.spec.readOnly ? binding.lane.id : undefined,
       status: 'running', accepted: new Map(), run: 0 }
+    if (row.lane) {
+      // Rework on the same requested delivery does not cancel the requested
+      // merge. Never transfer it to an unrelated lane, leaf or execution.
+      row.mergeRequested = [...rows.values()].some(prior => prior.mergeRequested && prior.lane === row.lane &&
+        prior.assignment.epoch === row.assignment.epoch && prior.assignment.ref.tasks.some(id => row.assignment.ref.tasks.includes(id)))
+    }
     rows.set(row.id, row)
     if (channel === 'continuable') {
       void started.result?.then(result => {
@@ -155,6 +163,11 @@ export function createTimelineEvidence(ctx, scopeFor, receiptFor) {
     rows.delete(row.id)
     row.id = childId
     rows.set(row.id, row)
+  }
+  function landRequested(parent, lane, childId) {
+    const row = parents.get(parent)?.get(childId)
+    if (!row || row.lane !== lane || !current(parent)) return
+    row.mergeRequested = true
   }
   function settle(parent, id, status) {
     const row = parents.get(parent)?.get(id)
@@ -202,7 +215,7 @@ export function createTimelineEvidence(ctx, scopeFor, receiptFor) {
       if (live?.epoch !== scope.epoch || live.tree !== scope.tree || live.revoked) return unavailable()
     }
     const waiting = new Set(), review = new Set(), evidence = new Set(), recheck = new Set()
-    const contributions = new Map()
+    const contributions = new Map(), busy = new Set()
     const jobs = new Map(ctx.get('jobs').list(parent.id).filter(job => job.owner === parent.id).map(job => [job.id, job]))
     const lanes = ctx.get('weirWorktreeLanes')
     const revisions = new Map()
@@ -237,15 +250,14 @@ export function createTimelineEvidence(ctx, scopeFor, receiptFor) {
       for (const task of assignment.ref.tasks) {
         if (!eligible.has(task) || scope.paused.includes(task)) continue
         display?.push({ task, child: id, status: row.status, job: jobId, pull: jobId && !row.pulled,
-          lane: row.lane, state: lane?.state, revision: lane?.tree, verification: lane?.verification, merge: lane?.merge })
-        if (pending) waiting.add(task)
+          lane: row.lane, mergeRequested: row.mergeRequested, state: lane?.state, revision: lane?.tree, verification: lane?.verification, merge: lane?.merge })
+        if (pending) { waiting.add(task); busy.add(row) }
         else {
           evidence.add(JSON.stringify(delivery))
           if (lane?.tree) evidence.add(JSON.stringify([row.lane, lane.tree, lane.merge]))
         }
         if (!contributions.has(task)) contributions.set(task, [])
-        const requiresMerge = row.lane && scope.requireMerge?.includes(task)
-        contributions.get(task).push({ row, ready: ready && (!requiresMerge || lane?.merge), key })
+        contributions.get(task).push({ row, ready: ready && (!row.mergeRequested || lane?.merge), key })
       }
     }
     for (const [id, parts] of contributions) {
@@ -264,7 +276,17 @@ export function createTimelineEvidence(ctx, scopeFor, receiptFor) {
       ctx.get('agents').list().some(agent => agent.session.header?.parentSession === parent.id && agent.status === 'running' && !owned(agent.id)) ||
       [...jobs.values()].some(job => activeJob(job) && ![...(rows?.values() ?? [])].some(row => row.jobId === job.id && owned(row.id)))
     if (unassigned) for (const id of eligible) if (!scope.paused.includes(id)) waiting.add(id)
-    const independent = (scope.independent ?? []).filter(id => scope.eligible.includes(id) && !waiting.has(id))
+    // Only review an actual delivery beside still-busy, disjoint peers of
+    // that same concurrent dispatch. No independence for a follow-up run,
+    // unresolved verification, partial ownership or a different batch.
+    const independent = []
+    if (!unassigned && busy.size) for (const task of review) {
+      const parts = contributions.get(task)
+      const cohort = parts[0].row.assignment.cohort
+      if (!cohort || waiting.has(task) || !parts.every(({ row, ready }) => ready &&
+        row.assignment.cohort === cohort && row.assignment.ref.tasks.length === 1)) continue
+      if ([...busy].every(peer => peer.assignment.cohort === cohort && !peer.assignment.ref.tasks.includes(task))) independent.push(task)
+    }
     return { unknown: false, waiting: [...waiting], review: [...review], evidence: [...evidence], independent, recheck: [...recheck] }
   }
   function tasksFor(parent, scope) {
@@ -296,6 +318,6 @@ export function createTimelineEvidence(ctx, scopeFor, receiptFor) {
     },
   })
   const offDisposed = ctx.on('agent/disposed', ({ agent }) => { parents.delete(agent) })
-  return { track, protect, observe, authorizeReplay, restore, prepareResume, reason, publish, replace, settle, tasksFor, tasksUpdated,
+  return { landRequested, track, protect, observe, authorizeReplay, restore, prepareResume, reason, publish, replace, settle, tasksFor, tasksUpdated,
     dispose() { disposed = true; offCheck?.(); offBoundary?.(); offContext?.(); offTurn?.(); offGuard?.(); offStep?.(); offResult?.(); offDisposed?.(); parents.clear(); starting.clear() } }
 }
