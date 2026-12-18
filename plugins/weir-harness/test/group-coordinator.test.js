@@ -242,8 +242,12 @@ describe('group coordinator', () => {
     expect(await coordinator.onTurnEnd('c1', { kind: 'error', error: { message: '429' } })).toBe('retry-scheduled')
     expect(await coordinator.onTurnEnd('c1', { kind: 'error', error: { message: '429' } })).toBe('retry-scheduled')
     expect(deps.scheduled.map((s) => s.delayMs)).toEqual([30_000, 60_000])
-    // firing the timer sends the retry message
+    // The newer turn superseded the first timer; even replaying it is inert.
     await deps.scheduled[0].fn()
+    expect(deps.sent).toHaveLength(0)
+    await deps.scheduled[1].fn()
+    await deps.scheduled[1].fn()
+    expect(deps.sent).toHaveLength(1)
     expect(deps.sent[0].text).toContain('provider error')
   })
 

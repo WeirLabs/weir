@@ -36,7 +36,7 @@ const isSupervisionFact = (record, id) => record?.session === id && (
  * @param {(childId: string, parent: object) => unknown} [deps.onChildSettled] - a member reached a terminal fact (worktree lane settlement)
  * @returns {{ coordinatorFor: (parent: object) => Promise<object>, childStatusFor: (parent: any, childId: string) => string | undefined, statusFor: (target: import('../status/bridge.js').StatusTarget) => import('../status/bridge.js').DelegateStatus | null, noteSpawnFact: (fact: { session?: object | null, childId: string, lane?: string, jobId?: string }) => void, dispose: () => void }}
  */
-export function mountSupervision({ ctx, audit, settings, supervisionNow, onChildSettled, onColdTerminal }) {
+export function mountSupervision({ ctx, audit, settings, supervisionNow, onChildSettled, onColdTerminal, timeline }) {
   // Supervised group coordinators, one per parent session.
   /** @type {Map<string, { coordinator: object, parent: object }>} */
   const coordinators = new Map()
@@ -90,7 +90,12 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
     if (record?.agent && record.agent !== agent) return
     runtimeFor(agent.id, agent).resolve()
   })
+  const offStart = ctx.on('subagent/start', ({ id, runId }) => {
+    if (runId && !endedRuns.get(id)?.has(runId)) runtimeFor(id).runId = runId
+  })
   const offEnd = ctx.on('subagent/end', ({ id, runId }) => {
+    const expected = quiescence.get(id)?.runId
+    if (expected && expected !== runId) return
     if (runId) {
       const runs = endedRuns.get(id) ?? new Set()
       if (runs.has(runId)) return
@@ -111,6 +116,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
       ...(pending?.events.filter(([session]) => session.id !== id).map(([session]) => session.id) ?? []),
     ])
     entry?.disposeDelivery()
+    entry?.coordinator.dispose()
     pending?.disposeDelivery?.()
     coordinators.delete(id)
     pendingCoordinators.delete(id)
@@ -159,17 +165,20 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
     build.disposeDelivery = delivery.dispose
     const coordinator = createGroupCoordinator(
       {
-        sendTo: async (childId, text) => {
-          await ctx.subagents.sendMessage(parent, childId, [{ type: 'text', text }], { signal: new AbortController().signal })
+        holdReason: childId => timeline?.reason(parent, childId),
+        prepareResume: childId => timeline?.prepareResume(parent, childId),
+        sendTo: async (childId, text, signal) => {
+          await ctx.subagents.sendMessage(parent, childId, [{ type: 'text', text }], { signal })
         },
-        resumeTo: (childId, text) =>
-          ctx.subagents.sendMessage(parent, childId, [{ type: 'text', text }], { signal: new AbortController().signal }),
+        resumeTo: (childId, text, signal) =>
+          ctx.subagents.sendMessage(parent, childId, [{ type: 'text', text }], { signal }),
         interruptChild: (childId) => {
           ctx.subagents.interrupt(childId, { kind: 'ancestor', agent: parent })
         },
         schedule: (delayMs, fn) => {
           const timer = setTimeout(() => { if (isCurrent()) fn() }, delayMs)
           timer.unref?.()
+          return () => clearTimeout(timer)
         },
         onAudit: (note) => {
           audit(parent.session, AUDIT_TYPES.supervision, { note })
@@ -177,6 +186,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
         onFact: (fact) => {
           audit(parent.session, `${AUDIT_TYPES.supervision}/${fact.kind}`, fact)
           if (fact.kind === 'settle' || fact.kind === 'terminate') {
+            if (!fact.recovered && isCurrent()) timeline?.settle(parent, fact.childId, fact.status ?? 'terminated')
             // Read after the coordinator commits its state (including recovery).
             queueMicrotask(() => { if (isCurrent()) emitSupervisionSettled(parent.id, fact.childId) })
           }
@@ -195,7 +205,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
             // Runtime quiescence is the ONLY gate: the retired Edit Lock
             // disposition acknowledgement used to join here as well.
             void runtime.promise
-              .then(() => { if (isCurrent()) return onChildSettled?.(fact.childId, parent) })
+              .then(() => { if (isCurrent() && quiescence.get(fact.childId) === runtime) return onChildSettled?.(fact.childId, parent) })
               .catch(error => {
                 const note = `child ${fact.childId}: terminal handoff failed; lane remains bound: ${error?.message ?? error}`
                 ctx.logger?.warn?.(note)
@@ -218,6 +228,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
       if (!facts.has(fact.childId)) facts.set(fact.childId, fact)
     }
     coordinator.setSupervision(supervisionNow())
+    timeline?.restore(parent, state.children)
     coordinator.hydrate(state)
     coordinators.set(parent.id, { coordinator, parent, disposeDelivery: delivery.dispose })
     for (const [session, event] of events) onSessionEvent(session, event)
@@ -323,6 +334,15 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
       }
       return
     }
+    const runtime = quiescence.get(session.id)
+    if (runtime?.agent?.session?.id && runtime.agent.session !== session) return
+    const turn = event?.data?.turn
+    if (runtime && Number.isSafeInteger(turn)) {
+      if (turn < runtime.turn || turn <= runtime.endedTurn) return
+      runtime.turn = turn
+      if (event.type === 'turn/end') runtime.endedTurn = turn
+    }
+    if (event?.type === 'turn/start') entry.coordinator.beginTurn(session.id)
     if (event?.type === 'assistant/message') {
       const text = contentText(event.data?.message?.content)
       entry.coordinator.noteAssistantText(session.id, text)
@@ -357,8 +377,8 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
 
   const dispose = () => {
     offSettings?.()
-    for (const off of [offCreated, offDisposed, offEnd, offSession]) if (typeof off === 'function') off()
-    for (const entry of coordinators.values()) entry.disposeDelivery()
+    for (const off of [offCreated, offDisposed, offStart, offEnd, offSession]) if (typeof off === 'function') off()
+    for (const entry of coordinators.values()) { entry.coordinator.dispose(); entry.disposeDelivery() }
     for (const build of pendingCoordinators.values()) build.disposeDelivery?.()
     coordinators.clear()
     pendingCoordinators.clear()
@@ -385,7 +405,11 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
     const { children, groups } = entry?.coordinator.snapshot() ?? { children: [], groups: [] }
     return { children, groups, spawns: [...(spawns?.values() ?? [])].map(fact => ({ ...fact })) }
   }
-  return { coordinatorFor, childStatusFor, statusFor, noteSpawnFact, dispose }
+  function hold(parent, id, reason) {
+    const entry = coordinators.get(parent.id)
+    if (entry?.parent === parent) entry.coordinator.hold(id, reason)
+  }
+  return { hold, coordinatorFor, childStatusFor, statusFor, noteSpawnFact, dispose }
 }
 
 // Read only the child's own latest matched turn. The installed host persists

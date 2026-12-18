@@ -51,6 +51,28 @@ function harness({ forced = false, busy = false } = {}) {
   return { ...surface, effects, tool, run, refuse }
 }
 
+test('Timeline preflight rejects malformed and ineligible references before all channels', async () => {
+  const timeline = { tree: 'T', tasks: ['a'] }
+  const { refuse, deps } = harness()
+  await refuse({ ...item, timeline }, /timeline/)
+  deps.scopeFor = () => ({ tree: 'T', epoch: 1, eligible: ['a', 'b'], paused: ['b'], revoked: false })
+  for (const [bad, suffix] of [
+    [null, ''], [{ ...timeline, extra: 'SECRET' }, ''], [{ tasks: ['a'] }, '.tree'],
+    [{ tree: ' ' }, '.tree'], [{ tree: 'T' }, '.tasks'], [{ ...timeline, tasks: [] }, '.tasks'],
+    [{ ...timeline, tasks: 'a' }, '.tasks'], [{ ...timeline, tasks: ['a', 'a'] }, '.tasks[1]'],
+    [{ ...timeline, tasks: ['a', null] }, '.tasks[1]'], [{ ...timeline, tasks: [' '] }, '.tasks[0]'],
+    [{ ...timeline, tasks: ['SECRET'] }, '.tasks[0]'], [{ ...timeline, tasks: ['a','b'] }, '.tasks[1]'],
+    [{ ...timeline, tree: 'other' }, '.tree'],
+  ]) {
+    for (const route of [{}, { group: 'g' }, { run_in_background: true }, { mode: 'continuable' }]) {
+      for (const index of [0, 2]) {
+        const tasks = [item, item, item].with(index, { ...item, timeline: bad })
+        await refuse({ ...route, tasks, timeline, worktree: 'lane' }, new RegExp(`tasks\\[${index}\\]\\.timeline${suffix.replaceAll('[', '\\[').replaceAll(']', '\\]')}`))
+      }
+    }
+  }
+})
+
 test('full-field single prompt starts once with untouched assignment and visible answer', async () => {
   const { run, tool, effects, spawned } = harness()
   const result = await run(probe)

@@ -16,6 +16,7 @@ import { DOCTRINE_SECTION_ORDER } from '../core/doctrine.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
 import { createGit } from './git.js'
 import { createGitRunner, createSetupResolver, createShellRunner } from './runner.js'
+import { deliveryEvidence, probeDelivery } from './lane-views.js'
 import { createLaneService } from './lanes.js'
 import { createWorktreeTools } from './tools.js'
 import { createWorktreeCommand } from './command.js'
@@ -105,8 +106,9 @@ const apply = (ctx, config = {}) => {
     return () => { shellRef.sandboxPolicy = undefined }
   })
 
+  const git = createGit(createGitRunner(ctx.subprocess ?? ctx.get?.('subprocess') ?? missingSubprocess()))
   const service = createLaneService({
-    git: createGit(createGitRunner(ctx.subprocess ?? ctx.get?.('subprocess') ?? missingSubprocess())),
+    git,
     resolveSetup: createSetupResolver({ subprocess: ctx.subprocess ?? ctx.get?.('subprocess') ?? missingSubprocess() }),
     shellRun: (request) => {
       const run = createShellRunner(shellRef.shell ?? ctx.get?.('shell'), shellRef.sandboxPolicy ?? ctx.get?.('sandboxPolicy'))
@@ -125,13 +127,29 @@ const apply = (ctx, config = {}) => {
     bindingLiveness: createBindingLiveness(ctx),
     logger: ctx.logger,
   })
+  // Observe actual land attempts (tool and command), not speculative calls
+  // in the session log. Failure before a state transition still counts.
+  const land = service.land
+  service.land = (agent, id, options) => {
+    try {
+      const delivery = deliveryEvidence(statusRepos.get(agent.session), agent.session, id)
+      if (delivery?.child) ctx.get?.('weirSupervisionEvidence')?.landRequested?.(agent, id, delivery.child)
+    } catch { /* Evidence collection cannot authorize or interfere with Git. */ }
+    return land(agent, id, options)
+  }
   // Service API for the delegate plugin (same realm; see the row comment).
   ctx.reflect?.provide?.(WORKTREE_SERVICE, {
     enabled: () => settingsNow().enabled,
     modeOf: (/** @type {any} */ session) => settingsNow().enabled && sessionModeOf(session),
     approveModeOf: (/** @type {any} */ session) => resolveApproveMode(sessionApproveOf(session), globalApprove()),
     approveModeSourceOf: (/** @type {any} */ session) => (APPROVE_MODES.includes(sessionApproveOf(session)) ? 'session' : 'global'),
-    prepareBind: service.prepareBind,
+    prepareBind: async (session, id, options) => {
+      const binding = await service.prepareBind(session, id, options)
+      statusRepos.set(session, binding.repo)
+      return binding
+    },
+    probeDelivery: (session, id, signal) => probeDelivery(git, statusRepos.get(session), session, id, signal),
+    deliveryFor: (session, id) => settingsNow().enabled ? deliveryEvidence(statusRepos.get(session), session, id) : null,
     guardSpecOf: service.guardSpecOf,
     writerBindingOf: service.writerBindingOf,
     childSettled: service.childSettled,

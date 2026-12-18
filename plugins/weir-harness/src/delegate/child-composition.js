@@ -16,6 +16,7 @@
 // composition replay use the host-owned receipt, not that editable mirror.
 import { AUDIT_TYPES, AUDIT_SUBTYPES } from '../shared/audit.js'
 import { childToolFilter } from '../shared/child-scope.js'
+import { invalidReference } from './arguments.js'
 import { isAbsolute } from 'node:path'
 import { CURATED_AGENTS, READONLY_BLACKBOARD_TOOLS, READONLY_TOOLS, supportedReadOnlyTools } from './agents.js'
 import { DEFAULT_CATEGORIES } from './categories.js'
@@ -34,7 +35,7 @@ export function childResumeRefusal(error) {
   }
 }
 
-class ChildResumeError extends Error {
+export class ChildResumeError extends Error {
   code = CHILD_RESUME_REFUSAL
   constructor(childId, cause) {
     super(`delegate: cannot resume Weir child "${childId}" — ${String(cause?.message ?? cause)}. Re-delegate through the normal supervision or worktree flow; the previous session and any lane work are preserved.`, { cause })
@@ -93,7 +94,7 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
  * @param {(parentId: string, message: string) => void} [deps.notifyRefusal] - report to the parent when DSH masks the creation error
  * @returns {{ beginSpawn: (composition: SpawnComposition & { session?: { id?: string, header?: { cwd?: string } } | null }) => { outcome: () => { ok: boolean, error?: Error }, forget: () => void }, dispose: () => void }}
  */
-export function createChildComposition({ ctx, audit, logger, restrictableNames, onSpawn, readTasteSlice, robash, lanes, replayStore, presetOf, notifyRefusal, agents = CURATED_AGENTS, categories = DEFAULT_CATEGORIES, shellName = readOnlyShellName(process.platform) }) {
+export function createChildComposition({ ctx, audit, logger, restrictableNames, onSpawn, readTasteSlice, robash, lanes, replayStore, presetOf, notifyRefusal, authorizeReplay, agents = CURATED_AGENTS, categories = DEFAULT_CATEGORIES, shellName = readOnlyShellName(process.platform) }) {
   /** @type {Map<string, SpawnComposition & { session: object | null, applied: boolean, error?: Error }>} */
   const pending = new Map()
 
@@ -112,6 +113,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       persona: withTasteSlice(composition.persona ?? '', composition.tasteSlice),
       toolFilter: composition.toolFilter,
       shellGuard: composition.shellGuard,
+      authorizeStart: composition.authorizeStart,
       applied: false,
       error: undefined,
     }
@@ -132,6 +134,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
     }
     try {
       replayStore?.save(entry.childId, entry.session?.header?.cwd, {
+        ...(composition.timeline ? { timeline: composition.timeline } : {}),
         ...fact, version: 1, parentId: entry.session?.id, target: composition.target, worktree: composition.worktree ?? null,
       })
     } catch (error) {
@@ -233,6 +236,13 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       if (!validReceipt(receipt, agent.id, header.parentSession, { agents, categories, shellName })) {
         throw new Error('trusted evidence does not establish the original role and lane restrictions')
       }
+      // A receipt limits a replay, but cannot establish a live execution epoch.
+      const authorize = () => {
+        if (!receipt.timeline) return
+        if (!authorizeReplay) throw new Error('Timeline execution cannot be confirmed')
+        authorizeReplay(agent, receipt)
+      }
+      authorize()
       const liveRobash = receipt.readOnly ? robash?.() : undefined
       if (liveRobash?.enabled && receipt.toolFilter.allow.includes(shellName)) attachReadOnlyBashGuard(agent, liveRobash.lists)
       // Never add a shell that was absent at spawn, or expose the old shell
@@ -251,6 +261,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
         return Promise.resolve(lanes?.()?.writerBindingOf?.(agent.session, agent.id)).then((binding) => {
           if (binding === 'bound') throw new Error('no-lane receipt conflicts with an authoritative lane binding')
           if (binding !== 'unbound') throw new Error('could not verify the absence of an authoritative lane binding')
+          authorize()
           restoreComposition()
         }).catch((error) => { throw refused(agent.id, header.parentSession, error) })
       }
@@ -264,10 +275,12 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
           if (!spec || spec.lanePath !== lanePath || spec.readOnly !== readOnly || JSON.stringify(spec.scope) !== JSON.stringify(scope)) {
             throw new Error(`lane ${laneId}: no matching live guard spec for this child`)
           }
+          authorize()
           attachLaneGuard(agent, spec)
           if (!readOnly && !await service.claimChildBinding(agent.session, spec, agent.id, header.parentSession)) {
             throw new Error(`lane ${laneId}: the writer binding could not be claimed by this host`)
           }
+          authorize()
         }).catch((error) => { throw refused(agent.id, header.parentSession, error) })
       }
     } catch (error) {
@@ -301,6 +314,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       try {
         if (entry.shellGuard) attachReadOnlyBashGuard(agent, entry.shellGuard)
         apply(agent, entry)
+        entry.authorizeStart?.(agent)
         entry.applied = true
       } catch (error) {
         entry.error = compositionError(childId, error)
@@ -326,6 +340,7 @@ export function validReceipt(receipt, childId, parentId, { agents, categories, s
   if (receipt?.version !== 1 || receipt.childId !== childId || !parentId || receipt.parentId !== parentId ||
       typeof receipt.readOnly !== 'boolean' || typeof receipt.persona !== 'string' ||
       !['one-shot', 'continuable', 'supervised'].includes(receipt.lane)) return false
+  if (receipt.timeline !== undefined && invalidReference(receipt.timeline) !== null) return false
   const strings = (value) => Array.isArray(value) && value.every((item) => typeof item === 'string' && item.length > 0)
   const filter = receipt.toolFilter
   if (receipt.readOnly ? !strings(filter?.allow) || filter.deny !== undefined

@@ -1,0 +1,323 @@
+// Live, exact-agent evidence. Receipts constrain replays; they never populate this
+// index. A dispatch gets one contribution per item, not per label or group name.
+import { userTextMessage } from '../shared/user-message.js'
+import { assertCurrent, holdReason, readScope } from './timeline.js'
+
+const activeJob = job => ['running', 'stopping'].includes(job?.status)
+const unavailable = () => ({ unknown: true, waiting: [], review: [], evidence: [], independent: [], recheck: [] })
+
+export function createTimelineEvidence(ctx, scopeFor, receiptFor) {
+  const parents = new Map()
+  const starting = new Map()
+  const guards = new WeakMap()
+  let supervision
+  function track(parent, items) {
+    const assignments = items.map(item => item.assignment).filter(Boolean)
+    if (!assignments.length) return
+    if (!starting.has(parent)) starting.set(parent, new Map())
+    const pending = starting.get(parent)
+    for (const assignment of assignments) pending.set(assignment, (pending.get(assignment) ?? 0) + 1)
+    return () => {
+      for (const assignment of assignments) {
+        if (pending.get(assignment) === 1) pending.delete(assignment)
+        else pending.set(assignment, pending.get(assignment) - 1)
+      }
+      if (!pending.size) starting.delete(parent)
+    }
+  }
+  function protect(agent, parent, assignment) {
+    if (assignment) guards.set(agent, { parent, assignment })
+  }
+  let disposed = false
+  const current = agent => !disposed && ctx.get('agents')?.get(agent.id) === agent
+  function reason(parent, id) {
+    const row = parents.get(parent)?.get(id)
+    if (!row) return
+    const { assignment } = row
+    return assignment.held ??= holdReason(assignment, readScope(scopeFor, parent))
+  }
+  function observe(mount) {
+    supervision = mount
+    return ctx.inject?.(['weirTaskExecution'], scope => {
+      function changed(parent, withdrawn = false) {
+        const rows = parents.get(parent)
+        if (!rows && !starting.has(parent)) return
+        const live = withdrawn ? null : readScope(scopeFor, parent)
+        for (const assignment of starting.get(parent)?.keys() ?? []) assignment.held ??= holdReason(assignment, live)
+        for (const row of rows?.values() ?? []) {
+          const why = holdReason(row.assignment, live)
+          if (!why) continue
+          row.assignment.held = why
+          if (row.channel === 'supervised') mount.hold(parent, row.id, why)
+        }
+      }
+      const off = scope.weirTaskExecution.onScopeChange(changed)
+      return () => {
+        off()
+        for (const parent of new Set([...parents.keys(), ...starting.keys()])) changed(parent, true)
+      }
+    })
+  }
+  function authorizeReplay(agent, receipt) {
+    const parent = ctx.get('agents')?.get(receipt.parentId)
+    const row = parents.get(parent)?.get(agent.id)
+    if (!row || JSON.stringify(row.assignment.ref) !== JSON.stringify(receipt.timeline) ||
+        row.channel === 'one-shot' || (row.channel === 'supervised' && row.status !== 'running')) {
+      throw new Error('No live Timeline assignment; authorize the work and resume explicitly')
+    }
+    assertCurrent(row.assignment, { scopeFor }, parent)
+    protect(agent, parent, row.assignment)
+  }
+  function restore(parent, children) {
+    for (const child of children) {
+      let receipt
+      try { receipt = receiptFor(parent, child.id) } catch { continue }
+      if (!receipt?.timeline || receipt.lane !== 'supervised') continue
+      if (child.status === 'running' && !ctx.get('agents')?.get(child.id)) {
+        child.status = 'blocked'
+        child.report = 'Timeline execution not restored; confirm scope before explicit resume.'
+      }
+    }
+  }
+  function prepareResume(parent, id) {
+    const prior = parents.get(parent)?.get(id)
+    const receipt = prior ? null : receiptFor(parent, id)
+    const ref = prior?.assignment.ref ?? receipt?.timeline
+    if (!ref) return
+    const assignment = { ref, epoch: readScope(scopeFor, parent)?.epoch, path: 'resume_agent' }
+    const check = () => assertCurrent(assignment, { scopeFor }, parent)
+    check()
+    const row = publish(parent, { assignment }, { id }, 'supervised')
+    if (!row) throw new Error('Timeline parent unavailable')
+    const agent = ctx.get('agents')?.get(id)
+    if (agent) protect(agent, parent, assignment)
+    row.run = (prior?.run ?? 0) + 1
+    row.mergeRequested = prior?.mergeRequested
+    row.lane = prior?.lane ?? (!receipt?.readOnly ? receipt?.worktree?.laneId : undefined)
+    return { check, rollback() {
+      const rows = parents.get(parent)
+      if (rows?.get(id) !== row) return
+      assignment.held = 'Timeline resume was not accepted'
+      if (prior) rows.set(id, prior)
+      else rows.delete(id)
+    } }
+  }
+  function constraint(agent) {
+    const guard = guards.get(agent)
+    if (!guard) return
+    const { parent, assignment } = guard
+    if (!current(parent)) return 'Timeline parent revoked'
+    return assignment.held ??= holdReason(assignment, readScope(scopeFor, parent))
+  }
+  const offTurn = ctx.on('session/event', (session, event) => {
+    if (!['turn/start', 'turn/end'].includes(event?.type) || !session.header?.parentSession) return
+    const agents = ctx.get('agents')
+    const parent = agents?.get(session.header.parentSession)
+    const row = parents.get(parent)?.get(session.id)
+    if (row?.channel !== 'continuable' || agents.get(session.id)?.session !== session) return
+    const turn = event.data.turn
+    if (event.type === 'turn/start') {
+      if (!Number.isSafeInteger(turn) || turn <= row.turn) return
+      if (row.run || row.status !== 'running') row.assignment.cohort = undefined
+      row.turn = turn
+      row.run++
+      row.status = 'running'
+    } else if (turn === row.turn && row.status === 'running') row.status = event.data.reason?.kind ?? 'error'
+  })
+  const offStep = ctx.on('agent/pre-step', async ({ agent }, next) => {
+    const decision = await next()
+    if (decision.kind !== 'enter') return decision
+    const why = constraint(agent)
+    if (!why) return decision
+    const message = userTextMessage(`${why}. Stop work on this entire assignment now. Do not call tools. Report completed evidence and the blocker through your existing final report contract.`, 'weir-supervision')
+    return { ...decision, messages: [...decision.messages, message] }
+  })
+  const offGuard = ctx.tools?.guard?.(exec => {
+    const why = constraint(exec.agent)
+    if (why) return `${why}. Stop and report to the parent.`
+  })
+  function publish(parent, item, started, channel, binding, jobId) {
+    if (!item.assignment || !current(parent)) return
+    let rows = parents.get(parent)
+    if (!rows) parents.set(parent, rows = new Map())
+    const row = { assignment: item.assignment, id: started.id, channel, jobId,
+      lane: binding && !binding.spec.readOnly ? binding.lane.id : undefined,
+      status: 'running', accepted: new Map(), run: 0 }
+    if (row.lane) {
+      // Rework on the same requested delivery does not cancel the requested
+      // merge. Never transfer it to an unrelated lane, leaf or execution.
+      row.mergeRequested = [...rows.values()].some(prior => prior.mergeRequested && prior.lane === row.lane &&
+        prior.assignment.epoch === row.assignment.epoch && prior.assignment.ref.tasks.some(id => row.assignment.ref.tasks.includes(id)))
+    }
+    rows.set(row.id, row)
+    if (channel === 'continuable') {
+      void started.result?.then(result => {
+        if (!row.run) row.status = result.stopReason
+      }, () => { if (!row.run) row.status = 'error' })
+    }
+    return row
+  }
+  function replace(parent, row, childId) {
+    const rows = parents.get(parent)
+    if (!row || rows?.get(row.id) !== row) return
+    rows.delete(row.id)
+    row.id = childId
+    rows.set(row.id, row)
+  }
+  function landRequested(parent, lane, childId) {
+    const row = parents.get(parent)?.get(childId)
+    if (!row || row.lane !== lane || !current(parent)) return
+    row.mergeRequested = true
+  }
+  function settle(parent, id, status) {
+    const row = parents.get(parent)?.get(id)
+    if (row) row.status = status
+  }
+  const offResult = ctx.on('tools/result', (exec, result) => {
+    if (exec?.name !== 'job_output' || result?.isError !== false) return
+    const { job, text } = result.value ?? {}
+    if (!job?.id || job.id !== exec.arguments?.job_id || job.status !== 'completed' || !text) return
+    for (const row of parents.get(exec.agent)?.values() ?? []) {
+      if (row.jobId === job.id && row.status === 'completed') row.pulled = true
+    }
+  })
+
+  // Physical Git checks are async. The driver only consumes their synchronous
+  // conclusion for the exact same writer and ledger revision. Never spawn Git
+  // in tasksFor (also used by status readers), or from a Session listener.
+  async function verify(parent, signal) {
+    const rows = parents.get(parent)
+    if (!rows || signal?.aborted) return
+    const scope = readScope(scopeFor, parent)
+    const lanes = ctx.get('weirWorktreeLanes')
+    if (!scope?.tree || scope.revoked || !lanes?.probeDelivery) return
+    await Promise.all([...rows.values()].map(async row => {
+      if (!row.lane || row.assignment.epoch !== scope.epoch || row.status !== 'completed') return
+      const ticket = Symbol()
+      row.probe = ticket
+      row.verified = null
+      try {
+        const result = await lanes.probeDelivery(parent.session, row.lane, signal)
+        if (result?.child === row.id && !signal?.aborted && row.probe === ticket && current(parent) &&
+            readScope(scopeFor, parent)?.epoch === scope.epoch) row.verified = result
+      } catch { /* Unverified; no fallback to an earlier pass. */ }
+    }))
+  }
+  const offCheck = ctx.on('tools/pre-execute', async (exec, next) => {
+    if (exec.name === 'timeline_tasks') await verify(exec.agent, exec.signal)
+    return next()
+  })
+  const offBoundary = ctx.on('agent/turn-stopping', ({ agent, signal }) => verify(agent, signal), { prepend: true })
+  function snapshot(parent, scope, updates, display) {
+    if (!current(parent) || !scope?.tree || scope.revoked || scope.epoch == null) return unavailable()
+    if (updates) {
+      const live = readScope(scopeFor, parent)
+      if (live?.epoch !== scope.epoch || live.tree !== scope.tree || live.revoked) return unavailable()
+    }
+    const waiting = new Set(), review = new Set(), evidence = new Set(), recheck = new Set()
+    const contributions = new Map(), busy = new Set()
+    const jobs = new Map(ctx.get('jobs').list(parent.id).filter(job => job.owner === parent.id).map(job => [job.id, job]))
+    const lanes = ctx.get('weirWorktreeLanes')
+    const revisions = new Map()
+    const eligible = new Set([...scope.eligible, ...scope.done, ...scope.blocked])
+    for (const row of parents.get(parent)?.values() ?? []) {
+      const { assignment, id, jobId } = row
+      if (assignment.epoch !== scope.epoch || assignment.ref.tree !== scope.tree) continue
+      const job = jobs.get(jobId)
+      let lane
+      if (row.lane && row.status !== 'running' && row.status !== 'blocked') {
+        if (!revisions.has(row.lane)) revisions.set(row.lane, lanes?.deliveryFor?.(parent.session, row.lane))
+        lane = revisions.get(row.lane)
+        if (!lane) return unavailable()
+        if (lane.child !== id) {
+          // A published replacement supersedes a previous writer on this lane,
+          // not unrelated members contributing to the same leaf.
+          const replacement = parents.get(parent)?.get(lane.child)
+          if (replacement?.lane === row.lane && replacement.assignment.epoch === scope.epoch &&
+              assignment.ref.tasks.every(task => replacement.assignment.ref.tasks.includes(task))) continue
+          lane = { state: 'superseded' }
+        } else if (lanes.probeDelivery && ['landable', 'landed', 'kept', 'cleaned'].includes(lane.state) &&
+            JSON.stringify(row.verified) !== JSON.stringify(lane)) {
+          lane = { ...lane, state: row.verified?.state === 'stale' ? 'stale' : 'unconfirmed', verification: 'unknown' }
+        }
+      }
+      const pending = ['working', 'checking', 'awaiting-approval'].includes(lane?.state) || row.status === 'running' || activeJob(job)
+      const verified = !row.lane || (lane?.tree && ['disabled', 'passed'].includes(lane.verification) &&
+        (lane.state === 'landable' || (['landed','kept','cleaned'].includes(lane.state) && lane.merge)))
+      const ready = verified && row.status === 'completed' && (!jobId || (job?.status === 'completed' && row.pulled))
+      const delivery = [id, row.run, jobId, row.status]
+      const key = JSON.stringify([...delivery, row.lane, lane?.tree, lane?.merge, lane?.verification])
+      for (const task of assignment.ref.tasks) {
+        if (!eligible.has(task) || scope.paused.includes(task)) continue
+        display?.push({ task, child: id, status: row.status, job: jobId, pull: jobId && !row.pulled,
+          lane: row.lane, mergeRequested: row.mergeRequested, state: lane?.state, revision: lane?.tree, verification: lane?.verification, merge: lane?.merge })
+        if (pending) { waiting.add(task); busy.add(row) }
+        else {
+          evidence.add(JSON.stringify(delivery))
+          if (lane?.tree) evidence.add(JSON.stringify([row.lane, lane.tree, lane.merge]))
+        }
+        if (!contributions.has(task)) contributions.set(task, [])
+        contributions.get(task).push({ row, ready: ready && (!row.mergeRequested || lane?.merge), key })
+      }
+    }
+    for (const [id, parts] of contributions) {
+      if (waiting.has(id)) continue
+      const complete = parts.every(part => part.ready)
+      if (complete && updates?.includes(id)) for (const { row, key } of parts) row.accepted.set(id, key)
+      if (!complete || parts.some(({ row, key }) => row.accepted.get(id) !== key)) {
+        review.add(id)
+        if (complete && scope.blocked.includes(id)) recheck.add(id)
+      }
+    }
+    // Active/pending, lack of an owner and disjoint paths are NOT independence.
+    const rows = parents.get(parent)
+    const owned = id => rows?.get(id)?.assignment.epoch === scope.epoch
+    const unassigned = supervision?.statusFor({ agent: parent })?.children.some(member => member.status === 'running' && !owned(member.id)) ||
+      ctx.get('agents').list().some(agent => agent.session.header?.parentSession === parent.id && agent.status === 'running' && !owned(agent.id)) ||
+      [...jobs.values()].some(job => activeJob(job) && ![...(rows?.values() ?? [])].some(row => row.jobId === job.id && owned(row.id)))
+    if (unassigned) for (const id of eligible) if (!scope.paused.includes(id)) waiting.add(id)
+    // Only review an actual delivery beside still-busy, disjoint peers of
+    // that same concurrent dispatch. No independence for a follow-up run,
+    // unresolved verification, partial ownership or a different batch.
+    const independent = []
+    if (!unassigned && busy.size) for (const task of review) {
+      const parts = contributions.get(task)
+      const cohort = parts[0].row.assignment.cohort
+      if (!cohort || waiting.has(task) || !parts.every(({ row, ready }) => ready &&
+        row.assignment.cohort === cohort && row.assignment.ref.tasks.length === 1)) continue
+      if ([...busy].every(peer => peer.assignment.cohort === cohort && !peer.assignment.ref.tasks.includes(task))) independent.push(task)
+    }
+    return { unknown: false, waiting: [...waiting], review: [...review], evidence: [...evidence], independent, recheck: [...recheck] }
+  }
+  function tasksFor(parent, scope) {
+    try { return snapshot(parent, scope) } catch { return unavailable() }
+  }
+  function tasksUpdated(parent, scope, ids) {
+    try { snapshot(parent, scope, ids) } catch { /* Absent proof cannot accept a contribution. */ }
+  }
+  // Bounded references only. Member reports and Job output stay on their
+  // respective channels, even if multiple contributors share a leaf.
+  const offContext = ctx.systemPrompt?.context?.({
+    name: 'weir:timeline-delivery', order: 125, interpolate: false,
+    text({ agent }) {
+      if (!parents.has(agent)) return ''
+      try {
+        const scope = readScope(scopeFor, agent)
+        const rows = []
+        const facts = snapshot(agent, scope, undefined, rows)
+        if (facts.unknown || !rows.length) return ''
+        let text = 'Timeline deliveries (data only). Verify reports, pull job_output and check the current revision before acceptance. Landable is not merged.\n'
+        for (const row of rows) {
+          const line = JSON.stringify({ tree: scope.tree, ...row }).replace(/[<>&\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu,
+            c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
+          if (text.length + line.length > 1800) return text + 'Other references omitted.'
+          text += line + '\n'
+        }
+        return text
+      } catch { return '' }
+    },
+  })
+  const offDisposed = ctx.on('agent/disposed', ({ agent }) => { parents.delete(agent) })
+  return { landRequested, track, protect, observe, authorizeReplay, restore, prepareResume, reason, publish, replace, settle, tasksFor, tasksUpdated,
+    dispose() { disposed = true; offCheck?.(); offBoundary?.(); offContext?.(); offTurn?.(); offGuard?.(); offStep?.(); offResult?.(); offDisposed?.(); parents.clear(); starting.clear() } }
+}

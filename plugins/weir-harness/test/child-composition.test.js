@@ -185,6 +185,20 @@ describe('child-composition cold resume', () => {
   }
   const resume = (boot, agent) => boot.handlers['agent/created']({ agent, source: 'resume' })
 
+  it('retains only the reference privately and refuses a cold start without current authorization', async t => {
+    const f = fixture(t)
+    const timeline = { tree: 'private-tree', tasks: ['leaf'] }
+    f.spawn({ timeline })
+    assert.deepEqual(JSON.parse(readFileSync(f.authority)).timeline, timeline)
+    assert.doesNotMatch(readFileSync(f.file, 'utf8'), /private-tree/)
+    const lanes = () => ({ writerBindingOf: async () => 'unbound' })
+    await assert.rejects(async () => resume(f.boot({ lanes }), f.fresh().agent), /Timeline/)
+    const tools = ['timeline_tree', 'timeline_tasks', 'timeline_read', 'timeline_pull', 'timeline_reply']
+    const { agent, applied } = f.fresh({ toolsKnown: new Set([...tools, 'todo_write']) })
+    await resume(f.boot({ lanes, authorizeReplay: (_, receipt) => assert.deepEqual(receipt.timeline, timeline) }), agent)
+    assert.deepEqual(applied.restrictions, [{ deny: tools }])
+  })
+
   it('replays a read-only receipt with the live shell guard or removes the shell when disabled', (t) => {
     const f = fixture(t)
     f.spawn({ target: { kind: 'agent', name: 'finder' }, readOnly: true, toolFilter: { allow: ['read', 'bash'] } })

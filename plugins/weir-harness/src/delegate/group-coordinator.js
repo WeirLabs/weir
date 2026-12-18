@@ -96,6 +96,26 @@ export function createGroupCoordinator(deps, config = {}) {
   const cfg = { ...DEFAULT_SUPERVISION, ...config }
   /** @type {Map<string, { id: string, name: string, group: string, status: string, report: string, retries: number, lastText: string }>} */
   const children = new Map()
+  // A retry belongs to one admission, not to the durable child ID. A staged
+  // message can still be cancelled by the host until inbox acceptance.
+  const pending = new Map()
+  function cancel(child) {
+    const ticket = pending.get(child)
+    if (!ticket) return
+    pending.delete(child)
+    ticket.cancel?.()
+    ticket.abort.abort()
+  }
+  function hold(childId, reason) {
+    const child = children.get(childId)
+    if (!child || child.status !== 'running' || !pending.has(child)) return
+    if (pending.get(child).counted) child.retries--
+    settle(child, 'blocked', reason)
+  }
+  function beginTurn(childId) {
+    const child = children.get(childId)
+    if (child) { cancel(child); child.lastText = '' }
+  }
   /** @type {Map<string, ReturnType<typeof createGroupRecord>>} */
   const groups = new Map()
   /** Settlement notices observed in the parent log, per member id (ordering gate). */
@@ -207,6 +227,7 @@ export function createGroupCoordinator(deps, config = {}) {
   }
 
   function settle(child, status, report) {
+    cancel(child)
     child.status = status
     child.report = report
     deps.onFact?.({ kind: 'settle', childId: child.id, status, report: report ?? '' })
@@ -283,6 +304,8 @@ export function createGroupCoordinator(deps, config = {}) {
     const child = children.get(childId)
     if (!child || child.status === 'completed' || child.status === 'terminated') return 'ignored'
 
+    if (child.status === 'blocked' && deps.holdReason?.(childId)) return 'ignored'
+    cancel(child)
     const kind = reason?.kind
     if (kind === 'completed') {
       const terminal = parseTerminalStatus(child.lastText)
@@ -295,32 +318,6 @@ export function createGroupCoordinator(deps, config = {}) {
         settle(child, 'blocked', `Escalation requested (${escalation.target}): ${escalation.findings}`.trimEnd())
         return 'settled'
       }
-      if (child.retries >= cfg.maxRetries) {
-        settle(child, 'blocked', `Supervised continuation exhausted: the child ended ${cfg.maxRetries} time(s) without a STATUS report.`)
-        deps.onAudit?.(`child ${child.name}: continuation exhausted (no status)`)
-        return 'settled'
-      }
-      child.retries += 1
-      try {
-        await deps.sendTo(childId, NUDGE_MESSAGE)
-      } catch (error) {
-        deps.onAudit?.(`child ${child.name}: nudge delivery failed`)
-        settle(child, 'blocked', `Nudge delivery failed: ${String(error?.message ?? error)}`)
-        return 'settled'
-      }
-      return 'nudged'
-    }
-
-    if (kind === 'error') {
-      if (child.retries >= cfg.maxRetries) {
-        settle(child, 'blocked', `Supervised continuation exhausted: ${cfg.maxRetries} consecutive provider-error retries failed (${reason?.error?.message ?? 'unknown error'}).`)
-        deps.onAudit?.(`child ${child.name}: continuation exhausted (provider errors)`)
-        return 'settled'
-      }
-      child.retries += 1
-      const delay = Math.min(cfg.initialBackoffMs * 2 ** (child.retries - 1), cfg.maxBackoffMs)
-      scheduleRetry(childId, delay)
-      return 'retry-scheduled'
     }
 
     if (kind === 'aborted') {
@@ -334,37 +331,51 @@ export function createGroupCoordinator(deps, config = {}) {
       return 'settled'
     }
 
-    // max-tokens / interrupted / blocked / forked: treat as needs-nudge.
+    const held = deps.holdReason?.(childId)
+    if (held) {
+      settle(child, 'blocked', held)
+      return 'settled'
+    }
     if (child.retries >= cfg.maxRetries) {
-      settle(child, 'blocked', `Supervised continuation exhausted after turn end '${kind}'.`)
+      const report = kind === 'error'
+        ? `Supervised continuation exhausted: ${cfg.maxRetries} consecutive provider-error retries failed (${reason?.error?.message ?? 'unknown error'}).`
+        : kind === 'completed'
+          ? `Supervised continuation exhausted: the child ended ${cfg.maxRetries} time(s) without a STATUS report.`
+          : `Supervised continuation exhausted after turn end '${kind}'.`
+      settle(child, 'blocked', report)
+      deps.onAudit?.(`child ${child.name}: continuation exhausted (${kind === 'error' ? 'provider errors' : 'no status'})`)
       return 'settled'
     }
-    child.retries += 1
-    try {
-      await deps.sendTo(childId, NUDGE_MESSAGE)
-    } catch (error) {
-      deps.onAudit?.(`child ${child.name}: nudge delivery failed`)
-      settle(child, 'blocked', `Nudge delivery failed: ${String(error?.message ?? error)}`)
-      return 'settled'
-    }
-    return 'nudged'
+    const ticket = { abort: new AbortController(), counted: true }
+    pending.set(child, ticket)
+    child.retries++
+    if (kind !== 'error') return deliver(child, ticket, false)
+    const delay = Math.min(cfg.initialBackoffMs * 2 ** (child.retries - 1), cfg.maxBackoffMs)
+    deps.onAudit?.(`child ${child.name}: retry in ${delay}ms`)
+    const dispose = deps.schedule(delay, () => deliver(child, ticket, true))
+    if (typeof dispose === 'function') ticket.cancel = dispose
+    return 'retry-scheduled'
   }
 
-  function scheduleRetry(childId, delay) {
-    deps.onAudit?.(`child ${children.get(childId)?.name}: retry in ${delay}ms`)
-    deps.schedule(delay, () => {
-      const current = children.get(childId)
-      if (!current || current.status !== 'running') return
-      return Promise.resolve()
-        .then(() => deps.sendTo(childId, RETRY_MESSAGE))
-        .catch((error) => {
-          const child = children.get(childId)
-          deps.onAudit?.(`child ${child?.name}: retry delivery failed`)
-          if (child && child.status === 'running') {
-            settle(child, 'blocked', `Retry delivery failed: ${String(error?.message ?? error)}`)
-          }
-        })
-    })
+  async function deliver(child, ticket, retry) {
+    if (ticket.fired || pending.get(child) !== ticket) return 'ignored'
+    ticket.fired = true
+    const held = deps.holdReason?.(child.id)
+    if (held) hold(child.id, held)
+    if (pending.get(child) !== ticket || child.status !== 'running') return 'settled'
+    try {
+      await deps.sendTo(child.id, retry ? RETRY_MESSAGE : NUDGE_MESSAGE, ticket.abort.signal)
+      return 'nudged'
+    } catch (error) {
+      if (pending.get(child) === ticket) {
+        const label = retry ? 'Retry' : 'Nudge'
+        deps.onAudit?.(`child ${child.name}: ${label.toLowerCase()} delivery failed`)
+        settle(child, 'blocked', `${label} delivery failed: ${String(error?.message ?? error)}`)
+      }
+      return 'settled'
+    } finally {
+      if (pending.get(child) === ticket) pending.delete(child)
+    }
   }
 
   /** resume_agent: blocked → running with resume context. */
@@ -374,14 +385,21 @@ export function createGroupCoordinator(deps, config = {}) {
     if (child.status !== 'blocked') {
       throw new Error(`resume_agent: child "${child.name}" is ${child.status}, not blocked`)
     }
+    const admission = deps.prepareResume?.(child.id)
+    const ticket = { abort: new AbortController(), counted: false }
+    pending.set(child, ticket)
     const { retries, lastText, report } = child
     child.retries = 0
     child.lastText = ''
     child.status = 'running'
     deps.onFact?.({ kind: 'resume', childId: child.id })
     try {
-      await (deps.resumeTo ?? deps.sendTo)(child.id, renderResumeMessage(context))
+      admission?.check()
+      await (deps.resumeTo ?? deps.sendTo)(child.id, renderResumeMessage(context), ticket.abort.signal)
+      if (pending.get(child) === ticket) pending.delete(child)
     } catch (error) {
+      admission?.rollback()
+      if (pending.get(child) !== ticket) throw error
       child.retries = retries
       child.lastText = lastText
       // Counter the tentative resume fact; the next process must also rebuild
@@ -398,6 +416,7 @@ export function createGroupCoordinator(deps, config = {}) {
     const child = memberByRef(ref)
     if (!child) throw new Error(`terminate_agent: no supervised child named "${ref}"`)
     if (child.status === 'terminated') return { id: child.id, name: child.name, status: child.status, interrupted: false }
+    cancel(child)
     const wasRunning = child.status === 'running'
     if (wasRunning) deps.interruptChild(child.id)
     child.status = 'terminated'
@@ -488,6 +507,8 @@ export function createGroupCoordinator(deps, config = {}) {
   }
 
   return {
+    hold, beginTurn,
+    dispose() { for (const child of pending.keys()) cancel(child) },
     registerMember,
     assertGroupAvailable,
     sealGroup,
