@@ -18,6 +18,7 @@ export const scripts = {
 // Joint-only cases are deliberately outside the frozen baseline CLI's list.
 const compact = ['compact_context', { goal: 'Verify checkpoint' }]
 export const jointScripts = {
+  selection: [start, active, done, ['timeline_read', {}], pull],
   plain: [start, active, pull], seed: [start, active, pull], restore: [],
   blocked: [start, active, tasks({ id: 'a', status: 'blocked', note: 'External input needed' }), pull],
   stop: [start, active, ['stop_continuation', { reason: 'Waiting for access' }]],

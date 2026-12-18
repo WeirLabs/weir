@@ -13,7 +13,7 @@ const windows = process.platform === 'win32'
 export function cliCommand(launcher, node = process.env.WEIR_IT_NODE ?? process.execPath) {
   return launcher.kind === 'exec' ? [launcher.path] : [node, launcher.path]
 }
-export function boot(preset, name, { launcher = resolveDshLauncher(), node, root = mkdtempSync(join(here, '.run-')), resume, joint = false } = {}) {
+export function boot(preset, name, { launcher = resolveDshLauncher(), node, root = mkdtempSync(join(here, '.run-')), resume, joint = false, select } = {}) {
   const cwd = join(root, 'ws')
   const home = join(root, 'home')
   const profile = join(home, 'profiles', 'weir-it')
@@ -54,7 +54,7 @@ exec "$NOTIFY_NODE" -e 'require("node:fs").appendFileSync(process.env.NOTIFY_LOG
   if (!mirror) insert.unshift({ id: 'cordis-host-runner', name: '@deepseek-ai/dsh-cordis-host-runner' })
   if (allowsTodo(name)) patch.push({ id: 'timeline-experimental', config: { allowTodo: true } })
   if (name === 'report') patch.push({ id: 'timeline-experimental', config: { intervalMs: 60000 } })
-  if (preset === 'plain') insert.push({ id: 'preset-plain', name: '@deepseek-ai/dsh-agent-preset',
+  if (preset === 'plain' || select === 'plain') insert.push({ id: 'preset-plain', name: '@deepseek-ai/dsh-agent-preset',
     config: { id: 'plain', plugins: [{ id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: 'Ordinary assistant.' } }] } })
   if (name === 'restore' && !mirror) insert.push(
     { id: 'it-workspace', name: '@deepseek-ai/dsh-workspace' },
@@ -80,6 +80,7 @@ exec "$NOTIFY_NODE" -e 'require("node:fs").appendFileSync(process.env.NOTIFY_LOG
     ...(windows && { USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root, TEMP: root, TMP: root,
       SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, PATHEXT: process.env.PATHEXT }),
     WEIR_IT_ROOT: root, WEIR_IT_TRACE: join(root, 'events.jsonl'), TIMELINE_TRACE: trace, TIMELINE_PRESET: preset, TIMELINE_CASE: name,
+    ...(select && { TIMELINE_SELECT: select }),
     ...(notify && { NOTIFY_LOG: log }),
     ...(notify && !windows && { PATH: `${root}:${process.env.PATH}`, NOTIFY_NODE: process.execPath }),
     ...(joint && { TIMELINE_JOINT: '1' }), ...(resume && { TIMELINE_RESUME: resume, WEIR_IT_BLACKBOARD_FORK: '1' }),

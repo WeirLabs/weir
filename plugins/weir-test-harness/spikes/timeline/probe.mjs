@@ -142,6 +142,11 @@ export function apply(ctx) {
       agent = handle.agent
       try {
         let steps, timing
+        let selection
+        if (test === 'selection') {
+          selection = { node: process.version, composed: registry.composedPreset(agent.ctx), selected: registry.presetForSession(agent.session) }
+          if (process.env.TIMELINE_SELECT) selection.committed = await registry.select(agent, process.env.TIMELINE_SELECT)
+        }
         const restore = async () => {
           const resumeSessionId = agent.id
           await handle.dispose()
@@ -168,6 +173,7 @@ export function apply(ctx) {
         const turns = agent.session.snapshotEvents().filter(e => e.type === 'turn/end').map(e => e.data.reason.kind)
         const row = { started: ctx.get('profileContext').startedBundles, versions: versions(ctx), composed: registry.composedPreset(agent.ctx) ?? null,
           selected: registry.presetForSession(agent.session) ?? null, host: ctx.tools.getAll().map(tool => tool.name).sort(), requests, turns, steps, retry: timing, quietMs: Date.now() - idle, reports, results, inbox, final: cut() }
+        if (selection) row.selection = selection
         if (joint) Object.assign(row, probe.finish(), { quiet: { before, after: { requests: requests.length, inbox: inbox.length } } })
         writeFileSync(process.env.TIMELINE_TRACE, JSON.stringify(row))
         return {}
