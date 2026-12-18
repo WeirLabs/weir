@@ -174,6 +174,7 @@ const apply = (ctx, config = {}) => {
       agents: ctx.get('agents'),
       jobs: delegateJobs,
       coordinatorFor,
+      scopeFor: agent => ctx.get?.('weirTaskExecution')?.scopeFor(agent),
       lanes,
       tasteBroker,
       // Live resolver (read per spawn): the composition's restrictable tool

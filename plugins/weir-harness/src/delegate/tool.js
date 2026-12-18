@@ -5,6 +5,7 @@ import { parseEscalation } from './escalate.js'
 import { continuableLane, oneShotLane, spawnGuardedChild, supervisedLane } from './spawn-adapter.js'
 import { contentText } from '../shared/content-text.js'
 import { BATCH_LIMIT, delegatePlan, IMPLICIT_GROUP_PREFIX, MODES } from './arguments.js'
+import { preflightTimeline } from './timeline.js'
 
 export const DELEGATE_TOOL_NAME = 'delegate'
 
@@ -35,6 +36,7 @@ Start each prompt with TASK: <imperative>, then specify DELIVERABLE, SCOPE, VERI
  * @property {object | undefined} jobs - ctx.jobs when mounted
  * @property {(parentAgent: object) => object} coordinatorFor - supervised group coordinator for one parent agent
  * @property {object | undefined} agents - ctx.agents (live agent lookup by child id)
+ * @property {(parent: object) => any} [scopeFor] - current execution scope; never inferred from the prompt
  * @property {() => any} [lanes] - live getter for the weirWorktreeLanes service (absent = no lane support)
  * @property {() => any} [tasteBroker] - live getter for the optional profile taste service
  * @property {() => Set<string> | undefined} [restrictableNames] - live resolver for the composition's restrictable tool names (ctx.tools.view); intersects CHILD_DENY_TOOLS at spawn because tools.restrict() rejects unknown deny names
@@ -56,6 +58,11 @@ export function createDelegateTool(deps) {
     name: { type: 'string', description: 'Stable child handle and label.' },
     task_summary: { type: 'string', description: 'One-line label when name is omitted.' },
     worktree: { type: 'string', description: 'Lane id from worktree_open; blank inherits.' },
+    timeline: {
+      type: 'object', additionalProperties: false, required: ['tree', 'tasks'],
+      description: 'Bind eligible leaves in your current Timeline scope. Batch items inherit or replace the entire reference. Verify delivery before updating the tree.',
+      properties: { tree: { type: 'string' }, tasks: { type: 'array', minItems: 1, uniqueItems: true, items: { type: 'string' } } },
+    },
     mode: { type: 'string', enum: MODES, description: 'Default one-shot waits; continuable returns immediately. Omit for group.' },
   }
   return {
@@ -99,6 +106,7 @@ export function createDelegateTool(deps) {
       }
 
       const { batch, background, groupName, items } = delegatePlan(args)
+      preflightTimeline(items, batch, deps, exec.agent)
 
       // Batch preflight (task 7.2): one snapshot revision for the whole
       // batch, ANY load_skills failure rejects everything with zero spawns —
