@@ -178,3 +178,8 @@ test('the bundled debug presentation is localized; Studio offers duplication but
     assert.equal(findAll(editor, node => node.tag === ui.Button && textOf(node) === duplicate).length, 1)
   }
 })
+
+test('the existing mode switch covers task continuation in both locales', async () => {
+  assert.equal((await kit('en')).t('todo'), 'Allow automatic task continuation')
+  assert.equal((await kit('zh')).t('todo'), '允许任务自动续推')
+})
