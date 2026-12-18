@@ -9,16 +9,18 @@
 
 ### Added
 
-- Weir 和 Weir 创造模式支持 DSH 可选的 Timeline。[任务自动续推](docs/features/todo-continuation.md)只跟进本次接手的工作，查看进度、切换任务树或重开会话不会重启旧任务。没有新进展时只提醒复核一次。
-- [委派](docs/features/category-delegation.md)可关联时间线任务。暂停会阻止相关自动派发和重试；子代理在下一安全点让行。主代理核对报告和车道检查后再更新任务。
+- Weir 和 Weir 创造模式支持 DSH 时间线（Timeline）。例如，指定「只继续后端」时，[任务自动续推](docs/features/todo-continuation.md)不会带上其他分支。查看进度、切换任务树或重开会话不会重启旧任务；没有新进展时只提醒复核一次。未启用时间线时仍使用原生待办。
+- [委派](docs/features/category-delegation.md)可关联时间线任务。暂停某个分支后，相关的自动派发和重试随即停止，子代理在下一个安全点暂停，其他独立分支仍可继续。主代理核对报告和车道检查后再更新任务。
 
 ### Changed
 
-- [设置](docs/features/settings-page.md)沿用原有开关和上限。普通补推与实际投递的错误重试共享总额度，撤销预约不扣次数。压缩交接和[会话面板](docs/features/session-status.md)只展示当前来源。
+- [任务自动续推设置](docs/features/settings-page.md)沿用原有开关和上限，无需迁移。普通续推和实际发出的错误重试共用总次数，已取消的重试不计次。
+- 在[会话面板 → Weir](docs/features/session-status.md)可查看当前任务来源、等待原因和重试时间。压缩交接只保留本次交办的范围。
 
 ### Fixed
 
 - 修复 Timeline 接管后仍按旧待办续推，以及只使用任务树时漏推的问题。等待重试、暂停、停滞或尚未验收不再被当成[任务完成](docs/features/notify.md)。
+- 修复已有 Weir 会话时，从 3.0.3 在桌面端[更新](docs/features/npm-distribution.md)可能因通知模块加载失败而自动恢复旧版的问题。
 
 ## [3.0.3] - 2026-12-18
 
