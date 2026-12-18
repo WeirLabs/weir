@@ -1,0 +1,237 @@
+// Execution is a live grant, not an attribute of a selected/persisted tree.
+import { readCut } from './projections.js'
+
+const writers = ['timeline_tree', 'timeline_tasks', 'todo_write']
+const same = (a, b) => a.length === b.length && a.every((value, i) => value === b[i])
+const covers = (control, path) => control.root === null || path.has(control.root)
+const present = (tree, id) => tree.paths.has(id) && !tree.parents.has(id)
+const runnable = status => status === 'active' || status === 'pending'
+const approved = control => control.status === 'applied' && control.delivery === 'accepted'
+const token = () => Symbol('task execution')
+
+export function emptyScope(epoch = null, revoked = true) {
+  return { epoch, tree: null, eligible: [], paused: [], active: [], blocked: [], done: [], revoked }
+}
+
+function changedPatch(task, previous, patch) {
+  return task && (patch.status === undefined || task.status === patch.status) &&
+    (patch.note === undefined || task.note === patch.note.trim()) && (!previous ||
+    ['title', 'description', 'details', 'note', 'status', 'parent', 'timeShare'].some(k => task[k] !== previous[k]) ||
+    !same(task.done, previous.done))
+}
+
+// The public control sequence is append ordered. Supersession on an overlap
+// must not release the rest of a wider pause. Only a locally witnessed and
+// applied uptake can lift a fence; an old applied resume never grants work.
+function paused(tree, id, resumed) {
+  if (tree.tasks.get(id).status === 'paused') return true
+  const path = tree.paths.get(id)
+  let held = false
+  for (const control of tree.controls) {
+    if (!covers(control, path)) continue
+    if (control.action === 'pause') held = true
+    else if (approved(control) && resumed.has(control.id)) held = false
+  }
+  return held
+}
+
+export function createScope(ctx, agent, invalidate) {
+  let epoch = token(), version = token(), input = false, owner = null, draft = null, grant = null
+  let revoked = false, fault = null, previous, todoValue, writeCount = 0
+  const calls = new Map(), seen = new Set(), freshControls = new Set(), resumed = new Set()
+  let knownControls = new Set(), resumeRequests = new Set()
+
+  function touch(replace = false) {
+    if (replace) epoch = token()
+    version = token()
+    invalidate()
+  }
+  function revoke(reason, transition = false) {
+    revoked = !!owner || !!grant || revoked
+    owner = draft = grant = todoValue = null
+    if (!transition) calls.clear()
+    else for (const [key, call] of calls) {
+      // A single observed transition may belong to the executing start or
+      // explicit cross-tree write. A second change is ambiguous (including ABA).
+      if (call.selected || call.conflict || call.name === 'todo_write') calls.delete(key)
+      else call.selected = transition
+    }
+    fault = reason
+    touch(true)
+  }
+  function reset() {
+    input = true
+    revoked = false
+    owner = draft = grant = todoValue = fault = null
+    resumeRequests = new Set(freshControls)
+    freshControls.clear()
+    calls.clear()
+    touch(true)
+  }
+  function interrupt(queued = false) {
+    input = false
+    if (!queued) freshControls.clear()
+    resumeRequests.clear()
+    revoke(null)
+  }
+  function newTurn() {
+    calls.clear()
+    if (owner === 'todo') { owner = todoValue = null; touch(true) }
+  }
+
+  function sample() {
+    const cut = readCut(ctx, agent)
+    const tree = cut.view?.selected
+    if (cut.view) {
+      const ids = new Set()
+      for (const candidate of cut.view.trees.values()) for (const control of candidate.controls) {
+        ids.add(control.id)
+        if (previous && !knownControls.has(control.id) && control.action === 'resume' && control.status === null) freshControls.add(control.id)
+      }
+      knownControls = ids
+    }
+    const prior = previous
+    previous = cut
+    if (prior) {
+      const changed = !same(prior.definitions, cut.definitions) || prior.todo !== cut.todo
+      const policy = cut.planning !== prior.planning || cut.disabled !== prior.disabled
+      const lost = owner === 'timeline' && (!cut.view || !same(prior.definitions, cut.definitions)) ||
+        owner === 'todo' && (cut.todos === undefined || prior.todo !== cut.todo || (!prior.timeline && cut.timeline))
+      if (lost || cut.planning !== false && owner) revoke(cut.planning ? 'plan' : 'source')
+      else if (policy || changed) {
+        calls.clear()
+        if (!cut.view || !same(prior.definitions, cut.definitions)) draft = null
+        touch()
+      }
+    }
+    if (draft && (draft.id !== tree?.id || draft.createdAt !== tree.createdAt)) draft = null
+    if (grant && (grant.id !== tree?.id || grant.createdAt !== tree.createdAt)) revoke('scope', tree?.id ?? false)
+    if (grant) {
+      const controls = tree.controls.map(c => JSON.stringify([c.id, c.action, c.root]))
+      if (!same(grant.controls, controls.slice(0, grant.controls.length))) revoke('projection')
+      else {
+        let narrowed = false
+        for (const [id, path] of grant.paths) {
+          const current = tree.paths.get(id)
+          if (!current || !same(path, pathOf(tree, id))) {
+            grant.paths.delete(id)
+            narrowed = true
+          }
+        }
+        if (narrowed || controls.length !== grant.controls.length) {
+          grant.controls = controls
+          touch()
+        }
+      }
+    }
+    return cut
+  }
+  function pathOf(tree, id) {
+    return [...tree.paths.get(id)].flatMap(key => [key, tree.tasks.get(key).createdAt])
+  }
+  function describe(cut) {
+    const source = owner ?? (cut.timeline && cut.view ? 'timeline' : cut.todo && cut.todos !== undefined && !cut.partial ? 'todo' : null)
+    const problem = cut.planning === null ? 'projection' : fault ?? (!source && (cut.partial || cut.timeline || cut.todo) ? 'source' : null)
+    const scope = emptyScope(epoch, revoked || !!problem || !input)
+    const pending = []
+    if (grant && !problem && input) {
+      const tree = cut.view.selected
+      scope.tree = tree.id
+      for (const id of grant.paths.keys()) {
+        if (!present(tree, id)) continue
+        const { status } = tree.tasks.get(id)
+        if (status === 'done') scope.done.push(id)
+        else if (paused(tree, id, resumed)) scope.paused.push(id)
+        else if (status === 'pending') pending.push(id)
+        else scope[status].push(id)
+      }
+      scope.eligible = [...scope.active, ...pending]
+      if (!grant.paths.size) scope.revoked = true
+    }
+    const todos = owner === 'todo' && JSON.stringify(cut.todos) === todoValue ? cut.todos : null
+    return { source, scope, pending, todos, problem, version, cut }
+  }
+  function begin(exec) {
+    if (!writers.includes(exec.name) || !input || !exec.callId || exec.parent || exec.rootCallId !== exec.callId) return
+    const cut = sample()
+    const def = exec.name === 'todo_write' ? cut.todo : cut.definitions[writers.indexOf(exec.name)]
+    if (cut.planning !== false || !def || def !== exec.definition || !exec.token || exec.name !== 'todo_write' && seen.has(exec.callId)) return
+    if (exec.name !== 'todo_write') seen.add(exec.callId)
+    if (calls.size) for (const other of calls.values()) other.conflict = true
+    calls.set(exec.token, { name: exec.name, id: exec.callId, args: exec.arguments, cut, writeCount, conflict: !!calls.size })
+  }
+  function finish(exec, result) {
+    const call = calls.get(exec.token)
+    if (!call) return
+    const after = sample()
+    if (!calls.delete(exec.token) || call.conflict || call.id !== exec.callId || exec.signal.aborted ||
+        call.name !== exec.name || result?.isError !== false || !result.value || after.planning !== false || !input) return
+    const { args, cut } = call
+    if (call.name === 'todo_write') {
+      if (owner === 'timeline' || after.partial || after.todos == null || writeCount !== call.writeCount + 1) return
+      const expected = args.todos.map(item => ({ content: item.content.trim(), status: item.status }))
+      if (JSON.stringify(expected) !== JSON.stringify(after.todos) || JSON.stringify(result.value.todos) !== JSON.stringify(expected)) return
+      const replace = owner !== 'todo'
+      owner = 'todo'; fault = null; revoked = false; todoValue = JSON.stringify(expected)
+      touch(replace)
+      return
+    }
+    const tree = after.view?.selected
+    if (!tree || !cut.view || call.selected && call.selected !== tree.id) return
+    const value = JSON.parse(result.value.content)
+    if (call.name === 'timeline_tree') {
+      if (args.action === 'start' && tree.id === value.activeTree && !cut.view.trees.has(tree.id) && !tree.tasks.size) {
+        draft = { id: tree.id, createdAt: tree.createdAt }
+      }
+      return
+    }
+    const before = cut.view.trees.get(args.tree?.trim() ?? cut.view.selected?.id)
+    const receipt = result.value.receipt
+    if (before?.id !== tree.id || before.createdAt !== tree.createdAt || value.tree !== tree.id ||
+        receipt?.version !== 1 || receipt.tree !== tree.id || receipt.at !== tree.at) return
+    const changed = new Map()
+    for (const patch of args.tasks) {
+      const id = patch.id.trim()
+      if (changedPatch(tree.tasks.get(id), before.tasks.get(id), patch)) changed.set(id, patch)
+    }
+    if (!changed.size) return
+    const started = [...changed].filter(([id, patch]) => present(tree, id) && tree.tasks.get(id).status === 'active' &&
+      (patch.status === 'active' || patch.done) && (before.tasks.get(id)?.status !== 'active' ||
+        patch.note?.trim() && before.tasks.get(id)?.note !== patch.note.trim()))
+    if (!grant && started.length) {
+      const explicit = [...changed].filter(([id, patch]) => present(tree, id) && runnable(patch.status) && patch.note?.trim())
+      const controls = tree.controls.filter(control => control.action === 'resume' && resumeRequests.has(control.id))
+      const allowed = new Set()
+      if (resumeRequests.size) {
+        for (const control of controls) {
+          if (!approved(control) || before.controls.find(c => c.id === control.id)?.status === 'applied') continue
+          if (!started.some(([id]) => covers(control, tree.paths.get(id)))) continue
+          resumed.add(control.id)
+          for (const [id, path] of tree.paths) if (covers(control, path)) allowed.add(id)
+        }
+      } else if (draft) {
+        for (const id of tree.paths.keys()) allowed.add(id)
+      } else if (started.some(([id, patch]) => patch.status === 'active' && patch.note?.trim())) {
+        for (const [id] of explicit) allowed.add(id)
+      }
+      if (started.some(([id]) => allowed.has(id) && !paused(tree, id, resumed))) {
+        grant = { id: tree.id, createdAt: tree.createdAt, controls: tree.controls.map(c => JSON.stringify([c.id, c.action, c.root])),
+          paths: new Map([...allowed].map(id => [id, pathOf(tree, id)])) }
+        owner = 'timeline'; fault = draft = todoValue = null; revoked = false
+        touch(true)
+      }
+    }
+    if (!grant) return
+    // New decomposition may inherit membership, never a moved historical node.
+    for (const id of changed.keys()) {
+      if (before.tasks.has(id) || !tree.paths.has(id)) continue
+      const ancestor = [...tree.paths.get(id)].find(key => before.tasks.has(key) || !changed.has(key))
+      if (grant.paths.has(ancestor)) grant.paths.set(id, pathOf(tree, id))
+    }
+    const ids = [...changed.keys()].filter(id => grant.paths.has(id) && present(tree, id))
+    if (ids.length) ctx.get('weirSupervisionEvidence')?.tasksUpdated?.(agent, describe(after).scope, ids)
+    touch()
+  }
+  return { sample, describe, begin, finish, reset, interrupt, newTurn, wrote: () => { writeCount++ },
+    read: () => describe(sample()), get version() { return version } }
+}

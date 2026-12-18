@@ -172,7 +172,10 @@ export async function mountPreset(t, preset) {
       await within(agent, source, () => hook.handler({ agent }))
     }
   }
-  for (const agent of [root, child]) await dispatch('hashline-edit', 'agent/created', agent)
+  for (const agent of [root, child]) {
+    await dispatch('hashline-edit', 'agent/created', agent)
+    await dispatch('todo-driver', 'agent/created', agent)
+  }
   const visible = (agent = root) => agent.scope.visible(agent)
   const get = (name, agent = root) => visible(agent).find(row => row.tool.name === name)?.tool
   const lookup = (name, agent = root) => agent.scope.lookup(name, agent)

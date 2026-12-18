@@ -7,7 +7,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply as applyIntentGate } from '../src/intent-gate/index.js'
-import { apply as applyTodoDriver } from '../src/todo-driver/index.js'
+import { harness as taskHarness } from './helpers/task-execution.js'
 import { apply as applyHashline } from '../src/hashline-edit/index.js'
 import { updateVolatile } from '../src/vendor/cosmokit.js'
 import { OBSERVATION_MASKING_DEFAULTS } from '../src/context-guard/observation-masking.js'
@@ -512,30 +512,12 @@ describe('settings overlays in modules', () => {
     expect(typeof handlers['agent/pre-step']).toBe('function')
   })
 
-  it('todo-driver lets the settings overlay win over row config', () => {
-    const handlers = {}
-    const ctx = {
-      tools: { register: () => {} },
-      agents: { get: () => undefined },
-      get: (key) => (key === 'weirSettings' ? { get: (section) => (section === 'todoDriver' ? { maxConsecutive: 1 } : undefined) } : undefined),
-      on: (event, handler) => {
-        handlers[event] = handler
-      },
-      emit: () => {},
-      logger: { warn: () => {} },
+  it('todo-driver lets the settings overlay win over row config', async t => {
+    const h = taskHarness(t, { timeline: false, list: true, settings: { maxConsecutive: 1 }, config: { maxConsecutive: 8 } })
+    for (let n = 0; n < 3; n++) {
+      h.start('runtime'); h.write(); await h.boundary(); h.end({ kind: 'completed' })
     }
-    applyTodoDriver(ctx, { maxConsecutive: 8 })
-    // fire three completed turns with remaining todos: only one continuation allowed
-    const steers = []
-    const session = { id: 's1', snapshotEvents: () => [{ type: 'todo/write', data: { todos: [{ content: 'x', status: 'pending' }] } }] }
-    const agent = { id: 's1', steer: (message) => steers.push(message), session }
-    handlers['session/event'](session, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
-    handlers['agent/turn-stopping']({ agent, turn: 1, signal: new AbortController().signal })
-    handlers['session/event'](session, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
-    handlers['agent/turn-stopping']({ agent, turn: 2, signal: new AbortController().signal })
-    handlers['session/event'](session, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
-    handlers['agent/turn-stopping']({ agent, turn: 3, signal: new AbortController().signal })
-    expect(steers).toHaveLength(1)
+    expect(h.steers).toHaveLength(1)
   })
 
   it('hashline-edit lets the settings overlay re-enable stock edit over the row default', () => {
