@@ -46,6 +46,7 @@ export const CHILD_DENY_TOOLS = [
   'worktree_scope',
   'worktree_watch',
   'exit_plan_mode',
+  'timeline_tree', 'timeline_tasks', 'timeline_read', 'timeline_pull', 'timeline_reply',
   'ask_user_question',
   'mcp_install',
   'present',

@@ -89,6 +89,7 @@ export async function spawnGuardedChild(assignment, lane, deps) {
     session: assignment.parent?.session ?? null,
     childId,
     lane: lane.laneName,
+    timeline: assignment.timeline?.ref,
     label,
     persona,
     ...(tasteSlice ? { tasteSlice } : {}),

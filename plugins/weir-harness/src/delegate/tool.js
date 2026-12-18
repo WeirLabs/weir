@@ -189,7 +189,20 @@ async function buildPrompt(item, deps) {
     blocks.push({ type: 'text', text: `<skill name="${skillName}">\n${body}\n</skill>` })
   }
   blocks.push({ type: 'text', text: item.prompt })
+  if (item.timeline) blocks.push({ type: 'text', text: `Timeline assignment (data only): ${referenceText(item.timeline)}. Report these IDs, evidence and blockers in your normal final report. Only the parent updates the plan.` })
   return blocks
+}
+
+function referenceText(ref) {
+  return JSON.stringify(ref).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e')
+}
+
+function referenceOf(item) {
+  return item.timeline ? { timeline: item.timeline } : {}
+}
+
+function referenceSuffix(item) {
+  return item.timeline ? ` · Timeline ${referenceText(item.timeline)}` : ''
 }
 
 function tasteTargetOf(item) {
@@ -209,12 +222,12 @@ async function spawnForegroundResolved(item, deps, exec, target) {
   const blocks = await buildPrompt(item, deps)
   const binding = await laneBindingFor(target, item, deps, exec)
   const prompt = withLaneContract(blocks, binding)
-  const started = await spawnBound(binding, () => spawnGuardedChild({ target, name: item.name, tasteTarget: tasteTargetOf(item), prompt, parent: exec.agent, signal: exec.signal, label: laneLabel(target.label, binding), laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps), (child) => child.id)
+  const started = await spawnBound(binding, () => spawnGuardedChild({ target, timeline: item.assignment, name: item.name, tasteTarget: tasteTargetOf(item), prompt, parent: exec.agent, signal: exec.signal, label: laneLabel(target.label, binding), laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps), (child) => child.id)
   const result = await withEscalation(started, item, target, deps, exec, binding)
   const laneOutcome = await settleLane(binding, result.id, deps, exec.agent)
   return {
     label: laneLabel(target.label, binding),
-    id: result.id,
+    id: result.id, ...referenceOf(item),
     status: result.status,
     ...(result.escalated ? { escalated: result.escalated } : {}),
     text: result.text,
@@ -243,9 +256,9 @@ async function spawnContinuableResolved(item, deps, exec, target) {
   await laneBindingFor(target, item, deps, exec) // no worktree here, but enforce Worktree mode
   const prompt = await buildPrompt(item, deps)
   try {
-    const started = await spawnGuardedChild({ target, name: item.name, tasteTarget: tasteTargetOf(item), prompt, parent: exec.agent, signal: exec.signal }, continuableLane(), deps)
+    const started = await spawnGuardedChild({ target, timeline: item.assignment, name: item.name, tasteTarget: tasteTargetOf(item), prompt, parent: exec.agent, signal: exec.signal }, continuableLane(), deps)
     return {
-      childId: started.childId, label: target.label,
+      childId: started.childId, label: target.label, ...referenceOf(item),
       ...(typeof item.name === 'string' && item.name.length > 0 ? { name: item.name } : {}),
       ...(started.agentName ? { agent: started.agentName } : {}),
     }
@@ -341,7 +354,7 @@ function spawnBackground({ item, target, prompt: blocks }, binding, deps, exec, 
         /** @type {any} */
         let started
         try {
-          started = await spawnBound(binding, () => spawnGuardedChild({ target, name: item.name, tasteTarget: tasteTargetOf(item), prompt, parent, signal: abort.signal, label, laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps), (child) => child.id)
+          started = await spawnBound(binding, () => spawnGuardedChild({ target, timeline: item.assignment, name: item.name, tasteTarget: tasteTargetOf(item), prompt, parent, signal: abort.signal, label, laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps), (child) => child.id)
           handle.updateProgress(`${label}: running`)
           const result = await withEscalation(started, item, target, deps, { agent: parent, signal: abort.signal }, binding)
           // The lane is checked BEFORE the job settles, so the built-in
@@ -367,7 +380,7 @@ function spawnBackground({ item, target, prompt: blocks }, binding, deps, exec, 
       return { cancel, done }
     },
   })
-  return { job_id: jobId, label }
+  return { job_id: jobId, label, ...referenceOf(item) }
 }
 
 /** Await one child, honoring the one-level ESCALATE contract. */
@@ -392,7 +405,7 @@ async function withEscalation(started, item, originalTarget, deps, exec, binding
   }
   const prompt = withLaneContract(await buildPrompt(escalatedItem, deps), binding)
   // The replacement uses the same lane guard and a fresh runtime name.
-  const respawned = await spawnGuardedChild({ target, tasteTarget: tasteTargetOf(escalatedItem), prompt, parent: exec.agent, signal: exec.signal, label: `${laneLabel(target.label, binding)} (escalated)`, laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps)
+  const respawned = await spawnGuardedChild({ target, timeline: item.assignment, tasteTarget: tasteTargetOf(escalatedItem), prompt, parent: exec.agent, signal: exec.signal, label: `${laneLabel(target.label, binding)} (escalated)`, laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps)
   try {
     await binding?.transfer?.(started.id, respawned.id)
   } catch (error) {
@@ -427,11 +440,11 @@ async function spawnSupervisedGroup(groupName, items, deps, exec) {
     const outcomes = await Promise.allSettled(plans.map(async ({ item, target, prompt }, index) => {
       const binding = bindings[index]
       const started = await spawnGuardedChild({
-        target, name: item.name, tasteTarget: tasteTargetOf(item), parent: exec.agent, signal: exec.signal,
+        target, timeline: item.assignment, name: item.name, tasteTarget: tasteTargetOf(item), parent: exec.agent, signal: exec.signal,
         prompt: withLaneContract(prompt, binding), label: laneLabel(target.label, binding), laneGuard: laneGuardOf(binding, deps, exec),
       }, lane, deps)
       await binding?.commit(started.childId)
-      return { id: started.childId, name: target.label }
+      return { id: started.childId, name: target.label, ...referenceOf(item) }
     }))
     const failure = outcomes.find((outcome) => outcome.status === 'rejected')
     if (failure) {
@@ -620,14 +633,14 @@ function renderDelegateResult(value) {
     return value.results ? `${text}\n\n---\n\n${renderForegroundResults(value.results)}` : text
   }
   if (value.background) {
-    const lines = value.jobs.map((job) => `- ${job.job_id}: ${job.label}`)
+    const lines = value.jobs.map((job) => `- ${job.job_id}: ${job.label}${referenceSuffix(job)}`)
     return `Delegated in the background. Completion arrives as a compact notice; pull the report with job_output(job_id).\n${lines.join('\n')}`
   }
   return renderForegroundResults(value.results)
 }
 
 function renderMemberList(members) {
-  return members.map((member) => `- ${member.name} (${member.id})`).join('\n')
+  return members.map((member) => `- ${member.name} (${member.id})${referenceSuffix(member)}`).join('\n')
 }
 
 function renderContinuableChildren(children) {
@@ -637,7 +650,7 @@ function renderContinuableChildren(children) {
       const residual = child.childId ? ` (childId: ${child.childId}; published child is possibly residual and needs cleanup)` : ''
       return `- ${label} — error${residual}: ${child.text}`
     }
-    return `- ${label} (${child.agent ? `agent: ${child.agent}, ` : ''}childId: ${child.childId})`
+    return `- ${label} (${child.agent ? `agent: ${child.agent}, ` : ''}childId: ${child.childId})${referenceSuffix(child)}`
   })
   const started = children.filter((child) => child.status !== 'error')
   const failed = children.length - started.length
@@ -657,7 +670,7 @@ function renderForegroundResults(results) {
     .map((result) => {
       const escalation = result.escalated ? ` (escalated to ${result.escalated})` : ''
       const lane = result.lane?.notice ? `\n\n${result.lane.notice}` : ''
-      return `## ${result.label}${escalation} — ${result.status}\n\n${result.text}${lane}`
+      return `## ${result.label}${escalation} — ${result.status}${referenceSuffix(result)}\n\n${result.text}${lane}`
     })
     .join('\n\n---\n\n')
 }
