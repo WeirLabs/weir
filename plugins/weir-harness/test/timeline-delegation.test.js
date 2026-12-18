@@ -357,3 +357,31 @@ test('a delayed old report cannot release a resumable lane or settle its next ru
   end(h, agent, 'completed', 'STATUS: completed\nREPORT: fresh', 2)
   assert.equal((await h.call('supervised_status', {})).children[0].report, 'fresh')
 })
+
+test('a late completion cannot terminalize a paused standby member or release its lane', async t => {
+  const h = mounted(t)
+  await h.run({ ...item, group: 'g', timeline: ref('a') })
+  const agent = h.children[0].agent
+  end(h, agent, 'error')
+  h.scope.paused.push('a'); h.change()
+  end(h, agent, 'completed', 'STATUS: completed\nREPORT: delayed', 2)
+  assert.equal(h.evidence.childStatusFor(parent, agent.id), 'blocked')
+  assert.match((await h.call('supervised_status', {})).children[0].report, /paused/)
+})
+
+test('a stale activation end does not prove quiescence for a replacement run', async t => {
+  const h = mounted(t)
+  const settled = []
+  h.services.weirWorktreeLanes = { childSettled: id => settled.push(id) }
+  await h.run({ ...item, group: 'g', timeline: ref('a') })
+  const agent = h.children[0].agent
+  const event = { id: agent.id, parentSessionId: parent.id, runId: 'current' }
+  h.handlers['subagent/start'](event)
+  end(h, agent, 'completed', 'STATUS: completed\nREPORT: done')
+  h.handlers['subagent/end']({ ...event, runId: 'earlier' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(settled, [])
+  h.handlers['subagent/end'](event)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(settled, [agent.id])
+})

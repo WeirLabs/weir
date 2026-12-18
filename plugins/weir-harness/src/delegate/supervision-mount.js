@@ -90,7 +90,12 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
     if (record?.agent && record.agent !== agent) return
     runtimeFor(agent.id, agent).resolve()
   })
+  const offStart = ctx.on('subagent/start', ({ id, runId }) => {
+    if (runId && !endedRuns.get(id)?.has(runId)) runtimeFor(id).runId = runId
+  })
   const offEnd = ctx.on('subagent/end', ({ id, runId }) => {
+    const expected = quiescence.get(id)?.runId
+    if (expected && expected !== runId) return
     if (runId) {
       const runs = endedRuns.get(id) ?? new Set()
       if (runs.has(runId)) return
@@ -200,7 +205,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
             // Runtime quiescence is the ONLY gate: the retired Edit Lock
             // disposition acknowledgement used to join here as well.
             void runtime.promise
-              .then(() => { if (isCurrent()) return onChildSettled?.(fact.childId, parent) })
+              .then(() => { if (isCurrent() && quiescence.get(fact.childId) === runtime) return onChildSettled?.(fact.childId, parent) })
               .catch(error => {
                 const note = `child ${fact.childId}: terminal handoff failed; lane remains bound: ${error?.message ?? error}`
                 ctx.logger?.warn?.(note)
@@ -372,7 +377,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
 
   const dispose = () => {
     offSettings?.()
-    for (const off of [offCreated, offDisposed, offEnd, offSession]) if (typeof off === 'function') off()
+    for (const off of [offCreated, offDisposed, offStart, offEnd, offSession]) if (typeof off === 'function') off()
     for (const entry of coordinators.values()) { entry.coordinator.dispose(); entry.disposeDelivery() }
     for (const build of pendingCoordinators.values()) build.disposeDelivery?.()
     coordinators.clear()

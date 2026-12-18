@@ -304,6 +304,7 @@ export function createGroupCoordinator(deps, config = {}) {
     const child = children.get(childId)
     if (!child || child.status === 'completed' || child.status === 'terminated') return 'ignored'
 
+    if (child.status === 'blocked' && deps.holdReason?.(childId)) return 'ignored'
     cancel(child)
     const kind = reason?.kind
     if (kind === 'completed') {
