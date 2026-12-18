@@ -1,3 +1,5 @@
+import { clearTaskListeners } from './task-events.js'
+
 // The profile observer cannot see isolated preset services. Mounts publish
 // narrow read faces here, not the services that can change orchestration.
 /**
@@ -11,7 +13,6 @@
  *   retrying: boolean, retryAt: number | null, pausedReason: string | null,
  *   source: 'todo'|'timeline'|null, todos: {total: number, completed: number}|null,
  *   state: TaskState, reason: TaskReason|null, retryCount: number, unresolved: boolean }} TodoDriverStatus
- * @typedef {(agent: any) => void} TaskListener
  * @typedef {{ ratio: number | null, level: 'normal' | 'soft' | 'hard' | 'unknown', compactionState: 'idle' | 'pending' | 'blocked' }} ContextStatus
  * @typedef {{ id: string, label: string }} ModeStatus
  * @typedef {{ enabled: boolean, activeCount: number, landableCount: number, dirtyCount: number }} WorktreeStatus
@@ -93,26 +94,9 @@ export function emitWorktreeQuestionSettled(sessionId, question) {
   }
 }
 
-/** @type {Set<{ listener: TaskListener }>} */
-const taskListeners = new Set()
-
-/** Invalidation only; listeners can read a fresh snapshot for this exact Agent.
- * @param {TaskListener} listener */
-export function onTaskExecutionChanged(listener) {
-  const entry = { listener }
-  taskListeners.add(entry)
-  return () => { taskListeners.delete(entry) }
-}
-
-/** @param {any} agent */
-export function emitTaskExecutionChanged(agent) {
-  for (const { listener } of [...taskListeners]) {
-    try { listener(agent) } catch { /* Observers never own execution. */ }
-  }
-}
 export function clearStatusBridge() {
   probes.clear()
   supervisionListeners.clear()
   questionListeners.clear()
-  taskListeners.clear()
+  clearTaskListeners()
 }

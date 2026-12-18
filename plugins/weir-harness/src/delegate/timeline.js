@@ -1,4 +1,17 @@
-import { argumentError } from '../shared/tool-arguments.js'
+import { argumentError, isRecord, nonBlank } from '../shared/tool-arguments.js'
+
+// Also used for cold receipts. Never normalize one ID to a different leaf.
+export function invalidReference(ref) {
+  if (!isRecord(ref) || Object.keys(ref).some(key => key !== 'tree' && key !== 'tasks')) return ''
+  if (!nonBlank(ref.tree)) return '.tree'
+  if (!Array.isArray(ref.tasks) || !ref.tasks.length) return '.tasks'
+  const seen = new Set()
+  for (const [i, id] of ref.tasks.entries()) {
+    if (!nonBlank(id) || seen.has(id)) return `.tasks[${i}]`
+    seen.add(id)
+  }
+  return null
+}
 
 export function readScope(scopeFor, parent) {
   try { return scopeFor?.(parent) } catch { return undefined }

@@ -55,7 +55,7 @@ test('the mounted supervision probe never rehydrates and terminal facts notify a
 })
 
 test('task changes identify the precise live instance without reading probes or disturbing peers', async () => {
-  const { onTaskExecutionChanged, emitTaskExecutionChanged } = await import('../src/status/bridge.js')
+  const { onTaskExecutionChanged, emitTaskExecutionChanged } = await import('../src/status/task-events.js')
   const agent = { id: 'root' }, seen = []
   let reads = 0
   registerStatusProbe('todoDriver', () => { reads++; return null })

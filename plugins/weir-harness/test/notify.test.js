@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { clearStatusBridge, emitTaskExecutionChanged, emitSupervisionSettled, registerStatusProbe } from '../src/status/bridge.js'
+import { clearStatusBridge, emitSupervisionSettled, registerStatusProbe } from '../src/status/bridge.js'
+import { emitTaskExecutionChanged } from '../src/status/task-events.js'
 import { createAsk } from '../src/worktree/index.js'
 import { describe, expect, it } from './helpers.js'
 import {
