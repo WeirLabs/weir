@@ -92,9 +92,9 @@ export function apply(ctx, config = {}) {
       }
       const row = lookup(agent)
       if (!row) return { epoch: null, valid: false, task: null }
-      const { scope, todos, pending, problem, cut } = row.scope.read()
+      const { scope, todos, pending, problem, cut, pauseResult } = row.scope.read()
       const evidence = evidenceFor(ctx, row, scope)
-      const valid = row.budget.armed && !problem && !scope.revoked && !cut.planning && !row.queued &&
+      const valid = row.budget.armed && !problem && !pauseResult && !scope.revoked && !cut.planning && !row.queued &&
         !evidence?.unknown && (!scope.paused.length || !!scope.eligible.length)
       const task = todos?.length ? { source: 'todo', todos } : scope.tree ? {
         source: 'timeline', tree: scope.tree, active: scope.active, pending, blocked: scope.blocked, waiting: evidence.waiting.filter(id => scope.eligible.includes(id)),

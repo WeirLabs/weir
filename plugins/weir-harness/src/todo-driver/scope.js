@@ -8,6 +8,7 @@ const present = (tree, id) => tree.paths.has(id) && !tree.parents.has(id)
 const runnable = status => status === 'active' || status === 'pending'
 const approved = control => control.status === 'applied' && control.delivery === 'accepted'
 const token = () => Symbol('task execution')
+const controlsOf = tree => tree.controls.map(c => JSON.stringify([c.id, c.action, c.root]))
 
 export function emptyScope(epoch = null, revoked = true) {
   return { epoch, tree: null, eligible: [], paused: [], active: [], blocked: [], done: [], revoked }
@@ -40,10 +41,12 @@ export function createScope(ctx, agent, invalidate) {
   let revoked = false, fault = null, previous, todoValue, writeCount = 0
   const calls = new Map(), seen = new Set(), freshControls = new Set(), resumed = new Set()
   let knownControls = new Set(), resumeRequests = new Set(), staleStep = false
+  let pauseResult = false, pendingResume = null
 
   function touch(replace = false) {
     if (replace) epoch = token()
     version = token()
+    pendingResume = null
     invalidate()
   }
   function revoke(reason, transition = false) {
@@ -61,6 +64,7 @@ export function createScope(ctx, agent, invalidate) {
   }
   function reset() {
     input = true
+    pauseResult = false
     revoked = false
     owner = draft = grant = todoValue = fault = null
     resumeRequests = new Set(freshControls)
@@ -76,6 +80,7 @@ export function createScope(ctx, agent, invalidate) {
   }
   function newTurn() {
     calls.clear()
+    pendingResume = null
     sample()
     staleStep = false
     if (owner === 'todo') { owner = todoValue = null; touch(true) }
@@ -110,7 +115,7 @@ export function createScope(ctx, agent, invalidate) {
     if (draft && (draft.id !== tree?.id || draft.createdAt !== tree.createdAt)) draft = null
     if (grant && (grant.id !== tree?.id || grant.createdAt !== tree.createdAt)) revoke('scope', tree?.id ?? false)
     if (grant) {
-      const controls = tree.controls.map(c => JSON.stringify([c.id, c.action, c.root]))
+      const controls = controlsOf(tree)
       if (!same(grant.controls, controls.slice(0, grant.controls.length))) revoke('projection')
       else {
         let narrowed = false
@@ -127,7 +132,36 @@ export function createScope(ctx, agent, invalidate) {
         }
       }
     }
+    if (pendingResume) settleResume(tree)
     return cut
+  }
+  function take(tree, allowed) {
+    grant = { id: tree.id, createdAt: tree.createdAt, controls: controlsOf(tree),
+      paths: new Map([...allowed].map(id => [id, pathOf(tree, id)])) }
+    owner = 'timeline'; fault = draft = todoValue = null; revoked = false
+    touch(true)
+  }
+  // On RC2 the official edit can be applied by the model before the client
+  // commits delivery. Retain only that call's bounded candidate until ack.
+  function settleResume(tree) {
+    const candidate = pendingResume
+    const control = tree?.controls.find(c => c.id === candidate.control)
+    if (!control || control.status !== 'applied' || control.delivery === 'unknown' || tree.id !== candidate.tree ||
+      tree.createdAt !== candidate.createdAt || tree.at !== candidate.at || !same(controlsOf(tree), candidate.controls)) {
+      pendingResume = null
+      return
+    }
+    if (!approved(control)) return
+    pendingResume = null
+    const allowed = new Set()
+    for (const [id, path] of candidate.paths) {
+      if (tree.paths.has(id) && same(path, pathOf(tree, id))) allowed.add(id)
+    }
+    const released = new Set([...resumed, control.id])
+    if (!candidate.started.some(id => allowed.has(id) && present(tree, id) &&
+      tree.tasks.get(id).status === 'active' && !paused(tree, id, released))) return
+    resumed.add(control.id)
+    take(tree, allowed)
   }
   function pathOf(tree, id) {
     return [...tree.paths.get(id)].flatMap(key => [key, tree.tasks.get(key).createdAt])
@@ -163,7 +197,7 @@ export function createScope(ctx, agent, invalidate) {
       if (!grant.paths.size) scope.revoked = true
     }
     const todos = owner === 'todo' && JSON.stringify(cut.todos) === todoValue ? cut.todos : null
-    return { source, scope, pending, todos, problem, version, cut }
+    return { source, scope, pending, todos, problem, version, cut, pauseResult: pauseResult && !owner }
   }
   function begin(exec) {
     if (!writers.includes(exec.name) || !input || !exec.callId || exec.parent || exec.rootCallId !== exec.callId) return
@@ -209,6 +243,15 @@ export function createScope(ctx, agent, invalidate) {
       if (changedPatch(tree.tasks.get(id), before.tasks.get(id), patch)) changed.set(id, patch)
     }
     if (!changed.size) return
+    // Control notifications have user provenance but no durable message-to-
+    // annotation link. Record actual work stopped by this call separately
+    // from authority; just reading a previously paused tree is not a pause.
+    if (!owner && [...changed].some(([id, patch]) => patch.status === 'paused' &&
+      before.tasks.get(id)?.status !== 'paused' && present(tree, id) &&
+      tree.controls.some(c => c.action === 'pause' && c.status !== 'superseded' && covers(c, tree.paths.get(id))))) {
+      pauseResult = true
+      touch()
+    }
     if (draft) {
       // A successful draft can contain earlier pending batches. Neither a
       // failed write left in storage nor an external insertion joins it.
@@ -225,10 +268,21 @@ export function createScope(ctx, agent, invalidate) {
       const allowed = new Set()
       if (resumeRequests.size) {
         for (const control of controls) {
-          if (!approved(control) || before.controls.find(c => c.id === control.id)?.status === 'applied') continue
-          if (!started.some(([id]) => covers(control, tree.paths.get(id)))) continue
-          resumed.add(control.id)
-          for (const [id, path] of tree.paths) if (covers(control, path)) allowed.add(id)
+          const prior = before.controls.find(c => c.id === control.id)
+          if (prior?.status !== null || prior.delivery === 'unknown' || prior.root !== control.root ||
+            control.status !== 'applied' || control.delivery === 'unknown') continue
+          const paths = new Map()
+          for (const [id, path] of tree.paths) {
+            if (covers(control, path) && before.paths.has(id) && same(pathOf(before, id), pathOf(tree, id))) paths.set(id, pathOf(tree, id))
+          }
+          const ids = started.map(([id]) => id).filter(id => paths.has(id))
+          if (!ids.length) continue
+          pauseResult = true
+          touch()
+          pendingResume = { control: control.id, tree: tree.id, createdAt: tree.createdAt, at: tree.at,
+            controls: controlsOf(tree), started: ids, paths }
+          settleResume(tree)
+          break
         }
       } else if (draft) {
         for (const [id, path] of draft.members) {
@@ -238,10 +292,7 @@ export function createScope(ctx, agent, invalidate) {
         for (const [id] of explicit) allowed.add(id)
       }
       if (started.some(([id]) => allowed.has(id) && !paused(tree, id, resumed))) {
-        grant = { id: tree.id, createdAt: tree.createdAt, controls: tree.controls.map(c => JSON.stringify([c.id, c.action, c.root])),
-          paths: new Map([...allowed].map(id => [id, pathOf(tree, id)])) }
-        owner = 'timeline'; fault = draft = todoValue = null; revoked = false
-        touch(true)
+        take(tree, allowed)
       }
     }
     if (!grant) return

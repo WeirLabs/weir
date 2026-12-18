@@ -409,3 +409,45 @@ test('a live child may compact locally but cannot borrow a plan or run the drive
   h.handlers['agent/disposed']({ agent: h.agent })
   assert.equal(h.handoff().valid, false)
 })
+
+test('pause saved before user message stays observable after successful write without inheriting a grant', async t => {
+  const h = work(t)
+  const pause = control(h, 'pause', null, 'sending')
+  h.insert({ id: 'official', source: { kind: 'user' } }); h.start()
+  h.patch([{ id: 'a', status: 'paused' }, { id: 'tests', status: 'paused' }], {
+    beforeResult: () => { pause.outcome = { status: 'applied' } },
+  })
+  assert.equal(h.status().state, 'paused')
+  assert.equal(h.scope().tree, null)
+  assert.equal(h.handoff().valid, false)
+  pause.delivery = 'accepted'; h.publish(); await h.step(); h.end({ kind: 'completed' })
+  assert.equal(h.status().unresolved, true)
+  assert.equal(h.status().reason, 'pause')
+  assert.equal(h.steers.length, 0)
+  h.start(); h.begin('timeline_pull', {})({ content: '{}' })
+  assert.equal(h.status().state, 'idle')
+  assert.equal(h.status().unresolved, false)
+})
+
+for (const race of ['accepted', 'unknown', 'input', 'pause', 'old', 'replaced', 'moved']) {
+  test(`targeted resume applied before delivery: ${race}`, async t => {
+    const h = work(t)
+    control(h, 'pause'); h.patch([{ id: 'a', status: 'paused' }, { id: 'tests', status: 'paused' }])
+    const request = control(h, 'resume', 'tests', 'sending')
+    h.insert({ id: 'official', source: { kind: 'user' } }); h.start()
+    if (race === 'old') { request.outcome = { status: 'applied' }; h.publish() }
+    h.patch([{ id: 'tests', status: 'active', note: 'resume' }], {
+      beforeResult: () => { request.outcome = { status: 'applied' } },
+    })
+    assert.deepEqual(h.scope().eligible, [])
+    if (race === 'input') h.start()
+    if (race === 'pause') control(h, 'pause')
+    if (race === 'unknown') { request.delivery = 'unknown'; h.publish() }
+    if (race === 'replaced') { h.tools.set('timeline_tasks', {}); h.handlers['tools/change']() }
+    if (race === 'moved') { h.patch([{ id: 'tests', parent: 'a' }]); h.patch([{ id: 'tests', parent: null }]) }
+    request.delivery = 'accepted'; h.publish()
+    assert.deepEqual(h.scope().eligible, race === 'accepted' ? ['tests'] : [])
+    await h.step()
+    assert.equal(h.steers.length, race === 'accepted' ? 1 : 0)
+  })
+}
