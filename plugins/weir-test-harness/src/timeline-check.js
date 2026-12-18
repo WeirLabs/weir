@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { verifyControls, verifyFork, verifyRetry, verifyHandoff, verifyAssignment, verifySettlement } from './timeline-races.js'
+import { verifyDeliveryRace, verifyPauseDuringSummary } from './timeline-delivery.js'
 import { checkSource } from '../spikes/timeline/check.mjs'
 
 const driver = 'weir-todo-driver'
@@ -54,8 +55,9 @@ function verifyMount(row) {
 }
 
 function verifyCalls(row) {
-  const calls = row.events.filter(e => e.type === 'tool/call')
-  const results = row.events.filter(e => e.type === 'tool/result')
+  const parent = row.name === 'land' ? row.events.filter(e => e.session === row.session) : row.events
+  const calls = parent.filter(e => e.type === 'tool/call')
+  const results = parent.filter(e => e.type === 'tool/result')
   assert.deepEqual(calls.map(c => c.name), names(row))
   assert.equal(results.length, calls.length)
   assert.deepEqual(row.requests.flatMap(q => q.emittedNames).filter(name => name !== 'text'), names(row))
@@ -118,11 +120,11 @@ function verifyDelivery(row) {
     assert.ok(row.requests.some(q => q.session === session && q.users.some(m => m.id === id && m.text === text && m.source === source)))
   }
   for (const e of row.events) assert.ok(native.has(e.type), `Unexpected Session event: ${e.type}`)
-  if (!delegation.has(row.name)) {
+  if (!delegation.has(row.name) && !['land', 'partial'].includes(row.name)) {
     assert.deepEqual(row.children, [])
     assert.deepEqual(row.activations, [])
   }
-  if (row.name !== 'handoff') assert.deepEqual(row.reports, [])
+  if (!['handoff', 'pauseCompact'].includes(row.name)) assert.deepEqual(row.reports, [])
   if (!noTree.has(row.name)) for (const reminder of row.inbox.filter(m => m.source === driver)) {
     assert.doesNotMatch(reminder.text, /Residual marker/)
     assert.match(reminder.text, /timeline_pull/)
@@ -219,5 +221,7 @@ export function verifyRoot(row, previous, verify) {
     verify('published assignment and child isolation', () => verifyAssignment(row))
     verify('worker settlement, supervision and parent acceptance', () => verifySettlement(row))
   }
+  if (['land', 'partial'].includes(name)) verify('delivery evidence and task acceptance', () => verifyDeliveryRace(row))
+  if (name === 'pauseCompact') verify('pending pause supersedes the confirmed summary wake', () => verifyPauseDuringSummary(row))
   if (['race', 'handoff'].includes(name)) verify('compaction ownership, checkpoint and card', () => verifyHandoff(row))
 }

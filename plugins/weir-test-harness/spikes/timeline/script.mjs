@@ -25,6 +25,9 @@ export const jointScripts = {
   handoff: [todo(), start, active, pull, compact], race: [start, active, pull, compact],
   foreground: [start, active, 'delegate'], background: [start, active, 'delegate'],
   continuable: [start, active, 'delegate'], supervised: [start, active, 'delegate'],
+  pauseCompact: [start, active, pull, compact],
+  partial: [start, active, 'delegate', pull],
+  land: [start, active, ['worktree_open', { title: 'Joint', scope: ['joint.txt'] }], 'delegate', pull, ['worktree_land', { lane: 'joint-001' }], pull, done],
   lane: [start, active, ['worktree_open', { title: 'Joint', scope: ['joint.txt'] }], 'delegate'],
 }
 export const notifyCase = name => ['plain', 'replace', 'stop', 'seed', 'exhaust', 'tree429', 'pause429', 'background', 'supervised'].includes(name)

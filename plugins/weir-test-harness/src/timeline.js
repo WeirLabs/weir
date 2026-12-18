@@ -13,7 +13,7 @@ const groups = {
   'timeline-sources': ['absent', 'replace', 'coexist', 'switch', 'blocked', 'stop'],
   'timeline-controls': ['controls', 'seed', 'restore'],
   'timeline-retries': ['retry', 'native', 'queued', 'cancel', 'tree429', 'pause429', 'swap', 'exhaust'],
-  'timeline-coordination': ['foreground', 'background', 'continuable', 'supervised', 'lane', 'handoff', 'race'],
+  'timeline-coordination': ['foreground', 'background', 'continuable', 'supervised', 'lane', 'handoff', 'race', 'pauseCompact', 'partial', 'land'],
 }
 const presets = id => id === 'timeline-plain' ? ['plain'] : ['weir', 'weir-creative', 'mirror']
 // Keep expected cases independent of the scripts and boot loop.
@@ -22,7 +22,7 @@ const expectedCases = {
   'timeline-sources': 'absent replace coexist switch blocked stop',
   'timeline-controls': 'controls seed restore',
   'timeline-retries': 'retry native queued cancel tree429 pause429 swap exhaust',
-  'timeline-coordination': 'foreground background continuable supervised lane handoff race',
+  'timeline-coordination': 'foreground background continuable supervised lane handoff race pauseCompact partial land',
 }
 function keys(id) {
   const roots = id === 'timeline-plain' ? ['plain'] : ['weir', 'weir-creative', 'mirror']

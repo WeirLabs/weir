@@ -2,16 +2,22 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { readStatusProbe } from '../../../weir-harness/src/status/bridge.js'
 import { userTextMessage } from '../../../weir-harness/src/shared/user-message.js'
 import { textOf } from '../../src/message-text.js'
+import { commitChild, observeApproval } from './delivery.mjs'
 import { textChunks } from '../../src/mock-kit.js'
 import { done, pull, tasks } from './script.mjs'
 
 export function assignment(test, tree) {
+  const timeline = { tree, tasks: ['a'] }
+  if (test === 'land') return ['delegate', { timeline, category: 'quick', worktree: 'joint-001',
+    prompt: 'JOINT_CHILD\nTASK: commit joint.txt\nDELIVERABLE: a commit\nSCOPE: joint.txt\nVERIFY: git\nSTOP WHEN: committed' }]
+  if (test === 'partial') return ['delegate', { timeline, tasks: ['FIRST', 'SECOND'].map(id => ({ agent: 'finder',
+    prompt: 'JOINT_CHILD_' + id + '\nTASK: verify\nDELIVERABLE: evidence\nSCOPE: no writes\nVERIFY: check\nSTOP WHEN: verified' })) }]
   const options = {
     background: { run_in_background: true }, continuable: { mode: 'continuable' },
     supervised: { group: 'joint' }, lane: { mode: 'continuable', worktree: 'joint-001' },
   }
   return ['delegate', {
-    ...options[test], timeline: { tree, tasks: ['a'] },
+    ...options[test], timeline,
     ...(test === 'lane' ? { category: 'quick' } : { agent: 'finder' }),
     prompt: 'JOINT_CHILD\nTASK: check marker\nDELIVERABLE: marker\nSCOPE: no writes\nVERIFY: read marker\nSTOP WHEN: verified',
   }]
@@ -25,6 +31,7 @@ export function observeJoint(ctx, test, current, cut, requests, inbox) {
   const status = key => readStatusProbe(key, { agent: current(), sessionId: subject(), session: current().session })
   const sample = stage => stages.push({ stage, at: elapsed(), session: subject(), tree: cut().values.timeline?.activeTreeId,
     inputs: inbox.length, requests: requests.length, task: status('todoDriver'), delegation: status('delegate') })
+  const approvals = test === 'land' ? observeApproval(ctx, current, cut, sample) : undefined
   ctx.logger.exporter({ export({ args }) {
     for (const arg of args) if (typeof arg === 'string' && /listener (threw|rejected)/.test(arg)) faults.push(arg.slice(-180))
   } })
@@ -60,7 +67,9 @@ export function observeJoint(ctx, test, current, cut, requests, inbox) {
       const tools = options.tools?.map(t => t.name) ?? []
       children.push({ session: options.sessionId, purpose: options.purpose ?? 'main', tools,
         text: text.split('\n').filter(line => /JOINT_CHILD|tree-[a-f0-9]{16}|[Tt]imeline|[Tt]asks?:|Continue the task now/.test(line) && !line.includes(process.cwd())), at: elapsed() })
-      if (['supervised', 'lane'].includes(test) && children.length === 1) {
+      if (test === 'land') return yield* commitChild(children.length)
+      if (test === 'partial' && text.includes('JOINT_CHILD_SECOND')) await wait(650)
+      if ((test === 'partial' && text.includes('JOINT_CHILD_SECOND')) || (['supervised', 'lane'].includes(test) && children.length === 1)) {
         yield { type: 'finish', reason: { kind: 'error', failure: { code: 'RATE_LIMIT', status: 429, message: 'Child rate limit' } } }
         return
       }
@@ -77,7 +86,7 @@ export function observeJoint(ctx, test, current, cut, requests, inbox) {
         sample('pause')
         await wait(1700)
       }
-      if (['background', 'continuable', 'handoff', 'race'].includes(test)) await wait(1250)
+      if (['background', 'continuable', 'handoff', 'race', 'pauseCompact'].includes(test)) await wait(1250)
       await current().whenIdle()
       sample('settled')
     },
@@ -99,7 +108,7 @@ export function observeJoint(ctx, test, current, cut, requests, inbox) {
     finish() {
       const agent = current()
       return { startedAt, closed: Date.now(), pid: process.pid, session: agent.id, seeded: agent.session.header.isSeeded,
-        events, audit, children, activations, stages, faults, task: status('todoDriver'),
+        events, audit, approvals, children, activations, stages, faults, task: status('todoDriver'),
         queued: [...agent.inbox.nextStep, ...agent.inbox.nextTurn].map(m => m.id) }
     },
   }

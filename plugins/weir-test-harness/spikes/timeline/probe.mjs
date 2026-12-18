@@ -81,6 +81,11 @@ export function apply(ctx) {
     if (joint && agent && options.sessionId !== agent.id && options.sessionId !== owner) return yield* probe.child(options)
     if (joint && agent && (options.purpose || !options.tools?.length)) {
       reports.push({ purpose: options.purpose ?? null, tools: options.tools?.length ?? 0 })
+      if (test === 'pauseCompact' && options.purpose === 'compaction') {
+        const target = { kind: 'tree', tree: cut().values.timeline.activeTreeId }
+        await ctx.get('timeline').edit({ sessionId: agent.id, action: 'control', intent: 'pause', target,
+          text: 'Pause before handoff', id: 'note-0000000000000008' })
+      }
       return yield* textChunks('SUMMARY: checkpoint remains active.')
     }
     if (options.sessionId !== agent?.id) {

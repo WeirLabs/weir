@@ -23,6 +23,7 @@ function resultRecord({ value, failure, cut, ...result }) {
     const { tree, next } = JSON.parse(value.content)
     data = { content: JSON.stringify({ tree: { id: tree.id }, next }) }
   } else if (/^timeline_(read|reply)$/.test(result.name)) data = undefined
+  if (result.name === 'worktree_land' && value) data = { lane: value.lane, state: value.state, merge: value.merge }
   if (result.name === 'worktree_open' && value) data = { lane: value.lane, state: value.state }
   return { ...result, failure: failure && { info: { code: failure.info?.code } }, value: data, cut: projection(cut) }
 }

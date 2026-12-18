@@ -23,7 +23,7 @@ export function boot(preset, name, { launcher = resolveDshLauncher(), node, root
     mkdirSync(cwd)
     // Only the two local workspace links used by run.mjs; no install or registry.
     for (const pkg of ['weir-test-harness', 'weir-harness']) symlinkSync(join(here, '../../..', pkg), join(modules, pkg), windows ? 'junction' : 'dir')
-    if (name === 'lane') ensureWorkspaceHead(cwd)
+    if (['lane', 'land'].includes(name)) ensureWorkspaceHead(cwd)
   }
   const mirror = preset === 'mirror'
   const bundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-headless', mirror ? 'weir-test-harness' : 'weir-harness']
@@ -61,6 +61,7 @@ exec "$NOTIFY_NODE" -e 'require("node:fs").appendFileSync(process.env.NOTIFY_LOG
     { id: 'it-uploads', name: join(here, '../../src/file-uploads-stub.js') },
     { id: 'it-controller', name: '@deepseek-ai/dsh-api-session-controller' })
   if (isRetry(name) || joint) patch.push({ id: mirror ? 'weir-it-settings' : 'weir-settings', config: {
+    ...(name === 'land' && { worktreeAutoApprove: 'manual' }),
     todoErrorBackoffBaseMs: delay, todoErrorBackoffCapMs: delay,
     ...(joint && { intentGateClassifier: 'regex', notifyMinTurnSeconds: 0, notifySound: false,
       supervisionInitialBackoffMs: 900, supervisionMaxBackoffMs: 900, todoErrorRetryMax: 1 }),
