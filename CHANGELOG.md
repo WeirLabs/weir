@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-19
+
 ### Added
 
 - Weir 和 Weir 创造模式支持 DSH 时间线（Timeline）。例如，指定「只继续后端」时，[任务自动续推](docs/features/todo-continuation.md)不会带上其他分支。查看进度、切换任务树或重开会话不会重启旧任务；没有新进展时只提醒复核一次。未启用时间线时仍使用原生待办。
