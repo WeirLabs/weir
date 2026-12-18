@@ -94,7 +94,10 @@ export async function spawnGuardedChild(assignment, lane, deps) {
     childId,
     lane: lane.laneName,
     timeline: assignment.timeline?.ref,
-    authorizeStart: check,
+    authorizeStart(agent) {
+      check()
+      deps.timeline?.protect(agent, assignment.parent, assignment.timeline)
+    },
     label,
     persona,
     ...(tasteSlice ? { tasteSlice } : {}),

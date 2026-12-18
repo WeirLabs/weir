@@ -99,7 +99,7 @@ const apply = (ctx, config = {}) => {
     },
   })
   const { coordinatorFor } = mount
-  const offScope = timeline.observe(mount.hold)
+  const offScope = timeline.observe(mount)
   // Delivery companion in the existing delegation realm. The mount checks
   // the exact live parent, not just a reusable session id.
   ctx.reflect?.provide?.('weirSupervisionEvidence', { childStatusFor: mount.childStatusFor, tasksFor: timeline.tasksFor, tasksUpdated: timeline.tasksUpdated })
@@ -244,7 +244,7 @@ const apply = (ctx, config = {}) => {
     offStatusProbe()
     offModeGuard()
     mount.dispose()
-    offScope?.()
+    if (typeof offScope === 'function') offScope()
     timeline.dispose()
     composition.dispose()
   }

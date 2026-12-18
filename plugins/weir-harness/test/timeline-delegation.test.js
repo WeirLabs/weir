@@ -119,9 +119,11 @@ function mounted(t, options = {}) {
     pending.push(spec.run({ id, updateProgress() {} }).done.then(result => { job.status = result.status; return result }))
     return id
   } }
+  const guards = []
+  let withdraw
   const ctx = { on, get: name => services[name], reflect: { provide: (name, value) => { services[name] = value } },
-    inject: ([key], install) => { if (services[key]) return install(services) },
-    tools: { register: tool => { registered[tool.name] = tool } },
+    inject: ([key], install) => { if (services[key]) { const off = install(services); if (key === 'weirTaskExecution') withdraw = off; return off } },
+    tools: { guard: fn => { guards.push(fn) }, register: tool => { registered[tool.name] = tool } },
     llm: { listProviders: () => [], listModels: async () => [] }, systemPrompt: { section() {}, variable() {} },
     subagents: { ...surface.subagents, listDescendants: async () => [], sendMessage: async (_, id, text) => sent.push({ id, text }) },
     skills: {}, emit() {} }
@@ -129,7 +131,7 @@ function mounted(t, options = {}) {
   t.after(dispose)
   const evidence = services.weirSupervisionEvidence
   const call = (name, args) => registered[name].execute(args, { agent: parent })
-  return { ...surface, services, sent, jobs, pending, scope, call, run: args => call('delegate', args),
+  return { ...surface, services, sent, jobs, pending, scope, call, withdraw, guards, run: args => call('delegate', args),
     change: () => listeners.forEach(fn => fn(parent)), facts: () => evidence.tasksFor(parent, scope),
     update: ids => evidence.tasksUpdated(parent, scope, ids), evidence }
 }
@@ -264,4 +266,62 @@ test('current writer checks gate acceptance; conflict, approval and actual merge
   assert.deepEqual(h.facts().review, [])
   lane.child = 'other'
   assert.deepEqual(h.facts().review, ['a'])
+})
+
+test('withdrawing the provider during startup fences even a restored identical scope and rolls back', async t => {
+  const h = mounted(t)
+  let rolledBack = 0
+  h.services.weirWorktreeLanes = { enabled: () => true, prepareBind: async () => {
+    h.withdraw()
+    return { lane: { id: 'lane' }, spec: { laneId: 'lane' }, commit() {}, rollback() { rolledBack++ } }
+  } }
+  await assert.rejects(h.run({ ...item, timeline: ref('a'), worktree: 'lane' }), /revoked/)
+  assert.equal(rolledBack, 1)
+  assert.equal(h.children.length, 0)
+  assert.deepEqual(h.facts().waiting, [])
+})
+
+test('first published worker gets a pause guard while a sibling is still starting', async t => {
+  const h = mounted(t)
+  const gate = Promise.withResolvers()
+  h.services.weirWorktreeLanes = { enabled: () => true, prepareBind: async () => ({ lane: { id: 'lane' }, spec: { laneId: 'lane' }, commit: () => gate.promise }) }
+  const result = h.run({ ...item, group: 'g', timeline: ref('a'), worktree: 'lane' })
+  await new Promise(resolve => setImmediate(resolve))
+  const agent = h.children[0].agent
+  h.scope.paused.push('a'); h.change()
+  assert.ok(h.guards.some(guard => guard({ agent, name: 'write' })))
+  gate.resolve()
+  await result
+})
+
+test('a later turn of a continuable supersedes a prior delivery, not a newer run', async t => {
+  const h = mounted(t)
+  await h.run({ ...item, timeline: ref('a'), mode: 'continuable' })
+  const agent = h.children[0].agent
+  agent.status = 'idle'
+  h.update(['a'])
+  assert.deepEqual(h.facts().waiting, [])
+  agent.status = 'running'
+  h.handlers['session/event'](agent.session, { type: 'turn/start', data: { turn: 2 } })
+  assert.deepEqual(h.facts().waiting, ['a'])
+  end(h, agent, 'completed', 'old delivery', 1)
+  assert.deepEqual(h.facts().waiting, ['a'])
+  end(h, agent, 'completed', 'new delivery', 2)
+  assert.deepEqual(h.facts().review, ['a'])
+})
+
+test('unknown supervision in backoff cannot certify independence; an explicit sibling can run beside known work', async t => {
+  const h = mounted(t)
+  await h.run({ group: 'g', tasks: [{ ...item, timeline: ref('a') }, item] })
+  const [worker, unbound] = h.children.map(child => child.agent)
+  end(h, worker, 'error')
+  end(h, unbound, 'error')
+  h.scope.independent = ['b']
+  assert.deepEqual(h.facts().independent, [])
+  end(h, unbound, 'completed', 'STATUS: completed\nREPORT: report', 2)
+  assert.deepEqual(h.facts().independent, ['b'])
+  h.withdraw()
+  assert.equal(h.evidence.childStatusFor(parent, worker.id), 'blocked')
+  const status = await h.call('supervised_status', {})
+  assert.equal(status.children.find(row => row.id === worker.id).retries, 0)
 })

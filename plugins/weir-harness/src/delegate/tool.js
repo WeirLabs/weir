@@ -108,55 +108,62 @@ export function createDelegateTool(deps) {
       const { batch, background, groupName, items } = delegatePlan(args)
       preflightTimeline(items, batch, deps, exec.agent)
 
-      // Batch preflight (task 7.2): one snapshot revision for the whole
-      // batch, ANY load_skills failure rejects everything with zero spawns —
-      // a supervision group name is never sealed by a rejected batch.
-      await deps.preflightLoadSkills?.(items, exec)
-      for (const item of items) assertCurrent(item.assignment, deps, exec.agent)
-
-      // Supervised group lane: all items of this call form one supervised group.
-      if (groupName) {
-        return spawnSupervisedGroup(groupName, items, deps, exec)
-      }
-
-      // Implicit supervised dispatch (resumable-lane-workers D3): lane-bound
-      // continuable items run as members of the implicit group 'lane:<laneId>'
-      // — SUPERVISION_CONTRACT persona, coordinator registration, and
-      // resume_agent/terminate_agent/supervised_status support come with it,
-      // and the lane stays bound while a member is blocked (terminal-only
-      // settlement, D1). The implicit groups preserve mixed dispatch order.
-      if (items.some((item) => item.mode === 'continuable' && worktreeOf(item))) {
-        return spawnLaneBoundContinuables(items, deps, exec)
-      }
-      if (background) return spawnBackgroundBatch(items, deps, exec)
-      // Single-prompt calls keep their whole-call exception contract. Batch
-      // items settle independently so one failure cannot erase sibling work.
-      if (!batch) {
-        const item = items[0]
-        if (item.mode === 'continuable') return { continuable: true, children: [await spawnContinuable(item, deps, exec)] }
-        return { background: false, results: [await spawnForeground(item, deps, exec)] }
-      }
-      const foregroundOutcomes = await Promise.all(items.map(async (item) => {
-        const continuable = item.mode === 'continuable'
-        try {
-          return {
-            continuable,
-            value: continuable
-              ? await spawnContinuable(item, deps, exec)
-              : await spawnForeground(item, deps, exec),
-          }
-        } catch (error) {
-          return { continuable, value: itemError(item, error, continuable) }
-        }
-      }))
-      const results = foregroundOutcomes.filter((outcome) => !outcome.continuable).map((outcome) => outcome.value)
-      const children = foregroundOutcomes.filter((outcome) => outcome.continuable).map((outcome) => outcome.value)
-      if (children.length > 0) {
-        return { continuable: true, children, ...(results.length > 0 ? { background: false, results } : {}) }
-      }
-      return { background: false, results }
+      const release = deps.timeline?.track(exec.agent, items)
+      try {
+        return await dispatch(items, batch, background, groupName, deps, exec)
+      } finally { release?.() }
     },
   }
+}
+
+async function dispatch(items, batch, background, groupName, deps, exec) {
+  // Batch preflight (task 7.2): one snapshot revision for the whole
+  // batch, ANY load_skills failure rejects everything with zero spawns —
+  // a supervision group name is never sealed by a rejected batch.
+  await deps.preflightLoadSkills?.(items, exec)
+  for (const item of items) assertCurrent(item.assignment, deps, exec.agent)
+
+  // Supervised group lane: all items of this call form one supervised group.
+  if (groupName) {
+    return spawnSupervisedGroup(groupName, items, deps, exec)
+  }
+
+  // Implicit supervised dispatch (resumable-lane-workers D3): lane-bound
+  // continuable items run as members of the implicit group 'lane:<laneId>'
+  // — SUPERVISION_CONTRACT persona, coordinator registration, and
+  // resume_agent/terminate_agent/supervised_status support come with it,
+  // and the lane stays bound while a member is blocked (terminal-only
+  // settlement, D1). The implicit groups preserve mixed dispatch order.
+  if (items.some((item) => item.mode === 'continuable' && worktreeOf(item))) {
+    return spawnLaneBoundContinuables(items, deps, exec)
+  }
+  if (background) return spawnBackgroundBatch(items, deps, exec)
+  // Single-prompt calls keep their whole-call exception contract. Batch
+  // items settle independently so one failure cannot erase sibling work.
+  if (!batch) {
+    const item = items[0]
+    if (item.mode === 'continuable') return { continuable: true, children: [await spawnContinuable(item, deps, exec)] }
+    return { background: false, results: [await spawnForeground(item, deps, exec)] }
+  }
+  const foregroundOutcomes = await Promise.all(items.map(async (item) => {
+    const continuable = item.mode === 'continuable'
+    try {
+      return {
+        continuable,
+        value: continuable
+          ? await spawnContinuable(item, deps, exec)
+          : await spawnForeground(item, deps, exec),
+      }
+    } catch (error) {
+      return { continuable, value: itemError(item, error, continuable) }
+    }
+  }))
+  const results = foregroundOutcomes.filter((outcome) => !outcome.continuable).map((outcome) => outcome.value)
+  const children = foregroundOutcomes.filter((outcome) => outcome.continuable).map((outcome) => outcome.value)
+  if (children.length > 0) {
+    return { continuable: true, children, ...(results.length > 0 ? { background: false, results } : {}) }
+  }
+  return { background: false, results }
 }
 
 /** Convert one rejected batch item into its ordered, model-readable outcome. */
@@ -348,6 +355,7 @@ function spawnBackground({ item, target, prompt: blocks }, binding, deps, exec, 
     label,
     owner: parent.id,
     run(handle) {
+      const release = deps.timeline?.track(parent, [item])
       const abort = new AbortController()
       const cancel = () => abort.abort()
       if (parentSignal?.aborted) cancel()
@@ -379,7 +387,10 @@ function spawnBackground({ item, target, prompt: blocks }, binding, deps, exec, 
           if (abort.signal.aborted) return { status: 'killed', detail: 'cancelled' }
           return { status: 'failed', detail: String(error?.message ?? error) }
         }
-      })().finally(() => parentSignal?.removeEventListener('abort', cancel))
+      })().finally(() => {
+        release?.()
+        parentSignal?.removeEventListener('abort', cancel)
+      })
       return { cancel, done }
     },
   })

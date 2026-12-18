@@ -314,7 +314,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       try {
         if (entry.shellGuard) attachReadOnlyBashGuard(agent, entry.shellGuard)
         apply(agent, entry)
-        entry.authorizeStart?.()
+        entry.authorizeStart?.(agent)
         entry.applied = true
       } catch (error) {
         entry.error = compositionError(childId, error)
