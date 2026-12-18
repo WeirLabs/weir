@@ -476,7 +476,7 @@ for (const whole of [true, false]) test(`unbound escalation after grant reset re
   assert.match(h.render(result), /Escalation withheld/)
 })
 
-async function backgroundDeep(d) {
+async function backgroundDeep(d, assignment = {}) {
   const first = Promise.withResolvers(), running = Promise.withResolvers()
   let done
   const h = createSpawnHarness({ result: spec => spec.label.endsWith('(escalated)')
@@ -486,7 +486,7 @@ async function backgroundDeep(d) {
     done = spec.run({ id: 'job', updateProgress: running.resolve }).done
     return 'job'
   } }
-  await createDelegateTool(h.deps).execute({ ...item, run_in_background: true }, { agent: d.agent })
+  await createDelegateTool(h.deps).execute({ ...item, ...assignment, run_in_background: true }, { agent: d.agent })
   await running.promise
   assert.equal(h.spawned.length, 1)
   return { ...h, escalate() {
@@ -562,4 +562,46 @@ for (const change of ['branch', 'plan', 'unmounted', 'broken']) test(`unbound es
   const result = await h.escalate()
   assert.equal(h.spawned.length, change === 'branch' ? 2 : 1)
   if (change !== 'branch') assert.match(result.detail, /Escalation withheld/)
+})
+
+for (const change of ['ordinary', 'branch', 'tree', 'active', 'pending', 'projection', 'withdrawn', 'switched', 'stop', 'idle']) {
+  for (const first of ['input', 'control']) test(`queued unbound escalation: ${change}, ${first} first`, async t => {
+    const d = driver(t)
+    d.tree(); d.patch([active('T')])
+    const h = await backgroundDeep(d)
+    const enqueue = () => d.insert({ id: 'notice', source: { kind: 'user' } })
+    if (first === 'input') enqueue()
+    if (change === 'branch' || change === 'tree') {
+      const target = change === 'tree' ? { kind: 'tree', tree: 'A' } : { kind: 'task', tree: 'A', task: 'T' }
+      d.view.annotations.push({ id: 'pause', target, control: { action: 'pause', delivery: 'sending', outcome: null } })
+      d.publish()
+    } else if (change === 'active' || change === 'pending') {
+      d.values.plan[change] = true; d.publish('plan')
+    } else if (change === 'projection') {
+      d.overrides.timeline = { error: true }; d.publish()
+    } else if (change === 'withdrawn') {
+      d.tools.delete('timeline_tasks'); d.publish()
+    } else if (change === 'switched') d.tree('B')
+    else if (change === 'stop') await d.stop('Stopped')
+    else if (change === 'idle') d.end({ kind: 'completed' })
+    if (first === 'control') enqueue()
+    const result = await h.escalate()
+    assert.equal(d.scope().revoked, true)
+    assert.equal(d.scope().tree, null)
+    const allowed = ['ordinary', 'branch', 'idle'].includes(change)
+    assert.equal(h.spawned.length, allowed ? 2 : 1)
+    if (allowed) assert.equal(result.result, 'verified')
+    else assert.match(result.detail, /first findings\nEscalation withheld/)
+    d.start()
+    assert.equal(d.scope().tree, null)
+  })
+}
+
+test('queued user input still fences a previously bound escalation', async t => {
+  const d = driver(t)
+  d.tree(); d.patch([active('T')])
+  const h = await backgroundDeep(d, { timeline: { tree: 'A', tasks: ['T'] } })
+  d.insert({ id: 'notice', source: { kind: 'user' } })
+  assert.match((await h.escalate()).result, /first findings\nEscalation withheld/)
+  assert.equal(h.spawned.length, 1)
 })

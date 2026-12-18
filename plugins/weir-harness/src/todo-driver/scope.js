@@ -55,7 +55,7 @@ export function createScope(ctx, agent, invalidate) {
   let freshPause = null, treePause = false
   // An unassigned deep worker can outlive the turn and its grant. Rotate only
   // on a veto, never on ordinary input or a task-level pause.
-  let escalationEpoch = token()
+  let escalationEpoch = token(), queuedEscalation = null
   // Terminal attribution is for inspect() only. Never retain paths or Todo content.
   let terminal = null
   function sourceLost(source, cut) {
@@ -92,6 +92,7 @@ export function createScope(ctx, agent, invalidate) {
   }
   function reset() {
     input = true
+    queuedEscalation = null
     terminal = null
     treePause = freshPause === 'tree'
     pauseResult = freshPause !== null
@@ -105,8 +106,11 @@ export function createScope(ctx, agent, invalidate) {
     touch(true)
   }
   function interrupt(kind = 'invalid') {
-    input = false
     const queued = kind === 'queued'
+    // Queueing retires the main grant, not an already valid unbound dispatch.
+    // Repeated inserts must never capture a replacement epoch after a veto.
+    if (queued && input) queuedEscalation = describe(previous).scope.escalationEpoch
+    input = false
     terminal = kind === 'terminal' && owner ? { source: owner, id: grant?.id, createdAt: grant?.createdAt } : null
     if (queued && grant) interruptedTree = { id: grant.id, createdAt: grant.createdAt, leaves: runnableLeaves(grant, previous.view.selected) }
     if (!queued) {
@@ -157,7 +161,7 @@ export function createScope(ctx, agent, invalidate) {
       const changed = !same(prior.definitions, cut.definitions) || prior.todo !== cut.todo
       const policy = cut.planning !== prior.planning || cut.disabled !== prior.disabled
       if (changed || policy) staleStep = true
-      if (policy || changed || prior.view && !cut.view) escalationEpoch = token()
+      if (policy || changed || prior.view && !cut.view || targetChanged(interruptedTree, tree)) escalationEpoch = token()
       if (lost || cut.planning !== false && owner) revoke(cut.planning ? 'plan' : 'source')
       else if (policy || changed) {
         calls.clear()
@@ -250,7 +254,8 @@ export function createScope(ctx, agent, invalidate) {
     const todos = owner === 'todo' && JSON.stringify(cut.todos) === todoValue ? cut.todos : null
     // A fresh whole-tree veto applies even before the grant is reset. It
     // must not follow a new delegation made after an independent question.
-    scope.escalationEpoch = scope.revoked || treePause || freshPause === 'tree' ? null : escalationEpoch
+    const queued = queuedEscalation === escalationEpoch && cut.planning === false
+    scope.escalationEpoch = (scope.revoked && !queued) || treePause || freshPause === 'tree' ? null : escalationEpoch
     return { source, scope, pending, todos, problem, version, cut, pauseResult: !owner && (freshPause !== null || pauseResult) }
   }
   function begin(exec) {
