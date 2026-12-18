@@ -24,3 +24,16 @@ export function preflightTimeline(items, batch, deps, parent) {
     item.assignment = { ref: item.timeline, epoch: scope.epoch, path }
   }
 }
+
+export function holdReason(assignment, scope) {
+  if (!assignment) return
+  if (assignment.held) return assignment.held
+  if (scope?.tree === assignment.ref.tree && assignment.ref.tasks.some(id => scope.paused?.includes(id))) return 'Timeline assignment paused'
+  if (scope?.epoch !== assignment.epoch || ineligible(assignment.ref, scope) !== null) return 'Timeline execution scope revoked or superseded'
+}
+
+export function assertCurrent(assignment, deps, parent) {
+  if (!assignment) return
+  const reason = holdReason(assignment, readScope(deps.scopeFor, parent))
+  if (reason) throw Object.assign(new Error(`${assignment.path}: ${reason}. Recheck the scope before dispatch.`), { code: 'TIMELINE_REVOKED' })
+}

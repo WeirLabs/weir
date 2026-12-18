@@ -113,6 +113,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       persona: withTasteSlice(composition.persona ?? '', composition.tasteSlice),
       toolFilter: composition.toolFilter,
       shellGuard: composition.shellGuard,
+      authorizeStart: composition.authorizeStart,
       applied: false,
       error: undefined,
     }
@@ -313,6 +314,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       try {
         if (entry.shellGuard) attachReadOnlyBashGuard(agent, entry.shellGuard)
         apply(agent, entry)
+        entry.authorizeStart?.()
         entry.applied = true
       } catch (error) {
         entry.error = compositionError(childId, error)

@@ -20,6 +20,7 @@
 // was applied and whose read-only guard is attached (or whose disabled-snapshot
 // skip applies); a failure at either step always tears the child down and
 // throws. Callers can never receive an uncomposed or unguarded child.
+import { assertCurrent } from './timeline.js'
 import { randomUUID } from 'node:crypto'
 import { SUPERVISION_CONTRACT } from './group-coordinator.js'
 import { attachLaneGuard } from '../worktree/guard.js'
@@ -63,6 +64,8 @@ import { CONTINUABLE_CONTRACT, WORKER_CONTRACT, childToolFilter } from '../share
  */
 export async function spawnGuardedChild(assignment, lane, deps) {
   const { target } = assignment
+  const check = assignment.check ?? (() => assertCurrent(assignment.timeline, deps, assignment.parent))
+  check()
   // Single activation-assembly point (D3): the four near-verbatim literals of
   // the pre-refactor lanes converge here; lane hooks absorb the per-lane
   // transforms; maxDepth: 1 (children never delegate further) has this one site.
@@ -85,11 +88,13 @@ export async function spawnGuardedChild(assignment, lane, deps) {
   // Register the pending composition BEFORE the start call: the child's
   // creation window (agent/created) runs inside startActivation, so this entry
   // is always present when the listener fires (no race).
+  check()
   const registration = deps.composition?.beginSpawn({
     session: assignment.parent?.session ?? null,
     childId,
     lane: lane.laneName,
     timeline: assignment.timeline?.ref,
+    authorizeStart: check,
     label,
     persona,
     ...(tasteSlice ? { tasteSlice } : {}),
@@ -118,6 +123,7 @@ export async function spawnGuardedChild(assignment, lane, deps) {
   }
   let raw
   try {
+    check()
     raw = await deps.subagents.startActivation({
       provider: 'spawn',
       label,

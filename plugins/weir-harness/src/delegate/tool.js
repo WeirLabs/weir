@@ -5,7 +5,7 @@ import { parseEscalation } from './escalate.js'
 import { continuableLane, oneShotLane, spawnGuardedChild, supervisedLane } from './spawn-adapter.js'
 import { contentText } from '../shared/content-text.js'
 import { BATCH_LIMIT, delegatePlan, IMPLICIT_GROUP_PREFIX, MODES } from './arguments.js'
-import { preflightTimeline } from './timeline.js'
+import { assertCurrent, preflightTimeline, readScope } from './timeline.js'
 
 export const DELEGATE_TOOL_NAME = 'delegate'
 
@@ -112,6 +112,7 @@ export function createDelegateTool(deps) {
       // batch, ANY load_skills failure rejects everything with zero spawns —
       // a supervision group name is never sealed by a rejected batch.
       await deps.preflightLoadSkills?.(items, exec)
+      for (const item of items) assertCurrent(item.assignment, deps, exec.agent)
 
       // Supervised group lane: all items of this call form one supervised group.
       if (groupName) {
@@ -340,6 +341,7 @@ function spawnBackground({ item, target, prompt: blocks }, binding, deps, exec, 
   const parent = exec.agent
   const parentSignal = exec.signal
   const label = laneLabel(target.label, binding)
+  assertCurrent(item.assignment, deps, parent)
   const jobId = deps.jobs.start({
     kind: 'subagent',
     label,
@@ -363,7 +365,7 @@ function spawnBackground({ item, target, prompt: blocks }, binding, deps, exec, 
           if (result.status !== 'completed') {
             return {
               status: result.status === 'aborted' || abort.signal.aborted ? 'killed' : 'failed',
-              detail: result.text || `child ended with status "${result.status}"`,
+              ...(item.timeline ? { result: result.text, detail: `child ended with status ${result.status}; use job_output` } : { detail: result.text || `child ended with status "${result.status}"` }),
             }
           }
           return {
@@ -394,30 +396,50 @@ async function withEscalation(started, item, originalTarget, deps, exec, binding
   if (escalation?.target !== 'deep-plus') {
     return { id: started.id, status: first.stopReason, text }
   }
-  const escalatedItem = {
-    ...item,
-    category: escalation.target,
-    prompt: `${item.prompt}\n\n<escalation_findings>\n${escalation.findings}\n</escalation_findings>`,
+  // Escalation is automatic, not a new explicit delegation. Do not revive a
+  // paused tree through a missing reference, even when resolving the new route.
+  const check = () => {
+    assertCurrent(item.assignment, deps, exec.agent)
+    if (item.assignment) return
+    const scope = readScope(deps.scopeFor, exec.agent)
+    if (scope?.tree && (scope.revoked || (scope.paused?.length && !scope.eligible?.length))) {
+      throw Object.assign(new Error('Timeline scope unavailable for automatic escalation'), { code: 'TIMELINE_REVOKED' })
+    }
   }
-  const target = await deps.resolveTarget(escalatedItem, parentRouteOf(exec), exec.agent)
-  if (Boolean(target.readOnly) !== Boolean(originalTarget.readOnly)) {
-    return { id: started.id, status: first.stopReason, text }
-  }
-  const prompt = withLaneContract(await buildPrompt(escalatedItem, deps), binding)
-  // The replacement uses the same lane guard and a fresh runtime name.
-  const respawned = await spawnGuardedChild({ target, timeline: item.assignment, tasteTarget: tasteTargetOf(escalatedItem), prompt, parent: exec.agent, signal: exec.signal, label: `${laneLabel(target.label, binding)} (escalated)`, laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps)
   try {
-    await binding?.transfer?.(started.id, respawned.id)
+    check()
+    return await escalate(check)
   } catch (error) {
-    await disposeChild(respawned)
-    throw error
+    if (error?.code !== 'TIMELINE_REVOKED') throw error
+    return { id: started.id, status: 'error', text: `${text}\nEscalation withheld: ${error.message}` }
   }
-  const second = await respawned.result
-  return {
-    id: respawned.id,
-    status: second.stopReason,
-    text: contentText(second.output),
-    escalated: escalation.target,
+
+  async function escalate(check) {
+    const escalatedItem = {
+      ...item,
+      category: escalation.target,
+      prompt: `${item.prompt}\n\n<escalation_findings>\n${escalation.findings}\n</escalation_findings>`,
+    }
+    const target = await deps.resolveTarget(escalatedItem, parentRouteOf(exec), exec.agent)
+    if (Boolean(target.readOnly) !== Boolean(originalTarget.readOnly)) {
+      return { id: started.id, status: first.stopReason, text }
+    }
+    const prompt = withLaneContract(await buildPrompt(escalatedItem, deps), binding)
+    // The replacement uses the same lane guard and a fresh runtime name.
+    const respawned = await spawnGuardedChild({ target, timeline: item.assignment, check, tasteTarget: tasteTargetOf(escalatedItem), prompt, parent: exec.agent, signal: exec.signal, label: `${laneLabel(target.label, binding)} (escalated)`, laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps)
+    try {
+      await binding?.transfer?.(started.id, respawned.id)
+    } catch (error) {
+      await disposeChild(respawned)
+      throw error
+    }
+    const second = await respawned.result
+    return {
+      id: respawned.id,
+      status: second.stopReason,
+      text: contentText(second.output),
+      escalated: escalation.target,
+    }
   }
 }
 
@@ -426,6 +448,7 @@ async function withEscalation(started, item, originalTarget, deps, exec, binding
 const startingGroups = new WeakMap()
 
 async function spawnSupervisedGroup(groupName, items, deps, exec) {
+  for (const item of items) assertCurrent(item.assignment, deps, exec.agent)
   const coordinator = await deps.coordinatorFor(exec.agent)
   coordinator.assertGroupAvailable(groupName)
   const starting = startingGroups.get(coordinator) ?? new Set()
@@ -491,16 +514,27 @@ async function spawnLaneBoundContinuables(items, deps, exec) {
   const groups = []
   for (const item of items) {
     const lane = worktreeOf(item)
-    if (item.mode !== 'continuable') {
-      results.push(await spawnForeground(item, deps, exec))
-    } else if (!lane) {
-      children.push(await spawnContinuable(item, deps, exec))
-    } else if (byLane.has(lane)) {
-      const { group, members } = await spawnSupervisedGroup(`${IMPLICIT_GROUP_PREFIX}${lane}`, byLane.get(lane), deps, exec)
-      groups.push({ lane, group, members })
-      byLane.delete(lane)
+    try {
+      if (item.mode !== 'continuable') {
+        results.push(await spawnForeground(item, deps, exec))
+      } else if (!lane) {
+        children.push(await spawnContinuable(item, deps, exec))
+      } else if (byLane.has(lane)) {
+        const { group, members } = await spawnSupervisedGroup(`${IMPLICIT_GROUP_PREFIX}${lane}`, byLane.get(lane), deps, exec)
+        groups.push({ lane, group, members })
+        byLane.delete(lane)
+      }
+    } catch (error) {
+      if (!items.some(task => task.assignment) || items.length === 1) throw error
+      if (item.mode !== 'continuable') results.push(itemError(item, error, false))
+      else if (!lane) children.push(itemError(item, error, true))
+      else {
+        for (const member of byLane.get(lane)) children.push(itemError(member, error, true))
+        byLane.delete(lane)
+      }
     }
   }
+  if (!groups.length) return { continuable: true, children, ...(results.length ? { background: false, results } : {}) }
   return {
     supervised: true,
     implicit: true,
@@ -518,6 +552,7 @@ const worktreeOf = (item) => typeof item.worktree === 'string' && item.worktree.
  * @returns {Promise<any>}
  */
 async function laneBindingFor(target, item, deps, exec) {
+  assertCurrent(item.assignment, deps, exec.agent)
   const laneId = worktreeOf(item)
   const lanes = deps.lanes?.()
   if (!laneId) {
