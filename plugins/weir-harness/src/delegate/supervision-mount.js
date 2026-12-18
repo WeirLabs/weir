@@ -331,6 +331,12 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
     }
     const runtime = quiescence.get(session.id)
     if (runtime?.agent?.session?.id && runtime.agent.session !== session) return
+    const turn = event?.data?.turn
+    if (runtime && Number.isSafeInteger(turn)) {
+      if (turn < runtime.turn || turn <= runtime.endedTurn) return
+      runtime.turn = turn
+      if (event.type === 'turn/end') runtime.endedTurn = turn
+    }
     if (event?.type === 'turn/start') entry.coordinator.beginTurn(session.id)
     if (event?.type === 'assistant/message') {
       const text = contentText(event.data?.message?.content)

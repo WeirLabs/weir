@@ -119,19 +119,19 @@ function mounted(t, options = {}) {
     pending.push(spec.run({ id, updateProgress() {} }).done.then(result => { job.status = result.status; return result }))
     return id
   } }
-  const guards = []
+  const guards = [], contexts = []
   let withdraw
   const ctx = { on, get: name => services[name], reflect: { provide: (name, value) => { services[name] = value } },
     inject: ([key], install) => { if (services[key]) { const off = install(services); if (key === 'weirTaskExecution') withdraw = off; return off } },
     tools: { guard: fn => { guards.push(fn) }, register: tool => { registered[tool.name] = tool } },
-    llm: { listProviders: () => [], listModels: async () => [] }, systemPrompt: { section() {}, variable() {} },
+    llm: { listProviders: () => [], listModels: async () => [] }, systemPrompt: { section() {}, variable() {}, context(def) { contexts.push(def) } },
     subagents: { ...surface.subagents, listDescendants: async () => [], sendMessage: async (_, id, text) => sent.push({ id, text }) },
     skills: {}, emit() {} }
   const dispose = apply(ctx)
   t.after(dispose)
   const evidence = services.weirSupervisionEvidence
   const call = (name, args) => registered[name].execute(args, { agent: parent })
-  return { ...surface, services, sent, jobs, pending, scope, call, withdraw, guards, run: args => call('delegate', args),
+  return { ...surface, services, sent, jobs, pending, scope, call, withdraw, guards, contexts, run: args => call('delegate', args),
     change: () => listeners.forEach(fn => fn(parent)), facts: () => evidence.tasksFor(parent, scope),
     update: ids => evidence.tasksUpdated(parent, scope, ids), evidence }
 }
@@ -324,4 +324,36 @@ test('unknown supervision in backoff cannot certify independence; an explicit si
   assert.equal(h.evidence.childStatusFor(parent, worker.id), 'blocked')
   const status = await h.call('supervised_status', {})
   assert.equal(status.children.find(row => row.id === worker.id).retries, 0)
+})
+
+test('stale physical revision contradicts done and reaches the parent without copying reports or waking', async t => {
+  const h = mounted(t)
+  const ledger = { state: 'landable', verification: 'passed', tree: 'rev1' }
+  h.services.weirWorktreeLanes = { enabled: () => true,
+    prepareBind: async () => ({ lane: { id: 'lane' }, spec: { laneId: 'lane' }, commit(id) { ledger.child = id } }),
+    childSettled: async () => ({ id: 'lane', notice: 'landable' }), deliveryFor: () => ledger,
+    probeDelivery: async () => ({ ...ledger, state: 'stale', verification: 'unknown' }) }
+  await h.run({ ...item, timeline: ref('a'), worktree: 'lane' })
+  await h.handlers['tools/pre-execute']({ name: 'timeline_tasks', agent: parent }, async () => ({}))
+  h.scope.done = ['a']; h.scope.eligible = ['b']; h.update(['a'])
+  assert.deepEqual(h.facts().review, ['a'])
+  const text = h.contexts[0].text({ agent: parent })
+  assert.match(text, /stale/)
+  assert.match(text, /rev1/)
+  assert.doesNotMatch(text, /done the thing/)
+  assert.equal(h.contexts[0].text({ agent: h.children[0].agent }), '')
+  assert.deepEqual(h.sent, [])
+})
+
+test('a delayed old report cannot release a resumable lane or settle its next run', async t => {
+  const h = mounted(t)
+  await h.run({ ...item, group: 'g', timeline: ref('a') })
+  const agent = h.children[0].agent
+  end(h, agent, 'completed', 'STATUS: blocked\nREPORT: wait')
+  await h.call('resume_agent', { agent: agent.id, context: 'continue' })
+  h.handlers['session/event'](agent.session, { type: 'turn/start', data: { turn: 2 } })
+  end(h, agent, 'completed', 'STATUS: completed\nREPORT: stale', 1)
+  assert.equal(h.evidence.childStatusFor(parent, agent.id), 'running')
+  end(h, agent, 'completed', 'STATUS: completed\nREPORT: fresh', 2)
+  assert.equal((await h.call('supervised_status', {})).children[0].report, 'fresh')
 })

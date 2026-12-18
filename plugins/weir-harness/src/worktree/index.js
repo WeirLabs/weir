@@ -16,7 +16,7 @@ import { DOCTRINE_SECTION_ORDER } from '../core/doctrine.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
 import { createGit } from './git.js'
 import { createGitRunner, createSetupResolver, createShellRunner } from './runner.js'
-import { deliveryEvidence } from './lane-views.js'
+import { deliveryEvidence, probeDelivery } from './lane-views.js'
 import { createLaneService } from './lanes.js'
 import { createWorktreeTools } from './tools.js'
 import { createWorktreeCommand } from './command.js'
@@ -106,8 +106,9 @@ const apply = (ctx, config = {}) => {
     return () => { shellRef.sandboxPolicy = undefined }
   })
 
+  const git = createGit(createGitRunner(ctx.subprocess ?? ctx.get?.('subprocess') ?? missingSubprocess()))
   const service = createLaneService({
-    git: createGit(createGitRunner(ctx.subprocess ?? ctx.get?.('subprocess') ?? missingSubprocess())),
+    git,
     resolveSetup: createSetupResolver({ subprocess: ctx.subprocess ?? ctx.get?.('subprocess') ?? missingSubprocess() }),
     shellRun: (request) => {
       const run = createShellRunner(shellRef.shell ?? ctx.get?.('shell'), shellRef.sandboxPolicy ?? ctx.get?.('sandboxPolicy'))
@@ -137,6 +138,7 @@ const apply = (ctx, config = {}) => {
       statusRepos.set(session, binding.repo)
       return binding
     },
+    probeDelivery: (session, id, signal) => probeDelivery(git, statusRepos.get(session), session, id, signal),
     deliveryFor: (session, id) => settingsNow().enabled ? deliveryEvidence(statusRepos.get(session), session, id) : null,
     guardSpecOf: service.guardSpecOf,
     writerBindingOf: service.writerBindingOf,

@@ -169,18 +169,10 @@ export function createLaneViews(core) {
         if (signal?.aborted || lane.boundChild || check?.enabled !== true || !Number.isFinite(check.finishedAt) || !check.tree ||
           !(state === 'check-failed' || ((LANDABLE_FROM.includes(state) || state === 'awaiting-approval') && landableTree === check.tree))) return row
         try {
-          const worktree = await git.repoOf(lane.path, { strict: true })
-          if (signal?.aborted || !worktree || pathKey(worktree.toplevel) !== pathKey(lane.path) || pathKey(worktree.commonDir) !== pathKey(repo.commonDir)) return row
-          const currentBranch = await git.currentBranch(lane.path)
-          const currentTree = await git.tree(lane.path)
-          if (signal?.aborted || currentBranch !== branch || currentTree !== check.tree) return row
-          // Disallow index refresh writes, user fsmonitor hooks and config that
-          // would hide untracked or submodule changes. Never use dirtyCounts(),
-          // whose unknown/error path deliberately reports clean for the panel.
-          const status = await git.raw(['git', '--no-optional-locks', '-c', 'core.fsmonitor=false', 'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none', '-z'], { cwd: lane.path, timeoutMs: 2000 })
-          if (signal?.aborted || status.code !== 0 || (status.stdout !== '' && !/^.{2} [^\0]+\0/su.test(status.stdout))) return row
-          if (await git.currentBranch(lane.path) !== currentBranch || await git.tree(lane.path) !== currentTree) return row
-          return { ...row, currentBranch, currentTree, dirty: status.stdout !== '', check: { enabled: true, tree: check.tree, finishedAt: check.finishedAt } }
+          const status = await probeTree(git, repo, lane, check.tree, signal)
+          if (!status) return row
+          const { currentBranch, currentTree, dirty } = status
+          return { ...row, currentBranch, currentTree, dirty, check: { enabled: true, tree: check.tree, finishedAt: check.finishedAt } }
         } catch { return row }
       }))
       if (signal?.aborted || repoCached(session) !== repo) return []
@@ -213,4 +205,42 @@ export function deliveryEvidence(repo, session, laneId) {
       check.results.every(result => result.exit === 0)) verification = 'passed'
   }
   return { child, state, tree: tree ?? null, verification, merge: merge ?? null }
+}
+
+async function probeTree(git, repo, lane, tree, signal) {
+  const worktree = await git.repoOf(lane.path, { strict: true })
+  if (signal?.aborted || !worktree || pathKey(worktree.toplevel) !== pathKey(lane.path) || pathKey(worktree.commonDir) !== pathKey(repo.commonDir)) return null
+  const currentBranch = await git.currentBranch(lane.path)
+  const currentTree = await git.tree(lane.path)
+  if (signal?.aborted || currentBranch !== lane.branch || currentTree !== tree) return null
+  // Disallow index refresh writes, user fsmonitor hooks and config that
+  // would hide untracked or submodule changes. Never use dirtyCounts(),
+  // whose unknown/error path deliberately reports clean for the panel.
+  const status = await git.raw(lane.path, ['--no-optional-locks', '-c', 'core.fsmonitor=false', 'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none', '-z'], { timeoutMs: 2000 })
+  if (signal?.aborted || status.code !== 0 || (status.stdout !== '' && !/^.{2} [^\0]+\0/su.test(status.stdout))) return null
+  if (await git.currentBranch(lane.path) !== currentBranch || await git.tree(lane.path) !== currentTree) return null
+  return { currentTree, currentBranch, dirty: status.stdout !== '' }
+}
+
+// Async physical verification at a safe boundary, never from a status reader.
+export async function probeDelivery(git, repo, session, id, signal) {
+  if (signal?.aborted || !repo) return null
+  const read = () => repo.ledger.read({ verify: true }).lanes.find(row => row.id === id && row.ownerSession === session.id)
+  const lane = read()
+  const conclusion = deliveryEvidence(repo, session, id)
+  if (!lane || !conclusion?.tree || lane.boundChild || conclusion.state === 'checking') return null
+  const location = await git.repoOf(session.header.cwd, { strict: true })
+  if (signal?.aborted || !location || pathKey(location.commonDir) !== pathKey(repo.commonDir)) return null
+  let valid
+  if (conclusion.merge) {
+    if (!/^[0-9a-f]{40,64}$/.test(conclusion.merge)) return null
+    const tree = await git.revParse(repo.mainRoot, `${conclusion.merge}^2^{tree}`)
+    const ancestor = await git.raw(repo.mainRoot, ['merge-base', '--is-ancestor', conclusion.merge, `refs/heads/${lane.base.branch}`], { ok: [0, 1], timeoutMs: 2000 })
+    valid = ancestor.code === 0 && tree === conclusion.tree
+  } else {
+    const snapshot = await probeTree(git, repo, lane, conclusion.tree, signal)
+    valid = snapshot && !snapshot.dirty
+  }
+  if (signal?.aborted || JSON.stringify(lane) !== JSON.stringify(read())) return null
+  return valid ? conclusion : { ...conclusion, state: 'stale', verification: 'unknown' }
 }
