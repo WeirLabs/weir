@@ -107,6 +107,7 @@ test('replacement drops residual Todo; changing back needs a fresh successful wr
   h.tools.set('todo_write', def); h.handlers['tools/change']()
   assert.notEqual(h.handoff().epoch, prev)
   assert.equal(h.status().todos, null)
+  h.event('step/start', { turn: 1, step: 2 })
   h.write(); assert.deepEqual(h.status().todos, { total: 1, completed: 0 })
   h.start('runtime'); assert.equal(h.status().todos, null)
 })
@@ -329,4 +330,47 @@ test('neither stale direct user input nor an already scheduled callback can surv
   h.services.agents.set(next.id, next); h.handlers['agent/created']({ agent: next })
   assert.equal(h.api.scopeFor(next).tree, null)
   h.timers[0].fire(); assert.equal(h.followups.length, 0)
+})
+
+test('observing a transient source loss cannot mutate execution or call a coordinator', t => {
+  const h = work(t)
+  let calls = 0
+  h.services.weirCompactionCoordinator = { blocksContinuation: () => { calls++; return false } }
+  const epoch = h.scope().epoch
+  h.status(); assert.equal(calls, 0)
+  h.end(); assert.equal(h.timers.length, 1)
+  const def = h.tools.get('timeline_read'); h.tools.delete('timeline_read')
+  assert.equal(h.status().state, 'unknown')
+  assert.equal(h.timers[0].cancelled, undefined)
+  h.tools.set('timeline_read', def)
+  assert.equal(h.scope().epoch, epoch)
+})
+
+test('old model steps cannot take up a plan after policy denial and restoration', t => {
+  const h = harness(t)
+  h.tree(); h.event('step/start', { turn: 1, step: 2 })
+  h.services.weirModes = { todoDriverEnabledFor: () => false }; h.publish('weirMode')
+  delete h.services.weirModes; h.publish('weirMode')
+  h.patch([active('stale')]); assert.deepEqual(h.scope().eligible, [])
+  h.event('step/start', { turn: 1, step: 3 }); h.patch([active('fresh')])
+  assert.deepEqual(h.scope().eligible, ['fresh'])
+})
+
+test('a model request delayed across input supersession cannot restore the old target', async t => {
+  const h = work(t)
+  const finish = h.begin('timeline_tasks', { tasks: [{ ...active('tests'), note: 'older' }] })
+  h.insert({ id: 'new', source: { kind: 'user' } }); h.start()
+  finish({ receipt: { version: 1, tree: 'A', at: 2 }, content: '{"tree":"A"}' })
+  await h.step(); h.end(); assert.equal(h.steers.length + h.timers.length, 0)
+})
+
+test('temporary activity restriction and session release both revoke outstanding reservations', t => {
+  for (const cause of ['approval', 'session', 'question']) {
+    const h = work(t); h.end()
+    if (cause === 'session') h.handlers['session/disposed']?.(h.session)
+    if (cause === 'approval') h.event('approval/asked', { id: 1 })
+    if (cause === 'question') { h.values.userQuestions.active.push({ state: 'open' }); h.publish('userQuestions') }
+    assert.equal(h.timers[0].cancelled, true, cause)
+    h.timers[0].fire(); assert.equal(h.followups.length, 0)
+  }
 })

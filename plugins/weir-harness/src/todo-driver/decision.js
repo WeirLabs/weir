@@ -113,7 +113,8 @@ export function decide(ctx, row, read, opts, phase) {
   const queue = queueState(agent)
   if (queue === 'unknown') return unknown('queue')
   if (queue === 'pending') return wait('queue')
-  if (ctx.get('weirCompactionCoordinator')?.blocksContinuation(agent)) return wait('compaction')
+  if (phase !== 'status') row.compaction = !!ctx.get('weirCompactionCoordinator')?.blocksContinuation(agent)
+  if (row.compaction) return wait('compaction')
   if (row.sending) return wait('busy')
   const jobs = runningJobs(ctx, row, !!scope.tree)
   if (source === 'todo') {

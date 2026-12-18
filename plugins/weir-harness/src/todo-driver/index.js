@@ -90,6 +90,9 @@ export function apply(ctx, config = {}) {
   const on = (event, fn) => disposers.push(ctx.on(event, fn))
   on('agent/created', ({ agent }) => { attach(agent) })
   on('agent/disposed', ({ agent }) => { detach(agent) })
+  on('session/disposed', session => {
+    for (const row of live.values()) if (row.session === session) detach(row.agent)
+  })
   on('tools/change', () => {
     for (const row of live.values()) {
       try { if (lookup(row.agent)) row.scope.sample() } catch { cancel(row) }
@@ -112,7 +115,11 @@ export function apply(ctx, config = {}) {
     try { row.scope.finish(exec, result) } catch { row.scope.interrupt() }
   })
   disposers.push(ctx.sessionProjections.onChanged?.((session, key) => {
-    if (['timeline', 'plan', 'weirMode', 'todos', 'userQuestions'].includes(key)) bySession(session)?.scope.sample()
+    if (!['timeline', 'plan', 'weirMode', 'todos', 'userQuestions'].includes(key)) return
+    const row = bySession(session)
+    if (!row) return
+    const cut = row.scope.sample()
+    if (cut.interaction !== false) cancel(row)
   }))
   function decision(row, read, phase) {
     try { return decide(ctx, row, read, opts, phase) }
@@ -222,9 +229,11 @@ export function apply(ctx, config = {}) {
         row.turn = data.turn
         row.ended = false
         row.error = null
+        row.compaction = false
         cancel(row)
         row.scope.newTurn()
         break
+      case 'step/start': row.scope.step(); break
       case 'todo/write': row.scope.wrote(); break
       case 'approval/asked': row.interactions.add(data.id); cancel(row); break
       case 'approval/decided': row.interactions.delete(data.id); break
@@ -277,12 +286,13 @@ export function apply(ctx, config = {}) {
   disposers.push(registerStatusProbe('todoDriver', ({ agent, sessionId, session }) => {
     const row = lookup(agent)
     if (!row || row.session !== session || session.id !== sessionId) return null
-    const read = row.scope.read()
+    const read = row.scope.inspect()
     const { source, todos, scope } = read
-    const { state, reason } = row.ticket ? { state: 'retrying', reason: 'provider' } : decision(row, read, 'status')
+    const retrying = !!row.ticket && !read.problem && !read.cut.disabled && read.cut.planning === false
+    const { state, reason } = retrying ? { state: 'retrying', reason: 'provider' } : decision(row, read, 'status')
     const { armed, consecutive, stopReason, errorStreak } = row.budget
     return { enabled: opts.enabled, armed, consecutive, maxConsecutive: opts.maxConsecutive,
-      retrying: !!row.ticket, retryAt: row.ticket?.at ?? null, pausedReason: stopReason,
+      retrying, retryAt: retrying ? row.ticket.at : null, pausedReason: stopReason,
       source, todos: todos?.length ? { total: todos.length, completed: todos.filter(t => t.status === 'completed').length } : null,
       retryCount: errorStreak, state, reason, unresolved: !['idle', 'done'].includes(state) && (state !== 'disabled' || !!scope.tree || !!todos?.some(t => t.status !== 'completed')) }
   }))

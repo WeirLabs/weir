@@ -39,7 +39,7 @@ export function createScope(ctx, agent, invalidate) {
   let epoch = token(), version = token(), input = false, owner = null, draft = null, grant = null
   let revoked = false, fault = null, previous, todoValue, writeCount = 0
   const calls = new Map(), seen = new Set(), freshControls = new Set(), resumed = new Set()
-  let knownControls = new Set(), resumeRequests = new Set()
+  let knownControls = new Set(), resumeRequests = new Set(), staleStep = false
 
   function touch(replace = false) {
     if (replace) epoch = token()
@@ -76,6 +76,8 @@ export function createScope(ctx, agent, invalidate) {
   }
   function newTurn() {
     calls.clear()
+    sample()
+    staleStep = false
     if (owner === 'todo') { owner = todoValue = null; touch(true) }
   }
 
@@ -97,6 +99,7 @@ export function createScope(ctx, agent, invalidate) {
       const policy = cut.planning !== prior.planning || cut.disabled !== prior.disabled
       const lost = owner === 'timeline' && (!cut.view || !same(prior.definitions, cut.definitions)) ||
         owner === 'todo' && (cut.todos === undefined || prior.todo !== cut.todo || (!prior.timeline && cut.timeline))
+      if (changed || policy) staleStep = true
       if (lost || cut.planning !== false && owner) revoke(cut.planning ? 'plan' : 'source')
       else if (policy || changed) {
         calls.clear()
@@ -129,6 +132,17 @@ export function createScope(ctx, agent, invalidate) {
   function pathOf(tree, id) {
     return [...tree.paths.get(id)].flatMap(key => [key, tree.tasks.get(key).createdAt])
   }
+  // Reporting must never trigger cancellation, evidence collection effects or
+  // delegation listeners. Revalidate the projection without committing a change.
+  function inspect() {
+    const cut = readCut(ctx, agent)
+    const tree = cut.view?.selected
+    if (grant && (!tree || !same(previous.definitions, cut.definitions) || tree.id !== grant.id || tree.createdAt !== grant.createdAt) ||
+        owner === 'todo' && (previous.todo !== cut.todo || cut.todos === undefined)) {
+      return { cut, scope: emptyScope(epoch), source: null, todos: null, problem: 'source' }
+    }
+    return describe(cut)
+  }
   function describe(cut) {
     const source = owner ?? (cut.timeline && cut.view ? 'timeline' : cut.todo && cut.todos !== undefined && !cut.partial ? 'todo' : null)
     const problem = cut.planning === null ? 'projection' : fault ?? (!source && (cut.partial || cut.timeline || cut.todo) ? 'source' : null)
@@ -155,7 +169,7 @@ export function createScope(ctx, agent, invalidate) {
     if (!writers.includes(exec.name) || !input || !exec.callId || exec.parent || exec.rootCallId !== exec.callId) return
     const cut = sample()
     const def = exec.name === 'todo_write' ? cut.todo : cut.definitions[writers.indexOf(exec.name)]
-    if (cut.planning !== false || !def || def !== exec.definition || !exec.token || exec.name !== 'todo_write' && seen.has(exec.callId)) return
+    if (staleStep || cut.planning !== false || !def || def !== exec.definition || !exec.token || exec.name !== 'todo_write' && seen.has(exec.callId)) return
     if (exec.name !== 'todo_write') seen.add(exec.callId)
     if (calls.size) for (const other of calls.values()) other.conflict = true
     calls.set(exec.token, { name: exec.name, id: exec.callId, args: exec.arguments, cut, writeCount, conflict: !!calls.size })
@@ -241,6 +255,6 @@ export function createScope(ctx, agent, invalidate) {
     if (ids.length) ctx.get('weirSupervisionEvidence')?.tasksUpdated?.(agent, describe(after).scope, ids)
     touch()
   }
-  return { sample, begin, finish, reset, interrupt, newTurn, wrote: () => { writeCount++ },
+  return { sample, inspect, step: () => { sample(); staleStep = false }, begin, finish, reset, interrupt, newTurn, wrote: () => { writeCount++ },
     read: () => describe(sample()), get version() { return version } }
 }
