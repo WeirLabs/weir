@@ -40,7 +40,6 @@ import { defaultItRoot } from './src/it-root.js'
 import { resolveDshLauncher } from './src/launcher.js'
 import { LOCK_NAME, acquireRunLock, releaseRunLock } from './src/run-lock.js'
 import { makeVerdicts } from './src/run-verdict.js'
-import { recordTimeline } from './src/timeline-trace.js'
 
 const HERE = fileURLToPath(new URL('.', import.meta.url))
 const WS_ROOT = join(HERE, '..', '..')
@@ -299,9 +298,9 @@ function minimalDualReport(report) {
   }
 }
 /** Copy one scenario's replay fixture (trace + run meta + post-run ws files). */
-function recordRun(run) {
+function recordRun(scenario, run) {
   if (!RECORD_DIR) return
-  if (run.scenario.startsWith('timeline-')) return recordTimeline(run, RECORD_DIR, byId(run.scenario))
+  if (scenario.record) return scenario.record(run, RECORD_DIR)
   try {
     const dir = join(RECORD_DIR, run.scenario)
     mkdirSync(join(dir, 'ws'), { recursive: true })
@@ -400,7 +399,7 @@ async function main() {
     if (run.stderr.trim().length > 0) {
       console.log(`[stderr:${scenario.id}] ${run.stderr.trim().split('\n').slice(-3).join('\n')}`)
     }
-    recordRun(run)
+    recordRun(scenario, run)
     scenario.assert(makeRunView(run, { ws: WS, check: (label, ok, detail) => check(scenario.id, label, ok, detail), skip: (label, detail) => skip(scenario.id, label, detail) }))
   }
   process.exit(summarize().exitCode)

@@ -3,7 +3,6 @@ import { join } from 'node:path'
 import { makeRunView } from '../../src/run-view.js'
 import { makeVerdicts } from '../../src/run-verdict.js'
 import { diagnose, timelineScenarios } from '../../src/timeline.js'
-import { recordTimeline } from '../../src/timeline-trace.js'
 
 const ctx = { IT_ROOT: import.meta.dirname }
 const names = process.argv.slice(2)
@@ -24,7 +23,7 @@ for (const id of names.length ? names : timelineScenarios.map(s => s.id)) {
   else scenario.assert(view)
   if (directory && verdicts.results.every(r => r.ok)) {
     assert.equal(directory, join(import.meta.dirname, '../../test/fixtures/traces'))
-    recordTimeline(run, directory, scenario)
+    scenario.record(run, directory)
   }
 }
 process.exitCode = verdicts.summarize().exitCode

@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { timelineScenarios, assertMatrix } from '../src/timeline.js'
-import { readFileSync } from 'node:fs'
+import { existsSync, mkdtempDisposableSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { redact } from '../src/timeline-trace.js'
 
 // Independent of the launcher and model scripts. A case removed from the live
@@ -16,6 +18,23 @@ test('an empty recording cannot satisfy any Timeline matrix', () => {
 })
 
 const plain = new URL('./fixtures/traces/timeline-plain/trace.jsonl', import.meta.url)
+test('Timeline owns recording and never replaces a fixture on failure or skip', t => {
+  const temp = mkdtempDisposableSync(fileURLToPath(new URL('../spikes/timeline/.run-record-', import.meta.url)))
+  t.after(() => temp.remove())
+  const scenario = timelineScenarios.find(s => s.id === 'timeline-plain')
+  const run = { scenario: scenario.id, trace: fileURLToPath(plain), code: 0 }
+  const output = join(temp.path, scenario.id)
+  assert.throws(() => scenario.record({ ...run, code: 1 }, temp.path), assert.AssertionError)
+  assert.ok(!existsSync(output))
+  scenario.record(run, temp.path)
+  const trace = join(output, 'trace.jsonl')
+  const saved = readFileSync(trace, 'utf8')
+  const missing = join(temp.path, 'missing.jsonl')
+  writeFileSync(missing, JSON.stringify({ kind: 'missing-timeline', versions: [{ name: '@deepseek-ai/dsh' },
+    { name: '@deepseek-ai/dsh-timeline', absent: 'MODULE_NOT_FOUND' }] }))
+  assert.throws(() => scenario.record({ ...run, trace: missing }, temp.path), assert.AssertionError)
+  assert.equal(readFileSync(trace, 'utf8'), saved)
+})
 function replay(mutate) {
   const records = readFileSync(plain, 'utf8').trim().split('\n').map(JSON.parse)
   const failures = []

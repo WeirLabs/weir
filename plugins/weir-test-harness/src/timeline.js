@@ -5,7 +5,7 @@ import { boot } from '../spikes/timeline/boot.mjs'
 import { hasTimeline } from '../spikes/timeline/script.mjs'
 import { toolCallChunks } from './mock-kit.js'
 import { resolveDshLauncher } from './launcher.js'
-import { decode, recordsFor, lines } from './timeline-trace.js'
+import { decode, recordsFor, lines, recordTimeline } from './timeline-trace.js'
 import { verifyRoot } from './timeline-check.js'
 
 const groups = {
@@ -97,6 +97,7 @@ export const timelineScenarios = Object.keys(groups).map(id => ({
   decide: () => toolCallChunks('run_timeline_probe', {}),
   observe: obs => ({ sessionId: obs.sessionId }),
   run: ctx => launch(id, ctx),
+  record(run, directory) { recordTimeline(run, directory, this) },
   assert: view => assertMatrix(id, view),
 }))
 
