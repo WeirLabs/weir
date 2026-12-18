@@ -258,6 +258,7 @@ async function spawnContinuableResolved(item, deps, exec, target) {
   const prompt = await buildPrompt(item, deps)
   try {
     const started = await spawnGuardedChild({ target, timeline: item.assignment, name: item.name, tasteTarget: tasteTargetOf(item), prompt, parent: exec.agent, signal: exec.signal }, continuableLane(), deps)
+    deps.timeline?.publish(exec.agent, item, started, 'continuable')
     return {
       childId: started.childId, label: target.label, ...referenceOf(item),
       ...(typeof item.name === 'string' && item.name.length > 0 ? { name: item.name } : {}),
@@ -358,7 +359,7 @@ function spawnBackground({ item, target, prompt: blocks }, binding, deps, exec, 
         try {
           started = await spawnBound(binding, () => spawnGuardedChild({ target, timeline: item.assignment, name: item.name, tasteTarget: tasteTargetOf(item), prompt, parent, signal: abort.signal, label, laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps), (child) => child.id)
           handle.updateProgress(`${label}: running`)
-          const result = await withEscalation(started, item, target, deps, { agent: parent, signal: abort.signal }, binding)
+          const result = await withEscalation(started, item, target, deps, { agent: parent, signal: abort.signal, jobId: handle.id }, binding)
           // The lane is checked BEFORE the job settles, so the built-in
           // settlement notice already carries the lane outcome and next step.
           const laneOutcome = await settleLane(binding, result.id, deps, parent)
@@ -387,6 +388,18 @@ function spawnBackground({ item, target, prompt: blocks }, binding, deps, exec, 
 
 /** Await one child, honoring the one-level ESCALATE contract. */
 async function withEscalation(started, item, originalTarget, deps, exec, binding = null) {
+  const row = deps.timeline?.publish(exec.agent, item, started, 'one-shot', binding, exec.jobId)
+  try {
+    const result = await delivery(started, item, originalTarget, deps, exec, binding, row)
+    if (row) row.status = result.status
+    return result
+  } catch (error) {
+    if (row) row.status = 'error'
+    throw error
+  }
+}
+
+async function delivery(started, item, originalTarget, deps, exec, binding, row) {
   const first = await started.result
   const text = contentText(first.output)
   // Child output can request a planned retry, not select a new authority.
@@ -433,6 +446,7 @@ async function withEscalation(started, item, originalTarget, deps, exec, binding
       await disposeChild(respawned)
       throw error
     }
+    deps.timeline?.replace(exec.agent, row, respawned.id)
     const second = await respawned.result
     return {
       id: respawned.id,
@@ -493,6 +507,13 @@ async function spawnSupervisedGroup(groupName, items, deps, exec) {
       throw failure.reason
     }
     const members = outcomes.flatMap((outcome) => outcome.status === 'fulfilled' ? [outcome.value] : [])
+    for (const [index, member] of members.entries()) {
+      const row = deps.timeline?.publish(exec.agent, plans[index].item, member, 'supervised', bindings[index])
+      if (row) {
+        row.group = groupName
+        row.status = coordinator.memberOf(member.id).status
+      }
+    }
     coordinator.sealGroup(groupName, members.map(({ id }) => id))
     return { supervised: true, group: groupName, members }
   } finally {

@@ -36,7 +36,7 @@ const isSupervisionFact = (record, id) => record?.session === id && (
  * @param {(childId: string, parent: object) => unknown} [deps.onChildSettled] - a member reached a terminal fact (worktree lane settlement)
  * @returns {{ coordinatorFor: (parent: object) => Promise<object>, childStatusFor: (parent: any, childId: string) => string | undefined, statusFor: (target: import('../status/bridge.js').StatusTarget) => import('../status/bridge.js').DelegateStatus | null, noteSpawnFact: (fact: { session?: object | null, childId: string, lane?: string, jobId?: string }) => void, dispose: () => void }}
  */
-export function mountSupervision({ ctx, audit, settings, supervisionNow, onChildSettled, onColdTerminal }) {
+export function mountSupervision({ ctx, audit, settings, supervisionNow, onChildSettled, onColdTerminal, timeline }) {
   // Supervised group coordinators, one per parent session.
   /** @type {Map<string, { coordinator: object, parent: object }>} */
   const coordinators = new Map()
@@ -177,6 +177,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
         onFact: (fact) => {
           audit(parent.session, `${AUDIT_TYPES.supervision}/${fact.kind}`, fact)
           if (fact.kind === 'settle' || fact.kind === 'terminate') {
+            if (!fact.recovered && isCurrent()) timeline?.settle(parent, fact.childId, fact.status ?? 'terminated')
             // Read after the coordinator commits its state (including recovery).
             queueMicrotask(() => { if (isCurrent()) emitSupervisionSettled(parent.id, fact.childId) })
           }
