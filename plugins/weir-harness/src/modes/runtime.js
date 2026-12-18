@@ -90,6 +90,7 @@ export function createModeRuntime({ ctx, projection, storeFor, skills, toolGate 
   }
   return {
     state, policyFor, setDrift, skillWarning, statusFor,
+    attach, detach,
     status: agent => statusFor(agent.session, modeView(state(agent)), agent),
     toolAllowedFor: (agent, toolName) => !deniesTool(policyFor(agent), toolName),
     delegationCeilingFor: agent => policyFor(agent)?.orchestration.delegation ?? 'allow',
