@@ -1112,7 +1112,7 @@ window.__ModuleLoader__.load({
 		// union pin.
 		const dictionaries = {
 			en: {
-				description: "One-stop configuration for the Weir preset: intent classification, auto-continuation, context pressure, file editing, worktree lanes, read-only shell, LSP, and notifications; model routing is a separate page.",
+				description: "One-stop configuration for the Weir preset: intent classification, automatic task continuation, context pressure, file editing, worktree lanes, read-only shell, LSP, and notifications; model routing is a separate page.",
 				routingDescription: "Which models delegated children run on: per task category or curated agent, with ordered fallbacks.",
 
 				unavailable: "This plugin is not loaded, so it cannot be configured right now.",
@@ -1139,7 +1139,7 @@ window.__ModuleLoader__.load({
 				modelEmpty: "Select a model",
 				pickerUnavailable: "Model picker unavailable — reload the settings page to retry.",
 				groupIntent: "Intent",
-				groupTodo: "Auto-continuation",
+				groupTodo: "Automatic task continuation",
 				groupGuard: "Context pressure",
 
 				tasteDescription: "Configure how Weir learns and applies your preferences.",
@@ -1205,10 +1205,10 @@ window.__ModuleLoader__.load({
 				supervisionInitialBackoffMsHint: "Wait before the first retry; doubles each round (default 30000).",
 				supervisionMaxBackoffMs: "Maximum retry backoff (ms)",
 				supervisionMaxBackoffMsHint: "The retry wait never grows past this (default 300000).",
-				todoEnabled: "Auto-continuation",
-				todoEnabledHint: "With unfinished todos the assistant keeps going without waiting for your message (default on).",
+				todoEnabled: "Automatic task continuation",
+				todoEnabledHint: "Weir uses Todo or Timeline automatically for the current scope only. It never resumes paused or past tasks on its own. On by default.",
 				todoMaxConsecutive: "Continuation limit",
-				todoMaxConsecutiveHint: "At most this many consecutive auto-continuations without your input (default 8).",
+				todoMaxConsecutiveHint: "Continuations and provider retries share this limit between your messages (default 8).",
 				todoErrorRetryMax: "Error retry limit",
 				todoErrorRetryMaxHint: "How many times a provider error is retried automatically (default 5).",
 				guardEnabled: "Context pressure guard",
@@ -1271,7 +1271,7 @@ window.__ModuleLoader__.load({
 				notifyForegroundOptionAlways: "Always notify",
 			},
 			zh: {
-				description: "Weir 预设的一站式配置：意图分类、自动续推、上下文压力、文件编辑、Worktree 车道、只读命令行、LSP 与系统通知；模型路由为独立页面。",
+				description: "Weir 预设的一站式配置：意图分类、任务自动续推、上下文压力、文件编辑、Worktree 车道、只读命令行、LSP 与系统通知；模型路由为独立页面。",
 				routingDescription: "委派给子代理的模型：按任务类别或精选代理指定，可设备选按序回退。",
 
 				unavailable: "此插件未加载，当前无法配置。",
@@ -1298,7 +1298,7 @@ window.__ModuleLoader__.load({
 				modelEmpty: "选择模型",
 				pickerUnavailable: "模型选择器不可用——请重新加载设置页后重试。",
 				groupIntent: "意图分类",
-				groupTodo: "自动续推",
+				groupTodo: "任务自动续推",
 				groupGuard: "上下文压力",
 
 				tasteDescription: "配置 Weir 如何学习和应用你的偏好。",
@@ -1364,10 +1364,10 @@ window.__ModuleLoader__.load({
 				supervisionInitialBackoffMsHint: "首次重试前的等待时间，之后逐次加倍（默认 30000）。",
 				supervisionMaxBackoffMs: "重试间隔上限（毫秒）",
 				supervisionMaxBackoffMsHint: "重试间隔最多增长到该值（默认 300000）。",
-				todoEnabled: "自动续推",
-				todoEnabledHint: "有待办未完成时，助手自动继续推进，无需你发消息（默认开启）。",
+				todoEnabled: "任务自动续推",
+				todoEnabledHint: "自动适配 Todo 或 Timeline，仅续推当前范围内的任务，不会自行恢复暂停或历史任务（默认开启）。",
 				todoMaxConsecutive: "连续续推上限",
-				todoMaxConsecutiveHint: "没有你输入时最多连续自动续推几轮（默认 8）。",
+				todoMaxConsecutiveHint: "在你下次发消息前，普通续推与供应商错误重试合计最多投递几次（默认 8）。",
 				todoErrorRetryMax: "出错重试上限",
 				todoErrorRetryMaxHint: "模型供应商报错时最多自动重试几次（默认 5）。",
 				guardEnabled: "上下文压力守卫",

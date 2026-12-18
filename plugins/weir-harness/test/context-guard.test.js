@@ -296,6 +296,133 @@ describe('context-guard plugin', () => {
 
   const allText = (step) => step.messages.flatMap(message => message.content ?? []).map(block => block.text).join('\n')
 
+  function timeline(h) {
+    const task = { source: 'timeline', tree: 'tree-a', active: ['check'], pending: ['ship'], waiting: ['ship'], blocked: ['ask'] }
+    const scope = { epoch: Symbol('scope'), valid: true, task }
+    h.services.weirTaskExecution = { handoffFor: agent => agent === h.agent ? { ...scope } : null }
+    return scope
+  }
+
+  it('native Todo handoff uses the execution cut, not the projection under a replaced source', async () => {
+    const h = harness(0.5, { projections: { todos: [{ status: 'pending', content: 'obsolete' }] } })
+    const scope = timeline(h)
+    scope.task = { source: 'todo', todos: [{ status: 'in_progress', content: 'current' }, { status: 'pending', content: 'next' }] }
+    await nativeCheckpoint(h)
+    const card = allText(await h.preStep())
+    assert.match(card, /Todos:\n- in_progress: "current"\n- pending: "next"/)
+    assert.doesNotMatch(card, /obsolete|Timeline/)
+    assert.deepEqual([h.followups, h.injected], [[], []])
+  })
+
+  it('ordinary conversation with no plan can compact without reading an old Todo', async () => {
+    for (const registered of [true, false]) {
+      const h = harness(0.5, { projections: { todos: [{ status: 'pending', content: 'obsolete' }] } })
+      if (registered) timeline(h).task = null
+      assert.equal((await h.request()).queued, true)
+      await h.event('turn/end', { reason: { kind: 'completed' } }); await h.idle()
+      assert.equal(h.followups.length, 1)
+      assert.doesNotMatch(allText({ messages: h.followups }), /obsolete|Timeline|Todos:/)
+    }
+  })
+
+  it('superseding input between acceptance and idle never becomes part of the old request', async () => {
+    const h = harness()
+    await h.request({ decisions: 'obsolete' })
+    h.handlers['agent/inbox/inserted']({ agent: h.agent, message: { source: { kind: 'user' } } })
+    await h.event('turn/end', { reason: { kind: 'completed' } }); await h.idle()
+    assert.deepEqual([h.compactions, h.followups], [[], []])
+    assert.doesNotMatch(allText(await h.preStep([{ source: { kind: 'user' } }])), /obsolete/)
+  })
+  for (const route of ['manual', 'hard', 'native', 'coalesced']) {
+    it(`${route} carries one current Timeline snapshot, never the superseded Todo`, async () => {
+      let reads = 0
+      const h = harness(route === 'hard' ? 0.95 : 0.5, { projections: {
+        get todos() { reads++; return [{ status: 'pending', content: 'obsolete' }] },
+      } })
+      timeline(h)
+      await h.mounted
+      if (route === 'manual' || route === 'coalesced') assert.equal((await h.request({ goal: 'current' })).queued, true)
+      if (route === 'hard') await h.stopping()
+      if (route === 'native' || route === 'coalesced') await nativeCheckpoint(h)
+      if (route !== 'native') {
+        assert.equal(h.services.weirCompactionCoordinator.blocksContinuation(h.agent), true)
+        await h.event('turn/end', { reason: { kind: 'completed' } })
+        await h.idle(); await h.idle()
+      }
+      const step = await h.preStep()
+      assert.equal(h.followups.length, route === 'native' ? 0 : 1)
+      assert.equal(step.messages.length, route === 'native' ? 1 : 0)
+      const text = allText({ messages: [...h.followups, ...step.messages] })
+      assert.match(text, /tree: "tree-a"\n- active: "check"\n- waiting: "ship"\n- blocked: "ask"/)
+      assert.doesNotMatch(text, /pending: "ship"|obsolete|Todos:/)
+      assert.equal(reads, 0)
+      assert.equal((await h.preStep()).messages.length, 0)
+      assert.equal(h.injected.length, 0)
+      assert.equal(h.compactions.length, ['manual', 'hard'].includes(route) ? 1 : 0)
+    })
+  }
+
+  for (const route of ['manual', 'native', 'coalesced']) {
+    for (const change of ['pause', 'switch', 'unload', 'input', 'stop', 'ABA']) {
+      it(`${route}: ${change} during evidence collection consumes the old checkpoint without delivery`, async () => {
+        const h = harness(), scope = timeline(h)
+        const reading = Promise.withResolvers(), release = Promise.withResolvers()
+        h.services.weirBlackboard = { list() { reading.resolve(); return release.promise } }
+        if (route !== 'native') await h.request({ goal: 'superseded goal' })
+        if (route !== 'manual') await nativeCheckpoint(h)
+        if (route !== 'native') await h.event('turn/end', { reason: { kind: 'completed' } })
+        const step = route === 'native' ? h.preStep() : h.idle()
+        await reading.promise
+        switch (change) {
+          case 'pause': scope.valid = false; break
+          case 'switch': scope.epoch = Symbol(); scope.task = { source: 'todo', todos: [{ status: 'pending', content: 'replacement' }] }; break
+          case 'ABA': scope.epoch = Symbol(); break
+          case 'unload': delete h.services.weirTaskExecution; break
+          case 'input': h.handlers['agent/inbox/inserted']({ agent: h.agent, message: { source: { kind: 'user' } } }); break
+          case 'stop': (route === 'native' ? h.turnAbort : h.maintenanceAbort).abort({ kind: 'user' }); break
+        }
+        release.resolve({ entries: [] })
+        const result = await step
+        if (result) assert.equal(result.messages.length, 0)
+        await h.idle(); await h.idle()
+        timeline(h)
+        const later = await h.handlers['agent/pre-step']({ agent: h.agent, messages: [], signal: new AbortController().signal }, async () => ({ kind: 'enter', messages: [] }))
+        assert.doesNotMatch(allText(later), /Handoff Card|superseded goal|tree-a|replacement/)
+        assert.deepEqual([h.followups, h.injected], [[], []])
+      })
+    }
+  }
+
+  it('refuses invalid scopes before acceptance and before maintenance, including same-ID remounts', async () => {
+    const h = harness(), scope = timeline(h)
+    scope.valid = false
+    assert.equal((await h.request()).queued, false)
+    scope.valid = true
+    assert.equal((await h.request({ goal: 'not for another tree' })).queued, true)
+    timeline(h)
+    await h.event('turn/end', { reason: { kind: 'completed' } }); await h.idle()
+    assert.deepEqual([h.compactions, h.followups], [[], []])
+  })
+
+  it('checks the native generation before starting any optional evidence read', async () => {
+    const h = harness(), scope = timeline(h)
+    let reads = 0
+    h.services.weirBlackboard = { list() { reads++ } }
+    await nativeCheckpoint(h)
+    scope.epoch = Symbol()
+    assert.equal((await h.preStep()).messages.length, 0)
+    assert.equal(reads, 0)
+  })
+
+  it('revalidates after rendering, not only before collecting host evidence', async () => {
+    const h = harness(), scope = timeline(h)
+    await h.request()
+    Object.defineProperty(scope.task, 'tree', { get() { scope.valid = false; return 'revoked' } })
+    await h.event('turn/end', { reason: { kind: 'completed' } }); await h.idle()
+    assert.equal(scope.valid, false)
+    assert.deepEqual([h.followups, h.injected], [[], []])
+  })
+
   it('adds a native automatic card to the same pre-step once, with only corroborated orchestration', async () => {
     const identities = ['running', 'blocked', 'conflict', 'cold-unknown', 'foreign-child', 'settled', 'duplicate', 'duplicate']
     const catalog = identities.map(id => ({ id, createdAt: 42, label: `catalog ${id}`, mode: 'continuable' }))
@@ -427,13 +554,14 @@ describe('context-guard plugin', () => {
   })
   it('delivers one native card after manual compaction with bounded request fields and host evidence', async () => {
     const listCalls = []
-    const h = harness(0.5, { projections: {
-      todos: [
-        { content: 'keep migrating', status: 'in_progress' },
-        { content: 'compare checkpoint', status: 'pending' },
-        { content: 'finished setup', status: 'completed' },
-      ],
-    } })
+    const h = harness()
+    const task = { source: 'todo', todos: [
+      { content: 'keep migrating', status: 'in_progress' },
+      { content: 'compare checkpoint', status: 'pending' },
+      { content: 'finished setup', status: 'completed' },
+    ] }
+    const epoch = Symbol('todo')
+    h.services.weirTaskExecution = { handoffFor: agent => ({ epoch, valid: agent === h.agent, task }) }
     h.services.weirBlackboard = { list: ({ agent }) => {
       listCalls.push(agent.session)
       return { entries: [

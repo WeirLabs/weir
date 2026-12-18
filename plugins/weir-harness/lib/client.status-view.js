@@ -238,13 +238,13 @@ window.__ModuleLoader__.load({
       const pressure = ["soft", "hard", "normal"].includes(context?.level) && t(context.level);
       const ratio = Number.isFinite(context?.ratio) && `${Math.round(context.ratio * 100)}%`;
       const compact = context?.compactionState === "pending" ? t("compactPending") : context?.compactionState === "blocked" && t("compactBlocked");
-      const progress = Number.isInteger(todos?.completed) && todos.total > 0 && `${todos.completed}/${todos.total}`;
-      const note = driver && (driver.retrying ? t("driverRetrying") : !driver.enabled ? t("driverOff") :
-        driver.pausedReason || !driver.armed ? t("driverPaused") : t("driverArmed"));
+      const progress = !stale && driver?.source === "todo" && Number.isInteger(todos?.completed) && todos.total > 0 && `${todos.completed}/${todos.total}`;
+      const note = !stale && model.taskSummary(driver, t);
+      const retrying = !stale && driver?.state === "retrying";
       const lines = [gate !== "gateClear" && t(gate), compact, mode?.label && join(t("modeLabel"), mode.label),
         (ratio || pressure) && join(t("contextLabel"), ratio, pressure), model.maskingSummary(context?.masking, t), note].filter(Boolean);
       const elapsed = snapshot.episode?.elapsedMs > 0 && model.formatDuration(snapshot.episode.elapsedMs, t);
-      const phase = snapshot.phase === "needs_adjudication" && (driver?.retrying || compact) ? (driver?.retrying ? note : compact) : t(model.phasePresentation(snapshot.phase).label);
+      const phase = snapshot.phase === "needs_adjudication" && (retrying || compact) ? (retrying ? t("taskRetrying") : compact) : t(model.phasePresentation(snapshot.phase).label);
       const rows = model.supervised(snapshot.children);
       const top = rows.length && model.childSummary(rows[0].child, t);
       const Row = ui.SessionRow;
@@ -262,7 +262,7 @@ window.__ModuleLoader__.load({
             action: childAction(child.childId), warning: child.status === "blocked", wrap: true }, key);
         }) : []),
         expanded && rows.length > 4 ? jsx(Row, { kind: "more", label: t(all ? "less" : "more"), expanded: all, action: () => setAll(!all) }, "more") : null,
-        progress ? jsx(Row, { kind: "todos", label: join(t("todosLabel"), progress), detail: driver && !driver.armed || driver?.retrying || driver?.pausedReason ? note : null }, "tasks") : null,
+        progress ? jsx(Row, { kind: "todos", label: join(t("todosLabel"), progress) }, "tasks") : null,
       ];
     }
 

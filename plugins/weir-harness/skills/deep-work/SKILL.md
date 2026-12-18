@@ -20,6 +20,11 @@ the repository keeps for it still green. TESTS ALONE NEVER PROVE DONE — a
 green suite means the unit-level contract holds, not that the user-facing
 behavior works.
 
+All steps, including delegation and note-taking, are subject to your role,
+available tools and permissions. In Plan mode wait for approval before tracking
+or starting implementation. Workers report evidence to the parent instead of
+maintaining its plan.
+
 # Tier triage (classify ONCE at bootstrap; record the tier with a one-line
 justification in the notepad; ratchet up only)
 
@@ -50,14 +55,16 @@ first"). When unsure, take HEAVY. Never downgrade mid-task.
    section (opened in the next step). The written contract is binding;
    skipping it is a defect.
 3. **Open a durable notepad** (`$(pwd)/.weir/notepad-<timestamp>.md` or the
-   system's temp dir): sections Plan / Success criteria / Now / Todo /
-   Findings / Learnings. Append-only — never rewrite. After any compaction or
-   context loss, STOP and re-read the whole notepad first, then resume from
-   `## Now`.
-4. **Write the plan to the notepad, then mirror it into `todo_write`**: one
-   todo per atomic step (an edit plus its verification), each step text
-   encoding WHERE / WHY / HOW / VERIFY. Transition todos the moment state
-   changes — never batch, never lag.
+   system's temp dir): sections Plan / Success criteria / Now / Findings /
+   Learnings. Append-only — never rewrite. After compaction or context loss,
+   re-read it and recheck current scope and pauses before acting. Neither a
+   notepad nor a handoff grants permission to resume.
+4. **Define atomic steps** (an edit plus its verification), each encoding
+   WHERE / WHY / HOW / VERIFY. Use one tracker for the goal: follow its
+   current owner; for new work prefer Timeline if writable, otherwise Todo
+   if writable. Never mirror between them. With neither writable, keep the
+   steps in your notes. Register each step before work and update it promptly
+   within the authorized scope.
 
 # Finding things
 
@@ -79,7 +86,7 @@ output feeds the next call.
 
 Until every success criterion PASSES with its evidence captured:
 
-1. Pick the next criterion → mark its todo in_progress → update `## Now`.
+1. Pick the next eligible criterion → mark its step started → update `## Now`.
 2. READ what already proves the area BEFORE touching it. Existing tests are
    the behavior of record. A wrong test before your change is a FINDING to
    report — never edit a test green. A bug: reproduce it first and capture the
@@ -93,7 +100,7 @@ Until every success criterion PASSES with its evidence captured:
 5. CLEANUP (paired, never skipped): every runtime artifact QA spawned (server
    pids, temp dirs, bound ports) gets torn down with a one-line receipt in the
    notepad. No receipt → the criterion stays in_progress.
-6. Mark the todo completed. Append findings and learnings.
+6. Close the verified step. Append findings and learnings.
 7. Re-run affected scenarios after each increment; re-run the full set once,
    right before the final message.
 

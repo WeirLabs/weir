@@ -62,11 +62,18 @@ Options I see:
 Should I proceed with [recommendation], or would you prefer differently?
 ```
 
-## Step 0.3: Create Initial Todos
+## Step 0.3: Track the phases
 
-Immediately after understanding the request, register the phase todos with
-`todo_write` (one per phase: analysis, codemap, test assessment, plan,
-execution, final verification).
+All steps, including delegation, are subject to your role, available tools and
+permissions. In Plan mode wait for approval before tracking or starting
+implementation. Workers report evidence to the parent instead of maintaining
+its plan.
+
+Use one tracker for the goal: follow its current owner; for new work prefer
+Timeline if writable, otherwise Todo if writable. Never mirror between them.
+With neither writable, outline the phases in your response. Register analysis,
+codemap, test assessment, planning, execution and final verification before
+work begins, within the authorized scope.
 
 ---
 
@@ -211,10 +218,9 @@ verification plan, and the constraints. Require:
 - Order: dependencies respected?
 - Verification: commands named per checkpoint?
 
-## 4.3: Register Granular Todos
+## 4.3: Register Granular Steps
 
-Convert the plan into `todo_write` items: one `refactor-N` step todo paired
-with one `verify-N` todo, transitions in real time.
+Pair each `refactor-N` step with a `verify-N` step in the same plan.
 
 ---
 
@@ -222,7 +228,7 @@ with one `verify-N` todo, transitions in real time.
 
 ## 5.1: Per-Step Protocol
 
-**Pre-step**: mark todo in_progress; read the current file state.
+**Pre-step**: mark the step started; read the current file state.
 
 **Execute** with the appropriate tool:
 
@@ -236,7 +242,7 @@ with one `verify-N` todo, transitions in real time.
   grep-mapped anchored edits with a post-rename grep sweep for stragglers.
 
 **Post-step verification (MANDATORY)**: type/lint check → no new errors; test
-command → all pass. Pass → todo completed. Fail → **STOP AND FIX**.
+command → all pass. Pass → close the step. Fail → **STOP AND FIX**.
 
 ## 5.2: Failure Recovery
 
@@ -307,7 +313,7 @@ protocol.
 - Preview structural transformations before applying.
 - Verify after every change.
 - Follow existing codebase patterns.
-- Keep todos updated in real time.
+- Keep the plan updated in real time.
 - Commit at logical checkpoints.
 - Report issues immediately.
 

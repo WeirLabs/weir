@@ -290,6 +290,17 @@ describe('client.settings-page chunk', () => {
     for (const row of todoRows.slice(1)) expect(row.style.borderTop).toBe('0.5px solid var(--dsw-alias-border-l2)')
   })
 
+  it('explains one scoped task preference and a shared limit in both locales', async () => {
+    const { en, zh } = await loadDictionaries()
+    expect(en.groupTodo).toBe('Automatic task continuation')
+    expect(zh.groupTodo).toBe('任务自动续推')
+    for (const dict of [en, zh]) {
+      expect(dict.todoEnabled).toBe(dict.groupTodo)
+      expect(dict.todoEnabledHint).toMatch(/Todo.*Timeline.*(current scope|当前范围).*(paused or past|暂停或历史)/)
+      expect(dict.todoMaxConsecutiveHint).toMatch(/retries share|重试合计/)
+    }
+  })
+
   it('renders an opt-in switch and explains what masking changes in both locales', async () => {
     const { exports, editors, primitivesStub } = await loadPage()
     const dicts = await loadDictionaries()
