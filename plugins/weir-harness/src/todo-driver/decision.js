@@ -4,7 +4,7 @@ const verdict = (state, reason = null, extras = {}) => ({ state, reason, ...extr
 const unknown = reason => verdict('unknown', reason)
 const wait = reason => verdict('waiting', reason)
 
-export function queueState(agent) {
+function queueState(agent) {
   try {
     const { nextTurn, nextStep } = agent.inbox
     if (!Array.isArray(nextTurn) || !Array.isArray(nextStep)) return 'unknown'
@@ -83,6 +83,15 @@ export function progressTracker() {
   }
   return {
     observe, dependencies,
+    checked(exec, result, read, facts) {
+      if (!facts || facts.unknown || exec.rootCallId !== exec.callId || exec.parent || result?.isError !== false) return
+      const value = JSON.parse(result.value.content)
+      if (value.tree?.id !== read.scope.tree) return
+      const tasks = value.tasks ?? value.tree.tasks ?? [value.task]
+      if (!Array.isArray(tasks)) return
+      observe(read, facts)
+      for (const task of tasks) if (task?.status === 'blocked') dependencies.delete(task.id)
+    },
     sent() { reminded = true; dependencies.clear() },
     stall() { stalled = true },
     get reminded() { return reminded }, get stalled() { return stalled },

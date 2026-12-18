@@ -266,3 +266,67 @@ test('switch to a new tree through a successful start; later Todo writes cannot 
   assert.deepEqual(h.scope().eligible, ['y'])
   assert.equal(h.status().source, 'timeline')
 })
+
+test('a prior targeted dependency read spends the recheck, a read of another tree does not', async t => {
+  for (const tree of ['A', 'elsewhere']) {
+    const h = work(t)
+    const facts = h.services.weirSupervisionEvidence.tasksFor()
+    h.services.weirSupervisionEvidence.tasksFor = () => facts
+    h.patch([{ id: 'a', status: 'blocked' }, { id: 'tests', status: 'done' }])
+    facts.evidence.push('release:1'); facts.recheck.push('a')
+    h.begin('timeline_read', { tree, task: 'a' })({ content: JSON.stringify({ tree: { id: tree }, task: { id: 'a', status: 'blocked' } }) })
+    await h.step()
+    assert.equal(h.steers.length, tree === 'A' ? 0 : 1)
+  }
+})
+
+test('same call ID replay cannot acquire an old active leaf; no new evidence, no integration acknowledgement', t => {
+  const h = work(t)
+  h.start()
+  const args = { tasks: [{ id: 'a', status: 'active', note: 'new note' }] }
+  const exec = { agent: h.agent, callId: 'call-2', rootCallId: 'call-2', name: 'timeline_tasks', token: {},
+    signal: new AbortController().signal, definition: h.tools.get('timeline_tasks'), arguments: args }
+  h.handlers['tools/pre-execute'](exec, () => Promise.resolve())
+  const prior = h.updates.length
+  h.handlers['tools/result'](exec, { isError: false, value: { content: '{"tree":"A"}', receipt: { version: 1, tree: 'A', at: 2 } } })
+  assert.equal(h.updates.length, prior); assert.equal(h.scope().tree, null)
+})
+
+test('a failed uptake cannot become part of a later successful decomposition', t => {
+  const h = harness(t); h.tree()
+  h.patch([active('failed')], { failed: true })
+  h.patch([active('new')])
+  assert.deepEqual(h.scope().eligible, ['new'])
+})
+
+test('a disabled driver still exposes delegation constraints and allows ordinary handoff', async t => {
+  const h = work(t, { enabled: false })
+  const first = h.handoff()
+  assert.ok(first.valid)
+  h.services.weirCompactionCoordinator = { blocksContinuation: () => true, evaluateBoundary() {} }
+  assert.equal(h.handoff().epoch, first.epoch)
+  control(h, 'pause', 'tests')
+  assert.deepEqual(h.scope().eligible, ['a'])
+  assert.notEqual(h.handoff().epoch, first.epoch)
+  await h.step(); h.end()
+  assert.equal(h.status().state, 'disabled'); assert.equal(h.steers.length + h.timers.length, 0)
+  const ordinary = harness(t, { timeline: false })
+  assert.equal(ordinary.handoff().valid, true)
+  assert.equal(ordinary.handoff().task, null)
+})
+
+test('neither stale direct user input nor an already scheduled callback can survive agent replacement', async t => {
+  const h = work(t), before = h.handoff()
+  const gate = Promise.withResolvers()
+  h.services.weirCompactionCoordinator = { blocksContinuation: () => false, evaluateBoundary: () => gate.promise }
+  const closing = h.step()
+  h.insert({ id: 'q', source: { kind: 'user' } })
+  gate.resolve(); await closing
+  assert.notEqual(h.handoff().epoch, before.epoch); assert.equal(h.steers.length, 0)
+  h.start(); assert.equal(h.scope().tree, null)
+  h.patch([{ id: 'a', status: 'active', note: 'fresh work' }]); h.end()
+  const next = { ...h.agent, session: { ...h.session } }
+  h.services.agents.set(next.id, next); h.handlers['agent/created']({ agent: next })
+  assert.equal(h.api.scopeFor(next).tree, null)
+  h.timers[0].fire(); assert.equal(h.followups.length, 0)
+})

@@ -101,7 +101,15 @@ export function apply(ctx, config = {}) {
   })
   on('tools/result', (exec, result) => {
     const row = lookup(exec.agent)
-    try { row?.scope.finish(exec, result) } catch { row?.scope.interrupt() }
+    if (!row) return
+    if (exec.name === 'timeline_pull' || exec.name === 'timeline_read') {
+      try {
+        const read = row.scope.read()
+        row.progress.checked(exec, result, read, evidenceFor(ctx, row, read.scope))
+      } catch { /* A malformed read cannot certify a dependency check. */ }
+      return
+    }
+    try { row.scope.finish(exec, result) } catch { row.scope.interrupt() }
   })
   disposers.push(ctx.sessionProjections.onChanged?.((session, key) => {
     if (['timeline', 'plan', 'weirMode', 'todos', 'userQuestions'].includes(key)) bySession(session)?.scope.sample()

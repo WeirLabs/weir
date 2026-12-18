@@ -86,7 +86,7 @@ export function createScope(ctx, agent, invalidate) {
       const ids = new Set()
       for (const candidate of cut.view.trees.values()) for (const control of candidate.controls) {
         ids.add(control.id)
-        if (previous && !knownControls.has(control.id) && control.action === 'resume' && control.status === null) freshControls.add(control.id)
+        if (previous?.view && !knownControls.has(control.id) && control.action === 'resume' && control.status === null) freshControls.add(control.id)
       }
       knownControls = ids
     }
@@ -181,7 +181,7 @@ export function createScope(ctx, agent, invalidate) {
     const value = JSON.parse(result.value.content)
     if (call.name === 'timeline_tree') {
       if (args.action === 'start' && tree.id === value.activeTree && !cut.view.trees.has(tree.id) && !tree.tasks.size) {
-        draft = { id: tree.id, createdAt: tree.createdAt }
+        draft = { id: tree.id, createdAt: tree.createdAt, members: new Map() }
       }
       return
     }
@@ -195,6 +195,13 @@ export function createScope(ctx, agent, invalidate) {
       if (changedPatch(tree.tasks.get(id), before.tasks.get(id), patch)) changed.set(id, patch)
     }
     if (!changed.size) return
+    if (draft) {
+      // A successful draft can contain earlier pending batches. Neither a
+      // failed write left in storage nor an external insertion joins it.
+      for (const id of changed.keys()) {
+        if (tree.paths.has(id)) draft.members.set(id, pathOf(tree, id))
+      }
+    }
     const started = [...changed].filter(([id, patch]) => present(tree, id) && tree.tasks.get(id).status === 'active' &&
       (patch.status === 'active' || patch.done) && (before.tasks.get(id)?.status !== 'active' ||
         patch.note?.trim() && before.tasks.get(id)?.note !== patch.note.trim()))
@@ -210,7 +217,9 @@ export function createScope(ctx, agent, invalidate) {
           for (const [id, path] of tree.paths) if (covers(control, path)) allowed.add(id)
         }
       } else if (draft) {
-        for (const id of tree.paths.keys()) allowed.add(id)
+        for (const [id, path] of draft.members) {
+          if (tree.paths.has(id) && same(path, pathOf(tree, id))) allowed.add(id)
+        }
       } else if (started.some(([id, patch]) => patch.status === 'active' && patch.note?.trim())) {
         for (const [id] of explicit) allowed.add(id)
       }
@@ -232,6 +241,6 @@ export function createScope(ctx, agent, invalidate) {
     if (ids.length) ctx.get('weirSupervisionEvidence')?.tasksUpdated?.(agent, describe(after).scope, ids)
     touch()
   }
-  return { sample, describe, begin, finish, reset, interrupt, newTurn, wrote: () => { writeCount++ },
+  return { sample, begin, finish, reset, interrupt, newTurn, wrote: () => { writeCount++ },
     read: () => describe(sample()), get version() { return version } }
 }
