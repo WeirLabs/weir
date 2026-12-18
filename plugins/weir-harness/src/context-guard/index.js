@@ -328,13 +328,14 @@ async function apply(ctx, config = {}) {
       }
     }
   }
-  ctx.reflect.provide('weirCompactionCoordinator', {
+  const coordinator = {
     evaluateBoundary,
     blocksContinuation: (agent) => {
       const { state } = fresh(agent)
       return state.blocked || !!pending(state.request) || (state.request?.kind === 'applied' && !state.request.delivered)
     },
-  })
+  }
+  ctx.reflect.provide('weirCompactionCoordinator', coordinator)
   ctx.on('agent/turn-stopping', ({ agent, signal }) => evaluateBoundary(agent, signal))
   ctx.on('agent/status', ({ agent, status }) => {
     if (status !== 'idle' || !live(agent)) return
@@ -442,7 +443,7 @@ async function apply(ctx, config = {}) {
   // Loader deliveries are fiber-local. Subscribe to the settings row's relay
   // so a publish-and-revert there invalidates every in-flight masking plan.
   ctx.inject?.(['weirSettings'], scope => scope.weirSettings.onChange?.(refreshSettings))
-  ctx.tools.register({
+  const compactTool = {
     name: 'compact_context', description: COMPACT_CONTEXT_DESCRIPTION,
     parameters: { type: 'object', properties: Object.fromEntries(Object.entries(MODEL_HANDOFF_LIMITS).map(([key, cap]) => [key, { type: 'string', description: `Optional handoff ${key.replace('_', ' ')} (up to ${cap} characters).` }])), required: [] },
     output: { schema: { type: 'object' }, render: (_args, value) => [{ type: 'text', text: value.text }] },
@@ -466,9 +467,26 @@ async function apply(ctx, config = {}) {
       exec.concludeTurn?.()
       return { queued: true, requestId: accepted.id, text: `Compaction request ${accepted.id} queued, not completed. The turn will end. If maintenance is busy or another wake wins, it will be blocked without background retry.${echoed.length ? `\nAccepted model handoff:\n${echoed.join('\n')}` : ''}` }
     },
-  })
-  const offStatusProbe = registerStatusProbe('contextGuard', ({ agent }) => {
-    if (!agent || !live(agent)) return null
+  }
+  ctx.tools.register(compactTool)
+  function ownsStatus(agent) {
+    // Agents is shared across presets and retained revisions. Tool visibility
+    // is not an ownership test for an isolated coordinator.
+    const registry = ctx.get('agentPresets')
+    const owner = registry?.serviceFor?.(agent, 'weirCompactionCoordinator')
+    if (owner != null) return owner === coordinator
+    // Only a preset-free Host or an empty mirror can lack the isolated service.
+    const preset = registry?.composedPreset?.(agent.ctx) ?? agent.session.header?.agentPreset
+    if (preset) {
+      if (preset !== 'weir' && preset !== 'weir-creative') return false
+      const revisions = registry?.inspectCompositions?.(agent.ctx)
+      if (revisions?.length !== 1 || revisions[0].id !== preset || revisions[0].modules?.length !== 0) return false
+    }
+    return ctx.tools.get('compact_context', agent) === compactTool
+  }
+  const offStatusProbe = registerStatusProbe('contextGuard', ({ agent, session, sessionId }) => {
+    if (!agent?.session || !live(agent) || (session !== undefined && session !== agent.session) ||
+        (sessionId !== undefined && sessionId !== agent.session.id) || !ownsStatus(agent)) return null
     const state = states.get(agent)
     const opts = readOptions()
     const { enabled, softThreshold, hardThreshold } = opts
