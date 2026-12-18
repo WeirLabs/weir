@@ -517,3 +517,12 @@ test('sidebar reads never index unselected plans and always recheck a same-curso
   h.overrides.timeline = { registered: false }
   assert.equal(h.status().state, 'unknown')
 })
+
+test('a paused assignment remains paused when a settlement notice supplies no fresh delivery', async t => {
+  const h = work(t)
+  h.end({ kind: 'completed' }); h.start('subagent-settled')
+  control(h, 'pause', null, 'sending'); await h.step()
+  assert.equal(h.status().state, 'paused')
+  assert.equal(h.status().unresolved, true)
+  assert.equal(h.steers.length, 0)
+})

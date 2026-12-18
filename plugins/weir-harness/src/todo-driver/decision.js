@@ -106,7 +106,9 @@ export function decide(ctx, row, read, opts, phase) {
   if (problem === 'scope' || scope.tree && scope.revoked) return verdict('revoked', 'scope')
   if (problem) return unknown(problem)
   if (row.queued) return wait('input')
-  if (read.pauseResult) return verdict('paused', 'pause')
+  if (read.pauseResult || scope.paused.length && !scope.eligible.length && !scope.blocked.length && !scope.done.length) {
+    return verdict('paused', 'pause')
+  }
   if (!opts.enabled || cut.disabled) return verdict('disabled', cut.disabled ? 'mode' : 'disabled')
   if (!scope.tree && !todos?.length) return verdict('idle')
   if (cut.interaction === null) return unknown('interaction')
