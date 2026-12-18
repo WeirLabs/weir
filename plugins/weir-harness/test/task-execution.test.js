@@ -374,3 +374,38 @@ test('temporary activity restriction and session release both revoke outstanding
     h.timers[0].fire(); assert.equal(h.followups.length, 0)
   }
 })
+
+for (const mirror of [false, true]) test(`selection after creation binds only the ${mirror ? 'empty preset Host mirror' : 'owning preset revision'}`, t => {
+  const h = harness(t, { header: { agentPreset: 'standard' }, timeline: false, list: true })
+  assert.equal(h.status(), null)
+  const registry = h.services.agentPresets
+  registry.composedPreset = () => 'weir'
+  registry.inspectCompositions = () => [{ id: 'weir', modules: mirror ? [] : [{ moduleName: 'weir-harness/todo-driver' }] }]
+  registry.serviceFor = () => mirror ? undefined : h.api
+  h.handlers['agent-preset/selected']?.(h.agent.id, 'weir')
+  h.start(); h.write()
+  assert.deepEqual(h.handoff().task, { source: 'todo', todos: todo })
+  assert.equal(h.status().state, 'active')
+  registry.serviceFor = () => ({})
+  assert.equal(h.status(), null)
+  registry.serviceFor = () => undefined
+  registry.inspectCompositions = () => [{ id: 'weir', modules: [{ moduleName: 'foreign' }] }]
+  assert.equal(h.handoff().valid, false)
+})
+
+test('a live child may compact locally but cannot borrow a plan or run the driver', async t => {
+  const h = harness(t, { header: { origin: 'subagent', delegationDepth: 1, parentSession: 'p' } })
+  h.tree(); h.patch([active('inherited')]); await h.boundary()
+  const card = h.handoff()
+  assert.ok(card.valid && card.epoch)
+  assert.equal(card.task, null)
+  assert.equal(h.handoff().epoch, card.epoch)
+  assert.equal(h.scope().tree, null)
+  assert.equal(h.status(), null)
+  assert.equal(h.steers.length, 0)
+  h.services.agentPresets.serviceFor = () => ({})
+  assert.equal(h.handoff().valid, false)
+  h.services.agentPresets.serviceFor = () => h.api
+  h.handlers['agent/disposed']({ agent: h.agent })
+  assert.equal(h.handoff().valid, false)
+})

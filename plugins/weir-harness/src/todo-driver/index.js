@@ -18,15 +18,24 @@ export function apply(ctx, config = {}) {
   const live = new Map(), listeners = new Set(), disposers = [], disposed = new WeakSet()
   let closed = false
 
+  const child = agent => isDelegatedChild({ agent }) || agent?.session?.header?.origin === 'subagent'
+  const localHandoffs = new WeakMap()
   function owns(agent) {
-    if (closed || !agent?.session || disposed.has(agent) || isDelegatedChild({ agent })) return false
+    if (closed || !agent?.session || disposed.has(agent)) return false
     const { id, header } = agent.session
-    if (header?.origin === 'subagent' || header?.origin === 'side' || ctx.agents.get(id) !== agent) return false
+    if (header?.origin === 'side' || ctx.agents.get(id) !== agent) return false
     const registry = ctx.get('agentPresets')
     const preset = registry?.composedPreset?.(agent.ctx) ?? header?.agentPreset
     if (preset && preset !== 'weir' && preset !== 'weir-creative') return false
-    if (!preset) return ctx.tools.get('stop_continuation', agent) === stopTool
-    return registry?.serviceFor?.(agent, 'weirTaskExecution') === service
+    const owner = registry?.serviceFor?.(agent, 'weirTaskExecution')
+    if (owner != null) return owner === service
+    // The Host mirror can be preset-free or retain an empty preset for
+    // notification routing. A missing service in a real composition is a veto.
+    if (preset) {
+      const revisions = registry?.inspectCompositions?.(agent.ctx)
+      if (revisions?.length !== 1 || revisions[0].id !== preset || revisions[0].modules?.length !== 0) return false
+    }
+    return ctx.tools.get('stop_continuation', agent) === stopTool
   }
   function lookup(agent) {
     const row = live.get(agent)
@@ -47,15 +56,19 @@ export function apply(ctx, config = {}) {
     }
   }
   function attach(agent) {
-    if (!owns(agent) || live.has(agent)) return
+    if (child(agent) || !owns(agent)) {
+      if (live.has(agent)) detach(agent, false)
+      return
+    }
+    if (live.has(agent)) return
     const row = { agent, session: agent.session, progress: progressTracker(), budget: createContinuationState(opts), snapshot: Symbol('handoff'), interactions: new Set() }
     row.scope = createScope(ctx, agent, () => invalidate(row))
     live.set(agent, row)
     row.scope.sample()
   }
-  function detach(agent) {
+  function detach(agent, permanent = true) {
     const row = live.get(agent)
-    disposed.add(agent)
+    if (permanent) disposed.add(agent)
     if (!row) return
     live.delete(agent)
     invalidate(row)
@@ -71,6 +84,12 @@ export function apply(ctx, config = {}) {
       return () => { listeners.delete(listener) }
     },
     handoffFor(agent) {
+      // A delegated worker owns its local conversation, never a task grant.
+      // The coordinator separately checks its session, input and cancellation.
+      if (child(agent) && owns(agent)) {
+        if (!localHandoffs.has(agent)) localHandoffs.set(agent, Symbol('local handoff'))
+        return { epoch: localHandoffs.get(agent), valid: true, task: null }
+      }
       const row = lookup(agent)
       if (!row) return { epoch: null, valid: false, task: null }
       const { scope, todos, pending, problem, cut } = row.scope.read()
@@ -89,6 +108,9 @@ export function apply(ctx, config = {}) {
   ctx.reflect.provide('weirTaskExecution', service)
   const on = (event, fn) => disposers.push(ctx.on(event, fn))
   on('agent/created', ({ agent }) => { attach(agent) })
+  // Blank live sessions can join a revision after agent/created. Selection
+  // broadcasts are also used for refresh: never reset an unchanged owner.
+  on('agent-preset/selected', id => { attach(ctx.agents.get(id)) })
   on('agent/disposed', ({ agent }) => { detach(agent) })
   on('session/disposed', session => {
     for (const row of live.values()) if (row.session === session) detach(row.agent)
@@ -213,6 +235,7 @@ export function apply(ctx, config = {}) {
   })
   disposers.push(onWorktreeQuestionSettled((id, question) => lookup(ctx.agents.get(id))?.interactions.delete(question)))
   on('session/event', (session, event) => {
+    if (event.type === 'turn/start') attach(ctx.agents.get(session.id))
     const row = bySession(session)
     if (!row) return
     const data = event.data
