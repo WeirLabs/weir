@@ -107,6 +107,13 @@ export function createDelegateTool(deps) {
 
       const { batch, background, groupName, items } = delegatePlan(args)
       preflightTimeline(items, batch, deps, exec.agent)
+      if (!groupName && deps.scopeFor) {
+        const unbound = items.filter(item => !item.assignment && item.category === 'deep' && item.mode !== 'continuable')
+        if (unbound.length) {
+          const epoch = readScope(deps.scopeFor, exec.agent)?.escalationEpoch
+          for (const item of unbound) item.escalationEpoch = epoch
+        }
+      }
 
       const release = deps.timeline?.track(exec.agent, items)
       try {
@@ -429,7 +436,7 @@ async function delivery(started, item, originalTarget, deps, exec, binding, row)
     assertCurrent(item.assignment, deps, exec.agent)
     if (item.assignment || !deps.scopeFor) return
     const scope = readScope(deps.scopeFor, exec.agent)
-    if (scope?.revoked !== false || scope.treePaused || (scope.tree && scope.paused?.length && !scope.eligible?.length)) {
+    if (item.escalationEpoch == null || scope?.escalationEpoch !== item.escalationEpoch) {
       throw Object.assign(new Error('Task scope unavailable for automatic escalation'), { code: 'TIMELINE_REVOKED' })
     }
   }

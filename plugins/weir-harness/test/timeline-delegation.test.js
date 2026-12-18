@@ -517,3 +517,49 @@ for (const phase of ['off', 'active', 'pending', 'unknown', 'routing', 'reserved
     else assert.match(end.detail, /first findings\nEscalation withheld/)
   })
 }
+
+for (const whole of [true, false]) test(`late unbound escalation after independent question, whole-tree pause: ${whole}`, async t => {
+  const d = driver(t)
+  d.tree(); d.patch([active('T')])
+  const old = await backgroundDeep(d)
+  d.end({ kind: 'completed' })
+  const target = whole ? { kind: 'tree', tree: 'A' } : { kind: 'task', tree: 'A', task: 'T' }
+  const control = { action: 'pause', delivery: 'sending', outcome: null }
+  d.view.annotations.push({ id: 'pause', target, control })
+  d.publish(); d.insert({ id: 'notice', source: { kind: 'user' } }); d.start()
+  control.delivery = 'accepted'
+  d.patch([{ id: 'T', status: 'paused', note: 'held' }], { beforeResult: () => { control.outcome = { status: 'applied' } } })
+  d.end({ kind: 'completed' })
+  assert.equal(d.status().state, 'paused')
+  d.start(); await d.boundary(); d.end({ kind: 'completed' })
+  assert.equal(d.status().unresolved, false)
+  const result = await old.escalate()
+  assert.equal(old.spawned.length, whole ? 1 : 2)
+  if (whole) assert.match(result.detail, /first findings\nEscalation withheld/)
+  else assert.equal(result.result, 'verified')
+
+  d.start()
+  const fresh = await backgroundDeep(d)
+  assert.equal((await fresh.escalate()).result, 'verified')
+  assert.equal(fresh.spawned.length, 2)
+})
+
+for (const change of ['branch', 'plan', 'unmounted', 'broken']) test(`unbound escalation during ${change} transition`, async t => {
+  const d = driver(t)
+  d.tree(); d.patch([active('T')])
+  const h = await backgroundDeep(d)
+  if (change === 'branch') {
+    d.view.annotations.push({ id: 'branch', target: { kind: 'task', tree: 'A', task: 'T' },
+      control: { action: 'pause', delivery: 'sending', outcome: null } })
+    d.publish()
+  } else if (change === 'plan') {
+    d.values.plan.active = true; d.publish('plan')
+    d.values.plan.active = false; d.publish('plan'); d.start()
+  } else if (change === 'broken') {
+    d.overrides.timeline = { error: true }; d.publish()
+    delete d.overrides.timeline; d.publish(); d.start()
+  } else d.dispose()
+  const result = await h.escalate()
+  assert.equal(h.spawned.length, change === 'branch' ? 2 : 1)
+  if (change !== 'branch') assert.match(result.detail, /Escalation withheld/)
+})
