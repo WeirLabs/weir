@@ -50,7 +50,20 @@ export async function apply(ctx, { presetId = 'weir' } = {}) {
     worktreeEnabledFor: agent => runtime.policyFor(agent)?.orchestration.worktree !== 'deny',
   }
   ctx.reflect.provide('weirModes', service)
-  ctx.commands.register(createModeCommand({ runtime, storeFor, skills, coordinate }))
+  const command = createModeCommand({ runtime, storeFor, skills, coordinate })
+  ctx.commands.register(command)
+  // Recomposition keeps the Agent (including its guards), but moves prompt
+  // assembly. Capability refreshes broadcast the same event without moving it.
+  ctx.on('agent-preset/selected', id => {
+    const agent = ctx.agents.get(id)
+    if (!agent?.session) return
+    const owner = registry()?.serviceFor(agent, 'weirModes')
+    // In the unscoped Host mirror the existing /mode handler remains visible
+    // without a preset service. Preserve its creation binding, never grant one.
+    if (!owner && ctx.commands.find(agent, 'mode')?.handler === command.handler) return
+    if (owner === service) runtime.attach(agent)
+    else runtime.detach(agent)
+  })
   registerModePrompt(ctx, runtime, skills)
   ctx.effect(() => () => runtime.dispose(), 'weir modes tool registrations')
   ctx.effect(() => feedModesBridge(presetId, {

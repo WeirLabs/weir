@@ -87,6 +87,7 @@ Sticky Skill 的图标与配色可写在 `SKILL.md` 的 YAML frontmatter 顶层�
 ## 设计细节
 
 - 模式切换走 `/mode`；原生 `command/run`、`command/done` 和回合及步边界折叠为 `weirMode` 投影。空闲时立即切换；回合内排队，当前工具批次结束后在 `step/end` 或 `turn/end` 提升，下一步看到新策略与切换通知。冷恢复和 fork 回放原生日志，不写自定义会话事件。
+- 空白会话在 Weir 与 Weir 创造模式之间切换预设时，工具守卫随当前预设迁移，首步即可调用当前模式允许的 Timeline 工具。切到非 Weir 预设时只移除 Weir 模式的工具遮罩和守卫。刷新能力列表不会重置当前步骤的授权，也不会恢复已撤销的授权。
 - 主会话指令由 `weir:custom-mode`（order `640`）在黑板之后组装；委派子代理不继承该段。Sticky Skill 每步重新解析 Skill 内容，不从上一步复用正文。自定义模式不改变原生 `/plan` 的状态。
 - 模型走原生 `agent.model.select()`，不改全局默认。Capability Preset 复用 [Capabilities Apply](session-capability-manager.md)。退出只在仍持有模式应用的值／选择版本时恢复；用户手动选择的模型或手动 Apply 的能力优先。权限预设不参与退出恢复。
 - Host 的 Typert `weirModes/catalog`、`status`、`save`、`delete`、`duplicate` 均不向会话追加事件；查看胶囊菜单或管理文件不会产生 `/mode` 命令日志。Profile／Project 保存先验证 schema 和路径，再进行原子替换。
