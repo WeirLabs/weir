@@ -57,9 +57,10 @@ export function harness(t, { config, timeline = true, list = false, header, sett
     handlers['agent/inbox/inserted']?.({ agent, message })
   }
   function start(kind = 'user') {
+    const message = agent.inbox.nextTurn.find(item => item.source.kind === kind)
     agent.status = 'running'; agent.inbox = { nextTurn: [], nextStep: [] }; values.todos = null
     event('turn/start', { turn: ++turn })
-    if (kind) event('user/message', { source: { kind }, id: `msg-${turn}` })
+    if (kind) event('user/message', message ?? { source: { kind }, id: `msg-${turn}` })
   }
   function end(reason = rateLimit) { event('turn/end', { turn, reason }); agent.status = 'idle' }
   function boundary(signal = new AbortController().signal) { return handlers['agent/turn-stopping']({ agent, turn, signal }) }

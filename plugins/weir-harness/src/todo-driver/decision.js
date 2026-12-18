@@ -124,6 +124,7 @@ export function decide(ctx, row, read, opts, phase) {
     if (jobs) return wait('jobs')
     return verdict('active', null, { message: renderContinuation(remaining, cut.stop) })
   }
+  if (!row.currentTurn) return wait('input')
   const facts = evidenceFor(ctx, row, scope)
   if (facts.unknown || jobs === null) return unknown('evidence')
   if (phase !== 'status') progress.observe(read, facts)

@@ -451,3 +451,54 @@ for (const race of ['accepted', 'unknown', 'input', 'pause', 'old', 'replaced', 
     assert.equal(h.steers.length, race === 'accepted' ? 1 : 0)
   })
 }
+
+for (const kind of ['unrelated-notice', 'weir-todo-driver', 'weir-context-guard', 'tool-jobs', 'subagent-settled']) {
+  test(`a ${kind} label alone cannot inherit a previous turn's tree`, async t => {
+    const h = work(t)
+    h.end({ kind: 'completed' }); h.start(kind)
+    assert.equal(h.handoff().task, null)
+    h.patch([{ id: 'unexpected', parent: 'a' }]); await h.step(); h.end()
+    assert.equal(h.steers.length + h.timers.length, 0)
+    assert.equal(h.status().consecutive, 0)
+    assert.equal(h.scope().eligible.includes('unexpected'), false)
+  })
+}
+
+test('unrelated runtime input neither steers nor retries the existing active tree', async t => {
+  const h = work(t)
+  h.end({ kind: 'completed' }); h.start('unrelated-notice'); await h.boundary()
+  assert.equal(h.steers.length, 0)
+  h.end(); assert.equal(h.timers.length, 0)
+})
+
+test('a confirmed local compaction or a fresh scoped settlement may continue the same grant', async t => {
+  for (const kind of ['weir-context-guard', 'subagent-settled', 'tool-jobs']) {
+    const h = work(t), { epoch } = h.scope(), facts = h.services.weirSupervisionEvidence.tasksFor()
+    h.services.weirSupervisionEvidence.tasksFor = () => facts
+    h.end({ kind: 'completed' })
+    if (kind === 'weir-context-guard') {
+      h.event('compaction/start', { compactionId: 'c' }); h.event('compaction/end', { compactionId: 'c' })
+    } else facts.evidence = ['delivery-1']
+    h.insert({ id: 'verified', source: { kind } }); h.start(kind)
+    await h.step()
+    assert.equal(h.scope().epoch, epoch)
+    assert.equal(h.steers.length, 1, kind)
+    h.end({ kind: 'completed' }); h.start(kind); h.end()
+    assert.equal(h.timers.length, 0)
+  }
+})
+
+test('only a successful same-input new-tree writer may extend the grant at top level', async t => {
+  const h = work(t)
+  h.patch([{ id: 'verify', status: 'pending' }])
+  h.patch([{ id: 'failed', status: 'pending' }], { failed: true })
+  h.patch([{ id: 'failed', parent: 'a' }])
+  h.patch([{ id: 'a', status: 'done' }, { id: 'tests', status: 'done' }])
+  assert.deepEqual(h.scope().eligible, ['verify'])
+  await h.step(); assert.match(h.steers[0].content[0].text, /"tasks":\["verify"\]/)
+  h.start(); h.patch([{ id: 'verify', status: 'active', note: 'current' }])
+  h.patch([{ id: 'extra', status: 'pending' }])
+  assert.deepEqual(h.scope().eligible, ['verify'])
+  h.patch([{ id: 'late', status: 'pending' }], { beforeResult: () => h.start() })
+  assert.deepEqual(h.scope().eligible, [])
+})

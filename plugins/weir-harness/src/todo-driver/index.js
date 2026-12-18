@@ -50,6 +50,7 @@ export function apply(ctx, config = {}) {
   }
   function invalidate(row) {
     row.snapshot = Symbol('handoff')
+    row.retryWake = row.handoffWake = row.compacting = row.compacted = null
     cancel(row)
     for (const listener of [...listeners]) {
       try { listener(row.agent) } catch { ctx.logger?.warn?.('Task scope listener failed') }
@@ -94,7 +95,7 @@ export function apply(ctx, config = {}) {
       if (!row) return { epoch: null, valid: false, task: null }
       const { scope, todos, pending, problem, cut, pauseResult } = row.scope.read()
       const evidence = evidenceFor(ctx, row, scope)
-      const valid = row.budget.armed && !problem && !pauseResult && !scope.revoked && !cut.planning && !row.queued &&
+      const valid = row.budget.armed && (!scope.tree || row.currentTurn) && !problem && !pauseResult && !scope.revoked && !cut.planning && !row.queued &&
         !evidence?.unknown && (!scope.paused.length || !!scope.eligible.length)
       const task = todos?.length ? { source: 'todo', todos } : scope.tree ? {
         source: 'timeline', tree: scope.tree, active: scope.active, pending, blocked: scope.blocked, waiting: evidence.waiting.filter(id => scope.eligible.includes(id)),
@@ -121,7 +122,8 @@ export function apply(ctx, config = {}) {
     }
   })
   on('tools/pre-execute', (exec, next) => {
-    lookup(exec.agent)?.scope.begin(exec)
+    const row = lookup(exec.agent)
+    if (row?.currentTurn || exec.name === 'todo_write') row?.scope.begin(exec)
     return next()
   })
   on('tools/result', (exec, result) => {
@@ -159,6 +161,7 @@ export function apply(ctx, config = {}) {
     const { agent } = row
     const message = userTextMessage(verdict.message, 'weir-todo-driver')
     row.sending = message.id
+    if (retry) row.retryWake = message.id
     // RC2 steer/followup are synchronous void methods. Verify this precise
     // message in the insertion event or queue, not the method's return value.
     const sent = injectOrWarn(ctx, `todo-driver: could not ${retry ? 'queue' : 'steer'} continuation for "${agent.id}"`, () => {
@@ -197,6 +200,10 @@ export function apply(ctx, config = {}) {
     const row = lookup(agent)
     if (!row) return
     if (row.sending === message.id) { row.inserted = message.id; return }
+    if (message.source?.kind === 'weir-context-guard' && row.compacted && row.compacted === row.scope.version) {
+      row.handoffWake = message.id
+      row.compacted = null
+    }
     if (isGenuineUserMessage(message)) {
       row.queued = true
       row.scope.interrupt(true)
@@ -241,7 +248,21 @@ export function apply(ctx, config = {}) {
     const data = event.data
     switch (event.type) {
       case 'user/message':
-        if (!isGenuineUserMessage(event)) break
+        if (!isGenuineUserMessage(event)) {
+          if (row.currentTurn || row.ended || !data.id) break
+          const kind = data.source?.kind
+          if (kind === 'weir-todo-driver' && row.retryWake === data.id ||
+            kind === 'weir-context-guard' && row.handoffWake === data.id) row.currentTurn = true
+          else if (['tool-jobs', 'subagent-settled', 'weir-delegate'].includes(kind)) {
+            // A label is not proof of delivery. Require fresh contributions
+            // certified by the delegation owner against this exact grant.
+            const facts = evidenceFor(ctx, row, row.scope.read().scope)
+            if (facts && !facts.unknown && facts.evidence.some(key => !row.previousEvidence?.has(key))) row.currentTurn = true
+          }
+          if (row.currentTurn) row.retryWake = row.handoffWake = null
+          break
+        }
+        row.currentTurn = true
         row.queued = false
         row.stopKind = row.stopState = row.error = null
         row.budget.onUserMessage()
@@ -250,11 +271,20 @@ export function apply(ctx, config = {}) {
         break
       case 'turn/start':
         row.turn = data.turn
+        row.currentTurn = false
+        row.compacted = row.compacting = null
         row.ended = false
         row.error = null
         row.compaction = false
         cancel(row)
         row.scope.newTurn()
+        break
+      case 'compaction/start':
+        row.compacting = row.currentTurn && { id: data.compactionId, version: row.scope.version }
+        break
+      case 'compaction/end':
+        if (data.compactionId && row.compacting?.id === data.compactionId && !data.error) row.compacted = row.compacting.version
+        row.compacting = null
         break
       case 'step/start': row.scope.step(); break
       case 'todo/write': row.scope.wrote(); break
@@ -268,6 +298,8 @@ export function apply(ctx, config = {}) {
         if (row.turn !== data.turn || row.ended) return
         row.ended = true
         const read = row.scope.read()
+        row.previousEvidence = new Set(evidenceFor(ctx, row, read.scope)?.evidence)
+        row.retryWake = row.handoffWake = null
         const verdict = data.reason?.kind === 'error' && decision(row, read, 'reserve')
         const result = row.budget.decideTurnEnd(data.reason, !!verdict?.message)
         if (!row.budget.armed && !row.stopKind) {

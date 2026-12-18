@@ -135,8 +135,8 @@ export function createScope(ctx, agent, invalidate) {
     if (pendingResume) settleResume(tree)
     return cut
   }
-  function take(tree, allowed) {
-    grant = { id: tree.id, createdAt: tree.createdAt, controls: controlsOf(tree),
+  function take(tree, allowed, whole = false) {
+    grant = { id: tree.id, createdAt: tree.createdAt, whole, controls: controlsOf(tree),
       paths: new Map([...allowed].map(id => [id, pathOf(tree, id)])) }
     owner = 'timeline'; fault = draft = todoValue = null; revoked = false
     touch(true)
@@ -256,7 +256,7 @@ export function createScope(ctx, agent, invalidate) {
       // A successful draft can contain earlier pending batches. Neither a
       // failed write left in storage nor an external insertion joins it.
       for (const id of changed.keys()) {
-        if (tree.paths.has(id)) draft.members.set(id, pathOf(tree, id))
+        if (!before.tasks.has(id) && tree.paths.has(id)) draft.members.set(id, pathOf(tree, id))
       }
     }
     const started = [...changed].filter(([id, patch]) => present(tree, id) && tree.tasks.get(id).status === 'active' &&
@@ -292,7 +292,7 @@ export function createScope(ctx, agent, invalidate) {
         for (const [id] of explicit) allowed.add(id)
       }
       if (started.some(([id]) => allowed.has(id) && !paused(tree, id, resumed))) {
-        take(tree, allowed)
+        take(tree, allowed, !!draft)
       }
     }
     if (!grant) return
@@ -300,7 +300,7 @@ export function createScope(ctx, agent, invalidate) {
     for (const id of changed.keys()) {
       if (before.tasks.has(id) || !tree.paths.has(id)) continue
       const ancestor = [...tree.paths.get(id)].find(key => before.tasks.has(key) || !changed.has(key))
-      if (grant.paths.has(ancestor)) grant.paths.set(id, pathOf(tree, id))
+      if (grant.paths.has(ancestor) || grant.whole && ancestor === undefined) grant.paths.set(id, pathOf(tree, id))
     }
     const ids = [...changed.keys()].filter(id => grant.paths.has(id) && present(tree, id))
     if (ids.length) ctx.get('weirSupervisionEvidence')?.tasksUpdated?.(agent, describe(after).scope, ids)
