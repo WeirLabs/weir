@@ -2,6 +2,31 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { active, harness, todo } from './helpers/task-execution.js'
 import { readStatusProbe } from '../src/status/bridge.js'
+import { createTimelineEvidence } from '../src/delegate/timeline-evidence.js'
+
+for (const enabled of [true, false]) test(`verified Timeline completion survives background bash (enabled=${enabled})`, async t => {
+  const h = harness(t, { config: { enabled } })
+  const jobs = []
+  h.services.jobs.list = () => jobs
+  const evidence = createTimelineEvidence({ get: key => h.services[key], on() {} }, h.api.scopeFor)
+  t.after(evidence.dispose)
+  h.services.weirSupervisionEvidence = evidence
+  h.tree(); h.patch([active('T')])
+  const job = { owner: h.agent.id, id: 'shell', kind: 'bash', status: 'running' }
+  if (enabled) jobs.push(job)
+  await h.boundary()
+  assert.equal(h.steers.length, 0)
+  assert.equal(h.status().unresolved, true)
+  h.patch([{ id: 'T', note: 'verified', status: 'done', done: [1, 1] }])
+  h.end({ kind: 'completed' })
+  assert.equal(h.status().state, 'done')
+  assert.equal(h.status().unresolved, false)
+  jobs.splice(0, jobs.length, { ...job, kind: 'subagent' })
+  assert.equal(h.status().unresolved, true)
+  jobs.length = 0
+  h.services.weirSupervisionEvidence = undefined
+  assert.equal(h.status().unresolved, true)
+})
 
 test('both tools prefer Timeline; current Todo wins over history only until actual tree uptake', t => {
   const h = harness(t, { list: true })
