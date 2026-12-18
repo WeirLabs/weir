@@ -137,20 +137,43 @@ export function createTimelineEvidence(ctx, scopeFor, receiptFor) {
     const waiting = new Set(), review = new Set(), evidence = new Set(), recheck = new Set()
     const contributions = new Map()
     const jobs = new Map(ctx.get('jobs').list(parent.id).filter(job => job.owner === parent.id).map(job => [job.id, job]))
+    const lanes = ctx.get('weirWorktreeLanes')
+    const revisions = new Map()
     const eligible = new Set([...scope.eligible, ...scope.done, ...scope.blocked])
     for (const row of parents.get(parent)?.values() ?? []) {
       const { assignment, id, jobId } = row
       if (assignment.epoch !== scope.epoch || assignment.ref.tree !== scope.tree) continue
       const job = jobs.get(jobId)
-      const pending = row.status === 'running' || activeJob(job)
-      const ready = row.status === 'completed' && (!jobId || (job?.status === 'completed' && row.pulled))
-      const key = JSON.stringify([id, row.run, jobId, row.status])
+      let lane
+      if (row.lane && row.status !== 'running' && row.status !== 'blocked') {
+        if (!revisions.has(row.lane)) revisions.set(row.lane, lanes?.deliveryFor?.(parent.session, row.lane))
+        lane = revisions.get(row.lane)
+        if (!lane) return unavailable()
+        if (lane.child !== id) {
+          // A published replacement supersedes a previous writer on this lane,
+          // not unrelated members contributing to the same leaf.
+          const replacement = parents.get(parent)?.get(lane.child)
+          if (replacement?.lane === row.lane && replacement.assignment.epoch === scope.epoch &&
+              assignment.ref.tasks.every(task => replacement.assignment.ref.tasks.includes(task))) continue
+          lane = { state: 'superseded' }
+        }
+      }
+      const pending = ['working', 'checking', 'awaiting-approval'].includes(lane?.state) || row.status === 'running' || activeJob(job)
+      const verified = !row.lane || (lane?.tree && ['disabled', 'passed'].includes(lane.verification) &&
+        (lane.state === 'landable' || (['landed','kept','cleaned'].includes(lane.state) && lane.merge)))
+      const ready = verified && row.status === 'completed' && (!jobId || (job?.status === 'completed' && row.pulled))
+      const delivery = [id, row.run, jobId, row.status]
+      const key = JSON.stringify([...delivery, row.lane, lane?.tree, lane?.merge, lane?.verification])
       for (const task of assignment.ref.tasks) {
         if (!eligible.has(task) || scope.paused.includes(task)) continue
         if (pending) waiting.add(task)
-        else evidence.add(key)
+        else {
+          evidence.add(JSON.stringify(delivery))
+          if (lane?.tree) evidence.add(JSON.stringify([row.lane, lane.tree, lane.merge]))
+        }
         if (!contributions.has(task)) contributions.set(task, [])
-        contributions.get(task).push({ row, ready, key })
+        const requiresMerge = row.lane && scope.requireMerge?.includes(task)
+        contributions.get(task).push({ row, ready: ready && (!requiresMerge || lane?.merge), key })
       }
     }
     for (const [id, parts] of contributions) {

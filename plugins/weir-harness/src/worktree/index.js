@@ -16,6 +16,7 @@ import { DOCTRINE_SECTION_ORDER } from '../core/doctrine.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
 import { createGit } from './git.js'
 import { createGitRunner, createSetupResolver, createShellRunner } from './runner.js'
+import { deliveryEvidence } from './lane-views.js'
 import { createLaneService } from './lanes.js'
 import { createWorktreeTools } from './tools.js'
 import { createWorktreeCommand } from './command.js'
@@ -131,7 +132,12 @@ const apply = (ctx, config = {}) => {
     modeOf: (/** @type {any} */ session) => settingsNow().enabled && sessionModeOf(session),
     approveModeOf: (/** @type {any} */ session) => resolveApproveMode(sessionApproveOf(session), globalApprove()),
     approveModeSourceOf: (/** @type {any} */ session) => (APPROVE_MODES.includes(sessionApproveOf(session)) ? 'session' : 'global'),
-    prepareBind: service.prepareBind,
+    prepareBind: async (session, id, options) => {
+      const binding = await service.prepareBind(session, id, options)
+      statusRepos.set(session, binding.repo)
+      return binding
+    },
+    deliveryFor: (session, id) => settingsNow().enabled ? deliveryEvidence(statusRepos.get(session), session, id) : null,
     guardSpecOf: service.guardSpecOf,
     writerBindingOf: service.writerBindingOf,
     childSettled: service.childSettled,

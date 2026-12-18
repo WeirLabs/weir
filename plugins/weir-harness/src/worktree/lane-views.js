@@ -192,3 +192,25 @@ export function createLaneViews(core) {
   }
   return { actionsFor, view, diffOf, board, summaryOf, handoffEvidence }
 }
+
+// Synchronous, read-only observation of the host's last published conclusion.
+// Never refresh/reconcile, launch Git or create a corruption backup here.
+export function deliveryEvidence(repo, session, laneId) {
+  if (!repo || !session?.id) return null
+  const lane = repo.ledger.read({ verify: true }).lanes.find(row => row.id === laneId && row.ownerSession === session.id)
+  if (!lane) return null
+  const child = lane.boundChild ?? lane.deliveryChild
+  const { state, check } = lane
+  const merged = ['landed', 'kept', 'cleaned'].includes(state)
+  const settled = merged || ['landable', 'conflicted', 'declined', 'awaiting-approval'].includes(state)
+  const tree = settled ? lane.landableTree : ['checking', 'check-failed'].includes(state) ? check?.tree : null
+  const merge = merged ? lane.land?.commit : null
+  let verification = 'unknown'
+  if (state === 'check-failed') verification = 'failed'
+  else if (settled && tree && tree === check?.tree) {
+    if (check.enabled === false) verification = 'disabled'
+    else if (check.enabled && Number.isFinite(check.finishedAt) && check.results?.length &&
+      check.results.every(result => result.exit === 0)) verification = 'passed'
+  }
+  return { child, state, tree: tree ?? null, verification, merge: merge ?? null }
+}

@@ -230,3 +230,38 @@ test('running mixed assignment yields on the next step; unrelated and unbound me
   assert.deepEqual(h.sent.map(entry => entry.id), [other.id, ordinary.id])
   assert.deepEqual(h.facts().waiting, ['b'])
 })
+
+test('current writer checks gate acceptance; conflict, approval and actual merge are distinct', async t => {
+  const h = mounted(t)
+  const lane = { state: 'checking', tree: 'rev1', verification: 'unknown' }
+  h.services.weirWorktreeLanes = { enabled: () => true,
+    prepareBind: async () => ({ lane: { id: 'lane' }, spec: { laneId: 'lane' }, commit(id) { lane.child = id } }),
+    childSettled: async () => ({ id: 'lane', notice: 'checking', ...lane }), deliveryFor: () => lane }
+  await h.run({ ...item, timeline: ref('a'), worktree: 'lane' })
+  h.scope.eligible = ['b']; h.scope.done = ['a']
+  h.update(['a'])
+  assert.deepEqual(h.facts().waiting, ['a'])
+  for (const state of ['no-commits', 'dirty', 'check-failed', 'conflicted']) {
+    lane.state = state
+    h.update(['a'])
+    assert.deepEqual(h.facts().review, ['a'])
+  }
+  lane.state = 'awaiting-approval'
+  assert.deepEqual(h.facts().waiting, ['a'])
+  lane.state = 'landable'; lane.verification = 'passed'
+  const check = h.facts().evidence
+  h.update(['a'])
+  assert.deepEqual(h.facts().review, [])
+  assert.deepEqual(h.facts().evidence, check)
+  lane.tree = 'rev2'
+  assert.notDeepEqual(h.facts().evidence, check)
+  assert.deepEqual(h.facts().review, ['a'])
+  h.scope.requireMerge = ['a']
+  h.update(['a'])
+  assert.deepEqual(h.facts().review, ['a'])
+  lane.state = 'landed'; lane.merge = 'merge-commit'
+  h.update(['a'])
+  assert.deepEqual(h.facts().review, [])
+  lane.child = 'other'
+  assert.deepEqual(h.facts().review, ['a'])
+})
