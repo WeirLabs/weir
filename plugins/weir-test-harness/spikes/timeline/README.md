@@ -44,3 +44,17 @@ WEIR_IT_RECORD="$PWD/plugins/weir-test-harness/test/fixtures/traces" node "$A"
 - 其他四组各跑两个生产预设与镜像。`sources` 核对工具目录、调用/回执和相同水位、唯一来源与补推；`controls` 比较同一进程重新载入、另起 CLI 进程恢复同一 ID 和原生 `sessionController.fork` 后的只读及实际接手。镜像分叉时装置加载名为 `weir` 的空占位，仍靠 bundle 和 Host 工具差集区分，不能算生产根。
 - `retries` 用真实 450ms 退避、一档错误预算；核对原始队列、持久结论、上游重试与主任务分别发送、临到期暂停、换实例与最终失败。`coordination` 实跑前台、后台拉取、可续聊、显式组和隐式车道组、压缩交接与新输入竞争。监督延迟 900ms，暂停后留出超过退避的观察期。生产根按安装版 Web 组合关闭 base 的 `tool-jobs`，否则 Host 会另发一条含全文的消息。通知只替换最终系统命令，收集时间与标题，不记录会话标签；通知场景使用 120ms 结算窗口，最后观察至少 1.4s。
 - 每次生成 `.run-*`，`trace.jsonl` 含当次观测；`trace.json` 和 `restore.json` 是根内原始记录，均不入库。录制时复用同一断言，先核原始数据，再核别名化结果，不复制工作区、用户目录、日志或凭据。缺少官方包只有安装锚点明确报告 `MODULE_NOT_FOUND` 才记依赖项 SKIP，仍跑未挂载对照，并使联合验收失败。单预设诊断和失败不能覆盖回放。
+
+### 候选 6c10023f 的录制证据
+
+安装版 `0.3.0-rc.2`、捆绑 Node `24.22.3`。全部五组均已登记。上面的 `accept.mjs` 严格验收合计 641/641，另用常规入口重跑 559/559，均零失败、零跳过。差额是严格模式额外逐根核对 82 次目标版本；普通入口支持注册表发现的 Node 树与自包含 CLI，不把另一环境的版本当成目标安装版实证。普通套件仅对确实缺包的依赖项报告 SKIP；严格入口和录制不能跳过。Windows 使用独立命名管道和目录 junction，保留生产通知观察与命令构造、截获 `execFile` 最末跳；只做了该路径单测，未声称 Windows 安装版实跑。
+
+```sh
+node "$DEPS/pnpm/bin/pnpm.mjs" --filter weir-test-harness run test:integration timeline-plain timeline-sources timeline-controls timeline-retries timeline-coordination
+```
+
+[回放目录](../../test/fixtures/traces/)下各 `timeline-*` 目录仅需 `run.json` 和 `trace.jsonl`。合计 550 个主请求，额外模型通道单独记录。`timeline-root` 保留该根的真实调用、结算、入队、预算及观察窗；主请求以 `seq` 紧邻配对 `timeline-request` 中的用户消息 ID、工具切面与执行摘要。负例见 [timeline-replay.test.js](../../test/timeline-replay.test.js)。
+
+- 暂停时监督已预约 1 次，阻塞后回到 0；只有原生失败结算，不发组终局，隐式车道仍 `working` 并保留绑定。`partial` 对同一叶子派出两个真实子代，一项成功一项 429，主任务只复核一次、停滞而非完成。
+- `land` 使用装置根内独立 Git 仓库。子代在真实车道提交；测试扮演用户在真实审批请求上选择合并、保留工作树，分别读取合入前后 HEAD、双亲和子代树。检查待审批与已合入均不自动完成任务，直到主代理复核并实际写入。
+- `race` 是维护前收到新用户输入，`requested → cancelled`；`pauseCompact` 是已开始摘要后收到官方暂停，`requested → applied → cancelled`。后者须有真实摘要，两者均不能有交接唤醒。
