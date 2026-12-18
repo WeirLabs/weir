@@ -41,7 +41,10 @@ export function createScope(ctx, agent, invalidate) {
   let revoked = false, fault = null, previous, todoValue, writeCount = 0
   const calls = new Map(), seen = new Set(), freshControls = new Set(), resumed = new Set()
   let knownControls = new Set(), resumeRequests = new Set(), staleStep = false
-  let pauseResult = false, pendingResume = null
+  let pauseResult = false, pendingResume = null, freshPause = false
+  // A queued input revokes authority immediately. Keep only the identity needed
+  // to observe a racing control until that input commits, never its task paths.
+  let interruptedTree = null, treePause = false
 
   function touch(replace = false) {
     if (replace) epoch = token()
@@ -64,7 +67,10 @@ export function createScope(ctx, agent, invalidate) {
   }
   function reset() {
     input = true
+    treePause = freshPause
     pauseResult = false
+    freshPause = false
+    interruptedTree = null
     revoked = false
     owner = draft = grant = todoValue = fault = null
     resumeRequests = new Set(freshControls)
@@ -74,7 +80,12 @@ export function createScope(ctx, agent, invalidate) {
   }
   function interrupt(queued = false) {
     input = false
-    if (!queued) freshControls.clear()
+    if (queued && grant) interruptedTree = { id: grant.id, createdAt: grant.createdAt }
+    if (!queued) {
+      interruptedTree = null
+      freshPause = false
+      freshControls.clear()
+    }
     resumeRequests.clear()
     revoke(null)
   }
@@ -91,6 +102,9 @@ export function createScope(ctx, agent, invalidate) {
     const tree = cut.view?.selected
     if (cut.view) {
       const ids = new Set()
+      const target = grant ?? interruptedTree
+      if (target && tree?.id === target.id && tree.createdAt === target.createdAt &&
+          tree.controls.some(c => c.action === 'pause' && c.root === null && !knownControls.has(c.id))) freshPause = true
       for (const candidate of cut.view.trees.values()) for (const control of candidate.controls) {
         ids.add(control.id)
         if (previous?.view && !knownControls.has(control.id) && control.action === 'resume' && control.status === null) freshControls.add(control.id)
@@ -137,6 +151,7 @@ export function createScope(ctx, agent, invalidate) {
   function take(tree, allowed, whole = false) {
     grant = { id: tree.id, createdAt: tree.createdAt, whole, controls: controlsOf(tree),
       paths: new Map([...allowed].map(id => [id, tree.paths.get(id)])) }
+    freshPause = treePause = pauseResult = false
     owner = 'timeline'; fault = draft = todoValue = null; revoked = false
     touch(true)
   }
@@ -185,8 +200,7 @@ export function createScope(ctx, agent, invalidate) {
       for (const id of grant.paths.keys()) {
         if (!present(tree, id)) continue
         const { status } = tree.tasks.get(id)
-        if (status === 'done') scope.done.push(id)
-        else if (paused(tree, id, resumed)) scope.paused.push(id)
+        if (paused(tree, id, resumed)) scope.paused.push(id)
         else if (status === 'pending') pending.push(id)
         else scope[status].push(id)
       }
@@ -194,7 +208,10 @@ export function createScope(ctx, agent, invalidate) {
       if (!grant.paths.size) scope.revoked = true
     }
     const todos = owner === 'todo' && JSON.stringify(cut.todos) === todoValue ? cut.todos : null
-    return { source, scope, pending, todos, problem, version, cut, pauseResult: pauseResult && !owner }
+    // No user message proves control ownership. A fresh observation can veto
+    // completion and automatic escalation, but grants no authority to work.
+    scope.treePaused = !owner && (treePause || freshPause)
+    return { source, scope, pending, todos, problem, version, cut, pauseResult: scope.treePaused || pauseResult && !owner }
   }
   function begin(exec) {
     if (!writers.includes(exec.name) || !input || !exec.callId || exec.parent || exec.rootCallId !== exec.callId) return

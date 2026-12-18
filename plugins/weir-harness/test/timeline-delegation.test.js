@@ -453,3 +453,25 @@ test('real land attempt requires actual merge even after failed preflight, decli
   assert.equal(sh(f.repo, 'show', 'HEAD:a.txt'), 'delivery')
   assert.deepEqual(await accept(), [])
 })
+
+for (const whole of [true, false]) test(`unbound escalation after grant reset respects whole-tree pause only: ${whole}`, async t => {
+  const { harness: driver, active } = await import('./helpers/task-execution.js')
+  const d = driver(t)
+  d.tree(); d.patch([active('T')])
+  const h = harness({ result: () => {
+    if (d.view.annotations.length) return { stopReason: 'completed', output: [] }
+    const target = whole ? { kind: 'tree', tree: 'A' } : { kind: 'task', tree: 'A', task: 'T' }
+    d.view.annotations.push({ id: 'pause', target,
+      control: { action: 'pause', delivery: 'sending', outcome: null } })
+    d.publish(); d.insert({ id: 'notice', source: { kind: 'user' } }); d.start()
+    if (!whole) d.patch([{ id: 'T', status: 'paused', note: 'held' }])
+    return { stopReason: 'completed', output: [{ type: 'text', text: 'ESCALATE: deep-plus\nfirst findings' }] }
+  } })
+  h.deps.scopeFor = d.scope
+  const result = await h.run(item)
+  assert.equal(d.scope().tree, null)
+  if (!whole) return assert.equal(h.children.length, 2)
+  assert.equal(h.children.length, 1)
+  assert.match(h.render(result), /first findings/)
+  assert.match(h.render(result), /Escalation withheld/)
+})

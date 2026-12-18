@@ -429,7 +429,7 @@ async function delivery(started, item, originalTarget, deps, exec, binding, row)
     assertCurrent(item.assignment, deps, exec.agent)
     if (item.assignment) return
     const scope = readScope(deps.scopeFor, exec.agent)
-    if (scope?.tree && (scope.revoked || (scope.paused?.length && !scope.eligible?.length))) {
+    if (scope?.treePaused || scope?.tree && (scope.revoked || (scope.paused?.length && !scope.eligible?.length))) {
       throw Object.assign(new Error('Timeline scope unavailable for automatic escalation'), { code: 'TIMELINE_REVOKED' })
     }
   }

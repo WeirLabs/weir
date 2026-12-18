@@ -551,3 +551,33 @@ test('a paused assignment remains paused when a settlement notice supplies no fr
   assert.equal(h.status().unresolved, true)
   assert.equal(h.steers.length, 0)
 })
+
+for (const delivery of ['unknown', 'answered', 'sending']) test(`fresh tree pause outlives grant but not subsequent questions: ${delivery}`, async t => {
+  const h = work(t)
+  h.end()
+  const insert = () => h.insert({ id: 'official', source: { kind: 'user' } })
+  if (delivery === 'unknown') insert()
+  const pause = control(h, 'pause', null, 'sending')
+  if (delivery !== 'unknown') insert()
+  h.start()
+  pause.delivery = delivery === 'answered' ? 'accepted' : delivery
+  if (delivery === 'answered') pause.outcome = { status: 'answered' }
+  h.publish(); await h.step(); h.end({ kind: 'completed' })
+  assert.equal(h.scope().tree, null)
+  assert.equal(h.status().state, 'paused')
+  assert.equal(h.status().unresolved, true)
+  assert.equal(h.handoff().valid, false)
+  h.timers[0].fire()
+  assert.equal(h.followups.length + h.steers.length, 0)
+  h.start(); await h.step(); h.end({ kind: 'completed' })
+  assert.equal(h.status().unresolved, false)
+})
+
+test('a concurrent done write cannot conceal a tree pause', t => {
+  const h = harness(t)
+  h.tree(); h.patch([active('T')])
+  h.patch([{ id: 'T', status: 'done', done: [1, 1] }], { beforeResult: () => control(h, 'pause') })
+  assert.equal(h.status().state, 'paused')
+  assert.equal(h.status().unresolved, true)
+  assert.equal(h.handoff().valid, false)
+})
