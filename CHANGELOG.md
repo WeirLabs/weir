@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [3.0.3] - 2026-12-18
+
 ### Changed
 
 - 在 Weir 和 Weir 创造模式中，打开「会话面板 → Weir」即可查看[编排状态](docs/features/session-status.md)、监督成员和待办进度。点 Worktree 或[黑板](docs/features/blackboard.md)直接打开右栏，点[编辑锁](docs/features/edit-lock.md)就地查看占用情况。原来的顶栏、输入区和底部四个常驻入口已移除。
