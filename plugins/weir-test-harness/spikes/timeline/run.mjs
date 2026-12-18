@@ -3,9 +3,10 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { checkMount, checkControls, checkSource, sourceSummary } from './check.mjs'
+import { checkMount, retryFailures, checkControls, checkSource, sourceSummary } from './check.mjs'
 
-import { scripts, hasTimeline, allowsTodo } from './script.mjs'
+import { scripts, isRetry, hasTimeline, allowsTodo } from './script.mjs'
+import { delay } from './retry.mjs'
 const here = import.meta.dirname
 const launcher = process.env.WEIR_IT_DSH_EXEC
 assert.ok(launcher, 'Set WEIR_IT_DSH_EXEC to the installed desktop CLI')
@@ -33,6 +34,7 @@ function boot(preset, name) {
   if (!mirror) insert.unshift({ id: 'cordis-host-runner', name: '@deepseek-ai/dsh-cordis-host-runner' })
   if (allowsTodo(name)) patch.push({ id: 'timeline-experimental', config: { allowTodo: true } })
   if (name === 'report') patch.push({ id: 'timeline-experimental', config: { intervalMs: 60000 } })
+  if (isRetry(name)) patch.push({ id: mirror ? 'weir-it-settings' : 'weir-settings', config: { todoErrorBackoffBaseMs: delay, todoErrorBackoffCapMs: delay } })
   patch.push({ insert })
   writeFileSync(join(profile, 'cordis.patch.yml'), JSON.stringify(patch))
   const trace = join(root, 'trace.json')
@@ -40,15 +42,25 @@ function boot(preset, name) {
     PATH: process.env.PATH, DSH_TELEMETRY_DISABLED: '1', HOME: root, DSH_HOME: home, TMPDIR: root, WEIR_EDITLOCKD_SOCKET: './lease.sock',
     WEIR_IT_ROOT: root, WEIR_IT_TRACE: join(root, 'events.jsonl'), TIMELINE_TRACE: trace, TIMELINE_PRESET: preset, TIMELINE_CASE: name,
   } })
-  if (out.stderr) console.error(out.stderr)
   if (out.status !== 0 || !out.stdout.includes('OWNER_DONE')) throw Error(`${root}: ${out.error ?? out.signal}\n${out.stdout}\n${out.stderr}`)
   const row = JSON.parse(readFileSync(trace, 'utf8'))
   Object.assign(row, { name, preset, bundles })
+  assert.ok(row.versions.every(({ version, origin }) => version === '0.3.0-rc.2' && origin.startsWith('app.asar/')))
   assert.deepEqual(row.started, bundles)
   checkMount(row, preset)
   if (name === 'mount') {
     assert.deepEqual(row.turns, ['completed'])
-    console.log(JSON.stringify(row))
+    console.log(JSON.stringify({ preset, bundles, started: row.started, versions: row.versions, composed: row.composed,
+      selected: row.selected, host: row.host, requests: row.requests.map(({ tools }) => ({ tools })), turns: row.turns }))
+    return
+  }
+  if (isRetry(name)) {
+    const failures = retryFailures(row)
+    if (failures.length) process.exitCode = 1
+    const { retry, inbox, requests, turns, quietMs } = row
+    const ids = new Map(inbox.map((m, i) => [m.id, 'm' + i]))
+    console.log(JSON.stringify({ name, preset, retry, inbox, requests: requests.map(r => r.users), turns, quietMs, failures },
+      (key, value) => key === 'id' && ids.has(value) ? ids.get(value) : value))
     return
   }
   if (name === 'controls') {
@@ -72,7 +84,10 @@ function boot(preset, name) {
   }
   console.log(JSON.stringify(summary))
 }
+const presets = ['weir', 'weir-creative', 'mirror']
+const only = process.env.TIMELINE_ONLY
+assert.ok(!only || presets.includes(only), 'Invalid TIMELINE_ONLY preset')
 for (const name of process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(scripts)) {
   assert.ok(Object.hasOwn(scripts, name))
-  for (const preset of process.env.TIMELINE_ONLY ? [process.env.TIMELINE_ONLY] : ['weir', 'weir-creative', 'mirror']) boot(preset, name)
+  for (const preset of only ? [only] : presets) boot(preset, name)
 }

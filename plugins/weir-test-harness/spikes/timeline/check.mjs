@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { scripts, hasTimeline } from './script.mjs'
 
 export function checkMount(row, preset) {
   const mirror = preset === 'mirror'
@@ -8,8 +9,6 @@ export function checkMount(row, preset) {
   assert.ok(row.requests.length > 0)
   for (const request of row.requests) assert.ok(request.tools.includes('stop_continuation'))
 }
-
-import { scripts, hasTimeline } from './script.mjs'
 
 export function checkSource(row) {
   const { name, requests, results, inbox, turns, final } = row
@@ -44,10 +43,14 @@ export function checkSource(row) {
     assert.equal(results[0].cut.values.todos[0].status, 'pending')
   }
   assert.equal(inbox[0].source, 'user')
+  assert.equal(inbox[0].target, 'nextTurn')
   const resume = name === 'replace' || name === 'absent'
   assert.equal(inbox.length - 1, Number(resume), 'unexpected number of continuations')
   assert.equal(requests.length, expected.length + (resume ? 3 : 1))
   if (resume) {
+    assert.equal(inbox[1].target, 'nextStep')
+    assert.equal(inbox[1].source, 'weir-todo-driver')
+    assert.ok(requests[expected.length + 1].users.some(m => m.id === inbox[1].id))
     assert.match(inbox[1].text, name === 'replace' ? new RegExp(final.values.timeline.activeTreeId) : /Residual marker/)
     assert.equal(results.at(-1).error, false)
     if (name === 'absent') assert.equal(final.values.todos[0].status, 'completed')
@@ -61,7 +64,7 @@ export function sourceSummary(row) {
   return { name, preset, catalogs, requests: requests.map(r => catalogs.indexOf(r.tools.join(','))),
     calls: results.map(({ id, name, error, failure, value }) => [id, name, error ? failure.info?.code ?? 'error' :
       name === 'timeline_pull' ? JSON.parse(value.content).next : value.receipt?.tasks[0]?.status ?? 'ok']),
-    firstWake: inbox[1], extra: inbox.length - 1, turns: row.turns, quietMs: row.quietMs }
+    firstWake: inbox[1] && { source: inbox[1].source, target: inbox[1].target, text: inbox[1].text }, extra: inbox.length - 1, turns: row.turns, quietMs: row.quietMs }
 }
 
 export function checkControls({ steps, turns, inbox }) {
@@ -108,4 +111,95 @@ export function checkControls({ steps, turns, inbox }) {
     assert.equal(step.requests - (before?.requests ?? 0), inputs.length + (step.calls?.length ?? 0), step.stage)
   }
   assert.equal(inbox.length, steps.at(-1).inputs)
+}
+
+// Evaluate each axis independently: a swallowed exception must not hide a
+// missing delivery, and a request-level retry is not evidence of a new turn.
+export function retryFailures(row) {
+  const { name, retry, requests, inbox, turns, quietMs } = row
+  const { snapshots, events, faults, ends, delay } = retry
+  const stage = key => snapshots.find(s => s.stage === key)
+  const idle = stage('idle'), deadline = stage('deadline')
+  const failures = []
+  const check = (label, fn) => {
+    try { fn() } catch (e) {
+      if (!(e instanceof assert.AssertionError)) throw e
+      failures.push(label)
+    }
+  }
+  const timer = name.startsWith('timer')
+  const fault = name === 'fault'
+  const queued = name === 'queued'
+  const reserve = !queued && !timer && !fault
+  const deliver = reserve && name !== 'cancel' && name !== 'pause429'
+  check('listener', () => assert.deepEqual(faults, fault ? ['session/event listener threw: Error: Timeline listener sentinel'] : []))
+  check('durable 429', () => {
+    assert.equal(ends[0].reason.kind, 'error')
+    assert.equal(ends[0].reason.error.status, 429)
+    assert.equal(ends[0].reason.error.code, 'RATE_LIMIT')
+    assert.equal(ends.length, turns.length)
+    assert.equal(events.filter(e => e === 'turn/start').length, turns.length)
+    assert.equal(idle.count, scripts[name].length)
+    assert.ok(row.results.every(r => r.error === false))
+    assert.equal(row.results.length, scripts[name].filter(Array.isArray).length)
+    if (['tree429', 'pause429'].includes(name)) assert.equal(row.results.at(-1).value.receipt.tasks[0].status, 'active')
+    else if (!timer && !fault) assert.equal(row.results[0].cut.values.todos[0].status, 'pending')
+  })
+  check('native attempts', () => {
+    const count = Number(name === 'native')
+    for (const type of ['llm/retry', 'llm/retry-started']) assert.equal(events.filter(e => e === type).length, count)
+    assert.equal(events.filter(e => e === 'assistant/attempt').length, count + 1)
+    if (count) assert.deepEqual(requests[1], requests[2])
+  })
+  check('reservation', () => {
+    assert.equal(idle.pending, reserve)
+    if (reserve) assert.ok(idle.due >= ends[0].at + delay - 30 && idle.due <= idle.at + delay + 30)
+    assert.equal(deadline.pending, false)
+  })
+  check('budget before delivery', () => assert.equal(idle.budget, 0))
+  check('quiet window', () => {
+    assert.ok(deadline.at - idle.at >= delay + 200 && quietMs >= 200)
+    assert.deepEqual(retry.quiet, { requests: 0, inbox: 0 })
+  })
+  if (timer) check('host timer', () => {
+    assert.equal(retry.cancellable, true)
+    assert.ok(retry.due >= ends[0].at + delay)
+    if (name === 'timer') assert.ok(retry.fired >= retry.due - 5)
+    else assert.equal(retry.fired, null)
+  })
+  if (queued) {
+    check('queue order and IDs', () => {
+      const [seed, t1, s1, t2, release] = inbox
+      assert.deepEqual(inbox.map(i => i.text), ['Exercise the current task.', 'turn1', 'step1', 'turn2', 'release'])
+      assert.ok(inbox.every(i => i.source === 'user'))
+      assert.equal(new Set(inbox.map(i => i.id)).size, 5)
+      for (const point of [stage('queued'), stage('end'), idle, deadline]) {
+        assert.deepEqual(point.nextStep, [s1])
+        assert.deepEqual(point.nextTurn, [t1, t2])
+        assert.equal(point.count, 2)
+      }
+      assert.deepEqual(requests.slice(2).map(r => r.users), [[seed, s1, t1], [seed, s1, t1, t2], [seed, s1, t1, t2, release]])
+      assert.deepEqual(stage('released').nextStep, [])
+      assert.deepEqual(stage('released').nextTurn, [])
+      assert.deepEqual(turns, ['error', 'completed', 'completed', 'completed'])
+    })
+  } else {
+    check('delivery', () => {
+      const extra = deliver || name === 'timer' || name === 'cancel'
+      assert.equal(inbox.length, 1 + Number(extra))
+      assert.equal(requests.length, idle.count + Number(extra))
+      assert.deepEqual(turns, extra ? ['error', 'completed'] : ['error'])
+      if (extra) {
+        assert.equal(inbox[1].source, deliver ? 'weir-todo-driver' : name === 'timer' ? 'fixture-timer' : 'user')
+        assert.deepEqual(requests.at(-1).users, inbox)
+        assert.deepEqual(retry.insertions[1].nextTurn, [inbox[1]])
+        assert.deepEqual(retry.insertions[1].nextStep, [])
+        if (deliver) assert.ok(retry.insertions[1].at >= idle.due - 5)
+      }
+      assert.deepEqual(deadline.nextStep, [])
+      assert.deepEqual(deadline.nextTurn, [])
+    })
+  }
+  if (name === 'pause429') check('pending pause', () => assert.deepEqual(stage('pause').control, { action: 'pause', delivery: 'sending', outcome: null }))
+  return failures
 }
