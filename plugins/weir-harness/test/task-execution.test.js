@@ -613,3 +613,18 @@ test('a concurrent done write cannot conceal a tree pause', t => {
   assert.equal(h.status().unresolved, true)
   assert.equal(h.handoff().valid, false)
 })
+
+for (const target of ['inside', 'outside']) test(`reply-only pause checks the granted leaves: ${target}`, async t => {
+  const h = harness(t)
+  h.tree(); h.patch([active('inside'), active('outside')]); h.start()
+  h.patch([{ id: 'inside', status: 'active', note: 'only this leaf' }])
+  assert.deepEqual(h.scope().eligible, ['inside'])
+  h.end({ kind: 'completed' })
+  const pause = control(h, 'pause', target, 'sending')
+  h.insert({ id: 'control', source: { kind: 'user' } }); h.start()
+  pause.delivery = 'unknown'; pause.outcome = { status: 'answered' }; h.publish()
+  await h.boundary(); h.end({ kind: 'completed' })
+  assert.equal(h.status().state, target === 'inside' ? 'paused' : 'idle')
+  assert.equal(h.scope().tree, null)
+  assert.equal(h.steers.length + h.followups.length, 0)
+})
