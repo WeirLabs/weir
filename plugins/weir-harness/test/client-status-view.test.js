@@ -176,3 +176,27 @@ test('Timeline details never borrow Todo counts or stale retry times', () => {
     assert.equal(model.taskSummary({ state: 'idle', enabled: true }, t), null)
   }
 })
+
+for (const [locale, quiet, user] of [
+  ['en', 'Notification quiet period', 'Waiting for your response'],
+  ['zh', '通知静默期', '等待你的确认或回复'],
+]) {
+  test(`notification quiet period does not imply task completion (${locale})`, () => {
+    const t = key => model[locale][key]
+    const render = (phase, state, gate = {}, stale = false) => {
+      hooks = [true]
+      const telemetry = state && { todoDriver: { source: 'timeline', state, enabled: true } }
+      const snapshot = { phase, telemetry, notifyGate: { settling: true, ...gate } }
+      return JSON.stringify(view.Orchestration({ snapshot, ui, model, t, stale }))
+    }
+    for (const state of ['retrying', 'paused', 'failed', 'blocked', 'stalled', 'review', 'waiting', 'unknown']) {
+      const rows = render(state === 'failed' ? 'error_stopped' : 'needs_adjudication', state)
+      assert.doesNotMatch(rows, /Confirming completion|正在确认已完成/)
+      assert.ok(rows.includes(quiet))
+    }
+    assert.doesNotMatch(render('idle', undefined, {}, true), /Confirming completion|正在确认已完成/)
+    assert.ok(render('idle', 'done').includes(quiet))
+    const interaction = render('waiting_user', 'waiting', { waitingUser: true })
+    assert.ok(interaction.includes(user) && !interaction.includes(quiet))
+  })
+}
