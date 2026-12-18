@@ -502,3 +502,18 @@ test('only a successful same-input new-tree writer may extend the grant at top l
   h.patch([{ id: 'late', status: 'pending' }], { beforeResult: () => h.start() })
   assert.deepEqual(h.scope().eligible, [])
 })
+
+test('sidebar reads never index unselected plans and always recheck a same-cursor registration', t => {
+  const h = work(t)
+  const projection = h.services.sessionProjections, original = projection.getProjections
+  let visits = 0
+  projection.getProjections = (session, keys) => {
+    const snapshot = original(session, keys)
+    snapshot.values.timeline.trees.push({ id: 'history', createdAt: 12, get tasks() { visits++; return [] } })
+    return snapshot
+  }
+  for (let i = 0; i < 3; i++) assert.equal(h.status().state, 'active')
+  assert.equal(visits, 0)
+  h.overrides.timeline = { registered: false }
+  assert.equal(h.status().state, 'unknown')
+})

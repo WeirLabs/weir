@@ -86,8 +86,8 @@ export function createScope(ctx, agent, invalidate) {
     if (owner === 'todo') { owner = todoValue = null; touch(true) }
   }
 
-  function sample() {
-    const cut = readCut(ctx, agent)
+  function sample(targetTree = undefined) {
+    const cut = readCut(ctx, agent, previous?.view, targetTree)
     const tree = cut.view?.selected
     if (cut.view) {
       const ids = new Set()
@@ -120,8 +120,7 @@ export function createScope(ctx, agent, invalidate) {
       else {
         let narrowed = false
         for (const [id, path] of grant.paths) {
-          const current = tree.paths.get(id)
-          if (!current || !same(path, pathOf(tree, id))) {
+          if (path !== tree.paths.get(id)) {
             grant.paths.delete(id)
             narrowed = true
           }
@@ -137,7 +136,7 @@ export function createScope(ctx, agent, invalidate) {
   }
   function take(tree, allowed, whole = false) {
     grant = { id: tree.id, createdAt: tree.createdAt, whole, controls: controlsOf(tree),
-      paths: new Map([...allowed].map(id => [id, pathOf(tree, id)])) }
+      paths: new Map([...allowed].map(id => [id, tree.paths.get(id)])) }
     owner = 'timeline'; fault = draft = todoValue = null; revoked = false
     touch(true)
   }
@@ -155,7 +154,7 @@ export function createScope(ctx, agent, invalidate) {
     pendingResume = null
     const allowed = new Set()
     for (const [id, path] of candidate.paths) {
-      if (tree.paths.has(id) && same(path, pathOf(tree, id))) allowed.add(id)
+      if (tree.paths.get(id) === path) allowed.add(id)
     }
     const released = new Set([...resumed, control.id])
     if (!candidate.started.some(id => allowed.has(id) && present(tree, id) &&
@@ -163,13 +162,10 @@ export function createScope(ctx, agent, invalidate) {
     resumed.add(control.id)
     take(tree, allowed)
   }
-  function pathOf(tree, id) {
-    return [...tree.paths.get(id)].flatMap(key => [key, tree.tasks.get(key).createdAt])
-  }
   // Reporting must never trigger cancellation, evidence collection effects or
   // delegation listeners. Revalidate the projection without committing a change.
   function inspect() {
-    const cut = readCut(ctx, agent)
+    const cut = readCut(ctx, agent, previous?.view)
     const tree = cut.view?.selected
     if (grant && (!tree || !same(previous.definitions, cut.definitions) || tree.id !== grant.id || tree.createdAt !== grant.createdAt) ||
         owner === 'todo' && (previous.todo !== cut.todo || cut.todos === undefined)) {
@@ -201,7 +197,7 @@ export function createScope(ctx, agent, invalidate) {
   }
   function begin(exec) {
     if (!writers.includes(exec.name) || !input || !exec.callId || exec.parent || exec.rootCallId !== exec.callId) return
-    const cut = sample()
+    const cut = sample(typeof exec.arguments?.tree === 'string' ? exec.arguments.tree.trim() : undefined)
     const def = exec.name === 'todo_write' ? cut.todo : cut.definitions[writers.indexOf(exec.name)]
     if (staleStep || cut.planning !== false || !def || def !== exec.definition || !exec.token || exec.name !== 'todo_write' && seen.has(exec.callId)) return
     if (exec.name !== 'todo_write') seen.add(exec.callId)
@@ -256,7 +252,7 @@ export function createScope(ctx, agent, invalidate) {
       // A successful draft can contain earlier pending batches. Neither a
       // failed write left in storage nor an external insertion joins it.
       for (const id of changed.keys()) {
-        if (!before.tasks.has(id) && tree.paths.has(id)) draft.members.set(id, pathOf(tree, id))
+        if (!before.tasks.has(id) && tree.paths.has(id)) draft.members.set(id, tree.paths.get(id))
       }
     }
     const started = [...changed].filter(([id, patch]) => present(tree, id) && tree.tasks.get(id).status === 'active' &&
@@ -273,7 +269,7 @@ export function createScope(ctx, agent, invalidate) {
             control.status !== 'applied' || control.delivery === 'unknown') continue
           const paths = new Map()
           for (const [id, path] of tree.paths) {
-            if (covers(control, path) && before.paths.has(id) && same(pathOf(before, id), pathOf(tree, id))) paths.set(id, pathOf(tree, id))
+            if (covers(control, path) && before.paths.get(id) === path) paths.set(id, path)
           }
           const ids = started.map(([id]) => id).filter(id => paths.has(id))
           if (!ids.length) continue
@@ -286,7 +282,7 @@ export function createScope(ctx, agent, invalidate) {
         }
       } else if (draft) {
         for (const [id, path] of draft.members) {
-          if (tree.paths.has(id) && same(path, pathOf(tree, id))) allowed.add(id)
+          if (tree.paths.get(id) === path) allowed.add(id)
         }
       } else if (started.some(([id, patch]) => patch.status === 'active' && patch.note?.trim())) {
         for (const [id] of explicit) allowed.add(id)
@@ -299,8 +295,10 @@ export function createScope(ctx, agent, invalidate) {
     // New decomposition may inherit membership, never a moved historical node.
     for (const id of changed.keys()) {
       if (before.tasks.has(id) || !tree.paths.has(id)) continue
-      const ancestor = [...tree.paths.get(id)].find(key => before.tasks.has(key) || !changed.has(key))
-      if (grant.paths.has(ancestor) || grant.whole && ancestor === undefined) grant.paths.set(id, pathOf(tree, id))
+      const path = tree.paths.get(id)
+      let ancestor = path.parent
+      while (ancestor && !before.tasks.has(ancestor.id) && changed.has(ancestor.id)) ancestor = ancestor.parent
+      if (ancestor ? grant.paths.has(ancestor.id) : grant.whole) grant.paths.set(id, path)
     }
     const ids = [...changed.keys()].filter(id => grant.paths.has(id) && present(tree, id))
     if (ids.length) ctx.get('weirSupervisionEvidence')?.tasksUpdated?.(agent, describe(after).scope, ids)

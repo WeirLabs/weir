@@ -4,7 +4,23 @@ const timelineTools = ['timeline_tree', 'timeline_tasks', 'timeline_pull', 'time
 const statuses = new Set(['active', 'pending', 'blocked', 'paused', 'done', 'retired'])
 const id = value => typeof value === 'string' && value.length > 0 && value.length <= 80 && value.trim() === value
 
-function indexTree(tree) {
+// Reuse a path only when the node and its entire ancestry still match.
+class TaskPath {
+  constructor(task, parent) {
+    this.id = task.id
+    this.createdAt = task.createdAt
+    this.parent = parent
+  }
+  *[Symbol.iterator]() {
+    for (let part = this; part; part = part.parent) yield part.id
+  }
+  has(id) {
+    for (const current of this) if (current === id) return true
+    return false
+  }
+}
+
+function indexTree(tree, previous) {
   if (!id(tree?.id) || !Number.isFinite(tree.createdAt) || !Array.isArray(tree.tasks)) return null
   const tasks = new Map(), parents = new Set(), paths = new Map()
   for (const task of tree.tasks) {
@@ -15,28 +31,38 @@ function indexTree(tree) {
     tasks.set(task.id, task)
     if (task.status !== 'retired') parents.add(task.parent)
   }
+  // Validate each parent edge once. Paths share their suffixes; a deep
+  // chain must not allocate a full ancestor set for every leaf on every read.
   for (const task of tasks.values()) {
-    if (task.status === 'retired') continue
-    const path = new Set()
+    if (task.status === 'retired' || paths.has(task.id)) continue
+    const chain = new Set()
     let next = task
-    while (next) {
-      if (next.status === 'retired' || path.has(next.id)) return null
-      path.add(next.id)
+    while (!paths.has(next.id)) {
+      if (next.status === 'retired' || chain.has(next.id)) return null
+      chain.add(next.id)
       if (next.parent === null) break
       next = tasks.get(next.parent)
       if (!next) return null
     }
-    paths.set(task.id, path)
+    for (const key of [...chain].reverse()) {
+      const node = tasks.get(key), parent = paths.get(node.parent), prior = previous?.paths?.get(key)
+      paths.set(key, prior?.createdAt === node.createdAt && prior.parent === parent ? prior : new TaskPath(node, parent))
+    }
   }
   return { id: tree.id, createdAt: tree.createdAt, at: tree.lastTaskUpdate, tasks, parents, paths, controls: [] }
 }
 
-function timelineOf(view) {
+function timelineOf(view, targetTree, previous) {
   if (!Array.isArray(view?.trees) || !Array.isArray(view.annotations) || view.annotations.length > 512) return null
   const trees = new Map(), notes = new Set()
   for (const tree of view.trees) {
-    const indexed = indexTree(tree)
-    if (!indexed || trees.has(tree.id)) return null
+    if (!id(tree?.id) || trees.has(tree.id)) return null
+    // The active tree and an explicit cross-tree write target are the only
+    // trees whose tasks matter. Retain control identities for all other trees
+    // so selecting one later cannot make an old resume look new.
+    const indexed = tree.id === view.activeTreeId || tree.id === targetTree
+      ? indexTree(tree, previous?.trees.get(tree.id)) : { controls: [] }
+    if (!indexed) return null
     trees.set(tree.id, indexed)
   }
   for (const note of view.annotations) {
@@ -45,7 +71,7 @@ function timelineOf(view) {
     if (note.control === undefined) continue
     const { target, control } = note
     const tree = trees.get(target?.tree)
-    if (!tree || !['task', 'tree'].includes(target.kind) || (target.kind === 'task' && !tree.tasks.has(target.task)) ||
+    if (!tree || !['task', 'tree'].includes(target.kind) || (target.kind === 'task' && (!id(target.task) || tree.tasks?.has(target.task) === false)) ||
         !['resume', 'pause'].includes(control?.action) || !['sending', 'accepted', 'unknown'].includes(control.delivery) ||
         !(control.outcome === null || ['applied', 'superseded', 'completed', 'answered', 'unavailable'].includes(control.outcome?.status))) return null
     tree.controls.push({ id: note.id, root: target.kind === 'tree' ? null : target.task, action: control.action,
@@ -60,7 +86,7 @@ function validTodos(value) {
     ['pending', 'in_progress', 'completed'].includes(item.status))
 }
 
-export function readCut(ctx, agent) {
+export function readCut(ctx, agent, previous, targetTree = undefined) {
   const { session } = agent
   try {
     const modes = ctx.get('weirModes')
@@ -90,7 +116,7 @@ export function readCut(ctx, agent) {
     const interaction = Array.isArray(questions?.active) ? questions.active.length > 0 : null
     const todos = todo && cell('todos')
     const durable = timeline && ctx.get('sessions')?.get(session.id) === session && !!ctx.get('sessionPersistence')
-    const view = durable ? timelineOf(cell('timeline')) : null
+    const view = durable ? timelineOf(cell('timeline'), targetTree, previous) : null
     if (session.seq - 1 !== seq) throw Error('Projection cut moved')
     return { planning, disabled, interaction, todo, definitions, timeline, partial, view,
       todos: validTodos(todos) ? todos : undefined, stop: !!tool('stop_continuation') }
