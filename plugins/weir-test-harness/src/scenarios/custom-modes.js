@@ -26,7 +26,15 @@ function decide(_options, obs) {
 
 function observe(obs) {
   const subject = obs.messages.findLast(message => message.source?.kind === 'user')?.content[0]?.text
-  const system = obs.system || obs.messages.filter(message => message.role === 'system').map(message => message.content.map(block => block.text).join('')).at(-1) || ''
+  // RC2 appends section deltas. Only a new mode section supersedes the previous body.
+  let system = ''
+  for (const message of obs.messages) {
+    if (message.role !== 'system') continue
+    for (const section of message.source?.sections ?? []) {
+      if (section.name !== 'weir:custom-mode') continue
+      system = section.state === 'removed' ? '' : message.content?.[section.contentIndex]?.text ?? ''
+    }
+  }
   return { subject, review: system.includes(reviewText), sticky: system.includes(stickyText),
     modeNotice: obs.transcript.includes('[mode changed: Review]'),
     continuation: obs.transcript.includes('<todo_continuation>'), model: obs.model }
