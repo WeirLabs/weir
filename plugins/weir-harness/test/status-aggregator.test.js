@@ -63,9 +63,9 @@ test('merges job, coordinator and agent facts; counts only actual orchestration 
 
 test('phase precedence exhausts all six states', async () => {
   const f = fixture()
-  let compactionState = 'idle', retrying = false
+  let compactionState = 'idle', task = 'idle'
   registerStatusProbe('contextGuard', () => ({ ratio: null, level: 'unknown', compactionState }))
-  registerStatusProbe('todoDriver', () => ({ enabled: true, armed: true, consecutive: 0, maxConsecutive: 8, retrying, retryAt: null, pausedReason: null }))
+  registerStatusProbe('todoDriver', () => ({ enabled: true, armed: true, consecutive: 0, maxConsecutive: 8, state: task, retrying: task === 'retrying', retryAt: null, pausedReason: null }))
   const phase = async () => (await snapshotSession(f.ctx, 'root', f.options)).phase
   assert.equal(await phase(), 'idle')
   f.root.status = 'running'
@@ -76,15 +76,20 @@ test('phase precedence exhausts all six states', async () => {
   f.state.waitingUser = false
   f.root.status = 'idle'
   f.add('continuable', 'running')
-  assert.equal(await phase(), 'waiting_children')
-  f.add('continuable', 'idle')
-  retrying = true
   assert.equal(await phase(), 'error_stopped')
+  task = 'retrying'
+  assert.equal(await phase(), 'needs_adjudication')
+  assert.equal(snapshotSidebarBatch(f.ctx, ['root'], f.options).root.retrying, true)
+  task = 'failed'
+  assert.equal(await phase(), 'error_stopped')
+  task = 'idle'
   f.state.lastOutcome = 'stopped'
   assert.equal(await phase(), 'error_stopped')
   f.state.lastOutcome = 'completed'
-  assert.equal(await phase(), 'needs_adjudication')
-  retrying = false
+  assert.equal(await phase(), 'waiting_children')
+  f.add('continuable', 'idle')
+  for (task of ['review', 'stalled', 'waiting', 'blocked']) assert.equal(await phase(), 'needs_adjudication')
+  task = 'idle'
   for (const status of ['pending', 'blocked']) {
     compactionState = status
     assert.equal(await phase(), 'needs_adjudication')
@@ -96,8 +101,8 @@ test('phase precedence exhausts all six states', async () => {
 
 test('live telemetry is detached and sidebar skips detail probes and cold lookup', async () => {
   const f = fixture()
-  const todo = [{ status: 'pending' }, { status: 'completed' }]
-  f.services.sessionProjections = { stateOf: () => todo }
+  registerStatusProbe('todoDriver', ({ agent, session }) => agent === f.root && session === f.root.session
+    ? { source: 'todo', state: 'active', todos: { total: 2, completed: 1 } } : null)
   f.services.sessionQuery = { observeSession: () => assert.fail('sidebar must not observe cold history') }
   registerStatusProbe('modes', () => ({ id: 'review', label: 'Review' }))
   let detailReads = 0
@@ -130,7 +135,8 @@ test('cold observation disposes on success and read failure, never activates', a
   assert.equal(cold.isWeir, true)
   assert.equal(cold.live, false)
   assert.equal(cold.rootStatus, 'cold')
-  assert.deepEqual(cold.telemetry.todos, { total: 1, completed: 1 })
+  assert.equal(cold.telemetry.todos, null)
+  assert.equal(cold.telemetry.todoDriver, null)
   assert.equal(cold.telemetry.context, null)
   assert.equal(disposals, 1)
   Object.defineProperty(lease, 'projections', { get() { throw Error('bad projection') } })
@@ -168,4 +174,34 @@ test('non-Weir and missing optional services degrade without touching child lane
   assert.equal(snapshot.isWeir, false)
   assert.deepEqual(snapshot.children, [])
   assert.deepEqual(collectChildren({ get() { throw Error('unavailable') } }, 'root'), [])
+})
+
+test('missing, empty, stale and replaced task snapshots never consult history or activate an agent', async () => {
+  const f = fixture('weir-creative')
+  let calls = 0, task = null
+  const forbidden = () => { calls++ }
+  Object.assign(f.root.session, { snapshotEvents: forbidden, append: forbidden, readEvents: forbidden })
+  Object.assign(f.services.agents, { resume: forbidden, create: forbidden })
+  f.services.sessionProjections = { stateOf: forbidden, getProjections: forbidden }
+  registerStatusProbe('todoDriver', () => task)
+  for (task of [null, { source: 'todo', todos: null }, { source: null, state: 'unknown' },
+    { source: 'timeline', state: 'paused', todos: null }]) {
+    assert.equal((await snapshotSession(f.ctx, 'root')).telemetry.todos, null)
+  }
+  let released = 0
+  f.services.sessionQuery = { observeSession: async () => ({ header: { agentPreset: 'weir' },
+    get events() { forbidden() }, [Symbol.dispose]() { released++ } }) }
+  assert.equal((await snapshotSession(f.ctx, 'cold')).telemetry.todoDriver, null)
+  assert.equal(released, 1)
+  assert.equal(calls, 0)
+})
+
+test('a pause during slow detail reads replaces the pending retry before publication', async () => {
+  const f = fixture()
+  let task = { source: 'timeline', state: 'retrying', retryAt: 45000 }
+  registerStatusProbe('todoDriver', () => task)
+  registerStatusProbe('worktree', async () => { await Promise.resolve(); task = { source: 'timeline', state: 'paused', retryAt: null } })
+  const result = await snapshotSession(f.ctx, 'root')
+  assert.equal(result.telemetry.todoDriver.state, 'paused')
+  assert.equal(result.telemetry.todoDriver.retryAt, null)
 })
