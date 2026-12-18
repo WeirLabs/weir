@@ -16,7 +16,8 @@
 // composition replay use the host-owned receipt, not that editable mirror.
 import { AUDIT_TYPES, AUDIT_SUBTYPES } from '../shared/audit.js'
 import { childToolFilter } from '../shared/child-scope.js'
-import { invalidReference } from './arguments.js'
+import { invalidReference } from './timeline.js'
+import { ChildResumeError } from './child-resume-error.js'
 import { isAbsolute } from 'node:path'
 import { CURATED_AGENTS, READONLY_BLACKBOARD_TOOLS, READONLY_TOOLS, supportedReadOnlyTools } from './agents.js'
 import { DEFAULT_CATEGORIES } from './categories.js'
@@ -24,21 +25,12 @@ import { readOnlyShellName } from './settings-overlay.js'
 import { attachReadOnlyBashGuard } from './robash-guard.js'
 import { attachLaneGuard } from '../worktree/guard.js'
 
-const CHILD_RESUME_REFUSAL = 'WEIR_CHILD_RESUME_REFUSED'
-
 /** DSH wraps a creation rejection in NOT_RESUMABLE; only unwrap our own verdict. */
 export function childResumeRefusal(error) {
   const seen = new Set()
   for (let cause = error; cause instanceof Error && !seen.has(cause); cause = cause.cause) {
     if (cause instanceof ChildResumeError) return cause
     seen.add(cause)
-  }
-}
-
-export class ChildResumeError extends Error {
-  code = CHILD_RESUME_REFUSAL
-  constructor(childId, cause) {
-    super(`delegate: cannot resume Weir child "${childId}" — ${String(cause?.message ?? cause)}. Re-delegate through the normal supervision or worktree flow; the previous session and any lane work are preserved.`, { cause })
   }
 }
 

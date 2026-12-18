@@ -383,7 +383,7 @@ import { createLaneService } from '../src/worktree/lanes.js'
 import { createGit } from '../src/worktree/git.js'
 import { makeRepo, nodeGitRun, sh } from './helpers/worktree-fixtures.js'
 import { writeFileSync } from 'node:fs'
-import { deliveryEvidence, probeDelivery } from '../src/worktree/lane-views.js'
+import { deliveryEvidence, probeDelivery } from '../src/worktree/lane-delivery.js'
 
 test('writer identity, checked revision, actual conflict and merge survive checks, not rebinding', async t => {
   const f = makeRepo()

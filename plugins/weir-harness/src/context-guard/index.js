@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto'
 import { computePressure, createPressureState, PRESSURE_DEFAULTS, renderAdvisory } from './pressure.js'
 import { MODEL_HANDOFF_LIMITS, renderHandoffCard } from './handoff.js'
-import { finishHandoffEvidence, handoffSnapshot, readHandoffEvidence } from './handoff-evidence.js'
+import { finishHandoffEvidence, readHandoffEvidence } from './handoff-evidence.js'
 import { contextTrackerProjection, summarizeMasking } from './tracker.js'
 import { OBSERVATION_MASKING_DEFAULTS } from './observation-masking.js'
 import { createObservationMasking, maskingPolicy } from './masking-runtime.js'
@@ -19,6 +19,18 @@ const name = 'weir-context-guard'
 const inject = ['tools', 'agents', 'tokenMeter', 'compaction', 'llm', 'sessionProjections']
 const DEFAULT_OPTIONS = { ...PRESSURE_DEFAULTS, ...OBSERVATION_MASKING_DEFAULTS }
 const COMPACT_CONTEXT_DESCRIPTION = `Request native history compaction after saving key state at a safe subtask boundary. This call ends the turn and only queues a request, not a completed summary. A confirmed summary may resume still-authorized work once. If maintenance is busy or another wake wins, the request is blocked without background retry; wait for genuine user input before requesting again.`
+
+// No execution service is an ordinary conversation, never permission to
+// substitute projections. Its later appearance or disappearance changes scope.
+function handoffSnapshot(ctx, agent) {
+  try {
+    const execution = ctx.get?.('weirTaskExecution')
+    if (execution == null) return { epoch: null, task: null }
+    const snapshot = execution.handoffFor(agent)
+    if (snapshot?.valid === true && snapshot.epoch != null) return snapshot
+  } catch (error) { ctx.logger?.warn?.(`context-guard: handoff scope unavailable: ${error}`) }
+  return null
+}
 
 async function apply(ctx, config = {}) {
   const tracker = await ctx.sessionProjections.register(contextTrackerProjection)

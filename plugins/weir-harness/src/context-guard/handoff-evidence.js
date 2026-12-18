@@ -2,17 +2,6 @@
 // Optional evidence has a short budget and cannot hold up the native step.
 import { liveProjection } from '../shared/session-state.js'
 
-// No execution service is an ordinary conversation, never permission to
-// substitute projections. Its later appearance or disappearance changes scope.
-export function handoffSnapshot(ctx, agent) {
-  try {
-    const execution = ctx.get?.('weirTaskExecution')
-    if (execution == null) return { epoch: null, task: null }
-    const snapshot = execution.handoffFor(agent)
-    if (snapshot?.valid === true && snapshot.epoch != null) return snapshot
-  } catch (error) { ctx.logger?.warn?.(`context-guard: handoff scope unavailable: ${error}`) }
-  return null
-}
 export async function readHandoffEvidence(ctx, agent, signal) {
   const { session } = agent
   const deadline = AbortSignal.timeout(2500)

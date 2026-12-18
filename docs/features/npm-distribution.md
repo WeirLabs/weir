@@ -43,6 +43,7 @@ Weir 以 `weir-harness` 包发布到公共 npm registry。DSH 的插件管理原
 
 - GitHub 发布工作流失败时，只能修复工作流或预检输入后重跑；不得回退到本地 npm/pnpm publish，也不得为同一版本重复打 tag。
 - 更新时若显示「更新失败，已恢复到 …」，则当前安装的是旧版；即使 pnpm 输出 `Done`，也不能算安装成功。不要把回滚当作「重启后生效」。对开发用 link 副本，重新应用才走禁用再启用；用户升级走**更新**。
+- 原生更新会在同一进程中加载新版入口，此时私有 ESM 模块可能仍是旧版。若入口依赖旧模块没有的具名导出，启用阶段就会回滚。新增逻辑应留在唯一调用方，或由新的模块路径提供共享契约；[缓存回归测试](../../plugins/weir-harness/test/registry-cache.test.js) 固定了 3.0.3 的相关导出。
 - 兼容性豁免（`compatibility.json`）以精确 `name@version` → 精确 DSH 版本数组登记，需 `acceptRisk: true`；不可读/不可解析的豁免文件不授权任何豁免。
 - tarball/路径安装绕过装前 preflight，兼容性问题只在装后暴露（仍回滚）——文档统一引导 registry 安装，tarball 仅用于发布前验证。
 - peer 区间上限随 DSH 升级维护：DSH 0.3 发布后由一次兼容性验证 + 区间放宽的小版本跟进。

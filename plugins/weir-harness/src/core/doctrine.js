@@ -67,12 +67,3 @@ Honor active preferences in the core taste card. When available, use \`taste_rec
 
 Edit files with \`hash_edit\`: read with anchors, reference \`LINE#ID\`, never hand-transcribe anchors, and on a \`>>> mismatch\` re-read the file before retrying. When the stock \`edit\` tool is visible, reserve it for unanchored, unambiguous single-spot changes.
 `
-
-// Keep the standing prefix byte-identical across task progress and source changes.
-export function taskGuidance(source) {
-  if (source === 'timeline') return `
-Follow official Timeline guidance. Only for an execution request, start the requested work in timeline_tasks. To take up existing work, explicitly submit status:active with a fresh uptake note for each active leaf and status:pending with notes for requested later leaves in the same batch. Stay within the request, relay controls and pass timeline: {tree, tasks} when delegating. Verify results before updating the tree. Record blockers and continue independent authorized work; one blocked leaf does not stop the session.`
-  if (source === 'todo') return `
-Use todo_write for this turn's implementation checklist. Mark work in progress as you begin and completed immediately on verification. Explain blockers and continue independent work.`
-  return ''
-}

@@ -1,4 +1,5 @@
 import { argumentError, isBoolean, isRecord, nonBlank } from '../shared/tool-arguments.js'
+import { invalidReference } from './timeline.js'
 
 export const BATCH_LIMIT = 16
 export const MODES = Object.freeze(['one-shot', 'continuable'])
@@ -9,18 +10,6 @@ function invalid(issues) {
     'No child, job, supervised group or lane reservation was created.')
 }
 
-// Also used for cold receipts. Never normalize one ID to a different leaf.
-export function invalidReference(ref) {
-  if (!isRecord(ref) || Object.keys(ref).some(key => key !== 'tree' && key !== 'tasks')) return ''
-  if (!nonBlank(ref.tree)) return '.tree'
-  if (!Array.isArray(ref.tasks) || !ref.tasks.length) return '.tasks'
-  const seen = new Set()
-  for (const [i, id] of ref.tasks.entries()) {
-    if (!nonBlank(id) || seen.has(id)) return `.tasks[${i}]`
-    seen.add(id)
-  }
-  return null
-}
 // Only these fields inherit. In particular, a blank override cannot unbind a lane.
 function options(raw, path, issues) {
   const values = {}

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { onTaskExecutionChanged } from '../src/status/bridge.js'
+import { onTaskExecutionChanged } from '../src/status/task-events.js'
 import { describe, expect, it } from './helpers.js'
 import {
   backoffDelay,
