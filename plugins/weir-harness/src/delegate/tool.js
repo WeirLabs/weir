@@ -427,10 +427,10 @@ async function delivery(started, item, originalTarget, deps, exec, binding, row)
   // paused tree through a missing reference, even when resolving the new route.
   const check = () => {
     assertCurrent(item.assignment, deps, exec.agent)
-    if (item.assignment) return
+    if (item.assignment || !deps.scopeFor) return
     const scope = readScope(deps.scopeFor, exec.agent)
-    if (scope?.treePaused || scope?.tree && (scope.revoked || (scope.paused?.length && !scope.eligible?.length))) {
-      throw Object.assign(new Error('Timeline scope unavailable for automatic escalation'), { code: 'TIMELINE_REVOKED' })
+    if (scope?.revoked !== false || scope.treePaused || (scope.tree && scope.paused?.length && !scope.eligible?.length)) {
+      throw Object.assign(new Error('Task scope unavailable for automatic escalation'), { code: 'TIMELINE_REVOKED' })
     }
   }
   try {

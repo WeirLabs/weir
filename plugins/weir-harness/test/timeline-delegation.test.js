@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createHandlerRecorder, createSpawnHarness, createSpawnSurface } from './helpers/spawn-harness.js'
+import { harness as driver, active } from './helpers/task-execution.js'
 import { createDelegateTool } from '../src/delegate/tool.js'
 import { apply } from '../src/delegate/index.js'
 import { apply as mountWorktree } from '../src/worktree/index.js'
@@ -455,7 +456,6 @@ test('real land attempt requires actual merge even after failed preflight, decli
 })
 
 for (const whole of [true, false]) test(`unbound escalation after grant reset respects whole-tree pause only: ${whole}`, async t => {
-  const { harness: driver, active } = await import('./helpers/task-execution.js')
   const d = driver(t)
   d.tree(); d.patch([active('T')])
   const h = harness({ result: () => {
@@ -475,3 +475,45 @@ for (const whole of [true, false]) test(`unbound escalation after grant reset re
   assert.match(h.render(result), /first findings/)
   assert.match(h.render(result), /Escalation withheld/)
 })
+
+async function backgroundDeep(d) {
+  const first = Promise.withResolvers(), running = Promise.withResolvers()
+  let done
+  const h = createSpawnHarness({ result: spec => spec.label.endsWith('(escalated)')
+    ? { stopReason: 'completed', output: [{ type: 'text', text: 'verified' }] } : first.promise })
+  h.deps.scopeFor = d.api.scopeFor
+  h.deps.jobs = { start(spec) {
+    done = spec.run({ id: 'job', updateProgress: running.resolve }).done
+    return 'job'
+  } }
+  await createDelegateTool(h.deps).execute({ ...item, run_in_background: true }, { agent: d.agent })
+  await running.promise
+  assert.equal(h.spawned.length, 1)
+  return { ...h, escalate() {
+    first.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'ESCALATE: deep-plus\nfirst findings' }] })
+    return done
+  } }
+}
+
+for (const phase of ['off', 'active', 'pending', 'unknown', 'routing', 'reserved']) {
+  test(`unbound background escalation rechecks native Plan: ${phase}`, async t => {
+    const d = driver(t)
+    if (phase !== 'pending') { d.tree(); d.patch([active('T')]) }
+    const h = await backgroundDeep(d)
+    const switchPlan = () => {
+      if (phase === 'unknown') d.overrides.plan = { error: true }
+      else d.values.plan[phase === 'pending' ? 'pending' : 'active'] = true
+      d.publish('plan')
+    }
+    if (phase === 'routing') {
+      const resolve = h.deps.resolveTarget
+      h.deps.resolveTarget = async (...args) => { const target = await resolve(...args); switchPlan(); return target }
+    } else if (phase === 'reserved') {
+      h.deps.tasteBroker = () => ({ renderChildSlice: async () => { switchPlan(); return '' } })
+    } else if (phase !== 'off') switchPlan()
+    const end = await h.escalate()
+    assert.equal(h.spawned.length, phase === 'off' ? 2 : 1)
+    if (phase === 'off') assert.equal(end.result, 'verified')
+    else assert.match(end.detail, /first findings\nEscalation withheld/)
+  })
+}

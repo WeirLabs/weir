@@ -208,7 +208,7 @@ export function createScope(ctx, agent, invalidate) {
     const preferred = cut.timeline ? (cut.view ? 'timeline' : null) : cut.todo && cut.todos !== undefined && !cut.partial ? 'todo' : null
     const source = fault || revoked || cut.planning === null ? null : owner ?? preferred
     const problem = cut.planning === null ? 'projection' : fault ?? (!source && (cut.partial || cut.timeline || cut.todo) ? 'source' : null)
-    const scope = emptyScope(epoch, revoked || !!problem || !input)
+    const scope = emptyScope(epoch, revoked || !!problem || !input || cut.planning !== false)
     const pending = []
     if (grant && !problem && input) {
       const tree = cut.view.selected
