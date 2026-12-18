@@ -73,6 +73,8 @@ exec "$NOTIFY_NODE" -e 'require("node:fs").appendFileSync(process.env.NOTIFY_LOG
   if (notify) writeFileSync(log, '')
   const [command, ...args] = cliCommand(launcher, node)
   const out = spawnSync(command, [...args, 'weir-it', 'Run the isolated fixture.'], { cwd, timeout: 100_000, encoding: 'utf8', env: {
+    // WEIR_IT_NODE may be the Desktop executable. Never start its GUI.
+    ...(launcher.kind === 'node' && { ELECTRON_RUN_AS_NODE: '1' }),
     PATH: process.env.PATH, DSH_TELEMETRY_DISABLED: '1', HOME: root, DSH_HOME: home, TMPDIR: root,
     WEIR_EDITLOCKD_SOCKET: windows ? `\\\\.\\pipe\\weir-timeline-${randomUUID()}` : './lease.sock',
     ...(windows && { USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root, TEMP: root, TMP: root,

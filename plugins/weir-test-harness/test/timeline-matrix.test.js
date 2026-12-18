@@ -84,9 +84,33 @@ test('redaction preserves identity joins and rejects path leakage', () => {
   assert.throws(() => redact([{ text: '/Users/fixture/private' }]))
 })
 
-import { cliCommand } from '../spikes/timeline/boot.mjs'
+import { boot, cliCommand } from '../spikes/timeline/boot.mjs'
 import { captureDelivery } from '../spikes/timeline/windows-notify.mjs'
 
+test('Node CLI receives headless mode and isolated directories, not parent secrets', t => {
+  const temp = mkdtempDisposableSync(fileURLToPath(new URL('../spikes/timeline/.run-node-', import.meta.url)))
+  t.after(() => temp.remove())
+  const root = temp.path
+  const path = join(root, 'mock cli.cjs')
+  writeFileSync(path, `
+    const env = process.env
+    const dirs = ['HOME', 'TMPDIR', 'WEIR_IT_ROOT']
+    if (process.platform === 'win32') dirs.push('USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP')
+    require('node:fs').writeFileSync(env.TIMELINE_TRACE, JSON.stringify({
+      mode: env.ELECTRON_RUN_AS_NODE, leaked: 'WEIR_TEST_PRIVATE' in env, profile: process.argv[2],
+      isolated: dirs.every(key => env[key] === env.WEIR_IT_ROOT), home: env.DSH_HOME,
+    }))
+    console.log('OWNER_DONE')
+  `)
+  process.env.WEIR_TEST_PRIVATE = 'sentinel'
+  t.after(() => { delete process.env.WEIR_TEST_PRIVATE })
+  const { row } = boot('plain', 'plain', { root, launcher: { kind: 'node', path }, node: process.execPath })
+  assert.equal(row.mode, '1')
+  assert.equal(row.leaked, false)
+  assert.equal(row.profile, 'weir-it')
+  assert.ok(row.isolated)
+  assert.equal(row.home, join(root, 'home'))
+})
 test('Timeline CLI preserves launcher kind and explicit node path', () => {
   assert.deepEqual(cliCommand({ kind: 'node', path: 'C:/DSH/lib/bin.js' }, 'C:/Node/node.exe'), ['C:/Node/node.exe', 'C:/DSH/lib/bin.js'])
   assert.deepEqual(cliCommand({ kind: 'exec', path: '/Desktop CLI/bin/dsh' }), ['/Desktop CLI/bin/dsh'])
