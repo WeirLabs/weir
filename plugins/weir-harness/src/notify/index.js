@@ -262,7 +262,8 @@ export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer,
       pending.delete(id)
       const agent = ctx.get?.('agents')?.get?.(id)
       if (agent?.session !== session || agent.status !== 'idle') return
-      const task = readStatusProbe('todoDriver', { sessionId: id, session, agent })
+      const target = { sessionId: id, session, agent }
+      const task = readStatusProbe('todoDriver', target)
       const current = resolveOptions(ctx, config)
       const state = task?.state
       if (state === 'retrying') {
@@ -300,6 +301,9 @@ export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer,
         episode.held = true
         return
       }
+      // A handoff can outlive the quiet window even without a task plan.
+      const compaction = readStatusProbe('contextGuard', target)?.compactionState
+      if (compaction === 'pending' || compaction === 'blocked') return
       episodes.delete(id)
       const durationMs = Math.max(0, (fallback ? now() : endedAt) - episode.startedAt)
       if (!current.onComplete || durationMs < current.minTurnSeconds * 1000) return

@@ -748,6 +748,45 @@ function orchestration(t, { preset = 'weir', config = {}, idleTask = true } = {}
   }
 }
 
+test('Weir without a plan waits through slow compaction and finishes once after the handoff', t => {
+  const h = orchestration(t)
+  let compactionState = 'idle'
+  registerStatusProbe('contextGuard', ({ agent, session }) =>
+    agent === h.root && session === h.root.session ? { compactionState } : null)
+  h.start()
+  h.advance(20_000)
+  h.end()
+  compactionState = 'pending'
+  h.advance(10_000)
+  assert.deepEqual(h.notes, [])
+
+  compactionState = 'idle'
+  h.start()
+  h.advance(5_000)
+  h.end()
+  h.advance(2 * DEFAULTS.settleMs)
+  assert.deepEqual(h.notes.map(note => note.body), ['协作 — finished in 35s'])
+})
+
+test('blocked compaction does not report completion or suppress a new ordinary conversation', t => {
+  const h = orchestration(t)
+  let compactionState = 'blocked'
+  registerStatusProbe('contextGuard', () => ({ compactionState }))
+  h.start()
+  h.advance(20_000)
+  h.end()
+  h.advance(DEFAULTS.settleMs)
+  assert.deepEqual(h.notes, [])
+
+  compactionState = 'idle'
+  h.emit('user/message', { source: { kind: 'user' } })
+  h.start()
+  h.advance(20_000)
+  h.end()
+  h.advance(DEFAULTS.settleMs)
+  assert.deepEqual(h.notes.map(note => note.body), ['协作 — finished in 20s'])
+})
+
 test('Weir keeps a cross-turn episode, deduplicates collaborators and retracts the fallback on wake', t => {
   const h = orchestration(t, { preset: 'weir-creative' })
   h.emit('user/message', { source: { kind: 'user' } })
