@@ -259,6 +259,7 @@ async function runProductionPreset(scenario, preset, probe, extraRows = []) {
 
 /** The context handed to a scenario's optional run override (rehydrate, filelease-*). */
 const driverCtx = { IT_ROOT: RUN_ROOT, WS_ROOT, spawnHeadless, scenarioEnv, runProductionPreset,
+  node: NODE, get launcher() { return launcher },
   runPresetDelegationSurface: (scenario, preset) => runProductionPreset(scenario, preset, 'preset-delegation-surface-probe.js') }
 
 // ---------- assertion collection ----------
@@ -297,8 +298,9 @@ function minimalDualReport(report) {
   }
 }
 /** Copy one scenario's replay fixture (trace + run meta + post-run ws files). */
-function recordRun(run) {
+function recordRun(scenario, run) {
   if (!RECORD_DIR) return
+  if (scenario.record) return scenario.record(run, RECORD_DIR)
   try {
     const dir = join(RECORD_DIR, run.scenario)
     mkdirSync(join(dir, 'ws'), { recursive: true })
@@ -397,7 +399,7 @@ async function main() {
     if (run.stderr.trim().length > 0) {
       console.log(`[stderr:${scenario.id}] ${run.stderr.trim().split('\n').slice(-3).join('\n')}`)
     }
-    recordRun(run)
+    recordRun(scenario, run)
     scenario.assert(makeRunView(run, { ws: WS, check: (label, ok, detail) => check(scenario.id, label, ok, detail), skip: (label, detail) => skip(scenario.id, label, detail) }))
   }
   process.exit(summarize().exitCode)

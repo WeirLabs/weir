@@ -4,10 +4,10 @@ import { readStatusProbe } from '../../../weir-harness/src/status/bridge.js'
 import { textOf } from '../../src/message-text.js'
 
 export const delay = 450
-export const message = m => ({ id: m.id, source: m.source.kind, text: textOf(m).slice(0, 500) })
+export const message = m => ({ id: m.id, source: m.source.kind, text: textOf(m).slice(0, process.env.TIMELINE_JOINT ? 6100 : 500) })
 const queues = agent => ({ nextStep: agent.inbox.nextStep.map(message), nextTurn: agent.inbox.nextTurn.map(message) })
 
-export function retryProbe(ctx, agent, name, requests, cut) {
+export function retryProbe(ctx, agent, name, requests, cut, restore) {
   const start = Date.now()
   const snapshots = [], ends = [], events = [], faults = []
   let cancel, due = null, fired = null
@@ -61,6 +61,11 @@ export function retryProbe(ctx, agent, name, requests, cut) {
         agent.followup(userTextMessage('replacement', 'user'))
         await agent.whenIdle()
         sample('cancel')
+      }
+      if (name === 'swap') {
+        const old = agent
+        agent = await restore()
+        sample('swapped', { old: old.id, current: agent.id, replaced: old !== agent, tree: cut().values.timeline.activeTreeId })
       }
       if (name === 'pause429') {
         await wait(delay - 100)

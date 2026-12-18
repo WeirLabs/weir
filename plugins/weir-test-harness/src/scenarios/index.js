@@ -87,6 +87,11 @@ import fileleaseWake from './filelease-wake.js'
 import fileleaseHolderDeath from './filelease-holder-death.js'
 import fileleaseReleaseWatch from './filelease-release-watch.js'
 import fileleaseWatchReset from './filelease-watch-reset.js'
+import timelinePlain from './timeline-plain.js'
+import timelineSources from './timeline-sources.js'
+import timelineControls from './timeline-controls.js'
+import timelineRetries from './timeline-retries.js'
+import timelineCoordination from './timeline-coordination.js'
 const SCENARIOS = [deepwork, delegate, hashline, pressure, robash, semantic, grouped, escalate, background, terminate, rehydrate, lsp, targets, editlock, worktree, capstore, jobsAwareTodo]
 SCENARIOS.push(...skillComposition)
 SCENARIOS.push(applyTransaction)
@@ -152,6 +157,7 @@ SCENARIOS.push(customModes)
 SCENARIOS.push(mcpConnectorsDualMode)
 SCENARIOS.push(delegateContracts)
 SCENARIOS.push(managedEditorSandbox)
+SCENARIOS.push(timelinePlain, timelineSources, timelineControls, timelineRetries, timelineCoordination)
 
 /**
  * Find a scenario entry by id.
