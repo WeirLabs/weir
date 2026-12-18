@@ -15,6 +15,27 @@ test('stopped Todo attribution retains neither counters nor a fallback to Timeli
   h.start()
   assert.equal(h.status().source, 'timeline')
 })
+
+for (const policy of ['mode', 'disabled']) test(`${policy} permits accepted closure but never dispatches review`, async t => {
+  const h = harness(t, { config: { enabled: policy === 'mode' } })
+  if (policy === 'mode') h.services.weirModes = { todoDriverEnabledFor: () => false }
+  h.event('step/start', {})
+  h.tree(); h.patch([active('T')])
+  assert.deepEqual(h.scope().eligible, ['T'])
+  await h.boundary()
+  assert.equal(h.status().reason, policy)
+  const facts = h.services.weirSupervisionEvidence.tasksFor()
+  h.services.weirSupervisionEvidence.tasksFor = () => facts
+  facts.review.push('T')
+  h.patch([{ id: 'T', status: 'done', done: [1, 1] }])
+  await h.boundary(); h.end()
+  assert.equal(h.status().unresolved, true)
+  assert.equal(h.steers.length + h.timers.length, 0)
+  facts.review.length = 0
+  assert.equal(h.status().state, 'done')
+  assert.equal(h.status().unresolved, false)
+})
+
 for (const enabled of [true, false]) test(`verified Timeline completion survives background bash (enabled=${enabled})`, async t => {
   const h = harness(t, { config: { enabled } })
   const jobs = []
