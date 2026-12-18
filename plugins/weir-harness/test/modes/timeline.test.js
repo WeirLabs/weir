@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createModeStore } from '../../src/modes/loader.js'
-import { createModeRuntime } from '../../src/modes/runtime.js'
+import { createModeRuntime } from '../../src/modes/preset-runtime.js'
 
 const planning = ['timeline_read', 'timeline_pull', 'timeline_tree', 'timeline_tasks']
 const tools = [...planning, 'timeline_reply', 'todo_write', 'write']
