@@ -26,3 +26,21 @@ TMPDIR="$PWD/plugins/weir-test-harness/spikes/timeline/.run-tmp" node "$DEPS/pnp
 - `controls.jsonl`：官方编辑服务仅作为测试输入，控制保存、投递回执和独立用户消息分开，未伪造 Session 记录。仅备注也有 active 卡；完全相同写入成功但 `receipt:null`；复用旧 ID 即使新参数不同也会取回旧卡，投影不变。需要当前批次、调用前后真实变化与最终回执共同核验。`unknown`/`answered` 不是落实，`accepted` 本身不改变叶子；定向落实后旧整树暂停和新继续可同时 `applied`。通知是 user 来源，但没有可把任意 user 消息绑定到保存控制的事务 ID。删除换选、只导入和同进程释放后同 ID `agents.resume` 仅有记录，不证明授权。跨进程重启、fork、GUI 尚属联合验收范围。
 - `report.jsonl`：将最短报告间隔设为一分钟，保持真实回合活动，向两次 `timeline-report` 请求返回不合规摘要；`timeline.error` 有值而 v9 reducer 正常，仍能 pull `work`。非主模型错误，不计入主重试。
 - `retries.jsonl`：仅隔离 profile 将 Weir 退避缩短为 450ms，按实际时钟等过期并额外观察约 220ms。`native` 在注册 adapter 时开启一次上游重试，其余为零；同一持久错误前检查 `llm/retry`、`llm/retry-started`、`assistant/attempt` 和主模型请求。`fault` 是显式 listener 哨兵，`timer`/`timer-cancel` 是单独的宿主计时器正反对照，来源 `fixture-timer`，不是产品投递。原版 Todo 429 的 `session/event` 错误被宿主容纳，logger exporter 捕获缺少 timer 注入；纯树 429 无预约无投递。`cancel`/`pause429` 因**原版没有预约**仍判失败，不把无投递当取消成功。`queued` 在错误前入两条 nextTurn、一条 nextStep，过期仍保持队列；后续真实输入才按 step+首 turn、第二 turn、新输入交付，不由测试代删重发。`budget` 为现有状态桥报告值，两个生产预设原版可能不同，不是独立计费证明。
+
+## 联合验收（与冻结对照分开）
+
+`accept.mjs` 复用上面的安装版入口和捆绑 Node 环境，按独立的执行预期判断，不将缺投当作安全。只跑指定组时可带组名，省略组名则逐组执行。例：
+
+```sh
+A=plugins/weir-test-harness/spikes/timeline/accept.mjs
+node "$A" timeline-plain
+TIMELINE_ONLY=weir node "$A" timeline-retries
+node "$A" timeline-sources timeline-controls timeline-retries timeline-coordination
+# 仅在同一候选实跑通过后，完整录制（不可带 TIMELINE_ONLY）
+WEIR_IT_RECORD="$PWD/plugins/weir-test-harness/test/fixtures/traces" node "$A"
+```
+
+- `timeline-plain` 是独立的普通预设，加载 Host 通知，但没有 Weir 树执行插件。它在 `work` 后正常收尾，不应受到任务驱动影响。只在真实通过后追加到常规 registry；新增回放均由既有 `assert-replay` 和 `fixture-selfcontainment` 遍历，不走 live-only 排除。
+- 其他四组各跑两个生产预设与镜像。`sources` 核对工具目录、调用/回执和相同水位、唯一来源与补推；`controls` 比较同一进程重新载入、另起 CLI 进程恢复同一 ID 和原生 `sessionController.fork` 后的只读及实际接手。镜像分叉时装置加载名为 `weir` 的空占位，仍靠 bundle 和 Host 工具差集区分，不能算生产根。
+- `retries` 用真实 450ms 退避、一档错误预算；核对原始队列、持久结论、上游重试与主任务分别发送、临到期暂停、换实例与最终失败。`coordination` 实跑前台、后台拉取、可续聊、显式组和隐式车道组、压缩交接与新输入竞争。监督延迟 900ms，暂停后留出超过退避的观察期。生产根按安装版 Web 组合关闭 base 的 `tool-jobs`，否则 Host 会另发一条含全文的消息。通知只替换最终系统命令，收集时间与标题，不记录会话标签；通知场景使用 120ms 结算窗口，最后观察至少 1.4s。
+- 每次生成 `.run-*`，`trace.jsonl` 含当次观测；`trace.json` 和 `restore.json` 是根内原始记录，均不入库。录制时复用同一断言，先核原始数据，再核别名化结果，不复制工作区、用户目录、日志或凭据。缺少官方包只有安装锚点明确报告 `MODULE_NOT_FOUND` 才记依赖项 SKIP，仍跑未挂载对照，并使联合验收失败。单预设诊断和失败不能覆盖回放。
