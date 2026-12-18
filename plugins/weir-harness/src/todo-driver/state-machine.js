@@ -1,4 +1,4 @@
-// Todo continuation state machine — pure core, one instance per session.
+// Task continuation state machine — pure core, one instance per session.
 //
 // Two decision points:
 // - decideAtTurnStopping (the sanctioned boundary: a listener steers and the
@@ -145,89 +145,36 @@ export function createContinuationState(options = {}) {
       state.stopReason = typeof reason === 'string' && reason.length > 0 ? reason : 'unspecified'
     },
 
-    /**
-     * Decide at the turn-stopping boundary (the sanctioned continuation point:
-     * a listener steers and the machine runs another step).
-     * @param {{ todosRemain: boolean, jobsRunning?: boolean, signal?: { aborted?: boolean, reason?: any },
-     *   error?: any }} input
-     * @returns {{ kind: 'continue' } | { kind: 'none' }}
-     */
-    decideAtTurnStopping(input) {
-      if (!opts.enabled || !state.armed) return { kind: 'none' }
-      const outcome = classifyTurnOutcome({ signal: input.signal, error: input.error })
-      if (outcome.kind === 'user-abort') {
-        // A user interrupt disarms; other abort causes leave the state alone.
-        disarmUserInterrupt()
-        return { kind: 'none' }
-      }
-      if (outcome.kind === 'abort') return { kind: 'none' }
-      // The provider-error path owns its own delayed, counted retry — never
-      // steer a fresh continuation in the same closing turn.
-      if (outcome.kind === 'provider-error') return { kind: 'none' }
-      // A pre-classified non-provider error does not suppress the steer — the
-      // adapter's side channel only ever holds provider errors.
-      if (!input.todosRemain) return { kind: 'none' }
-      // Job settlement owns the wake-up; waiting must not spend or reset the cap.
-      if (input.jobsRunning) return { kind: 'none' }
-      if (state.consecutive >= opts.maxConsecutive) return { kind: 'none' }
-      state.consecutive += 1
-      return { kind: 'continue' }
+    delivered(retry) {
+      state.consecutive++
+      if (retry) state.errorStreak++
     },
-
-    /**
-     * Bookkeeping for one ended turn (durable turn/end reason).
-     * @param {any} reason - TurnEndReason from the durable turn/end event
-     * @param {boolean} todosRemain
-     * @returns {{ kind: 'continue', delayMs: number }
-     *   | { kind: 'blocked', notice: string }
-     *   | { kind: 'none' }}
-     */
-    decideTurnEnd(reason, todosRemain) {
-      if (!opts.enabled) return { kind: 'none' }
+    decideAtTurnStopping({ eligible, signal, error }) {
+      const outcome = classifyTurnOutcome({ signal, error })
+      if (outcome.kind === 'user-abort') disarmUserInterrupt()
+      if (!opts.enabled || !state.armed || outcome.kind !== 'ok' || !eligible) return { kind: 'none' }
+      return { kind: state.consecutive < opts.maxConsecutive ? 'continue' : 'blocked' }
+    },
+    decideTurnEnd(reason, eligible) {
       const outcome = classifyTurnOutcome({ reason })
-
-      if (outcome.kind === 'completed') {
-        // A healthy turn resets the provider-error streak. Continuation on
-        // completed turns is owned by the turn-stopping boundary, not here.
-        state.errorStreak = 0
-        return { kind: 'none' }
+      if (outcome.kind === 'completed') state.errorStreak = 0
+      if (outcome.kind === 'user-abort') disarmUserInterrupt()
+      if (outcome.kind !== 'provider-error' || !opts.enabled || !state.armed || !eligible) return { kind: 'none' }
+      if (state.errorStreak >= opts.errorRetryMax || state.consecutive >= opts.maxConsecutive) {
+        return { kind: 'blocked', notice: `Continuation stopped after ${state.errorStreak} consecutive provider errors retried. The task remains unfinished.` }
       }
-
-      if (outcome.kind === 'user-abort') {
-        disarmUserInterrupt()
-        return { kind: 'none' }
-      }
-
-      if (outcome.kind === 'abort') return { kind: 'none' }
-
-      if (outcome.kind === 'provider-error') {
-        if (!state.armed) return { kind: 'none' }
-        if (!todosRemain) return { kind: 'none' }
-        if (state.errorStreak >= opts.errorRetryMax) {
-          state.armed = false
-          return {
-            kind: 'blocked',
-            notice: `Continuation stopped after ${state.errorStreak} consecutive provider errors (${outcome.failure?.code ?? outcome.failure?.status ?? 'unknown'}). The todo list remains unfinished.`,
-          }
-        }
-        state.errorStreak += 1
-        state.consecutive += 1
-        return { kind: 'continue', delayMs: backoffDelay(state.errorStreak, opts.errorBackoffBaseMs, opts.errorBackoffCapMs) }
-      }
-
-      // error (non-provider) / other / ok and unknown kinds never continue.
-      return { kind: 'none' }
+      return { kind: 'continue', delayMs: backoffDelay(state.errorStreak + 1, opts.errorBackoffBaseMs, opts.errorBackoffCapMs) }
     },
   }
 }
 
 /** The English continuation template; todo item text stays in its original language. */
-export function renderContinuation(remaining) {
+export function renderContinuation(remaining, canStop = true) {
   const lines = remaining.map((todo) => `- ${todo}`).join('\n')
   return `<todo_continuation>
 The todo list still has unfinished items:
 ${lines}
 
-Continue working through them now. If one is genuinely blocked, call stop_continuation with the reason instead of idling.
+Continue authorized work only if this list still applies. Ignore this reminder if superseded.${canStop ? ' Only for a genuine overall blocker, call stop_continuation with the reason.' : ''}
 </todo_continuation>`
 }

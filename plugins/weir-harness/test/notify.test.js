@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { clearStatusBridge, emitSupervisionSettled, registerStatusProbe } from '../src/status/bridge.js'
+import { clearStatusBridge, emitTaskExecutionChanged, emitSupervisionSettled, registerStatusProbe } from '../src/status/bridge.js'
 import { createAsk } from '../src/worktree/index.js'
 import { describe, expect, it } from './helpers.js'
 import {
@@ -693,11 +693,12 @@ test('Windows resolves branding once and warns once for a successful fallback', 
   assert.equal(warnings.length, 1)
 })
 
-function orchestration(t, { preset = 'weir', config = {} } = {}) {
+function orchestration(t, { preset = 'weir', config = {}, idleTask = true } = {}) {
   let time = 1_000_000, next = 1, jobListener
   const timers = new Map(), handlers = new Map(), agents = new Map(), jobs = [], notes = []
   const root = { id: 'root', status: 'idle', session: { id: 'root', header: { cwd: '/work/协作', agentPreset: preset } } }
   agents.set(root.id, root)
+  if (idleTask) registerStatusProbe('todoDriver', ({ agent }) => agent === root ? { state: 'idle', unresolved: false } : null)
   const ctx = {
     on(name, run) { handlers.set(name, run); return () => handlers.delete(name) },
     get(key) {
@@ -860,6 +861,8 @@ test('attention bypasses an active job and exact answers clear only their own pe
   await waiting
   assert.equal(h.state().waitingUser, false)
   h.emit('turn/end', { reason: { kind: 'error', error: { message: '503' } } })
+  assert.equal(h.notes.length, 3)
+  h.advance(DEFAULTS.settleMs)
   assert.deepEqual(h.notes.map(note => note.title), ['Approval needed', 'Plan ready for review', 'Question for you', 'Task failed'])
   assert.equal(h.state().lastOutcome, 'failed')
 })
@@ -907,4 +910,117 @@ test('a new child job invalidates the old fallback quiet window', t => {
   assert.equal(h.notes.length, 0)
   h.advance(1_500)
   assert.deepEqual(h.notes.map(note => note.body), ['协作 — finished in 4s (2 subagents)'])
+})
+
+function taskEpisode(t, options) {
+  const h = orchestration(t, { ...options, idleTask: false })
+  let task = { state: 'idle', unresolved: false }
+  registerStatusProbe('todoDriver', ({ agent, sessionId, session }) =>
+    agent === h.root && sessionId === h.root.id && session === agent.session ? task : null)
+  return Object.assign(h, {
+    change(state, unresolved = true) {
+      task = { state, unresolved, source: 'timeline', retrying: state === 'retrying', enabled: true }
+      emitTaskExecutionChanged(h.root)
+    },
+    fail() { h.emit('turn/end', { reason: { kind: 'error', error: { message: '429\nlimited' } } }) },
+  })
+}
+
+for (const driverFirst of [true, false]) {
+  for (const final of ['done', 'failed']) {
+    test(`delayed retry to ${final}, driver first: ${driverFirst}`, t => {
+      const h = taskEpisode(t)
+      h.start()
+      if (driverFirst) h.change('retrying')
+      h.fail()
+      if (!driverFirst) h.change('retrying')
+      h.advance(30_000)
+      assert.deepEqual(h.notes, [])
+      assert.equal(h.timers.size, 0)
+      h.start()
+      if (final === 'failed') h.startJob('unrelated')
+      h.change(final, final !== 'done')
+      if (final === 'done') h.end()
+      else h.fail()
+      h.advance(90_000)
+      h.change(final)
+      h.advance(30_000)
+      assert.deepEqual(h.notes.map(note => note.title), [final === 'done' ? 'Task finished' : 'Task failed'])
+      assert.match(h.notes[0].body, final === 'done' ? /30s/ : /429 limited/)
+    })
+  }
+}
+
+for (const next of ['paused', 'stopped', 'revoked', 'failed']) {
+  test(`a reserved retry becomes ${next} without another turn`, t => {
+    const h = taskEpisode(t)
+    h.start(); h.fail(); h.change('retrying'); h.advance(30_000)
+    h.change(next); h.advance(60_000)
+    assert.deepEqual(h.notes.map(n => n.title), next === 'failed' ? ['Task failed'] : [])
+  })
+}
+
+test('failed reservation still alerts; an enabled driver is not a reservation', t => {
+  const h = taskEpisode(t)
+  h.start(); h.change('active'); h.fail(); h.advance(DEFAULTS.settleMs)
+  assert.deepEqual(h.notes.map(n => n.title), ['Task failed'])
+})
+
+test('a real new question supersedes backoff and starts its own duration', t => {
+  const h = taskEpisode(t)
+  h.start(); h.fail(); h.change('retrying'); h.advance(30_000)
+  h.emit('user/message', { source: { kind: 'user' } })
+  h.change('idle', false); h.start(); h.end(); h.advance(30_000)
+  assert.deepEqual(h.notes, [])
+  h.start(); h.advance(20_000); h.end(); h.advance(DEFAULTS.settleMs)
+  assert.deepEqual(h.notes.map(n => n.title), ['Task finished'])
+})
+
+for (const state of ['review', 'done', 'paused', 'stopped', 'unknown', 'revoked', 'waiting']) {
+  test(`no fallback completion for ${state} with unresolved work`, t => {
+    const h = taskEpisode(t, { preset: 'weir-creative' })
+    h.start(); const job = h.startJob('bound'); h.end(); h.advance(30_000)
+    h.settleJob(job); h.change(state); h.advance(30_000)
+    assert.deepEqual(h.notes, [])
+    if (state === 'review') {
+      h.change('done', false); h.advance(DEFAULTS.settleMs)
+      assert.deepEqual(h.notes.map(n => n.title), ['Task finished'])
+    }
+  })
+}
+
+for (const state of ['stalled', 'blocked']) {
+  for (const mode of ['on', 'off', 'prompt']) {
+    test(`${state} attention: ${mode}`, t => {
+      const h = taskEpisode(t, { config: { onAttention: mode !== 'off', onComplete: false } })
+      h.start()
+      if (mode === 'prompt') h.emit('approval/asked', { id: 'a' })
+      h.change(state); h.end(); h.advance(30_000); h.change(state); h.advance(30_000)
+      assert.deepEqual(h.notes.map(n => n.title), mode === 'off' ? [] : [mode === 'on' ? 'Task stopped' : 'Approval needed'])
+    })
+  }
+}
+
+test('missing execution facts do not certify a completed Weir episode', t => {
+  const h = orchestration(t, { idleTask: false })
+  h.start(); h.advance(20_000); h.end(); h.advance(30_000)
+  assert.deepEqual(h.notes, [])
+  assert.equal(h.timers.size, 0)
+})
+
+test('paused episodes cannot complete on a later idle invalidation', t => {
+  const h = taskEpisode(t)
+  h.start(); h.advance(20_000); h.end(); h.change('paused'); h.advance(30_000)
+  h.change('idle', false); h.advance(30_000)
+  assert.deepEqual(h.notes, [])
+})
+
+test('disposing an instance retires its retry and ignores same-ID invalidation', t => {
+  const h = taskEpisode(t)
+  h.start(); h.fail(); h.change('retrying'); h.advance(30_000)
+  h.handlers.get('agent/disposed')({ agent: h.root })
+  h.agents.set('root', { ...h.root })
+  h.change('failed'); h.advance(30_000)
+  assert.deepEqual(h.notes, [])
+  assert.equal(h.timers.size, 0)
 })

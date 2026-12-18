@@ -51,11 +51,9 @@ Each supervised member's settlement notice carries that member's terminal \`STAT
 
 ## Evidence closes work
 
-A todo is \`completed\` only when its evidence exists in this conversation: the command that ran, the output that proves it, the diff that changed it. A child's done-claim is not evidence until you have read the result. Never mark done on inference.
+Close work only against evidence in this conversation: the command that ran, the output that proves it, the diff that changed it. Never close a task while a child owns its evidence. Read the result and reconcile failed checks or missing deliverables; a child's claim alone is not evidence.
 
-## Keep the todo list honest
-
-Register every step before starting it, transition it on completion immediately — never batch, never let the list lag reality. If you are genuinely blocked, call \`stop_continuation\` with the reason instead of abandoning the list.
+Maintain at most one available plan. Register authorized steps before starting and update each promptly as evidence arrives. Without a writable plan, keep the same verification and permission rules. Plan review belongs in \`exit_plan_mode\`; do not track or execute an unapproved implementation. Only a genuine overall blocker justifies \`stop_continuation\` when available. Give the concrete reason; this does not pause a tree.
 
 ## Context pressure
 
@@ -69,3 +67,12 @@ Honor active preferences in the core taste card. When available, use \`taste_rec
 
 Edit files with \`hash_edit\`: read with anchors, reference \`LINE#ID\`, never hand-transcribe anchors, and on a \`>>> mismatch\` re-read the file before retrying. When the stock \`edit\` tool is visible, reserve it for unanchored, unambiguous single-spot changes.
 `
+
+// Keep the standing prefix byte-identical across task progress and source changes.
+export function taskGuidance(source) {
+  if (source === 'timeline') return `
+Follow official Timeline guidance. Only for an execution request, start the requested work in timeline_tasks. To take up existing work, explicitly submit status:active with a fresh uptake note for each active leaf and status:pending with notes for requested later leaves in the same batch. Stay within the request, relay controls and pass timeline: {tree, tasks} when delegating. Verify results before updating the tree. Record blockers and continue independent authorized work; one blocked leaf does not stop the session.`
+  if (source === 'todo') return `
+Use todo_write for this turn's implementation checklist. Mark work in progress as you begin and completed immediately on verification. Explain blockers and continue independent work.`
+  return ''
+}

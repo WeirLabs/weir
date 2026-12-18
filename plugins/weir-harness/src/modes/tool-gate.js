@@ -6,8 +6,11 @@ const delegators = new Set(['delegate', 'resume_agent', 'terminate_agent', 'supe
 const nativeDelegators = new Set(['subagent', 'subagent_fork', 'send_message', 'workflow'])
 const readJobTools = new Set(['list_jobs', 'job_status', 'job_output', 'job_wait', 'list_agents', 'wait_agent'])
 const edits = new Set(['write', 'edit', 'hash_edit', 'lsp_rename', 'str_replace_editor', 'apply_patch', 'delete_file'])
-const observers = new Set(['read', 'grep', 'glob', 'list', 'web_search', 'web_fetch', 'x_search', 'skill', 'blackboard_list', 'blackboard_read', 'worktree_status', 'lsp_hover', 'lsp_definition', 'lsp_references', 'lsp_diagnostics', 'lsp_symbols'])
-const coordinationTools = new Set(['todo_write', 'stop_continuation', 'ask_user_question', 'exit_plan_mode', 'compact_context', 'present'])
+const timelineQueries = ['timeline_read', 'timeline_pull']
+const planUpdates = ['todo_write', 'timeline_tree', 'timeline_tasks']
+const taskTools = new Set([...timelineQueries, ...planUpdates, 'timeline_reply'])
+const observers = new Set([...timelineQueries, 'read', 'grep', 'glob', 'list', 'web_search', 'web_fetch', 'x_search', 'skill', 'blackboard_list', 'blackboard_read', 'worktree_status', 'lsp_hover', 'lsp_definition', 'lsp_references', 'lsp_diagnostics', 'lsp_symbols'])
+const coordinationTools = new Set([...planUpdates, 'stop_continuation', 'ask_user_question', 'exit_plan_mode', 'compact_context', 'present'])
 
 export function deniesTool(policy, name) {
   if (!policy) return false
@@ -18,6 +21,7 @@ export function deniesTool(policy, name) {
   if (orchestration.delegation === 'deny' && delegators.has(name)) return true
   if (orchestration.delegation === 'readonly-only' && name === 'resume_agent') return true
   if (tools.deny.includes(name) || (tools.allow && !tools.allow.includes(name))) return true
+  if (name === 'timeline_reply' && (tools.preset === 'readonly' || tools.preset === 'edit-only')) return !tools.allow?.includes(name)
   if (tools.preset === 'readonly') {
     if (edits.has(name) || name.startsWith('edit_lock_')) return true
     const worktree = orchestration.worktree === 'allow' && name.startsWith('worktree_')
@@ -67,36 +71,60 @@ function applyRestrict(tools, agent, policy) {
   return tools.restrict({ deny })
 }
 
+// The host checks a step's definition at dispatch, but restoring the same
+// definition after a denial must not restore the old step's permission.
+function narrowStep(agent, current) {
+  const admitted = current.admitted
+  if (!admitted?.size) return
+  try {
+    for (const [name, definition] of admitted) {
+      if (deniesTool(current.policy, name) || agent.ctx.tools.get(name, agent) !== definition) admitted.delete(name)
+    }
+  } catch { admitted.clear() } // A missing root cannot attest any old grant.
+}
+
 export function createModeToolGate() {
   const registrations = new Map()
+  function install(agent, current) {
+    if (current.syncing) return // restrict and its disposer synchronously emit tools/change
+    current.syncing = true
+    try {
+      current.offMask?.()
+      current.offMask = current.policy ? applyRestrict(agent.ctx.tools, agent, current.policy) : null
+    } finally { current.syncing = false }
+  }
   return {
     sync(agent, policy) {
       let current = registrations.get(agent)
       if (current?.policy === policy) return
       if (!current) {
-        current = { policy: null, offGuard: null, offMask: null }
+        current = { policy, offMask: null }
         registrations.set(agent, current)
+        current.offGuard = agent.ctx.tools.guard(execution => {
+          const denial = guard(current.policy, execution)
+          if (denial) return denial
+          if (execution.toolStep && taskTools.has(execution.name)) {
+            if (execution.toolStep !== current.step || !current.admitted?.has(execution.name)) {
+              return `The ${execution.name} authorization for this step expired. Check the current tool list.`
+            }
+          }
+        })
       }
       current.policy = policy
-      current.offMask?.()
-      current.offMask = null
-      if (!policy) {
-        current.offGuard?.()
-        registrations.delete(agent)
-        return
-      }
-      const tools = agent.ctx.tools
-      current.offGuard ??= tools.guard(execution => guard(current.policy, execution))
-      current.offMask = applyRestrict(tools, agent, policy)
+      install(agent, current)
+      narrowStep(agent, current)
+    },
+    capture(agent, step) {
+      const current = registrations.get(agent)
+      if (!current || !step || current.step === step) return
+      current.step = step
+      current.admitted = new Map(step.declarations.filter(def => taskTools.has(def.name)).map(def => [def.name, def]))
     },
     resync(agent) {
       const current = registrations.get(agent)
-      if (!current?.policy || current.syncing) return
-      current.syncing = true
-      try {
-        current.offMask?.()
-        current.offMask = applyRestrict(agent.ctx.tools, agent, current.policy)
-      } finally { current.syncing = false }
+      if (!current || current.syncing) return
+      narrowStep(agent, current)
+      if (current.policy) install(agent, current)
     },
     detach(agent) {
       const current = registrations.get(agent)

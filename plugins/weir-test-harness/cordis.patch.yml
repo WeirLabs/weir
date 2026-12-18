@@ -253,6 +253,7 @@
         toolResultPruner: true
         weirCompactionCoordinator: true
         weirSupervisionEvidence: true
+        weirTaskExecution: true
         weirWorktreeLanes: true
         weirBlackboard: true
         weirModes: true

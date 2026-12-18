@@ -158,6 +158,9 @@ describe('custom modes composition', () => {
     for (const [index, group] of groups.entries()) {
       const indent = index === 2 ? '        ' : '              '
       expect(group).toContain(`${indent}weirModes: true`)
+      expect(group).toContain(`${indent}weirTaskExecution: true`)
+      expect(group).toContain(`${indent}weirSupervisionEvidence: true`)
+      expect(group).toContain("name: 'weir-harness/context-guard'")
       const row = group.indexOf(`${indent}- id: modes\n${indent}  name: 'weir-harness/modes'`)
       expect(row).toBeGreaterThan(-1)
       expect(group.indexOf(`name: 'weir-harness/delegate'`) > row).toBe(true)

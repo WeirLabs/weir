@@ -12,7 +12,7 @@ import { basename } from 'node:path'
 import { isGenuineUserMessage, overlayConfig } from '../shared/runtime-messages.js'
 import { liveProjection } from '../shared/session-state.js'
 import { childIdForJob, collectChildren, isWeirPreset, presetOf, rootIdOf } from '../status/aggregator.js'
-import { onSupervisionSettled, onWorktreeQuestionSettled } from '../status/bridge.js'
+import { onSupervisionSettled, onTaskExecutionChanged, onWorktreeQuestionSettled, readStatusProbe } from '../status/bridge.js'
 import { wireStatusEndpoints } from '../status/endpoint.js'
 import { attentionOfToolCall, classifyTurnEnd, createCoalescer, DEFAULTS, isChildSession, isUserAbort } from './policy.js'
 import { compose } from './messages.js'
@@ -192,8 +192,8 @@ export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer,
 
   function ensureEpisode(session, at) {
     let episode = episodes.get(session.id)
-    if (!episode) {
-      episode = { startedAt: at, awaitingChildren: false, subagentIds: new Set(), pendingJobs: new Set() }
+    if (!episode || episode.session !== session) {
+      episode = { session, startedAt: at, awaitingChildren: false, subagentIds: new Set(), pendingJobs: new Set() }
       episodes.set(session.id, episode)
     }
     return episode
@@ -209,7 +209,11 @@ export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer,
   function resumeEpisode(id) {
     cancelPending(id)
     const episode = episodes.get(id)
-    if (episode) episode.awaitingChildren = false
+    if (episode) {
+      episode.awaitingChildren = false
+      episode.failure = null
+      episode.held = false
+    }
   }
 
   function prompt(session, kind, id, opening) {
@@ -219,6 +223,8 @@ export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer,
     if (opening) {
       if (!prompts.has(root.id)) prompts.set(root.id, new Map())
       prompts.get(root.id).set(key, session.id)
+      const episode = episodes.get(root.id)
+      if (episode) episode.interactionAt = now()
     } else {
       prompts.get(root.id)?.delete(key)
       if (!prompts.get(root.id)?.size) prompts.delete(root.id)
@@ -246,33 +252,75 @@ export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer,
     return active
   }
 
-  function finishEpisode(session, episode, endedAt, fallback) {
+  // Resolve after all turn listeners, then again only on actual invalidation.
+  // Keep the original error through backoff; a new turn retires it.
+  function settleEpisode(session, episode, endedAt, fallback) {
+    const id = session.id
     const options = resolveOptions(ctx, config)
-    if (!options.enabled || !options.onComplete) {
-      episodes.delete(session.id)
-      return
-    }
-    pending.set(session.id, startTimer(() => {
-      pending.delete(session.id)
-      if (episodes.get(session.id) !== episode || ctx.get?.('agents')?.get?.(session.id)?.status === 'running') return
-      if (readActive(session.id, episode) || prompts.get(session.id)?.size) {
+    const handle = startTimer(() => {
+      if (pending.get(id) !== handle || episodes.get(id) !== episode) return
+      pending.delete(id)
+      const agent = ctx.get?.('agents')?.get?.(id)
+      if (agent?.session !== session || agent.status !== 'idle') return
+      const task = readStatusProbe('todoDriver', { sessionId: id, session, agent })
+      const current = resolveOptions(ctx, config)
+      const state = task?.state
+      if (state === 'retrying') {
+        episode.held = true
+        return
+      }
+      if (episode.failure) {
+        // A scheduled recovery may have been superseded or already delivered.
+        if (state === 'paused' || state === 'revoked' || (state === 'stopped' && episode.failure.type === 'failed') ||
+            (episode.held && state !== 'failed')) {
+          lastOutcomes.delete(id)
+          episodes.delete(id)
+          return
+        }
+        episodes.delete(id)
+        if (current.onAttention) deliver(session, episode.failure)
+        return
+      }
+      if (state === 'blocked' || state === 'stalled') {
+        episodes.delete(id)
+        const recentPrompt = episode.interactionAt != null && now() - episode.interactionAt <= current.coalesceMs
+        if (current.onAttention && !recentPrompt && !prompts.get(id)?.size) deliver(session, { type: 'stopped' })
+        return
+      }
+      if (state === 'paused' || state === 'revoked' || state === 'stopped' || state === 'failed') {
+        episodes.delete(id)
+        return
+      }
+      if (readActive(id, episode) || prompts.get(id)?.size) {
         episode.awaitingChildren = true
         return
       }
-      episodes.delete(session.id)
-      const current = resolveOptions(ctx, config)
+      episode.awaitingChildren = false
+      if (!task || task.unresolved || !['idle', 'done', 'disabled'].includes(task.state)) {
+        episode.held = true
+        return
+      }
+      episodes.delete(id)
       const durationMs = Math.max(0, (fallback ? now() : endedAt) - episode.startedAt)
       if (!current.onComplete || durationMs < current.minTurnSeconds * 1000) return
       deliver(session, { type: 'completed', durationMs, subagentCount: episode.subagentIds.size + episode.pendingJobs.size }, true)
-    }, fallback ? options.childSettleMs : options.settleMs))
+    }, fallback ? options.childSettleMs : options.settleMs)
+    pending.set(id, handle)
   }
+
+  const offTask = onTaskExecutionChanged(agent => {
+    const id = agent?.session?.id
+    const episode = episodes.get(id)
+    if (!episode?.held || pending.has(id) || agent.session !== episode.session || ctx.get?.('agents')?.get?.(id) !== agent) return
+    settleEpisode(agent.session, episode, now(), false)
+  })
 
   function checkChildSettlement(id) {
     const episode = episodes.get(id)
     if (!episode?.awaitingChildren || pending.has(id) || prompts.get(id)?.size) return
     const session = liveSession(id)
     if (!session || ctx.get?.('agents')?.get?.(id)?.status === 'running' || readActive(id, episode)) return
-    finishEpisode(session, episode, now(), true)
+    settleEpisode(session, episode, now(), true)
   }
 
   function childStatus(agent, status) {
@@ -312,12 +360,14 @@ export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer,
       lastOutcomes.set(session.id, outcome.kind)
       const episode = ensureEpisode(session, started ?? event.time ?? now())
       episode.awaitingChildren = false
-      const options = resolveOptions(ctx, config)
+      episode.held = false
+      episode.failure = null
       if (outcome.kind === 'completed') {
         if (readActive(session.id, episode) || prompts.get(session.id)?.size) episode.awaitingChildren = true
-        else finishEpisode(session, episode, event.time ?? now(), false)
-      } else if (options.onAttention) {
-        deliver(session, { type: outcome.kind, detail: outcome.detail })
+        else settleEpisode(session, episode, event.time ?? now(), false)
+      } else {
+        episode.failure = { type: outcome.kind, detail: outcome.detail }
+        settleEpisode(session, episode, event.time ?? now(), false)
       }
       return
     }
@@ -341,6 +391,7 @@ export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer,
       switch (event?.type) {
         case 'user/message':
           if (isGenuineUserMessage(event) && weirRoot(session)) {
+            episodes.delete(session.id)
             ensureEpisode(session, event.time ?? now())
             resumeEpisode(session.id)
             lastOutcomes.delete(session.id)
@@ -401,6 +452,7 @@ export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer,
   const offAgentDisposed = ctx.on('agent/disposed', ({ agent }) => {
     if (!agent?.session) return
     clearPrompts(agent.session)
+    if (episodes.get(agent.id)?.session === agent.session) clearSession(agent.id)
     if (isChildSession(agent.session)) childStatus(agent, 'idle')
   })
   const offSubagentStart = ctx.on('subagent/start', ({ id, parentSessionId }) => {
@@ -457,7 +509,7 @@ export function wire(ctx, config, { notifier, channel, now = Date.now, setTimer,
     if (session) prompt(session, 'worktree', payload, false)
   })
   return Object.assign(() => {
-    for (const off of [offEvent, offStatus, offDisposed, offWorktreeQuestion, offWorktreeSettled, offAgentDisposed, offSubagentStart, offJobs, offSupervision]) if (typeof off === 'function') off()
+    for (const off of [offEvent, offStatus, offDisposed, offWorktreeQuestion, offWorktreeSettled, offAgentDisposed, offSubagentStart, offJobs, offSupervision, offTask]) if (typeof off === 'function') off()
     for (const handle of pending.values()) stopTimer(handle)
     pending.clear()
     turnStart.clear()

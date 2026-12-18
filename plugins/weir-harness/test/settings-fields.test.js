@@ -321,3 +321,9 @@ describe('worktreeAutoApprove (worktree auto-approve mode)', () => {
     expect(resolveApproveMode(null, undefined)).toBe('auto-clean')
   })
 })
+
+it('keeps disabled and customized task preferences without migration', () => {
+  const overrides = { todoEnabled: false, todoMaxConsecutive: 3, todoErrorRetryMax: 2, todoErrorBackoffBaseMs: 1000, todoErrorBackoffCapMs: 8000 }
+  expect(Object.keys(overrides).map(key => FIELD_DEFAULTS[key])).toEqual([true, 8, 5, 30000, 300000])
+  expect(computeSections(overrides).todoDriver).toEqual({ enabled: false, maxConsecutive: 3, errorRetryMax: 2, errorBackoffBaseMs: 1000, errorBackoffCapMs: 8000 })
+})

@@ -25,6 +25,7 @@ const position = { ...file, line: coordinate, character: coordinate }
 const approval = { sandbox_permissions: choice('workspace-write', 'danger-full-access'), justification: string }
 const edit = object({ op: choice('replace', 'append', 'prepend'), pos: string, end: string, text: string }, ['op', 'pos', 'text'])
 const task = { prompt: string, category: string, agent: string, name: string, task_summary: string, model: string,
+  timeline: closed({ tree: string, tasks: { ...nonempty(string), uniqueItems: true } }, ['tree', 'tasks']),
   worktree: string, mode: choice('one-shot', 'continuable'), run_in_background: boolean, load_skills: array(string) }
 const lane = { lane: string }
 const states = choice('setup-failed', 'ready', 'dirty', 'no-commits', 'branch-moved', 'check-failed', 'landable',

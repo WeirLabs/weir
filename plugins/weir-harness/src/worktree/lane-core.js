@@ -557,6 +557,7 @@ export function createLaneCore(deps) {
     const lane = await repo.ledger.update((/** @type {any} */ ledger) => {
       const bound = ledger.lanes.find((/** @type {any} */ entry) => entry.boundChild === childId && entry.state === 'working')
       if (!bound || (options.canRelease && !options.canRelease(bound))) return {}
+      bound.deliveryChild = childId
       bound.boundChild = null
       delete bound.boundHostPid
       bound.updatedAt = now()
@@ -632,6 +633,7 @@ export function createLaneCore(deps) {
       if (matches.length !== 1 || !matchesWriter(bound, guard, childId, session?.id) ||
           !existsSync(bound.path) || !coldHostStopped(bound) || stillCold() !== true) return {}
       onProven?.()
+      bound.deliveryChild = childId
       bound.boundChild = null
       delete bound.boundHostPid
       bound.updatedAt = now()

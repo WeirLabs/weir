@@ -76,8 +76,8 @@ test('handoff evidence reads only owned active lanes and does not reconcile or v
   const world = makeWorld([{
     currentBranch: async (path) => `weir/${path.split('/').at(-1)}`,
     tree: async path => path.endsWith('/stale') ? 'tree-2' : 'tree-1',
-    raw: async (argv, { cwd }) => {
-      assert.deepEqual(argv, ['git', '--no-optional-locks', '-c', 'core.fsmonitor=false', 'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none', '-z'])
+    raw: async (cwd, argv) => {
+      assert.deepEqual(argv, ['--no-optional-locks', '-c', 'core.fsmonitor=false', 'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=none', '-z'])
       reads.push(cwd)
       return { code: 0, stdout: '?? uncommitted.js\0' }
     },
@@ -377,4 +377,60 @@ test('the board reads effective approval and its consequences at each assembly',
       assert.match(board, /landable.*verification did not run.*review.*delegate/)
     }
   } finally { world.cleanup() }
+})
+
+import { createLaneService } from '../src/worktree/lanes.js'
+import { createGit } from '../src/worktree/git.js'
+import { makeRepo, nodeGitRun, sh } from './helpers/worktree-fixtures.js'
+import { writeFileSync } from 'node:fs'
+import { deliveryEvidence, probeDelivery } from '../src/worktree/lane-views.js'
+
+test('writer identity, checked revision, actual conflict and merge survive checks, not rebinding', async t => {
+  const f = makeRepo()
+  t.after(f.cleanup)
+  const session = { id: 'mine', header: { cwd: f.repo } }
+  const agent = { session, id: session.id }
+  let asked = 0
+  const service = createLaneService({ git: createGit(nodeGitRun), settings: () => ({ enabled: true, root: '.weir/worktrees', maxActive: 4 }),
+    audit() {}, notify() {}, modeOf: () => false, ask: async () => { asked++; return {} } })
+  const { lane, path } = await service.open(session, { title: 'revision' })
+  const repo = await service.repoFor(f.repo)
+  const read = () => deliveryEvidence(repo, session, lane)
+  const write = (dir, text) => {
+    writeFileSync(join(dir, 'a.txt'), text)
+    sh(dir, 'commit', '-qam', 'change')
+  }
+  await (await service.prepareBind(session, lane, {})).commit('one')
+  write(path, 'lane')
+  await service.childSettled('one', session)
+  const tree = sh(path, 'rev-parse', 'HEAD^{tree}')
+  assert.deepEqual(read(), { child: 'one', state: 'landable', tree, verification: 'disabled', merge: null })
+  const probe = () => probeDelivery(createGit(nodeGitRun), repo, session, lane)
+  assert.deepEqual(await probe(), read())
+  writeFileSync(join(path, 'a.txt'), 'uncommitted')
+  assert.equal((await probe()).state, 'stale')
+  write(path, 'new revision')
+  assert.equal((await probe()).state, 'stale')
+  assert.equal(read().tree, tree)
+  await service.check(session, lane)
+  const checked = sh(path, 'rev-parse', 'HEAD^{tree}')
+  assert.notEqual(checked, tree)
+  assert.equal((await probe()).tree, checked)
+  assert.equal(deliveryEvidence(repo, { id: 'other' }, lane), null)
+  write(f.repo, 'main')
+  await service.land(agent, lane)
+  assert.equal(asked, 0)
+  assert.deepEqual(read(), { child: 'one', state: 'conflicted', tree: checked, verification: 'disabled', merge: null })
+  assert.equal(sh(f.repo, 'show', 'HEAD:a.txt'), 'main')
+  const next = await service.prepareBind(session, lane, {})
+  await next.commit('two')
+  assert.equal(read().child, 'two')
+  sh(path, 'merge', '-s', 'ours', '--no-edit', 'main')
+  write(path, 'solved')
+  await service.childSettled('two', session)
+  assert.notEqual(read().tree, tree)
+  await service.land(agent, lane, { userApproved: true })
+  assert.equal(read().state, 'landed')
+  assert.deepEqual(await probe(), read())
+  assert.equal(read().merge, sh(f.repo, 'rev-parse', 'HEAD'))
 })

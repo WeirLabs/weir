@@ -9,6 +9,18 @@ function invalid(issues) {
     'No child, job, supervised group or lane reservation was created.')
 }
 
+// Also used for cold receipts. Never normalize one ID to a different leaf.
+export function invalidReference(ref) {
+  if (!isRecord(ref) || Object.keys(ref).some(key => key !== 'tree' && key !== 'tasks')) return ''
+  if (!nonBlank(ref.tree)) return '.tree'
+  if (!Array.isArray(ref.tasks) || !ref.tasks.length) return '.tasks'
+  const seen = new Set()
+  for (const [i, id] of ref.tasks.entries()) {
+    if (!nonBlank(id) || seen.has(id)) return `.tasks[${i}]`
+    seen.add(id)
+  }
+  return null
+}
 // Only these fields inherit. In particular, a blank override cannot unbind a lane.
 function options(raw, path, issues) {
   const values = {}
@@ -31,6 +43,11 @@ function options(raw, path, issues) {
         if (issues.size > 4) break
       }
     }
+  }
+  if (raw.timeline !== undefined) {
+    const defect = invalidReference(raw.timeline)
+    if (defect !== null) issues.add(`${path}timeline${defect}: supply only tree and tasks (non-blank tree ID and a nonempty array of distinct non-blank leaf IDs).`)
+    else values.timeline = Object.freeze({ tree: raw.timeline.tree, tasks: Object.freeze([...raw.timeline.tasks]) })
   }
   if (raw.run_in_background !== undefined && !isBoolean(raw.run_in_background)) {
     issues.add(`${path}run_in_background: use a JSON boolean (true or false) or omit it.`)

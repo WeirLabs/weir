@@ -24,7 +24,7 @@ test('switch one mask at a time; agent-local and historical tools are guarded', 
   assert.match(check({ name: 'delegate' }), /does not allow/)
   gate.sync(agent, null)
   assert.equal(events.at(-1), 'unmask')
-  assert.equal(check, undefined)
+  assert.equal(check({ name: 'delegate' }), undefined) // The step guard survives a return to Default.
   gate.sync(agent, readonly)
   gate.dispose()
   assert.equal(events.at(-1), 'unmask')

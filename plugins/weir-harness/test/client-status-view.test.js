@@ -122,7 +122,7 @@ test('run details explain holds and masking; supervision excludes native roster'
   assert.deepEqual(render({ phase: 'idle' }), [])
   const telemetry = { context: { masking: { maskedCount: 5, totalReclaimedTokens: 18400 } }, todos: { completed: 3, total: 5 } }
   assert.match(JSON.stringify(render({ phase: 'idle', telemetry })), /5 masked · ~18.4k/)
-  telemetry.todoDriver = { enabled: true, pausedReason: 'internal_code' }
+  telemetry.todoDriver = { enabled: true, source: 'todo', state: 'paused', reason: 'internal_code' }
   assert.doesNotMatch(JSON.stringify(render({ phase: 'needs_adjudication', telemetry })), /internal_code/)
   const rows = render({ phase: 'waiting_children', notifyGate: { awaitingChildren: true }, telemetry, children: [
     { childId: 'native', status: 'running' }, { childId: 'retry', group: 'lane:x', status: 'retrying', retries: 2 }, { jobId: 'job', status: 'blocked', summary: 'long'.repeat(100) }] })
@@ -154,4 +154,25 @@ test('malformed facts for the same identity cannot clear a known blocker', async
   t.after(switched.subscribe(() => {}, false))
   await flush()
   assert.equal(switched.getSnapshot().snapshot, raw)
+})
+
+test('Timeline details never borrow Todo counts or stale retry times', () => {
+  for (const locale of ['en', 'zh']) {
+    const t = (key, params = {}) => model[locale][key].replace(/\{(\w+)\}/g, (_, k) => params[k])
+    const render = (state, reason, stale = false) => {
+      hooks = [true]
+      const todoDriver = { enabled: true, source: 'timeline', state, reason, retryAt: 2100000000000, retryCount: 1 }
+      const snapshot = { phase: 'needs_adjudication', telemetry: { todoDriver, todos: { completed: 1, total: 5 } } }
+      return JSON.stringify(view.Orchestration({ snapshot, ui, model, t, stale }))
+    }
+    const retry = render('retrying', 'provider')
+    assert.match(retry, /Timeline.*(Retries sent: 1|已投递重试 1 次).*(Next retry|下次重试)/)
+    assert.doesNotMatch(retry, /1\/5|progressbar/)
+    assert.match(render('waiting', 'children'), /Waiting.*Subagents|等待中.*子代理/)
+    assert.match(render('stalled', 'progress'), /stalled.*No new progress|停滞.*无新进展/)
+    assert.match(render('paused', 'pause'), /paused|已暂停/)
+    assert.doesNotMatch(render('paused', 'pause'), /Next retry|下次重试|Provider error|供应商错误/)
+    assert.doesNotMatch(render('retrying', 'provider', true), /Timeline|Next retry|下次重试/)
+    assert.equal(model.taskSummary({ state: 'idle', enabled: true }, t), null)
+  }
 })

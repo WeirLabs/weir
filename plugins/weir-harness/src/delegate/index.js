@@ -16,11 +16,12 @@ import { createResumeTool, createTerminateTool } from './supervision-tools.js'
 import { listDirectChildren, mountSupervision } from './supervision-mount.js'
 import { createAudit } from '../shared/audit.js'
 import { FALLBACK_TABLES } from './whitelist-defaults.js'
+import { createTimelineEvidence } from './timeline-evidence.js'
 import { createDelegateTool } from './tool.js'
 import { attachWorktreeModeGuard } from './worktree-mode.js'
 import { DOCTRINE_SECTION_ORDER } from '../core/doctrine.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
-import { createChildComposition, validReceipt } from './child-composition.js'
+import { ChildResumeError, createChildComposition, validReceipt } from './child-composition.js'
 import { createChildReplayStore } from './child-replay-store.js'
 import { userTextMessage } from '../shared/user-message.js'
 import { registerStatusProbe } from '../status/bridge.js'
@@ -72,7 +73,19 @@ const apply = (ctx, config = {}) => {
   const agents = { ...CURATED_AGENTS, ...(config.agents ?? {}) }
   const receiptPolicy = { agents, categories: { ...DEFAULT_CATEGORIES, ...(config.categories ?? {}) }, shellName: overlay.shellName }
   const replayStore = createChildReplayStore(ctx.get?.('profileContext'))
+  const scopeFor = agent => ctx.get?.('weirTaskExecution')?.scopeFor(agent)
+  const timeline = createTimelineEvidence(ctx, scopeFor, (parent, id) => {
+    if (!ctx.get?.('profileContext')) return
+    try {
+      const receipt = replayStore.read(id, parent.session.header?.cwd)
+      if (receipt?.timeline && !validReceipt(receipt, id, parent.id, receiptPolicy)) throw new Error('Invalid Timeline replay receipt')
+      return receipt
+    } catch {
+      throw new ChildResumeError(id, new Error('cannot verify the original assignment'))
+    }
+  })
   const mount = mountSupervision({
+    timeline,
     ctx,
     audit,
     settings,
@@ -86,9 +99,15 @@ const apply = (ctx, config = {}) => {
     },
   })
   const { coordinatorFor } = mount
-  // Read-only companion in the existing delegation realm. The mount checks
+  const offScope = timeline.observe(mount)
+  // Delivery companion in the existing delegation realm. The mount checks
   // the exact live parent, not just a reusable session id.
-  ctx.reflect?.provide?.('weirSupervisionEvidence', { childStatusFor: mount.childStatusFor })
+  ctx.reflect?.provide?.('weirSupervisionEvidence', {
+    childStatusFor: mount.childStatusFor,
+    tasksFor: timeline.tasksFor,
+    tasksUpdated: timeline.tasksUpdated,
+    landRequested: timeline.landRequested,
+  })
 
   // Standing delegation-target guidance: the tool's usage contract plus the
   // live list of ENABLED targets, so the model knows how to call `delegate`
@@ -147,6 +166,7 @@ const apply = (ctx, config = {}) => {
     lanes,
     ...receiptPolicy,
     replayStore,
+    authorizeReplay: timeline.authorizeReplay,
     presetOf: (agent) => ctx.get?.('agentPresets')?.presetForSession?.(agent.session) ?? undefined,
     notifyRefusal: (parentId, message) => {
       const parent = ctx.get?.('agents')?.get?.(parentId)
@@ -174,6 +194,7 @@ const apply = (ctx, config = {}) => {
       agents: ctx.get('agents'),
       jobs: delegateJobs,
       coordinatorFor,
+      scopeFor, timeline,
       lanes,
       tasteBroker,
       // Live resolver (read per spawn): the composition's restrictable tool
@@ -228,6 +249,8 @@ const apply = (ctx, config = {}) => {
     offStatusProbe()
     offModeGuard()
     mount.dispose()
+    if (typeof offScope === 'function') offScope()
+    timeline.dispose()
     composition.dispose()
   }
 }

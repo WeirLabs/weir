@@ -1,6 +1,18 @@
 // Host reads for either delivery path; no model tools, log scans or recovery.
 // Optional evidence has a short budget and cannot hold up the native step.
 import { liveProjection } from '../shared/session-state.js'
+
+// No execution service is an ordinary conversation, never permission to
+// substitute projections. Its later appearance or disappearance changes scope.
+export function handoffSnapshot(ctx, agent) {
+  try {
+    const execution = ctx.get?.('weirTaskExecution')
+    if (execution == null) return { epoch: null, task: null }
+    const snapshot = execution.handoffFor(agent)
+    if (snapshot?.valid === true && snapshot.epoch != null) return snapshot
+  } catch (error) { ctx.logger?.warn?.(`context-guard: handoff scope unavailable: ${error}`) }
+  return null
+}
 export async function readHandoffEvidence(ctx, agent, signal) {
   const { session } = agent
   const deadline = AbortSignal.timeout(2500)
@@ -27,7 +39,6 @@ async function optionalRead(signal, read) {
 export function finishHandoffEvidence(ctx, agent, tracker, evidence = {}) {
   const { session } = agent
   const state = tracker.stateOf(session)
-  const todos = liveProjection(ctx.sessionProjections, session, 'todos')
   const catalog = liveProjection(ctx.sessionProjections, session, 'subagentCatalog') ?? []
   const supervision = ctx.get?.('weirSupervisionEvidence')
   const counts = new Map()
@@ -47,8 +58,6 @@ export function finishHandoffEvidence(ctx, agent, tracker, evidence = {}) {
     if (status) children.push({ id, label, status })
   }
   return {
-    // DSH's todos wire is the list itself, or null before a write in this turn.
-    todos: Array.isArray(todos) ? todos : undefined,
     modifiedPaths: state.modifiedPaths, readPaths: state.readPaths, children,
     lanes: ctx.get?.('weirWorktreeLanes') === evidence.worktree && Array.isArray(evidence.lanes) ? evidence.lanes : [],
     blackboardEntries: ctx.get?.('weirBlackboard') === evidence.board && Array.isArray(evidence.listed?.entries) ? evidence.listed.entries : [],

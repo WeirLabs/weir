@@ -4,7 +4,7 @@ import { FINISHED, LANDABLE_FROM, STATES } from '../worktree/state.js'
 import { HANDOFF_CONTINUATION } from './pressure.js'
 
 const CARD_LIMIT = 6000
-const BUDGETS = { todos: 850, modified: 500, read: 500, verification: 350, lanes: 350, children: 300, model: 1280 }
+const BUDGETS = { task: 850, modified: 500, read: 500, verification: 350, lanes: 350, children: 300, model: 1280 }
 export const MODEL_HANDOFF_LIMITS = Object.freeze({ goal: 300, next_step: 300, decisions: 600 })
 const INTRO = `Structured Handoff Card\n${HANDOFF_CONTINUATION}\n\nHost-collected state`
 // Reserve two separator characters for each possible section, including the board.
@@ -70,6 +70,45 @@ function* todoRows(todos) {
       if (text) yield `${status}: ${quote(text, 300)}`
     }
   }
+}
+
+/** @typedef {{ source: 'timeline', tree: string, active: string[], pending: string[], blocked: string[], waiting: string[] }} Timeline */
+/** @typedef {Timeline | { source: 'todo', todos: readonly Todo[] }} Task */
+
+// Unlike prose, references cannot be shortened or whitespace-normalized.
+function reference(id) {
+  if (typeof id !== 'string' || id.length > BUDGETS.task || !id.trim() || !id.isWellFormed()) return null
+  const encoded = Array.from(id, escapeCharacter).join('')
+  return encoded.length <= BUDGETS.task ? `"${encoded}"` : null
+}
+
+/** @param {Timeline} task */
+function* leafRows(task) {
+  // A delegated leaf may still be active/pending on the official tree.
+  const waiting = new Set(task.waiting)
+  /** @type {[string, string[]][]} */
+  const groups = [
+    ['active', task.active.filter(id => !waiting.has(id))],
+    ['waiting', task.waiting], ['blocked', task.blocked],
+    ['pending', task.pending.filter(id => !waiting.has(id))],
+  ]
+  for (let i = 0; groups.some(([, ids]) => i < ids.length); i++) {
+    for (const [status, ids] of groups) {
+      const id = reference(ids[i])
+      if (id) yield `${status}: ${id}`
+    }
+  }
+}
+
+/** @param {Task | null} task */
+function taskSection(task) {
+  if (task?.source === 'todo') return section('Todos:', todoRows(task.todos), BUDGETS.task)
+  if (task?.source !== 'timeline') return ''
+  const tree = reference(task.tree)
+  if (!tree) return ''
+  const heading = `Timeline (in-scope references only):\n- tree: ${tree}`
+  if (heading.length + '\n- …'.length > BUDGETS.task) return ''
+  return section(heading, leafRows(task), BUDGETS.task) || heading
 }
 
 /** @param {readonly string[]} paths */
@@ -156,7 +195,7 @@ function* modelRows(handoff, settledRequestId) {
 
 /** @typedef {{
  *   sessionId: string,
- *   todos?: readonly Todo[], modifiedPaths?: readonly string[], readPaths?: readonly string[],
+ *   task?: Task | null, modifiedPaths?: readonly string[], readPaths?: readonly string[],
  *   lanes?: readonly Lane[], children?: readonly Child[], blackboardEntries?: readonly BoardEntry[],
  *   settledRequestId?: string, modelHandoff?: ModelHandoff,
  * }} HandoffSnapshot */
@@ -172,14 +211,14 @@ function* modelRows(handoff, settledRequestId) {
  * @returns {string}
  */
 export function renderHandoffCard({
-  sessionId, todos = [], modifiedPaths = [], readPaths = [], lanes = [], children = [], blackboardEntries = [],
+  sessionId, task = null, modifiedPaths = [], readPaths = [], lanes = [], children = [], blackboardEntries = [],
   settledRequestId, modelHandoff,
 }) {
   const activeLanes = sessionId ? lanes.filter(lane => typeof lane?.id === 'string' && lane.id && lane.ownerSession === sessionId
     && STATES.includes(lane.state) && !FINISHED.includes(lane.state)) : []
   return [
     INTRO,
-    section('Todos:', todoRows(todos), BUDGETS.todos),
+    taskSection(task),
     section('Modified paths:', pathRows(modifiedPaths), BUDGETS.modified),
     section('Recently read paths:', pathRows(readPaths), BUDGETS.read),
     section('Verification:', verificationRows(activeLanes), BUDGETS.verification),

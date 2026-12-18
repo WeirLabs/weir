@@ -109,7 +109,13 @@ function observation(session) {
   session.deriveEventMessage = event => event.data.message
   return {
     stateOf: target => ({ surfaceResults: target === session ? { 1: entry } : {} }),
-    observeSession: id => id === session.id && ({ source: 'live', header: session.header, cursor: 1, events, [Symbol.dispose]: noop }),
+    observeSession: id => id === session.id && ({ source: 'live', header: session.header, cursor: events.length - 1, events, [Symbol.dispose]: noop }),
+    commit(type, data) {
+      const event = { seq: events.length, type, data }
+      events.push(event)
+      session.seq = events.length
+      return event
+    },
   }
 }
 
@@ -131,7 +137,17 @@ export async function mountPreset(t, preset) {
     agents, weirSettings: { get: key => flags[key] },
     weirTasteBroker: { config: () => flags, recall: () => [{ entryId: 'known' }], remember: () => ({ entryId: 'saved' }) },
     sessionQuery: tracker,
-    sessionProjections: { register: () => Object.assign(() => {}, { stateOf: tracker.stateOf }) },
+    sessionProjections: {
+      register: () => Object.assign(() => {}, { stateOf: tracker.stateOf }),
+      getProjections(session, keys) {
+        assert.equal(session, root.session)
+        const seq = session.seq - 1
+        const versions = { plan: 5, userQuestions: 2 }
+        const values = { plan: { active: false, pending: false }, userQuestions: { active: [] } }
+        return { asOfSeq: seq, values, meta: Object.fromEntries(keys.map(key =>
+          [key, { seq, stateVersion: versions[key], registered: key in versions, error: false }])) }
+      },
+    },
   }
   const lease = leases(root)
   const editors = { withLeases: (_owner, paths, _scope, write) => { writes.push(paths); return write() } }
@@ -172,7 +188,21 @@ export async function mountPreset(t, preset) {
       await within(agent, source, () => hook.handler({ agent }))
     }
   }
-  for (const agent of [root, child]) await dispatch('hashline-edit', 'agent/created', agent)
+  for (const agent of [root, child]) {
+    await dispatch('hashline-edit', 'agent/created', agent)
+    await dispatch('todo-driver', 'agent/created', agent)
+  }
+  // The real task driver only admits a handoff after a committed input.
+  // Keep the readback lease and projection cursor on the same session cut.
+  function publish(type, data) {
+    const event = tracker.commit(type, data)
+    for (const hook of hooks.filter(h => h.source === 'todo-driver' && h.event === 'session/event')) {
+      hook.handler(root.session, event)
+    }
+  }
+  publish('turn/start', { turn: 2 })
+  publish('user/message', { id: 'inventory-input', role: 'user', source: { kind: 'user' },
+    content: [{ type: 'text', text: 'Exercise the tools.' }] })
   const visible = (agent = root) => agent.scope.visible(agent)
   const get = (name, agent = root) => visible(agent).find(row => row.tool.name === name)?.tool
   const lookup = (name, agent = root) => agent.scope.lookup(name, agent)

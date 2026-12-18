@@ -5,7 +5,13 @@
  * @typedef {{ id: string, name?: string, group?: string, status: string, retries?: number, report?: string, summary?: string }} Member
  * @typedef {{ childId: string, lane?: string, label?: string, jobId?: string }} Spawn
  * @typedef {{ children: readonly Member[], groups: readonly { name: string, memberIds: readonly string[] }[], spawns?: readonly Spawn[] }} DelegateStatus
- * @typedef {{ enabled: boolean, armed: boolean, consecutive: number, maxConsecutive: number, retrying: boolean, retryAt: number | null, pausedReason: string | null }} TodoDriverStatus
+ * @typedef {'idle'|'active'|'waiting'|'paused'|'blocked'|'stalled'|'review'|'stopped'|'retrying'|'failed'|'unknown'|'done'|'disabled'|'revoked'} TaskState
+ * @typedef {'input'|'queue'|'interaction'|'plan'|'mode'|'disabled'|'jobs'|'children'|'compaction'|'pause'|'dependency'|'review'|'progress'|'interrupt'|'stop'|'provider'|'budget'|'delivery'|'scope'|'source'|'projection'|'evidence'|'range'|'busy'} TaskReason
+ * @typedef {{ enabled: boolean, armed: boolean, consecutive: number, maxConsecutive: number,
+ *   retrying: boolean, retryAt: number | null, pausedReason: string | null,
+ *   source: 'todo'|'timeline'|null, todos: {total: number, completed: number}|null,
+ *   state: TaskState, reason: TaskReason|null, retryCount: number, unresolved: boolean }} TodoDriverStatus
+ * @typedef {(agent: any) => void} TaskListener
  * @typedef {{ ratio: number | null, level: 'normal' | 'soft' | 'hard' | 'unknown', compactionState: 'idle' | 'pending' | 'blocked' }} ContextStatus
  * @typedef {{ id: string, label: string }} ModeStatus
  * @typedef {{ enabled: boolean, activeCount: number, landableCount: number, dirtyCount: number }} WorktreeStatus
@@ -87,8 +93,26 @@ export function emitWorktreeQuestionSettled(sessionId, question) {
   }
 }
 
+/** @type {Set<{ listener: TaskListener }>} */
+const taskListeners = new Set()
+
+/** Invalidation only; listeners can read a fresh snapshot for this exact Agent.
+ * @param {TaskListener} listener */
+export function onTaskExecutionChanged(listener) {
+  const entry = { listener }
+  taskListeners.add(entry)
+  return () => { taskListeners.delete(entry) }
+}
+
+/** @param {any} agent */
+export function emitTaskExecutionChanged(agent) {
+  for (const { listener } of [...taskListeners]) {
+    try { listener(agent) } catch { /* Observers never own execution. */ }
+  }
+}
 export function clearStatusBridge() {
   probes.clear()
   supervisionListeners.clear()
   questionListeners.clear()
+  taskListeners.clear()
 }

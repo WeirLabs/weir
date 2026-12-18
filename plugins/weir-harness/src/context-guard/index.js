@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto'
 import { computePressure, createPressureState, PRESSURE_DEFAULTS, renderAdvisory } from './pressure.js'
 import { MODEL_HANDOFF_LIMITS, renderHandoffCard } from './handoff.js'
-import { finishHandoffEvidence, readHandoffEvidence } from './handoff-evidence.js'
+import { finishHandoffEvidence, handoffSnapshot, readHandoffEvidence } from './handoff-evidence.js'
 import { contextTrackerProjection, summarizeMasking } from './tracker.js'
 import { OBSERVATION_MASKING_DEFAULTS } from './observation-masking.js'
 import { createObservationMasking, maskingPolicy } from './masking-runtime.js'
@@ -18,7 +18,7 @@ import { registerStatusProbe } from '../status/bridge.js'
 const name = 'weir-context-guard'
 const inject = ['tools', 'agents', 'tokenMeter', 'compaction', 'llm', 'sessionProjections']
 const DEFAULT_OPTIONS = { ...PRESSURE_DEFAULTS, ...OBSERVATION_MASKING_DEFAULTS }
-const COMPACT_CONTEXT_DESCRIPTION = `Request native history compaction after saving key state at a safe subtask boundary. This call ends the turn and only queues a request, not a completed summary. A confirmed summary resumes the task once. If maintenance is busy or another wake wins, the request is blocked without background retry; wait for genuine user input before requesting again.`
+const COMPACT_CONTEXT_DESCRIPTION = `Request native history compaction after saving key state at a safe subtask boundary. This call ends the turn and only queues a request, not a completed summary. A confirmed summary may resume still-authorized work once. If maintenance is busy or another wake wins, the request is blocked without background retry; wait for genuine user input before requesting again.`
 
 async function apply(ctx, config = {}) {
   const tracker = await ctx.sessionProjections.register(contextTrackerProjection)
@@ -108,13 +108,38 @@ async function apply(ctx, config = {}) {
     else signal.addEventListener('abort', abort, { once: true })
     return () => signal.removeEventListener('abort', abort)
   }
+  // Bind only the opaque generation, never a copy of the accepted plan. A
+  // checkpoint cannot transfer permission to the plan current at delivery.
+  function bindHandoff(agent, state) {
+    const snapshot = handoffSnapshot(ctx, agent)
+    return snapshot && { session: agent.session, input: state.inputEpoch, epoch: snapshot.epoch }
+  }
+  function revalidate(agent, state, binding) {
+    if (!binding || !live(agent) || states.get(agent) !== state || binding.session !== agent.session || binding.input !== state.inputEpoch) return null
+    const snapshot = handoffSnapshot(ctx, agent)
+    return snapshot && snapshot.epoch === binding.epoch ? snapshot : null
+  }
+  async function gather(agent, state, binding, signal) {
+    if (signal?.aborted || !revalidate(agent, state, binding)) return null
+    const evidence = await readHandoffEvidence(ctx, agent, signal)
+    return !signal?.aborted && revalidate(agent, state, binding) ? evidence : null
+  }
   function request(agent, source, signal) {
     const { state, opts } = fresh(agent)
     if (!live(agent) || !opts.enabled || state.blocked || signal?.aborted) return null
-    if (pending(state.request)) { state.request.sources.add(source); return state.request }
+    if (pending(state.request)) {
+      if (!revalidate(agent, state, state.request.binding)) {
+        settle(agent, state, 'cancelled', { reason: 'The execution scope changed.' })
+        return null
+      }
+      state.request.sources.add(source)
+      return state.request
+    }
     if (state.request?.kind === 'applied' && !state.request.delivered) return null
+    const binding = bindHandoff(agent, state)
+    if (!binding) return null
     state.request = {
-      id: randomUUID(), kind: 'requested', sources: new Set([source]),
+      id: randomUUID(), kind: 'requested', sources: new Set([source]), binding,
       acceptedSeq: agent.session.seq, generation: agent.session.surface?.replaceGeneration,
       version: state.version, controller: new AbortController(), ended: false, delivered: false,
     }
@@ -172,7 +197,7 @@ async function apply(ctx, config = {}) {
     const pressure = computePressure(tokens, window)
     state.ratio = pressure
     const decision = state.pressure.evaluate(pressure, boundary)
-    if (decision.kind === 'force') request(agent, 'hard', signal)
+    if (decision.kind === 'force' && state.inputEpoch === inputEpoch) request(agent, 'hard', signal)
     // The awaited pre-step waterfall delivers advisories without append reentry.
     const advisory = decision.kind === 'advise' && !pending(state.request) ? renderAdvisory(pressure) : undefined
     return { advisory, generation: ownGeneration }
@@ -187,12 +212,16 @@ async function apply(ctx, config = {}) {
       agent.inject(userTextMessage(advisory, 'weir-context-guard'))
     }
   }
-  function handoffMessage(agent, evidence, request) {
+  function handoffMessage(agent, state, binding, evidence, request) {
+    if (!evidence) return null
     let cut
     try { cut = finishHandoffEvidence(ctx, agent, tracker, evidence) }
     catch (error) { ctx.logger?.warn?.(`context-guard: handoff projection unavailable: ${error}`) }
-    return userTextMessage(renderHandoffCard({ sessionId: agent.session.id, ...cut,
+    const snapshot = revalidate(agent, state, binding)
+    if (!snapshot) return null
+    const message = userTextMessage(renderHandoffCard({ sessionId: agent.session.id, ...cut, task: snapshot.task,
       modelHandoff: request?.modelHandoff, settledRequestId: request?.id }), 'weir-context-guard')
+    return revalidate(agent, state, binding) ? message : null
   }
   function markDelivered(state, request, endSeq) {
     state.lastDeliveredCompactionSeq = Math.max(state.lastDeliveredCompactionSeq, endSeq)
@@ -201,15 +230,16 @@ async function apply(ctx, config = {}) {
     request.modelHandoff = undefined
     request.detach?.(); request.detachMaintenance?.()
   }
-  function deliver(agent, state, request, evidence, inputEpoch) {
+  function deliver(agent, state, request, evidence) {
     if (!live(agent)) return
     const { opts } = fresh(agent)
     if (!opts.enabled || state.request !== request || request.kind !== 'applied' || request.delivered || request.controller.signal.aborted) return
-    if (state.inputEpoch !== inputEpoch || (request.endSeq >= 0 && nativeEndOf(agent) > request.endSeq)) {
-      settle(agent, state, 'cancelled', { reason: 'New user input or a newer compaction superseded continuation.' })
+    const message = handoffMessage(agent, state, request.binding, evidence, request)
+    if (!message || request.delivered || state.request !== request || request.kind !== 'applied' ||
+        nativeEndOf(agent) !== request.endSeq || agent.inbox?.nextTurn?.length || agent.inbox?.nextStep?.length) {
+      if (state.request === request) settle(agent, state, 'cancelled', { reason: 'The summary was confirmed, but the handoff was superseded.' })
       return
     }
-    const message = handoffMessage(agent, evidence, request)
     markDelivered(state, request, request.endSeq) // Before publishing to the native inbox.
     try {
       if (agent.status === 'running') agent.inject(message)
@@ -223,13 +253,12 @@ async function apply(ctx, config = {}) {
   async function deliverCoalescedAtIdle(agent, state, request) {
     if (request.delivered || request.idleDeliveryOffered) return
     request.idleDeliveryOffered = true
-    const inputEpoch = state.inputEpoch
     try {
       const evidence = await agent.runMaintenance(async (signal) => {
         request.detachMaintenance = bindAbort(agent, state, signal)
-        return readHandoffEvidence(ctx, agent, request.controller.signal)
+        return gather(agent, state, request.binding, request.controller.signal)
       })
-      deliver(agent, state, request, evidence, inputEpoch)
+      deliver(agent, state, request, evidence)
     } catch (error) {
       // A competing native wake owns the next boundary. Leave the verified
       // checkpoint for pre-step; never schedule a second idle attempt.
@@ -242,13 +271,16 @@ async function apply(ctx, config = {}) {
     const { state, opts, route } = fresh(agent)
     const current = state.request
     if (!live(agent) || !opts.enabled || state.manual || !pending(current) || !current.ended) return
-    if (agent.inbox?.nextTurn?.length) {
+    if (agent.inbox?.nextTurn?.length || agent.inbox?.nextStep?.length) {
       settle(agent, state, 'blocked', { reason: 'Another wake was already queued before maintenance.' })
+      return
+    }
+    if (!revalidate(agent, state, current.binding)) {
+      settle(agent, state, 'cancelled', { reason: 'The execution scope changed before maintenance.' })
       return
     }
     current.kind = 'attempting'
     state.manual = current
-    const inputEpoch = state.inputEpoch
     let evidence
     let result
     try {
@@ -261,8 +293,8 @@ async function apply(ctx, config = {}) {
           const result = await job(signal)
           // Keep evidence gathering within the existing cancellable maintenance
           // opportunity. This is not delivery: compactNow must still return.
-          if (result != null && !current.controller.signal.aborted && live(agent) && state.request === current && state.inputEpoch === inputEpoch) {
-            evidence = await readHandoffEvidence(ctx, agent, current.controller.signal)
+          if (result != null && state.request === current) {
+            evidence = await gather(agent, state, current.binding, current.controller.signal)
           }
           return result
         }),
@@ -279,7 +311,7 @@ async function apply(ctx, config = {}) {
       }
       state.lastDeliveredCompactionSeq = Math.max(state.lastDeliveredCompactionSeq, current.endSeq)
       settle(agent, state, 'applied', { summarySeq: result.summarySeq, compactionId: result.compactionId })
-      deliver(agent, state, current, evidence, inputEpoch)
+      deliver(agent, state, current, evidence)
       // Never reset hysteresis on success: only a low reading rearms it.
     }).catch(failed)
     function releaseManual() {
@@ -316,7 +348,7 @@ async function apply(ctx, config = {}) {
     const state = stateOf(agent)
     state.inputEpoch++
     const request = state.request
-    if (request && !request.delivered && (request.kind === 'applied' || state.manual?.endSeq !== undefined)) {
+    if (request && !request.delivered && (request.kind === 'applied' || pending(request))) {
       settle(agent, state, 'cancelled', { reason: 'Genuine user input superseded continuation.' })
     }
   })
@@ -327,6 +359,7 @@ async function apply(ctx, config = {}) {
     const current = state.request
     const applied = current?.kind === 'applied' && !current.delivered ? current : undefined
     const endSeq = nativeEndOf(agent)
+    const binding = applied ? applied.binding : state.native?.endSeq === endSeq ? state.native.binding : null
     const generation = agent.session.surface?.replaceGeneration
     const result = await evaluate(agent, 'step', signal)
     const advisory = result?.advisory
@@ -346,12 +379,15 @@ async function apply(ctx, config = {}) {
     let card
     if (!opts.enabled) state.lastDeliveredCompactionSeq = Math.max(state.lastDeliveredCompactionSeq, endSeq)
     if (opts.enabled && !pending(current) && (!applied || applied.endSeq === endSeq) && cardCurrent()) {
-      const evidence = await readHandoffEvidence(ctx, agent, signal)
+      const evidence = await gather(agent, state, binding, signal)
       if (!live(agent) || interrupted()) return decision
       fresh(agent)
       if (cardCurrent()) {
-        card = handoffMessage(agent, evidence, applied)
-        markDelivered(state, applied, endSeq)
+        card = handoffMessage(agent, state, binding, evidence, applied)
+        if (interrupted() || !cardCurrent()) return decision
+        if (card) markDelivered(state, applied, endSeq)
+        else if (applied) settle(agent, state, 'cancelled', { reason: 'The summary was confirmed, but the handoff was superseded.' })
+        else state.lastDeliveredCompactionSeq = endSeq
       }
     }
     const genuine = messages.some(isGenuineUserMessage)
@@ -369,7 +405,11 @@ async function apply(ctx, config = {}) {
     if (disposed || !agent || agent.session !== session) return
     const state = stateOf(agent), current = state.request
     state.maskEvidence = foldMaskEvidence(maskEvidenceOf(state, session), event)
+    if (event.type === 'compaction/start' && !state.manual) {
+      state.native = { id: event.data.compactionId, binding: pending(current) ? current.binding : bindHandoff(agent, state) }
+    }
     if (event.type === 'compaction/end' && nativeEndOf(agent) === event.seq) {
+      if (state.native?.id === event.data.compactionId) state.native.endSeq = event.seq
       // Own work is reserved until compactNow returns, including on failure.
       if (state.manual && event.data.sourceCommandId === state.manual.id) state.manual.endSeq = event.seq
       else if (!state.manual && pending(current) && event.seq >= current.acceptedSeq && current.nativeStarted === event.data.compactionId && agent.session.surface?.replaceGeneration > current.generation) {
@@ -416,7 +456,7 @@ async function apply(ctx, config = {}) {
         if (value) fields[key] = value
       }
       const accepted = request(exec.agent, 'model', exec.signal)
-      if (!accepted) return { queued: false, text: 'Compaction not scheduled: guard disabled, interrupted, or blocked pending genuine user input.' }
+      if (!accepted) return { queued: false, text: 'Compaction not scheduled: guard disabled, scope unavailable, interrupted, or blocked pending genuine user input.' }
       // Duplicate calls coalesce under the same identity; do not overwrite an
       // already accepted handoff or attach a payload to in-flight maintenance.
       if (!accepted.modelHandoff && accepted.kind !== 'attempting' && Object.keys(fields).length) {
