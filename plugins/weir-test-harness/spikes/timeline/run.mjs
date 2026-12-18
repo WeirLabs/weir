@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { checkMount, checkSource, sourceSummary } from './check.mjs'
+import { checkMount, checkControls, checkSource, sourceSummary } from './check.mjs'
 
 import { scripts, hasTimeline, allowsTodo } from './script.mjs'
 const here = import.meta.dirname
@@ -32,6 +32,7 @@ function boot(preset, name) {
   const insert = [{ id: 'timeline-it', name: join(here, 'probe.mjs') }]
   if (!mirror) insert.unshift({ id: 'cordis-host-runner', name: '@deepseek-ai/dsh-cordis-host-runner' })
   if (allowsTodo(name)) patch.push({ id: 'timeline-experimental', config: { allowTodo: true } })
+  if (name === 'report') patch.push({ id: 'timeline-experimental', config: { intervalMs: 60000 } })
   patch.push({ insert })
   writeFileSync(join(profile, 'cordis.patch.yml'), JSON.stringify(patch))
   const trace = join(root, 'trace.json')
@@ -50,6 +51,20 @@ function boot(preset, name) {
     console.log(JSON.stringify(row))
     return
   }
+  if (name === 'controls') {
+    console.log(JSON.stringify({ name, preset, steps: row.steps, quietMs: row.quietMs, turns: row.turns }))
+    checkControls(row)
+    return
+  }
+  if (name === 'report') {
+    const { reports, final } = row
+    console.log(JSON.stringify({ ...sourceSummary(row), reports, error: final.values.timeline.error, meta: final.meta.timeline }))
+    assert.equal(final.meta.timeline.error, false)
+    assert.ok(final.values.timeline.error)
+    assert.ok(reports.length && reports.every(r => r.purpose === 'timeline-report'))
+    assert.equal(JSON.parse(row.results.at(-1).value.content).next, 'work')
+    return
+  }
   const summary = sourceSummary(row)
   try { checkSource(row) } catch (e) {
     summary.failure = e.message
@@ -59,5 +74,5 @@ function boot(preset, name) {
 }
 for (const name of process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(scripts)) {
   assert.ok(Object.hasOwn(scripts, name))
-  for (const preset of ['weir', 'weir-creative', 'mirror']) boot(preset, name)
+  for (const preset of process.env.TIMELINE_ONLY ? [process.env.TIMELINE_ONLY] : ['weir', 'weir-creative', 'mirror']) boot(preset, name)
 }

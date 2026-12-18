@@ -5,7 +5,8 @@ export const active = tasks({ id: 'a', title: 'Verify', status: 'active' })
 export const done = tasks({ id: 'a', status: 'done', note: 'Verified' })
 export const pull = ['timeline_pull', {}]
 export const scripts = {
-  mount: [],
+  mount: [], controls: [],
+  report: [start, active, pull],
   absent: [todo()],
   replace: [todo(), start, active, pull],
   coexist: [todo(), start, active, done, todo(), pull],

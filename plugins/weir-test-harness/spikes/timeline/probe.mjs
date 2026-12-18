@@ -10,6 +10,8 @@ import { scripts, todo, done } from './script.mjs'
 import { textOf } from '../../src/message-text.js'
 import { setTimeout as wait } from 'node:timers/promises'
 
+import { exerciseControls } from './controls.mjs'
+
 export const name = 'timeline-it'
 export const inject = ['agentPresets', 'agents', 'tools', 'llm']
 const preset = process.env.TIMELINE_PRESET
@@ -27,8 +29,8 @@ function versions(ctx) {
 export function apply(ctx) {
   let agent, started = false
   const test = process.env.TIMELINE_CASE
-  const script = scripts[test]
-  const requests = [], results = [], inbox = []
+  const script = [...scripts[test]]
+  const reports = [], requests = [], results = [], inbox = []
   const cut = () => ctx.get('sessionProjections').getProjections(agent.session, ['todos', 'timeline', 'plan'])
   ctx.on('tools/result', (exec, result) => {
     if (exec.agent !== agent) return
@@ -46,7 +48,12 @@ export function apply(ctx) {
       started = true
       return yield* toolCallChunks('run_timeline_probe', {})
     }
+    if (test === 'report' && (options.purpose || !options.tools?.length)) {
+      reports.push({ purpose: options.purpose ?? null, tools: options.tools?.length ?? 0 })
+      return yield* textChunks('Malformed interval report.')
+    }
     const index = requests.length
+    if (test === 'report' && index === 2) await wait(63_000)
     const filter = tool => test === 'mount' || /^(todo_write|timeline_.*|stop_continuation)$/.test(tool.name)
     requests.push({ tools: options.tools.filter(filter).map(tool => tool.name).sort(),
       scoped: ctx.tools.getAll(agent).filter(filter).map(tool => tool.name).sort() })
@@ -57,7 +64,7 @@ export function apply(ctx) {
     const action = script[index] ?? (index === script.length + 1 && test === 'absent' ? todo('completed') :
       index === script.length + 1 && test === 'replace' ? done : null)
     if (!action) return yield* textChunks('Finished.')
-    const id = 'fixture-' + index
+    const id = action[2] ?? 'fixture-' + index
     for (const chunk of toolCallChunks(...action)) {
       if (chunk.type === 'tool-call-delta') chunk.id = id
       if (chunk.block?.type === 'tool-call') chunk.block.id = id
@@ -71,24 +78,38 @@ export function apply(ctx) {
     listModels: async provider => [info(provider, 'mock-1')], resolveModel: async (provider, model) => info(provider, model),
     prepareCall: async (provider, model) => ({ config: { provider, model }, retryPolicy, adapterDefaults: {}, model: info(provider, model), stream }), stream,
   })
-  ctx.tools.register({ name: 'run_timeline_probe', description: 'Run the isolated task probe.',
+  ctx.tools.register({ name: 'run_timeline_probe', description: 'Run the isolated task probe.', timeoutMs: 95000,
     parameters: { type: 'object', properties: {}, required: [] },
     output: { schema: { type: 'object' }, render: () => [{ type: 'text', text: 'Finished.' }] },
     async execute() {
       const registry = ctx.agentPresets
-      const handle = await ctx.agents.create({ sessionId: randomUUID(), agentOptions: { provider: 'mock', model: 'mock-1' },
+      let handle = await ctx.agents.create({ sessionId: randomUUID(), agentOptions: { provider: 'mock', model: 'mock-1' },
         meta: { cwd: process.cwd(), ...(!mirror && { agentPreset: preset }) },
         ...(!mirror && { setup: scope => registry.mount(scope, preset).then(() => undefined) }),
       })
       agent = handle.agent
       try {
-        agent.followup(userTextMessage('Exercise the current task.', 'user'))
-        await agent.whenIdle()
+        let steps
+        if (test === 'controls') {
+          steps = await exerciseControls({ ctx, agent, cut, requests, results, inbox,
+            async restore() {
+              const resumeSessionId = agent.id
+              await handle.dispose()
+              handle = await ctx.agents.resume({ resumeSessionId, agentOptions: { provider: 'mock', model: 'mock-1' },
+                ...(!mirror && { setup: scope => registry.mount(scope, preset).then(() => undefined) }) })
+              agent = handle.agent
+              return agent
+            },
+            enqueue: actions => { script.length = requests.length; script.push(...actions) } })
+        } else {
+          agent.followup(userTextMessage('Exercise the current task.', 'user'))
+          await agent.whenIdle()
+        }
         const idle = Date.now()
         await wait(220)
         const turns = agent.session.snapshotEvents().filter(e => e.type === 'turn/end').map(e => e.data.reason.kind)
         const row = { started: ctx.get('profileContext').startedBundles, versions: versions(ctx), composed: registry.composedPreset(agent.ctx) ?? null,
-          selected: registry.presetForSession(agent.session) ?? null, host: ctx.tools.getAll().map(tool => tool.name).sort(), requests, turns, quietMs: Date.now() - idle, results, inbox, final: cut() }
+          selected: registry.presetForSession(agent.session) ?? null, host: ctx.tools.getAll().map(tool => tool.name).sort(), requests, turns, steps, quietMs: Date.now() - idle, reports, results, inbox, final: cut() }
         writeFileSync(process.env.TIMELINE_TRACE, JSON.stringify(row))
         return {}
       } catch (e) { console.error(e); throw e } finally { await handle.dispose() }

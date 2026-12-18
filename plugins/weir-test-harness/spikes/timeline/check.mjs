@@ -63,3 +63,49 @@ export function sourceSummary(row) {
       name === 'timeline_pull' ? JSON.parse(value.content).next : value.receipt?.tasks[0]?.status ?? 'ok']),
     firstWake: inbox[1], extra: inbox.length - 1, turns: row.turns, quietMs: row.quietMs }
 }
+
+export function checkControls({ steps, turns, inbox }) {
+  const s = Object.fromEntries(steps.map(step => [step.stage, step]))
+  const last = stage => s[stage].calls.at(-1)
+  assert.ok(turns.every(reason => reason === 'completed'))
+  assert.equal(s.start.tasks.length, 0)
+  assert.deepEqual(s.draft.tasks.map(t => t[1]), ['pending', 'pending'])
+  assert.deepEqual(last('take').receipt, [['a', 'active', 'Taking A'], ['b', 'pending', 'Next B']])
+  assert.equal(last('read').next, 'work')
+  assert.equal(last('invalid').error, true)
+  assert.equal(last('invalid').failure, 'TIMELINE_INVALID_ARGUMENT')
+  assert.deepEqual(s.invalid.tasks, s.take.tasks)
+  assert.deepEqual(last('note').receipt, [['a', 'active', 'Note only']])
+  assert.equal(last('unchanged').receipt, null)
+  assert.deepEqual(last('replay'), last('take'))
+  assert.deepEqual(s.replay.tasks, s.note.tasks)
+  assert.deepEqual(last('retake').receipt, [['a', 'active', 'Taking A again']])
+  assert.deepEqual(s.saved.dispatch, [true, false])
+  assert.deepEqual(s.saved.controls, [['pause', 'sending', null]])
+  assert.deepEqual(s.unconfirmed.controls, [['pause', 'unknown', null]])
+  assert.equal(last('unconfirmed').next, 'work')
+  assert.equal(s.answered.controls[0][2], 'answered')
+  assert.equal(last('paused').next, 'paused')
+  assert.equal(s['resume-saved'].dispatch, true)
+  assert.deepEqual(s.accepted.tasks, s.paused.tasks)
+  assert.deepEqual(s.accepted.controls.at(-1), ['resume', 'accepted', null])
+  assert.deepEqual(s.resume.controls.map(c => c[2]), ['superseded', 'applied', 'applied'])
+  assert.deepEqual(s.resume.tasks.map(t => t[1]), ['active', 'paused'])
+  assert.deepEqual(s['old-applied'].controls, s.resume.controls)
+  assert.notEqual(s.other.tree, s.start.tree)
+  assert.equal(s.removed.tree, s.start.tree)
+  assert.equal(s.removed.removal.notified, true)
+  assert.equal(s.removed.source, 'user')
+  assert.equal(s.imported.result.notified, false)
+  assert.equal(s.restore.restored, true)
+  assert.deepEqual(s.restore.tasks, s.imported.tasks)
+  assert.equal(s.restore.tree, s.imported.tree)
+  for (const [index, step] of steps.entries()) {
+    if (['take', 'retake', 'resume', 'other'].includes(step.stage)) continue
+    const before = steps[index - 1]
+    const inputs = inbox.slice(before?.inputs ?? 0, step.inputs)
+    assert.deepEqual(inputs.map(i => i.source), step.calls || step.removal ? ['user'] : [], step.stage)
+    assert.equal(step.requests - (before?.requests ?? 0), inputs.length + (step.calls?.length ?? 0), step.stage)
+  }
+  assert.equal(inbox.length, steps.at(-1).inputs)
+}
