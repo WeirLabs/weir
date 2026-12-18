@@ -1,59 +1,56 @@
-# todo 空转续推（todo-continuation）
+# 任务自动续推（todo-continuation）
 
-> 任务清单没做完，助手自己接着干；你喊停它就停，供应商抖动它自己退避重试。
+> DSH 保存计划，Weir 检查本次交办的工作有没有遗漏。能看见一份计划，不代表可以继续执行它。
 
 ## 概述
 
-agent 回合正常结束但 todo 清单还有未完成项时，续推驱动器会自动注入一条续推消息让 agent 继续工作。它精确区分三种结束原因：正常完成（续推）、用户打断（尊重，不续推）、供应商/网络错误（延迟退避续推并计数）。模型另有 `stop_continuation` 逃生舱，用于声明真实阻塞。
+`weir` 和 `weir-creative` 共用一个驱动。未启用官方 Timeline 时，按原生 Todo 当前回合的清单推进。启用后，Weir 遵循当前会话实际可用的工具和任务记录，不安装插件、不改替代选项、不迁移旧清单、不同时维护两份计划。其他预设不使用此驱动。
 
 ## 用户可见行为
 
-- 回合结束、todo 未完且本会话没有未结算后台 job → 自动续推一条列出剩余项的消息（英文模板；todo 条目文本保持原语言），agent 在新的一步继续。
-- 本会话拥有 `running` / `stopping` 后台 job → 不续推，等待 job 结算通知唤醒；等待不增加也不重置连续续推计数。最后一个 job 结算后的唤醒回合若仍有未完成 todo，按原有 armed / cap 规则恢复续推。
-- 已接受的计划压缩 → 暂停普通续推和延迟 provider retry，不增加或清零预算。busy/竞争唤醒导致 blocked 后禁令继续保留；后台通知不能解禁，只有下一条真实用户输入可以重新决策。
-- 你中途打断 → 不会续推，直到你再发消息（你的打断永远被当作有意为之）。
-- 供应商错误（如 429/5xx/断网）→ 不立即重试，按退避策略延迟续推（默认 30s 起步、翻倍至 5 分钟封顶），连续失败计数到上限（默认 5）即放弃并记录阻塞。
-- 任意成功回合或你的新消息 → 失败计数归零。
-- 连续自动续推最多 8 次（无用户输入时），防失控空转。
-- 模型判断确实无法继续时可调用 `stop_continuation`，用非空白字符串 `reason` 说明阻塞。有效理由去掉首尾空白后记录一次停止审计，只有新的真实用户消息才重新启用续推。
+例如，昨天的树里有前端、后端和验收三组。今天问「昨天做到哪里了？」只会得到答复。要求「只继续后端」后，主代理明确接手后端的工作，做完即可收尾；即使前端被提升为 P0，也不会被带进来。
+
+| 情况 | Weir 如何处理 |
+|---|---|
+| 只有 Todo | 收尾时列出本轮未完成项。新回合清单为空时不捞取上轮记录。 |
+| Timeline 替代 Todo | 只检查接手的任务树。仅建树、只登记待办、切换选择、读报告、回复讨论都不会启动工作。 |
+| 两种工具共存 | 新目标优先用 Timeline。只在本次明确写了 Todo、尚未接手树时按清单推进。同一目标接手树后，旧清单及其重试一并失效。 |
+| 子代理、后台作业、审批或压缩尚未结束 | 等现有渠道交付，不反复催问。时间线中只有明确独立的其他工作可以继续；Todo 遇本会话任何运行或停止中的作业都会等待。 |
+| 本次工作没有实质进展 | Timeline 只补一次复核；再次收尾仍未推进则停滞。修改备注、优先级、权重、分母或来回切换状态都不能获得新次数。 |
+| 暂停任务或整树 | 一看到请求就停止相关自动派发、补推及重试，不等模型写回。关联成员在下一安全点让行；已执行的操作不会撤销。仅恢复一支不会放开其他分支。 |
+| 中断、换目标、重开会话或分叉 | 旧预约不能延用。计划可保留，但再次执行须有新的接手证据。 |
+
+在[会话面板 → Weir](session-status.md)查看当前来源、等待与重试原因；树、进度条、讨论、暂停和继续仍在 DSH 的 Timeline 中操作。切换[自定义模式](custom-modes.md)并不会自动恢复执行；原生 Plan 的评审和实施也彼此独立。
 
 ## 配置
 
-| 键 | 默认值 | 说明 |
-|---|---|---|
-| `todoErrorBackoffBaseMs`（退避初始延迟） | 30s（`30000`） | 供应商错误后的首次续推延迟，逐次翻倍；**配置文件面键**：不在设置页渲染，只能改配置文件（重启后生效） |
-| `todoErrorBackoffCapMs`（退避封顶） | 5min（`300000`） | 延迟上限；**配置文件面键**：同上 |
-| `todoErrorRetryMax`（连续失败上限） | 5 | 耗尽即停止续推并记录阻塞；主页面「自动续推」卡片在线编辑 |
-| `todoMaxConsecutive`（连续续推上限） | 8 | 无用户输入时的自动续推总上限；同一卡片在线编辑 |
+全局设置 → Weir → **任务自动续推**。原有五个键、覆盖值和重启语义不变，无需选来源。
 
-这些 todo 设置当前属于重启生效项（两个配置文件面键同样带 `restart: true`，改配置文件后也要重启才生效）；压力守卫的三项设置则单独支持即时生效。重启提醒只覆盖设置页可触达的键——配置文件面键的改动不经弹窗，见 [settings-page.md](settings-page.md)。
+| 设置键 | 默认值 | 作用 |
+|---|---:|---|
+| `todoEnabled` | `true` | 控制主任务普通补推和错误重试。关闭不影响官方任务维护、关联成员遵守暂停、独立监督或压缩。 |
+| `todoMaxConsecutive` | `8` | 两次真实用户输入之间，两种主任务投递的合计上限。 |
+| `todoErrorRetryMax` | `5` | 另限连续投递的错误重试。成功回合只清此项计数。 |
+| `todoErrorBackoffBaseMs` | `30000` | 首次退避毫秒数，仅配置文件可改。 |
+| `todoErrorBackoffCapMs` | `300000` | 退避上限毫秒数，仅配置文件可改。 |
+
+例如总上限为 2，已补推一次又实际投递一次 429 重试，当前工作仍可自然完成，但不会再补推或预约第三次。等待、被取消的预约和明确未发送的消息不计次。原生请求级重试、[子代理监督](category-delegation.md)和[压缩交接](context-pressure-guard.md)不占用主任务额度。
 
 ## 设计细节
 
-- 模块：`weir-harness/todo-driver`。
-- todo 读取：`sessionProjections` 的 todos 投影（live 引用，只读）。
-- 续推挂点：`agent/turn-stopping`——回合收尾且无欠账时触发，监听器内 `agent.steer(...)` 注入续推消息，机器重读 inbox 再跑一步（协议认可的正规续推方式；`session/event` 监听器内禁止同步 followup）。
-- 结束原因分类严格依据 `turn/end` 的 `reason`（AGENTS.md §3.5）：`completed` → 续推；`aborted{kind:'user'}` → disarm；`error{LlmFailure}` → 退避延迟续推+计数；其余（max-tokens/interrupted/forked 等）不续推。禁止启发式猜测。分类词汇的唯一实现是纯函数 `classifyTurnOutcome({ signal, reason, error })`（`state-machine.js`，11 行优先级真值表：durable reason 绝对优先于 signal/error 预分类——后者仅在 `turn/end` 尚不存在的 turn-stopping 时刻生效；signal 先于 error），两个决策点（turn-stopping 的 steer 与 turn/end 的计数/复位）消费同一结果，user-interrupt disarm 收敛为单一实现。
-- 续推消息为完整 UserMessage 对象（`src/shared/user-message.js`），重新武装只认 `source.kind === 'user'` 的真实用户输入——自身注入、子代理结算通知（`subagent-settled`）、上下文压力提醒等运行时注入消息一律不触发 rearm。
-- jobs 查询留在 `index.js`，通过 host-plane 服务 `ctx.get('jobs')?.list(agent.session.id)` 只检查本会话持有的 job，不跨会话聚合。纯状态机接收 `jobsRunning` 布尔输入，在 `consecutive` 递增前抑制。
-- provider-error 延迟重试在 timer fire 时与 remaining / armed 一起重查 jobs；若仍未结算，直接放弃这次注入，不重排 timer、不改变 `errorStreak`（既有 `turn/end` 错误计数仍保留）。后续唤醒依赖 job 结算通知，不新增轮询。
-- 计划压缩使用同 realm 的 `weirCompactionCoordinator`：先等待 `evaluateBoundary` 再判断 `blocksContinuation`，不依赖两个监听器的先后顺序。`turn/end` 中等待/阻塞不改变计数，但 aborted 的中断记账仍优先；timer fire 再查压缩禁令。
+- `weir-harness/todo-driver` 在 `delegation` 组提供隔离的 `weirTaskExecution`。按当前 Agent、会话和挂载实例读取可见工具与同一位置的 `todos`、`timeline`、`plan` 投影。状态和通知只读摘要，不获得唤醒能力。无效、落后、已停止或不支持的任务数据不能授权，也不等于完成；报告生成失败本身不损坏计划。
+- 结合输入批次、工具调用、成功结果和实际状态变化划定范围。新树至少要开始一个活动叶子；旧树用一次 `timeline_tasks` 显式列出接手的 `active` 叶子、同批要做的 `pending` 叶子与说明。定向继续还要核对最新请求及其落实情况。选树、已有活动状态和旧回执都不是执行许可。范围内可拆解新子项，移入的历史节点不自动取得许可。
+- 检查完整树中的有效叶子，排除暂停、撤销、已交付和在办工作。只剩阻塞项时，须有新的依赖证据才有限复查。普通复核只提供有界引用，由主代理用 `timeline_pull` 或定向 `timeline_read` 复核并更新，不另请模型判断。首次推进、完成、完成量突破原高点或新的交付和检查证据才算进展。
+- `classifyTurnOutcome` 以已提交的 `turn/end.reason` 为准，未提交时才用 signal 和错误预判。普通补推只在 `agent/turn-stopping` 等待压缩判断后 `steer`，正常 `turn/end` 不再投递。可恢复的供应商或网络错误只从持久结论预约一次性定时器，默认依次延迟 30、60、120、240、300 秒，到期再检查并 `followup`。不在会话事件中同步投递。
+- 收尾、预约和到期都要核实当前身份、范围、停止、权限、模式、用户队列、等待、压缩及预算。用户新输入优先，原消息不删除、不改序、不重发。运行时通知不刷新额度；新用户输入可复位计数，但不会直接授权历史任务。
 
 ## 边界与失败语义
 
-- `reason` 缺失、全空白或类型不正确时，返回 `STOP_CONTINUATION_INVALID_REASON`，只说明本次请求没有停止续推。已有停止状态、重试计时器、待重试事实与预算均不变，也不会写停止成功记录。
-
-- **Edit Lock 联动（仅当开发组合启用 [edit-lock](edit-lock.md) 时）**：会话被 Stop 持久中断后，steer 续推与 provider 错误重试都不触发，直到可信恢复：`/edit-lock resume`，或 `editLockAutoResume` 开启（默认）时一条真实用户消息——后者等价于 Continue，重新武装编辑续推；开关关闭时普通用户消息不恢复编辑续推。未启用 Edit Lock 时行为不变。
-- todo 全完成时不续推（不会无事生非）。
-- 长命 job（如 dev server）整个运行期间都会抑制 todo 自动续推，这是预期行为。用户仍可发消息唤醒会话并 rearm / 重置计数，但新消息不会绕过 jobs 抑制；用户打断与 `stop_continuation` 的语义不变。
-- jobs 服务缺席时退化为既有续推行为；查询抛错同样 fail-open，并通过 `logger.warn` 记录，不引入熔断状态。
-- disarm 状态（用户打断/逃生舱/计数耗尽）下任何路径都不会续推，只有真实的新用户消息（`source.kind === 'user'`）重新武装。
-- **保证**：用户打断后零自动续推；连续续推永不超上限。
+- `stop_continuation` 仅用于整体无法推进。非空白 `reason` 去掉首尾空白后记录停止审计，不修改官方树。非法请求返回 `STOP_CONTINUATION_INVALID_REASON`，不改预约、额度或原停止原因。中断以宿主能观察到的信号为限，空闲期间没有信号的点击不能当作已收到。
+- 长时间运行的后台服务也会抑制 Todo 续推；若 Job 服务缺席或查询异常，Todo 沿用原降级策略。Timeline 无法确认归属或依赖关系时不自动派工。投递结果不确定时不盲目重发。
+- 目标为安装版 DSH `0.3.0-rc.2` 的原生工具目录和可选的官方 Timeline。未知工具根、其他投影版本或不完整挂载不作为已验证组合。Weir 不替代宿主的取消、计划审批、队列调度或车道审批。
+- **降级与回滚**：如只需停用 Weir 续推，关闭上述开关并按提示重启即可。完整回滚时停止旧实例，换回之前的 bundle，再重启；无需删除或转换官方树。旧版不具备 Timeline 执行保障。
 
 ## 测试
 
-- 单元测试：`test/` 覆盖续推 steer、完成静默、用户打断 disarm、供应商错误退避与计数、逃生舱、用户消息复位、注入豁免（自身注入/结算通知/其他插件注入均不 rearm）；`classifyTurnOutcome` 为表驱动套件（11 行真值全表 + durable-priority 与 signal-before-error 两条顺序不变量）。
-- 集成测试：`deepwork` 场景——续推消息进入会话日志并到达模型。
-- jobs 单测：`running` / `stopping`、计数不增不重置与结算后恢复、session owner、缺席 / 抛错降级，以及 retry fire 重查、不重排、不改变错误计数。
-- 压缩协作单测：先评估再消费预算，等待十二次后仍保留八次额度；已经排好的 provider retry 遇到压缩禁令不发送。
-- 集成场景：`jobs-aware-todo` 留一个未完成 todo 后委派后台子代理；开发专用外层 owner 先证明被测父回合 completed、子 job 实际 running、日志/inbox/model 全程无 `<todo_continuation>`，再等待原生 job 正常完成，保留 clean exit 断言（详见[集成测试装置](integration-test-harness.md)）。移除 jobs-aware 守卫的反证仍会因续推出现而失败；结算后普通恢复半段由 jobs 单测覆盖。
+`test/todo-driver.test.js` 验证回合分类、预算、停止及延迟投递；`test/preset-realms.test.js` 检查生产预设与镜像的服务隔离。`deepwork` 验证待办续推实际进入模型请求，`jobs-aware-todo` 在真实后台工作期间同时检查日志、队列与请求。真实安装版来源、控制、委派和压缩对照见[集成测试装置](integration-test-harness.md)。

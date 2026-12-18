@@ -9,7 +9,7 @@
 它由以下部分组成：
 
 - `run.mjs`：驱动。生成 profile（link 安装两个插件）、**按 scenario registry 通用循环**跑每个场景（自身零 per-scenario 分支）、经 `makeRunView` 预解析 trace 供断言回放，最后汇总 `N/M integration checks passed`。
-- `src/scenarios/`：**scenario registry**——每场景一个模块，导出 `{ id, prompt, decide, observe?, assert, run?, env? }`；`index.js` 导出有序 `SCENARIOS` 与 `byId` 查找。场景模块只允许 import node 内建模块与包内相对模块（mock 插件进程与驱动共用同一份 registry）。
+- `src/scenarios/`：**scenario registry**——每场景一个模块，导出 `{ id, prompt, decide, observe?, assert, run?, record?, env? }`；`index.js` 导出有序 `SCENARIOS` 与 `byId` 查找。场景模块只允许 import Node 内建模块与包内相对模块（mock 插件进程与驱动共用同一份 registry）。
 - `src/mock-llm.js`：脚本化 mock LLM 适配器（provider `mock`）。严格供应商 schema 闸门最先执行（逐字保留），每次请求只做**一次** `extract(options)` 观察提取（取代迁移前每请求约 39 次 transcript 重算），经 `byId` 查场景后产出 chunks；未知场景 id 在插件加载时**抛错**。
 - `src/event-tap.js`：事件探针。把 `compaction/*`、`todo/write`、`turn/end`、`user/message` 与 cordis 的 `weir/*` 审计频道写进同一条 trace；审计类型词汇经**相对跨包 import** 自产品侧 `shared/audit.js` 单源消费（手抄清单已删除）。
 - `src/mock-lsp-server.js`：脚本化 LSP 服务器，给 `lsp` 场景提供协议夹具，不依赖任何外部安装。
@@ -25,8 +25,18 @@
 - 也可以只跑指定场景：`node run.mjs lsp robash`。
 - 场景清单的权威来源是 `src/scenarios/index.js` 的有序 `SCENARIOS`，不在文档复制会过时的固定数量或名单。新增场景 = 新增一个场景模块并在索引登记一处（registry conformance 测试钉住齐备性）；**未知场景 id 是响亮失败**：`node run.mjs no-such-scenario` 在 setup 前退出码 1 并点名该 id。
 - `pnpm --filter weir-test-harness test` 跑装置自身的单元测试（shell 契约 / registry / brains / replay / audit-types / trace-extract / jsonl / message-text / launcher 发现各套件）。
-- `pnpm --filter weir-test-harness run record` 重录断言回放夹具（一次绿跑后把 `trace-<scenario>.jsonl` 拷入 `test/fixtures/traces/`，入库）。
+- `pnpm --filter weir-test-harness run record` 重录断言回放夹具。普通场景保留通用拷贝路径；有特殊脱敏要求的场景通过自身 `record` 钩子验证后写入 `test/fixtures/traces/`，不要在驱动中按场景名分派。
 - 每次运行会把测试根目录整体删除重建（持有咨询锁时锁文件本身除外，见「并发运行隔离」）；默认产物位于当前仓库或 lane 的 `.weir/it-root/`（已忽略、不入库）。lane 清理时该 scratch 随 `.weir/` 归档到主仓库的 `.weir/lanes/<lane-id>/`。
+
+### 任务续推与官方 Timeline
+
+先用[安装版对照](../../plugins/weir-test-harness/spikes/timeline/README.md)区分四种情况：主动不挂载官方包、默认替代 Todo、允许共存、同轮撤回 Todo。对照保留原版误推和漏推的证据，回归则以**修复后的行为**断言：未挂载时未完成清单仍推进，只有树时漏做的工作得到一次复核，已有明确完成的树不会再被旧清单唤醒。官方包确实缺席时，依赖项须带原因标为 `SKIP`，不能用缺席对照或回放冒充增强验收。
+
+在仓库根运行 `node plugins/weir-test-harness/spikes/timeline/accept.mjs` 可单独执行针对目标安装版的严格验收。它在常规注册场景基础上逐组核对版本，要求实际加载官方包的正例通过；未指定录制目录时不会覆盖回放。
+
+两个生产预设各自在独立根运行；镜像和非 Weir 是另外的对照。核对工具目录、最终回执、投影水位、投递来源、原消息 ID、模型请求和结算后的静默期，而非只看最后一句回答或退出码。退避使用缩短的真实时钟，区分供应商请求级重试和 Weir 另起回合；默认延迟序列另用产品单测验证。用户已有输入时不替宿主重发。子代理报告、后台全文拉取、监督信号和交接分别计数；可恢复的暂停不是整组终结，压缩前被用户抢先不应再有交接唤醒。
+
+原始观测只留在隔离根；入库的是去除本机路径和运行身份的回放，使用和实跑相同的断言。实际桌面交互还要用隔离的用户数据和工作区验证双语、面板键盘操作、定向继续、设置保存和重启提示，不能以镜像或服务快照代替。
 
 ### 计划压缩回归
 
@@ -114,7 +124,7 @@ Install the desktop app (its CLI is the launcher shown above), re-extract DSH to
 or point WEIR_IT_DSH_EXEC at an existing launcher.
 ```
 
-**运行时必须与 bundle 的 peer 区间相容（Windows 必读）**：`%APPDATA%\npm` 里那份全局 `dsh` CLI 未必与桌面应用同版本（本机是 0.1.7-rc.2，而 `weir-harness` 声明 `>=0.2.0-rc.2 <0.3.0`）。用它启动时**每一行 `weir-harness/*` 都会被兼容闸门整行禁用**（stderr 一行 `disabling profile plugin row … is incompatible with dsh …`），套件于是以「插件根本没挂上」的形式大面积失败——这类结果没有诊断价值，别当成回归。把工具链指向正在使用的桌面运行时：
+**运行时必须与 bundle 的 peer 区间相容（Windows 必读）**：`%APPDATA%\npm` 里全局安装的 `dsh` CLI 未必与桌面应用同版本。先用 `--version` 核对[产品清单](../../plugins/weir-harness/package.json)的 `engines.dsh` 与 `peerDependencies`。不兼容时插件行会被版本闸门禁用（stderr 出现 `disabling profile plugin row … is incompatible with dsh …`），不应将这种环境错误当作产品回归。把工具链指向正在使用的桌面运行时：
 
 ```powershell
 $env:ELECTRON_RUN_AS_NODE = '1'   # 让 Electron 以 node 身份跑 CLI
@@ -149,7 +159,7 @@ profile 的 patch 层把部署级 `workspaceRoot` 钉到 `<IT_ROOT>/outside`，�
 
 ### 与预设 realm 结构的镜像
 
-patch 层把 compaction 子组嵌入 editing 组，在外层统一 isolate `compaction`、`toolResultPruner`、`weirCompactionCoordinator` 与 `weirEditLock`，让压缩提供者、guard 与 todo-driver 同 realm。两种生产预设相应嵌入 delegation。[AGENTS.md](../../AGENTS.md) §3.3 要求生产与镜像同步；真实预设另以 `preset-delegation-surface` 新会话验证，不能仅信 host 镜像。
+测试 patch 把压缩子组嵌入 `weir-it-editing`，与两个生产预设的 `delegation` 组同样隔离 `compaction`、`toolResultPruner`、`weirCompactionCoordinator`、`weirTaskExecution`、`weirSupervisionEvidence` 等服务。按 [AGENTS.md](../../AGENTS.md) §3.3 同步维护。镜像在 Host 层运行，不能证明生产组合有效。`preset-delegation-surface` 另行验证生产预设；[任务自动续推](todo-continuation.md)的宿主对照分别记录真实预设选择、Host 工具目录及模型请求。
 
 ### 真实 fork 通道镜像（S51）
 
@@ -168,7 +178,7 @@ patch 层把 compaction 子组嵌入 editing 组，在外层统一 isolate `comp
 - **`rehydrate` 是两阶段**：phase 1 让一个成员停在 `blocked` 后进程退出；phase 2 用**同一个 session id** 在新进程里接管（协调器注册表为空），断言注册表能从 audit JSONL 重建并恢复被阻塞的子成员。
 - **`robash` 的拒绝证据是平台平行的**：POSIX 侧断言 `rm` 被拒，win32 侧断言 `Remove-Item` 被拒——两者都命中各自的默认 deny 列表，是平行证据而非同一条。**覆盖边界要说准**：win32 上被拒绝的是*写命令本身*（守卫在派生前就否决），而*放行*那一跳执行的是真实 pwsh（标记经真实工具结果回传）；因此未被覆盖的是 pwsh 侧的写入行为，不是 pwsh 本身。
 - **不覆盖**：真实语言服务器行为（`lsp` 用脚本化 mock 服务器）、GUI/桌面链路、真实供应商调用。
-- **平台等待原语的端到端覆盖（已修复）**：`wait` / `stay-busy` 在 win32 渲染为 `Start-Sleep`。该 cmdlet 一度只在 bash 侧有对应物（`sleep`）、pwsh 侧两张表都没有，因此“同一个等待操作 macOS 放行、Windows 拒绝”。现在两侧都放行（`Start-Sleep` 入 pwsh 白名单 + `sleep` 登记为内建只读别名），且 `robash` 子成员的命令体改为一发 `echo-and-wait`，使它成为该修复的端到端钉。**覆盖边界要说准**：本装置**不加载产品 bundle 与预设 patch**（bundle 仅作 `link:` 依赖供模块解析，profile 自己的 patch 写为 `[]`，其 settings 行也不含 robash 键），因此实际生效的是**模块默认值** `DEFAULT_ROBASH_PWSH`。后果：该钉只覆盖“模块默认 allow 项”这一层；**预设 patch 行的缺失它看不见**（把 patch 行改回去，集成套件仍会全绿）。镜像行由 `test/robash-whitelist-parity.test.js` 守护，别名行由 `robash-guard-pwsh.test.js` 的别名语料守护——两者都是单元层。
+- **平台等待原语的端到端覆盖（已修复）**：`wait` / `stay-busy` 在 win32 渲染为 `Start-Sleep`。该 cmdlet 一度只在 bash 侧有对应物（`sleep`）、pwsh 侧两张表都没有，因此“同一个等待操作 macOS 放行、Windows 拒绝”。现在两侧都放行（`Start-Sleep` 入 pwsh 白名单 + `sleep` 登记为内建只读别名），且 `robash` 子成员的命令体改为一发 `echo-and-wait`，使它成为该修复的端到端钉。**覆盖边界要说准**：`robash` 场景使用装置镜像，**不加载产品 bundle 与预设 patch**（bundle 仅作 `link:` 依赖供模块解析，profile 自己的 patch 写为 `[]`，其 settings 行也不含 robash 键），因此实际生效的是**模块默认值** `DEFAULT_ROBASH_PWSH`。该场景看不见预设 patch 行的缺失；镜像行由 `test/robash-whitelist-parity.test.js` 守护，别名行由 `robash-guard-pwsh.test.js` 的别名语料守护。
 - **审计词汇单源与 `supervision/<kind>` 子事件**：审计类型词汇的唯一权威来源是产品侧 `weir-harness/src/shared/audit.js` 导出的 `AUDIT_TYPES` 冻结注册表；event-tap 经相对跨包 import 消费它（link 安装下可解析，每次 IT run 即实证），手抄清单已删除。关于动态子事件：`delegate` 的协调器在 `weir/supervision` 之外还发射 `weir/supervision/<kind>` 子事件。经查证，cordis 的事件分发按**精确事件名**解析监听器（`dispatch` 以 `this._hooks[name]` 对象键查找），**不支持前缀/通配订阅**，因此 tap 无法用一个订阅覆盖 `supervision/*`。结论：已知子类在 `audit.js` 登记为 `AUDIT_SUBTYPES` 导出（当前 7 种：spawn/seal/settle/group-settled/resume/terminate/group-released），event-tap 逐项展开订阅；`test/audit-types.test.js` 把协调器 `onFact` 的 kind 集合钉成与注册表一致，新增子类不登记即红。
 - **等待一律走交错容忍原语**：场景驱动等待异步子代理/后台结算事件时，禁止用最后一条消息的 role 或内容（`lastRole`/`lastOfRole` 门控）决定「继续等还是结束回合」——DSH 注入的 runtime-context 快照以 user 消息入场，可能插队在 tool result 与下一请求之间使门控错位， mock 落 `unhandled` 兜底、父回合提前结束，headless 随 quiescence 退出时子代理仍在跑（S10.6；判例修复 `19adab0`/`3959f40`）。等待决策由 `mock-kit.js` 的 `waitForMarker(history, markers, budget)` 单点产出三态：标记齐 → `advance`；未齐且预算未耗尽 → `wait`（一发 1s `echo-and-wait`，盖 `WEIR_WAIT_<n>` 递增标记）；预算耗尽 → `exhausted`——只有此时才允许 `unhandled` 兜底。重试计数从历史中的等待标记重建（mock 的 `decide` 保持纯函数，无进程内状态）；标记文本由 kit 常量单点生成/解析，驱动不得手写。**门控标记必须是结果签名而非裸词，且必须真的会进入 transcript**：系统提示（doctrine 等）以 system 消息渲染进历史，其中的散文措辞（如 'continuable child'）会让裸词门控提前命中；而 `message-text.js` 只渲染 text 块——工具调用的**参数**（提示词、写入内容）从不出现在 transcript 里，只有 user 消息、助手文本与 tool result 文本可见（`continuable` 的发送守卫因此钉在 send_message 的结果文本 'message delivered to agent'，`editlock` 的权威文件探测钉在拒绝文本 'not editable'）。已转换的承重等待/回合存续门控：`rehydrate`（phase-1 blocked 通知 + phase-2 group-settled 两段）、`escalate`、`delegate-preflight`（组结算等待 + 末段观察）、`continuable`、`robash`、`delegate`、`child-prompt`（三者原门控错位会导致无守卫的重复委派）、`editlock`（回合结束通知应答 + write 派发）、`lifecycle-inheritance`（组结算等待）。逐文件审查后**保留**的用法（非承重：纯同步序列、或 `lastOfRole` 按 role 回扫本就免疫 user 插队、或急停分支）：`hashline`、`lsp`、`deepwork`、`skill-composition`、`capstore`、`apply-transaction`、`worktree`、`notify-worktree`、`worktree-watch`、`preset-defaults`、`capability-presets-surface`、`mcp-gateway`、`cold-session`、`resume-incarnation`，以及各探测场景的 `*_PROBE error` 急停。
 - **并发运行隔离**：同一 checkout 内并发执行多个 `run.mjs` 不得共享可变运行期状态。默认 IT root 由咨询锁 `<root>/.run.lock`（O_EXCL 创建，内容为 pid + ISO 时间）声明占用：锁被**存活**进程持有时，本次运行改用私有后缀根 `<root>-p<pid>` 并向 stdout 响亮提示一行，启动清空只作用于本次实际使用的根；锁持有者已消亡（pid 不存活或内容不可读）时静默接管；进程退出（含异常路径）删除自己持有的锁。显式 `WEIR_IT_ROOT` 完全绕过锁逻辑（调用方自负隔离责任）。**后缀根不自动清理**（留痕可查），堆积目录由人工删除或 `git clean` 处理；该锁是同 checkout 进程级咨询锁，不防跨 checkout/跨机器并发。

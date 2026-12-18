@@ -18,8 +18,9 @@
   - 一轮任务失败、被 hook 中止、被阻塞或触达输出上限：「Task failed / Task stopped」。
 - **有结果**：
   - **非 Weir 预设会话**：一轮任务正常结束且耗时不少于最短时长（默认 15 秒）：「Task finished — <会话> — finished in 2m 10s」。
-  - **Weir 预设会话（`weir` / `weir-creative`）**：以整个**编排周期（Episode）**为边界——主回合结束后若仍有活跃子代理（后台 `kind === 'subagent'` 任务、运行中的 `continuable` 子代理、或受监督协调器中仍为 `running`/退避重试态的成员），完成通知自动挂起，直到主代理空闲且全部活跃子代理结算归零并经过静默确认窗口后，按整轮编排总耗时发出恰好一条通知；若本周期有子代理协作，正文附带参与子代理计数（如 `finished in 2m 10s (3 subagents)`）。常驻 `kind === 'bash'` 后台任务与已空闲驻留的 `continuable` 子代理不阻塞完成通知。
-  - 若最后一个子代理结算后主代理因达到唤醒上限等原因未被唤醒，静默兜底窗口（`childSettleMs`，默认 3000ms）期满后仍会按周期总耗时发出完成通知，不静默丢失。
+  - **Weir 预设会话（`weir` / `weir-creative`）**：从用户交办到主代理完成验收，按整个编排周期的耗时通知一次。主代理空闲、活跃子代理全部结算、本次范围无待复核项、静默窗口内没有再次唤醒，才可报完成。常驻后台 shell、空闲驻留的子代理和无关历史计划不计为本次待验收工作。
+  - 仅在无需进一步验收的普通周期，最后一个子代理结算而主代理未被唤醒时，才可用 `childSettleMs`（默认 2000ms）兜底。暂停、停滞、仍未完成、验证失败或收到报告却没验收都不报完成。
+  - 主任务已预约的重试即使跨过静默窗口，也不逐次报错。重试成功不补报旧失败；被停止、暂停或新请求取代的旧预约不再报警。最终失败、需要介入的停滞或阻塞按「需要你处理」设置最多提醒一次。
 - **不通知**：你自己按下停止；委派出去的子代理（它们的结果经后台任务通知回到父会话，只有顶层会话报告）；低于最短时长的快速回合。
 - 子代理触发的审批归到其顶层会话名下通知。
 - 通知标题用会话标题，无标题时退回工作区目录名。
@@ -42,7 +43,7 @@
 | `notifySound` | `true` | 在支持的平台播放提示音（macOS `Glass`、Linux `message-new-instant` 提示、Windows 系统默认音） |
 | `notifyForeground` | `skip` | DSH 窗口在前台（可见且有焦点）时是否通知：`skip` 不通知（默认）、`always` 始终通知。即时生效 |
 
-代码级调参（模块行 `config`，不进设置页）：`settleMs`（默认 `1500`，主回合结束后的静默确认窗）、`childSettleMs`（默认 `3000`，Weir 会话最后一个子代理结算后主代理未被唤醒时的兜底确认窗）、`coalesceMs`（默认 `3000`）。非法设置值回退到默认值，不抛错。
+代码级调参（模块行 `config`，不进设置页）：`settleMs`（默认 `1500`，主回合结束后的静默确认窗）、`childSettleMs`（默认 `2000`，Weir 会话最后一个子代理结算后主代理未被唤醒时的兜底确认窗）、`coalesceMs`（默认 `3000`）。非法设置值回退到默认值，不抛错。
 
 ## 设计细节
 
@@ -54,8 +55,8 @@
   - `worktree/question`：Worktree 车道的决策卡片不经过工具层（车道服务直接调用 `userQuestions` 服务，见 [git-worktree.md](git-worktree.md)），不会产生白名单内的 `tool/call` 事件；worktree 模块在弹出**合并批准**与**放弃确认**卡片前 side-emit 此 cordis 事件（载荷为会话与卡片问题文本），本模块按 question 类型投递。卡片 id 白名单在 worktree 侧（新 id 默认不通知）；本监听器与 `session/event` 监听器同一纪律：整体 try/catch，异常只记 `warn`。
 - **结算窗口与 Weir 编排周期（Episode）**：
   - 非 Weir 会话沿用单回合 `settleMs`（1500ms）暂存逻辑：窗口内重新运行即撤销。
-  - Weir 预设会话（经 `agentPresets.presetForSession` / `session.header.agentPreset` 识别）与 [session-status.md](session-status.md) 共享 `src/status/aggregator.js` 的活跃子代理判定：从真实用户输入开启 `episode`，记录周期起点 `startedAt` 与去重后的参与子代理集合；主回合正常结束时若仍有活跃子代理或待响应交互提示，标记 `awaitingChildren` 并暂不发通知；监听子代理 `agent/status`、`turn/end`、`jobs` 结算与监督结算钩子（`onSupervisionSettled`），待全部活跃子工作归零后，若主代理被唤醒则等主代理最终汇总回合结束走 `settleMs`，若主代理未被唤醒则走 `childSettleMs`（3000ms）兜底发出。用户主动中止（`aborted: user`）清空当前周期并静默。
-  - 需要人工处理的通知（审批、提问、计划评审、Worktree 决策卡及主回合失败/中止）不受活跃子代理门控，始终即时送达。
+  - Weir 预设会话与[会话面板](session-status.md)共用活跃子代理判断及[任务自动续推](todo-continuation.md)只读摘要。主代理等候运行中的后台子代理、可续聊子代理、监督成员（含退避期间）结算时，记录 `awaitingChildren`。通知在结算时复核当前结果，不能仅凭收到 `turn/end` 或重试开关已开就推定完成或一定重试。用户中断清空当前周期并静默。
+  - 审批、提问、计划评审与 Worktree 决策卡仍即时提醒。主回合最终失败或中止不等无关子代理。
 - **合并（coalesce）**：同一顶层会话、同一类型在 `coalesceMs` 内只发一条（并行工具调用同时请求审批时不刷屏）。
 - **重放保护**：事件时间早于 60 秒的视为历史重放（会话恢复），不通知。
 - **投递**：判定在宿主、弹出在页面（Windows 例外，见下文「投递路由」）。宿主是 Node 模式子进程，没有 Electron `Notification`，所以**兜底路径**调用各平台自带命令（`src/notify/commands.js`，纯函数构造，`notifier.js` 注入 `execFile` 执行）：

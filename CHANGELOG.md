@@ -7,6 +7,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- Weir 和 Weir 创造模式支持 DSH 可选的 Timeline。[任务自动续推](docs/features/todo-continuation.md)只跟进本次接手的工作，查看进度、切换任务树或重开会话不会重启旧任务。没有新进展时只提醒复核一次。
+- [委派](docs/features/category-delegation.md)可关联时间线任务。暂停会阻止相关自动派发和重试；子代理在下一安全点让行。主代理核对报告和车道检查后再更新任务。
+
+### Changed
+
+- [设置](docs/features/settings-page.md)沿用原有开关和上限。普通补推与实际投递的错误重试共享总额度，撤销预约不扣次数。压缩交接和[会话面板](docs/features/session-status.md)只展示当前来源。
+
+### Fixed
+
+- 修复 Timeline 接管后仍按旧待办续推，以及只使用任务树时漏推的问题。等待重试、暂停、停滞或尚未验收不再被当成[任务完成](docs/features/notify.md)。
+
 ## [3.0.3] - 2026-12-18
 
 ### Changed

@@ -10,13 +10,15 @@
 
 - `compact_context` 只接受或合并请求，返回 `queued` 和 request id，并结束工具回合；这不是摘要完成的证明。
 - 工具结果与回合提交后，首次 idle 机会调用原生 `compactNow`。只有确认 summarySeq 后，才发送至多一条完整续推消息。
-- busy 或其他唤醒先进入下一回合：立即结算 blocked/未完成。**没有后台重试、定时压缩或自动唤醒**。todo 普通续推与延迟重试继续让路，后台通知不能解禁。
+- 维护权被占用或其他运行时唤醒抢先：请求受阻（`blocked`）。若真正的用户输入抢先，旧请求取消（`cancelled`），先处理用户的新消息。**没有后台重试、定时压缩或自动唤醒**。受阻时两个任务来源的普通续推与延迟重试都让路，后台通知不能解禁。
 - 下一条真实用户消息唤醒后，在该步上下文说明未完成原因；模型可提出新请求，旧请求不会自行复活。
 - `null` 是 no-op，没有虚构摘要；失败独立记录。两者可显式阻塞等待用户决定，不承诺一定自动继续。
 
 ### 压缩后怎样接着做
 
 主动整理时，`compact_context` 可不带参数，也可填写本次 `goal`、`next_step`、`decisions`（分别最多 300、300、600 字符）。只有这次请求确认成功，卡片才附上这些说明；取消、被抢先、失败或没有产生摘要时，不带入下次。原生自动压缩则把宿主收集的交接卡直接交给当步模型，不另行唤醒。
+
+交接卡中的任务栏最多 850 字符，只列当前可信的 Todo 未完成项，或已接手的 Timeline 树、范围与关键工作、等待及阻塞引用。它不能恢复执行许可。收集证据期间若有新输入、停止、暂停或换树，旧卡不能唤醒已失效的任务，也不能改去执行新树。普通对话不需要先建树才能压缩。
 
 整张卡最多 6,000 字符。它优先列出进行中和待办事项、最近修改或读取的文件路径，以及本会话的活动车道和有状态依据的直接子代理；黑板最多保留 8 条未被取代的键、类型和短摘要，正文按需用 `blackboard_read` 取回。验证栏只引用能与当前分支和提交树对应的车道检查，未提交修改不在检查范围内。没有可引用的记录就不显示这一栏：不会重跑测试，也不会把普通 shell 成功当作车道通过。
 
@@ -54,7 +56,7 @@
 
 协调器按 Agent 对象身份隔离，记录 request id、来源、接受位置、配置版本与摘要结果；同一 incarnation 的模型/硬阈值请求合并。`turn/end` 只记事实，绝不在同步 append 发布中压缩或 followup。维护权由 `runMaintenance` 决定，公开 idle 状态并不是锁。
 
-生产两种预设保留 `delegation`/`compaction` 行 id，将 compaction 嵌入 delegation，共享 `compaction`、`toolResultPruner`、`weirCompactionCoordinator` 与编辑锁隔离域；测试镜像同一结构。todo 在决定及消费预算前检查协调器，在 provider retry 定时器执行时重新检查。
+两种生产预设都将 `compaction` 子组嵌入 `delegation`，共享 `compaction`、`toolResultPruner`、`weirCompactionCoordinator` 与 `weirTaskExecution` 的隔离范围；测试镜像同步。[任务自动续推](todo-continuation.md)在判断收尾、预约错误重试和到期投递前检查压缩协调器。
 
 `classifyCompactionOutcome` 保持结构化 code 优先：`busy` 才判 busy，其他 string code 一律 failed；仅缺少 string code 才使用遗留消息匹配。busy 的分类不意味着重试。审计走 cordis + `.weir/audit.jsonl`，不写自定义 Session 事件。
 

@@ -4,7 +4,7 @@
 
 ## 概述
 
-前三个设置分区共享 `weir-settings` 命名空间，每页只保存本页的草稿：「Weir」主页面有 8 个分组；「Weir 模型路由」有 3 个分组；「偏好与品味」分为基本设置和默认折叠的高级设置。`src/settings/sections.js` 的 `FIELDS` 声明了全部 64 个键，其中 51 个属于设置页，13 个仅在配置文件中提供。服务端 schema 与 section 映射由 `FIELDS` 派生；客户端 `GROUPS` 定义页面、分组、显隐和层级，不改变设置的生效语义。
+前三个设置分区共享 `weir-settings` 命名空间，每页只保存本页的草稿：「Weir」主页面有 8 个分组；「Weir 模型路由」有 3 个分组；「偏好与品味」分为基本设置和默认折叠的高级设置。`src/settings/sections.js` 的 `FIELDS` 声明了全部 65 个键，其中 51 个属于设置页，14 个仅在配置文件中提供。服务端 schema 与 section 映射由 `FIELDS` 派生；客户端 `GROUPS` 定义页面、分组、显隐和层级，不改变设置的生效语义。
 
 第四个分区是「自定义模式」／`Weir Modes`（`weir-modes`，order `43`），不计入上述键和分组。Mode Studio 按层显示模式、编辑个人（Profile）及项目（Project）定义，保存、复制和删除均经 `weirModes` 通道直接落到 `.md` 文件。详情见 [自定义模式](custom-modes.md)。
 
@@ -19,7 +19,7 @@
 - **分两步保存模型链**：「取消」只放弃本次列表编辑，不影响页面其他草稿。「应用到草稿」把这组改动放进页面草稿，最后点底部保存栏的「保存」才写入设置。配置键 `delegateCategoryChains` 和 `delegateAgentChains` 及其内容格式不变，无需迁移。
 - **偏好与品味页只留清晰策略**：页面的「基本设置」（`tasteBasics`）只有两个相互独立、默认均开启的布尔开关——`tasteLearningEnabled`（偏好学习、核心品味卡注入与召回）与 `tasteAutoAnswerDefault`（新根会话默认开启自动代答）；「高级设置」（`tasteAdvanced`，默认折叠）收纳可视化 sidecar 模型链编辑器（`TasteChainEditorField` 绑定 `tasteSidecarChain`）、热卡预算（`tasteHotMaxEntries` / `tasteHotMaxTokens`）、宽限期上下限（`tasteGraceMinMs` / `tasteGraceMaxMs`，宿主校验 `min <= max`）与 sidecar 超时（`tasteTimeoutMs`）。折叠只是视觉层：折叠状态下行不挂载，但暂存草稿、待保存项数与保存计划都照常工作，保存条仍会显示并保存折叠区内暂存的项。
 - **条件显隐，即时求值**：细调参数只在其前提成立时出现——翻动总开关（尚未保存）立即显示/隐藏其细调子项；`intentGateProvider/Model/ReasoningEffort`（合并为一行模型选择器）仅在分类器为 `llm` 时出现，`intentGateTimeoutMs` 仅在分类器为 `llm` 或 `jev` 时出现（默认 `regex` 下这一行不存在），`jev*` 仅在 `jev` 时出现；`robashPwsh*`（pwsh 黑白名单）仅在 Windows 宿主出现。隐藏是纯视觉行为：被隐藏条目的已保存值与已暂存草稿都原样保留，后续保存仍按既有契约写入。
-- **配置文件面键不上页面**：四个 `guardMask*` 调参键只通过配置文件调整，详见[压力守卫配置表](context-pressure-guard.md#配置)。其余九个是 `todoErrorBackoffBaseMs`、`todoErrorBackoffCapMs`、`tasteStorePath`、`robashDefaultsPath`、`robashDefaultsReload`、`lspIdleMs`、`lspRequestTimeoutMs`、`lspDiagnosticsWaitMs`、`blackboardWriteTokenTtlMinutes`。例如 `tasteStorePath` 仍需重启才生效。
+- **配置文件面键不上页面**：五个 `guardMask*` 调参键只通过配置文件调整，详见[压力守卫配置表](context-pressure-guard.md#配置)。其余九个是 `todoErrorBackoffBaseMs`、`todoErrorBackoffCapMs`、`tasteStorePath`、`robashDefaultsPath`、`robashDefaultsReload`、`lspIdleMs`、`lspRequestTimeoutMs`、`lspDiagnosticsWaitMs`、`blackboardWriteTokenTtlMinutes`。例如 `tasteStorePath` 仍需重启才生效。
 - **层级缩进**：子设置项紧随父条目渲染，以左侧引导线 + 按深度递增的缩进呈现（如 `notifyMinTurnSeconds` 是 `notifyOnComplete` 的子项、两级嵌套）；父条目隐藏时整个子树随之隐藏。组边界不能被 `parent` 跨过。
 - **环境门控无闪烁**：依赖宿主环境事实（平台）的条目在事实到达前不渲染任何内容；端点请求失败时这些条目保持隐藏，页面其余部分正常可用（控制台警告一次）。
 - **重启标记常驻**：重启生效条目的标签旁常驻「Restart required／需重启」标记，无需先保存。
@@ -35,11 +35,13 @@
 | 分组 | 键 |
 |---|---|
 | 意图分类 | `intentGateClassifier`、`intentGateProvider`、`intentGateModel`、`intentGateReasoningEffort`、`intentGateTimeoutMs`、`jevEndpoint`、`jevModel`、`jevApiKeyEnv` |
-| 自动续推 | `todoEnabled`、`todoMaxConsecutive`、`todoErrorRetryMax` |
+| [任务自动续推](todo-continuation.md) | `todoEnabled`、`todoMaxConsecutive`、`todoErrorRetryMax` |
 | 文件编辑 | `hashlineHideStockEdit` |
 | 偏好与品味 | `tasteStorePath` |
 
 另两个重启生效键 `todoErrorBackoffBaseMs`/`todoErrorBackoffCapMs` 同样带 `restart: true`（改配置文件后仍需重启才生效），但已列为配置文件面键，不在任何设置页渲染；`tasteStorePath` 同为配置文件面键，因此页面可见的重启生效行共 12 行。
+
+任务自动续推随当前会话可用的 Todo / Timeline 生效，无需选择来源。原先关闭的设置保持关闭，不影响官方任务维护和子代理监督。总上限（默认 8）同时计算补推和已投递的错误重试；错误重试还受连续上限（默认 5）限制。关闭开关时隐藏两项上限，已保存的值不因隐藏而重置。
 
 `guardEnabled`、`guardSoftThreshold`、`guardHardThreshold` 是即时生效项：保存后影响下一次 Weir 压力决策，取消旧配置下的待执行请求；不显示需重启标记，混合保存的弹窗只列其他真正需重启键。阈值有限且满足 `0 < soft < hard < 1`，非法组合在宿主 Standard Schema 校验中拒绝，保留原配置和草稿。原生 DSH auto 的静态策略不随这三项重配。
 

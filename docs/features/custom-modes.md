@@ -31,7 +31,9 @@ Weir 有两种自定义模式。**文件模式**可把 Markdown 指令、访问�
 | `architect` | 评估设计与取舍，不实施变更 |
 | `debug` | 先复现，再验证假设和根因；修复后跑回归，清理临时诊断 |
 
-前 3 个模式采用只读工具策略、只读 shell 和只读委派，关闭 Worktree 变更与 todo 自动续推；仍可用 `todo_write` 记计划。`debug` 保留完整工作区工具、shell、委派、Worktree 和 todo 自动续推，不会放宽现有宿主权限。内置定义不能直接编辑，可复制到个人后修改，也可用项目或个人的同名定义覆盖。
+前 3 个模式采用只读工具策略、只读 shell 和只读委派，关闭 Worktree 变更与[任务自动续推](todo-continuation.md)，包括错误重试。`debug` 保留完整工作区工具、shell、委派、Worktree 和任务自动续推，不会放宽现有宿主权限。内置定义不能直接编辑，可复制到个人后修改，也可用项目或个人的同名定义覆盖。
+
+**禁续推不等于禁记计划。** 在宿主和显式策略允许时，`readonly`、`edit-only` 可以用 `timeline_read` / `timeline_pull` 查询计划，也可用 `timeline_tree` / `timeline_tasks` 维护会话计划，与 `todo_write` 同级。不可替换的讨论回复 `timeline_reply` 默认不放行。切回默认模式不会恢复旧的重试预约。原生 Plan 是独立的评审流程，生效或切换待定时都不自动推动实施。
 
 ## 配置
 

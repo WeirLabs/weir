@@ -18,7 +18,7 @@
 | 意图门 | [intent-gate.md](intent-gate.md) | `weir-harness/intent-gate` |
 | 分类委派 | [category-delegation.md](category-delegation.md) | `weir-harness/delegate` |
 | 工具调用与纠错 | [tool-argument-contracts.md](tool-argument-contracts.md) | 工具参数、空值语义、错误恢复与迁移示例 |
-| todo 空转续推 | [todo-continuation.md](todo-continuation.md) | `weir-harness/todo-driver` |
+| 任务自动续推（Todo / Timeline） | [todo-continuation.md](todo-continuation.md) | `weir-harness/todo-driver` |
 | 拉取式后台通知 | [background-notification.md](background-notification.md) | DSH 内建 job 道 + 预设配置 |
 | 上下文压力守卫 | [context-pressure-guard.md](context-pressure-guard.md) | `weir-harness/context-guard` |
 | 锚点编辑 | [hashline-edit.md](hashline-edit.md) | `weir-harness/hashline-edit` |
