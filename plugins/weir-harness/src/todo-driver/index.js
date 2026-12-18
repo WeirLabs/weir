@@ -1,238 +1,360 @@
-// Weir todo driver: continues the session while todos remain unfinished.
-// Normal continuation steers at the sanctioned agent/turn-stopping boundary;
-// the provider-error path schedules a counted, delayed Agent.followup from a
-// timer (never inside an event dispatch — session appends reject reentry).
-// Plain ESM, ctx-only.
-import { createContinuationState, DEFAULTS, isProviderError, renderContinuation } from './state-machine.js'
+// One live driver for both native plans. Never recover execution from history.
+import { createContinuationState, DEFAULTS } from './state-machine.js'
 import { AUDIT_TYPES, createAudit } from '../shared/audit.js'
 import { userTextMessage } from '../shared/user-message.js'
+import { decide, evidenceFor, progressTracker } from './decision.js'
 import { injectOrWarn, isGenuineUserMessage, overlayConfig } from '../shared/runtime-messages.js'
-import { registerStatusProbe } from '../status/bridge.js'
-import { liveProjection } from '../shared/session-state.js'
+import { emitTaskExecutionChanged, onWorktreeQuestionSettled, registerStatusProbe } from '../status/bridge.js'
 import { argumentError, isRecord, nonBlank } from '../shared/tool-arguments.js'
+import { isDelegatedChild } from '../shared/child-scope.js'
+import { createScope, emptyScope } from './scope.js'
 
-const name = 'weir-todo-driver'
-const inject = ['tools', 'agents']
+export const name = 'weir-todo-driver'
+export const inject = ['tools', 'agents', 'sessionProjections']
 
-const STOP_CONTINUATION_DESCRIPTION = `Stop the todo continuation driver for this session. Call this ONLY when remaining todos are genuinely blocked: a decision only the user can make, a missing credential or permission, or repeated identical failures. Provide the concrete reason. Continuation stays off until the user's next message.`
-
-const apply = (ctx, config = {}) => {
+export function apply(ctx, config = {}) {
   const audit = createAudit(ctx)
-  // Settings overlay (absent service = no-op): todoDriver section wins over row config.
   const opts = overlayConfig(ctx, 'todoDriver', config, { defaults: DEFAULTS })
-  /** Per-session continuation states. */
-  const states = new Map()
-  /** Per-session pending delayed-continuation timer handles. */
-  const timers = new Map()
-  const retryDeadlines = new Map()
-  /** Sessions whose current/last turn errored on a provider failure. */
-  const providerErrorPending = new Map()
+  const live = new Map(), listeners = new Set(), disposers = [], disposed = new WeakSet()
+  let closed = false
 
-  function stateOf(sessionId) {
-    let state = states.get(sessionId)
-    if (!state) {
-      state = createContinuationState(opts)
-      states.set(sessionId, state)
+  const child = agent => isDelegatedChild({ agent }) || agent?.session?.header?.origin === 'subagent'
+  const localHandoffs = new WeakMap()
+  function owns(agent) {
+    if (closed || !agent?.session || disposed.has(agent)) return false
+    const { id, header } = agent.session
+    if (header?.origin === 'side' || ctx.agents.get(id) !== agent) return false
+    const registry = ctx.get('agentPresets')
+    const preset = registry?.composedPreset?.(agent.ctx) ?? header?.agentPreset
+    if (preset && preset !== 'weir' && preset !== 'weir-creative') return false
+    const owner = registry?.serviceFor?.(agent, 'weirTaskExecution')
+    if (owner != null) return owner === service
+    // The Host mirror can be preset-free or retain an empty preset for
+    // notification routing. A missing service in a real composition is a veto.
+    if (preset) {
+      const revisions = registry?.inspectCompositions?.(agent.ctx)
+      if (revisions?.length !== 1 || revisions[0].id !== preset || revisions[0].modules?.length !== 0) return false
     }
-    return state
+    return ctx.tools.get('stop_continuation', agent) === stopTool
   }
-
-  function remainingTodos(session) {
-    // RC1 clears todos on turn/start and reports stopped reducers via meta.
-    // Never fall back to scanning historical todo/write events when a projection
-    // registry exists.
-    const projections = ctx.get('sessionProjections')
-    if (projections) {
-      const todos = liveProjection(projections, session, 'todos')
-      return Array.isArray(todos) ? todos.filter((todo) => todo.status !== 'completed').map((todo) => todo.content) : []
+  function lookup(agent) {
+    const row = live.get(agent)
+    return row?.session === agent?.session && owns(agent) ? row : undefined
+  }
+  function cancel(row) {
+    const ticket = row.ticket
+    if (!ticket) return
+    row.ticket = null
+    ticket.cancel?.()
+    emitTaskExecutionChanged(row.agent)
+  }
+  function invalidate(row) {
+    row.snapshot = Symbol('handoff')
+    row.retryWake = row.handoffWake = row.compacting = row.compacted = null
+    cancel(row)
+    for (const listener of [...listeners]) {
+      try { listener(row.agent) } catch { ctx.logger?.warn?.('Task scope listener failed') }
     }
-    const events = session.snapshotEvents?.() ?? []
-    for (let index = events.length - 1; index >= 0; index--) {
-      const event = events[index]
-      if (event.type === 'todo/write' && Array.isArray(event.data?.todos)) {
-        return event.data.todos.filter((todo) => todo.status !== 'completed').map((todo) => todo.content)
+  }
+  function attach(agent) {
+    if (child(agent) || !owns(agent)) {
+      if (live.has(agent)) detach(agent, false)
+      return
+    }
+    if (live.has(agent)) return
+    const row = { agent, session: agent.session, progress: progressTracker(), budget: createContinuationState(opts), snapshot: Symbol('handoff'), interactions: new Set() }
+    row.scope = createScope(ctx, agent, () => invalidate(row))
+    live.set(agent, row)
+    row.scope.sample()
+  }
+  function detach(agent, permanent = true) {
+    const row = live.get(agent)
+    if (permanent) disposed.add(agent)
+    if (!row) return
+    live.delete(agent)
+    invalidate(row)
+  }
+  function bySession(session) {
+    const row = lookup(ctx.agents.get(session.id))
+    return row?.session === session ? row : undefined
+  }
+  const service = {
+    scopeFor(agent) { return lookup(agent)?.scope.read().scope ?? emptyScope() },
+    onScopeChange(listener) {
+      if (!closed) listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    handoffFor(agent) {
+      // A delegated worker owns its local conversation, never a task grant.
+      // The coordinator separately checks its session, input and cancellation.
+      if (child(agent) && owns(agent)) {
+        if (!localHandoffs.has(agent)) localHandoffs.set(agent, Symbol('local handoff'))
+        return { epoch: localHandoffs.get(agent), valid: true, task: null }
       }
-    }
-    return []
+      const row = lookup(agent)
+      if (!row) return { epoch: null, valid: false, task: null }
+      const { scope, todos, pending, problem, cut, pauseResult } = row.scope.read()
+      const evidence = evidenceFor(ctx, row, scope)
+      const valid = row.budget.armed && (!scope.tree || row.currentTurn) && !problem && !pauseResult && !scope.revoked && !cut.planning && !row.queued &&
+        !evidence?.unknown && (!scope.paused.length || !!scope.eligible.length)
+      const task = todos?.length ? { source: 'todo', todos } : scope.tree ? {
+        source: 'timeline', tree: scope.tree, active: scope.active, pending, blocked: scope.blocked, waiting: evidence.waiting.filter(id => scope.eligible.includes(id)),
+      } : null
+      const identity = JSON.stringify([valid, task, scope.paused, evidence?.evidence])
+      if (row.lastHandoff !== identity) row.snapshot = Symbol('handoff')
+      row.lastHandoff = identity
+      return { epoch: row.snapshot, valid, task: valid ? task : null }
+    },
   }
-
-  // Host-plane jobs are scoped to their owning session, not descendant agents.
-  function jobsRunningOf(session) {
-    try {
-      return ctx.get('jobs')?.list(session.id).some((job) => job.status === 'running' || job.status === 'stopping') ?? false
-    } catch (error) {
-      ctx.logger?.warn?.(`todo-driver: could not list jobs for "${session.id}": ${error?.message ?? error}`)
-      return false
+  ctx.reflect.provide('weirTaskExecution', service)
+  const on = (event, fn) => disposers.push(ctx.on(event, fn))
+  on('agent/created', ({ agent }) => { attach(agent) })
+  // Blank live sessions can join a revision after agent/created. Selection
+  // broadcasts are also used for refresh: never reset an unchanged owner.
+  on('agent-preset/selected', id => { attach(ctx.agents.get(id)) })
+  on('agent/disposed', ({ agent }) => { detach(agent) })
+  on('session/disposed', session => {
+    for (const row of live.values()) if (row.session === session) detach(row.agent)
+  })
+  on('tools/change', () => {
+    for (const row of live.values()) {
+      try { if (lookup(row.agent)) row.scope.sample() } catch { cancel(row) }
     }
-  }
-
-  function cancelTimer(sessionId) {
-    const handle = timers.get(sessionId)
-    if (handle !== undefined) {
-      clearTimeout(handle)
-      timers.delete(sessionId)
-      retryDeadlines.delete(sessionId)
+  })
+  on('tools/pre-execute', (exec, next) => {
+    const row = lookup(exec.agent)
+    if (row?.currentTurn || exec.name === 'todo_write') row?.scope.begin(exec)
+    return next()
+  })
+  on('tools/result', (exec, result) => {
+    const row = lookup(exec.agent)
+    if (!row) return
+    if (exec.name === 'timeline_pull' || exec.name === 'timeline_read') {
+      try {
+        const read = row.scope.read()
+        row.progress.checked(exec, result, read, evidenceFor(ctx, row, read.scope))
+      } catch { /* A malformed read cannot certify a dependency check. */ }
+      return
     }
+    try { row.scope.finish(exec, result) } catch { row.scope.interrupt() }
+  })
+  disposers.push(ctx.sessionProjections.onChanged?.((session, key) => {
+    if (!['timeline', 'plan', 'weirMode', 'todos', 'userQuestions'].includes(key)) return
+    const row = bySession(session)
+    if (!row) return
+    const cut = row.scope.sample()
+    if (cut.interaction !== false) cancel(row)
+  }))
+  function decision(row, read, phase) {
+    try { return decide(ctx, row, read, opts, phase) }
+    catch { return { state: 'unknown', reason: 'evidence' } }
   }
-
-  const modeBlocks = agent => agent && ctx.get?.('weirModes')?.todoDriverEnabledFor(agent) === false
-  const compactionBlocks = (agent) => agent && ctx.get?.('weirCompactionCoordinator')?.blocksContinuation(agent) === true
-  function inboxHasPendingUserInput(agent) {
-    try {
-      const queues = [agent?.inbox?.nextTurn, agent?.inbox?.nextStep]
-      for (const queue of queues) {
-        if (!Array.isArray(queue)) continue
-        for (const message of queue) {
-          if (isGenuineUserMessage(message)) return true
-        }
-      }
-      return false
-    } catch {
-      return false
-    }
+  function freeze(row, reason, notice, state = 'failed') {
+    row.stopKind = reason
+    row.stopState = state
+    row.budget.onStopContinuation(notice)
+    row.scope.interrupt()
+    audit(row.session, AUDIT_TYPES.continuationBlocked, { notice })
+    ctx.logger?.warn?.(`todo-driver: ${notice}`)
   }
-
-  /** Delayed followup continuation for the provider-error path. */
-  function scheduleRetry(session, delayMs) {
+  function deliver(row, verdict, retry) {
+    const { agent } = row
+    const message = userTextMessage(verdict.message, 'weir-todo-driver')
+    row.sending = message.id
+    if (retry) row.retryWake = message.id
+    // RC2 steer/followup are synchronous void methods. Verify this precise
+    // message in the insertion event or queue, not the method's return value.
+    const sent = injectOrWarn(ctx, `todo-driver: could not ${retry ? 'queue' : 'steer'} continuation for "${agent.id}"`, () => {
+      if (retry) agent.followup(message)
+      else agent.steer(message)
+      return row.inserted === message.id || [...agent.inbox.nextTurn, ...agent.inbox.nextStep].some(item => item.id === message.id)
+    })
+    row.sending = null
+    if (row.inserted === message.id || sent) {
+      row.budget.delivered(retry)
+      if (!retry) row.progress.sent()
+    } else freeze(row, 'delivery', 'Task continuation delivery was not confirmed.')
+    emitTaskExecutionChanged(agent)
+  }
+  function schedule(row, delay, read, verdict) {
+    const { agent } = row
+    const ticket = { at: Date.now() + delay }
     const fire = () => {
-      cancelTimer(session.id)
-      const agent = ctx.agents.get(session.id)
-      if (!agent || modeBlocks(agent) || inboxHasPendingUserInput(agent)) return
-      const remaining = remainingTodos(session)
-      if (remaining.length === 0) return
-      if (!stateOf(session.id).armed) return
-      if (jobsRunningOf(agent.session)) return
-      if (compactionBlocks(agent)) return
-      injectOrWarn(ctx, `todo-driver: could not queue continuation for "${session.id}"`, () => {
-        agent.followup(userTextMessage(renderContinuation(remaining), 'weir-todo-driver'))
-      })
+      if (row.ticket !== ticket) return
+      row.ticket = null
+      try {
+        if (!lookup(agent) || agent.status !== 'idle') return
+        const current = row.scope.read()
+        if (current.version !== read.version) return
+        const next = decision(row, current, 'retry')
+        if (next.message && next.message === verdict.message && row.scope.version === read.version && !row.ticket) deliver(row, next, true)
+      } finally { emitTaskExecutionChanged(agent) }
     }
-    cancelTimer(session.id)
-    const setTimer = ctx.setTimeout ?? globalThis.setTimeout
-    timers.set(session.id, setTimer(fire, Math.max(0, delayMs)))
-    retryDeadlines.set(session.id, Date.now() + Math.max(0, delayMs))
+    row.ticket = ticket
+    try {
+      ticket.cancel = ctx.get('timer').timeout(fire, Math.max(0, delay))
+      emitTaskExecutionChanged(agent)
+    } catch { cancel(row) }
   }
-
-  // The sanctioned continuation boundary: steer and the turn runs on.
-  function continueAtBoundary({ agent, signal }) {
-    if (modeBlocks(agent) || compactionBlocks(agent)) return
-    if (!opts.enabled) return
-    const state = stateOf(agent.id)
-    const remaining = remainingTodos(agent.session)
-    const decision = state.decideAtTurnStopping({
-      todosRemain: remaining.length > 0,
-      jobsRunning: jobsRunningOf(agent.session),
-      signal,
-      error: providerErrorPending.get(agent.id),
-    })
-    if (decision.kind !== 'continue') return
-    injectOrWarn(ctx, `todo-driver: could not steer continuation for "${agent.id}"`, () => {
-      agent.steer(userTextMessage(renderContinuation(remaining), 'weir-todo-driver'))
-    })
-  }
-  ctx.on('agent/turn-stopping', (payload) => {
-    const coordinator = ctx.get?.('weirCompactionCoordinator')
-    if (!coordinator) return continueAtBoundary(payload)
-    // Evaluate before spending any budget, independently of listener order.
-    return Promise.resolve(coordinator.evaluateBoundary(payload.agent, payload.signal))
-      .then(() => continueAtBoundary(payload))
+  on('agent/inbox/inserted', ({ agent, message }) => {
+    const row = lookup(agent)
+    if (!row) return
+    if (row.sending === message.id) { row.inserted = message.id; return }
+    if (message.source?.kind === 'weir-context-guard' && row.compacted && row.compacted === row.scope.version) {
+      row.handoffWake = message.id
+      row.compacted = null
+    }
+    if (isGenuineUserMessage(message)) {
+      row.queued = true
+      row.scope.interrupt(true)
+    }
+    cancel(row)
   })
-
-  // Mark provider failures as they happen; the turn boundary owns the retry.
-  ctx.on('agent/error', ({ agent, error }) => {
-    if (isProviderError(error)) providerErrorPending.set(agent.id, error)
+  on('agent/error', ({ agent, error }) => {
+    const row = lookup(agent)
+    if (row) row.error = error
   })
-
-  // Bookkeeping from the durable turn/end reason feed.
-  ctx.on('session/event', (session, event) => {
-    if (event.type === 'user/message') {
-      // Only genuine user input (source.kind 'user') rearms; all runtime injections are skipped.
-      if (isGenuineUserMessage(event)) {
-        cancelTimer(session.id)
-        providerErrorPending.delete(session.id)
-        stateOf(session.id).onUserMessage()
+  on('agent/turn-stopping', async ({ agent, turn, signal }) => {
+    const row = lookup(agent)
+    if (!row || row.turn !== turn || row.ended || row.evaluating) return
+    const before = row.scope.read()
+    row.evaluating = true
+    try {
+      const coordinator = ctx.get('weirCompactionCoordinator')
+      if (coordinator) await coordinator.evaluateBoundary(agent, signal)
+    } catch { return } finally { row.evaluating = false }
+    if (lookup(agent) !== row || row.ended || row.turn !== turn) return
+    const read = row.scope.read()
+    const eligible = !signal?.aborted && !row.error && !row.ticket && before.version === read.version
+    const verdict = eligible && decision(row, read, 'boundary')
+    const result = row.budget.decideAtTurnStopping({ signal, error: row.error, eligible: !!verdict?.message })
+    if (!row.budget.armed && !row.stopKind) {
+      row.stopKind = 'interrupt'
+      row.scope.interrupt()
+    }
+    if (result.kind === 'continue' && row.scope.version === read.version) deliver(row, verdict, false)
+    else if (result.kind === 'blocked') freeze(row, 'budget', 'Task continuation budget exhausted.', 'blocked')
+    else if (verdict?.state === 'stalled') freeze(row, 'progress', 'No new progress after task review.', 'stalled')
+  })
+  on('worktree/question', (session, question) => {
+    const row = bySession(session)
+    if (row) { row.interactions.add(question); cancel(row) }
+  })
+  disposers.push(onWorktreeQuestionSettled((id, question) => lookup(ctx.agents.get(id))?.interactions.delete(question)))
+  on('session/event', (session, event) => {
+    if (event.type === 'turn/start') attach(ctx.agents.get(session.id))
+    const row = bySession(session)
+    if (!row) return
+    const data = event.data
+    switch (event.type) {
+      case 'user/message':
+        if (!isGenuineUserMessage(event)) {
+          if (row.currentTurn || row.ended || !data.id) break
+          const kind = data.source?.kind
+          if (kind === 'weir-todo-driver' && row.retryWake === data.id ||
+            kind === 'weir-context-guard' && row.handoffWake === data.id) row.currentTurn = true
+          else if (['tool-jobs', 'subagent-settled', 'weir-delegate'].includes(kind)) {
+            // A label is not proof of delivery. Require fresh contributions
+            // certified by the delegation owner against this exact grant.
+            const facts = evidenceFor(ctx, row, row.scope.read().scope)
+            if (facts && !facts.unknown && facts.evidence.some(key => !row.previousEvidence?.has(key))) row.currentTurn = true
+          }
+          if (row.currentTurn) row.retryWake = row.handoffWake = null
+          break
+        }
+        row.currentTurn = true
+        row.queued = false
+        row.stopKind = row.stopState = row.error = null
+        row.budget.onUserMessage()
+        row.progress = progressTracker()
+        row.scope.reset()
+        break
+      case 'turn/start':
+        row.turn = data.turn
+        row.currentTurn = false
+        row.compacted = row.compacting = null
+        row.ended = false
+        row.error = null
+        row.compaction = false
+        cancel(row)
+        row.scope.newTurn()
+        break
+      case 'compaction/start':
+        row.compacting = row.currentTurn && { id: data.compactionId, version: row.scope.version }
+        break
+      case 'compaction/end':
+        if (data.compactionId && row.compacting?.id === data.compactionId && !data.error) row.compacted = row.compacting.version
+        row.compacting = null
+        break
+      case 'step/start': row.scope.step(); break
+      case 'todo/write': row.scope.wrote(); break
+      case 'approval/asked': row.interactions.add(data.id); cancel(row); break
+      case 'approval/decided': row.interactions.delete(data.id); break
+      case 'tool/call':
+        if (['ask_user_question', 'exit_plan_mode'].includes(data.name)) row.interactions.add(data.callId)
+        break
+      case 'tool/result': row.interactions.delete(data.message.toolCallId); break
+      case 'turn/end': {
+        if (row.turn !== data.turn || row.ended) return
+        row.ended = true
+        const read = row.scope.read()
+        row.previousEvidence = new Set(evidenceFor(ctx, row, read.scope)?.evidence)
+        row.retryWake = row.handoffWake = null
+        const verdict = data.reason?.kind === 'error' && decision(row, read, 'reserve')
+        const result = row.budget.decideTurnEnd(data.reason, !!verdict?.message)
+        if (!row.budget.armed && !row.stopKind) {
+          row.stopKind = 'interrupt'
+          row.scope.interrupt()
+        }
+        if (result.kind === 'blocked') freeze(row, 'budget', result.notice)
+        if (result.kind === 'continue' && read.version === row.scope.version) schedule(row, result.delayMs, read, verdict)
+        break
       }
-      return
-    }
-    if (event.type !== 'turn/end') return
-    if (!opts.enabled) return
-    const reason = event.data?.reason
-    if (reason?.kind !== 'aborted' && modeBlocks(ctx.agents.get(session.id))) {
-      cancelTimer(session.id)
-      providerErrorPending.delete(session.id)
-      return
-    }
-    // Cancellation bookkeeping wins; all other counters freeze while yielding.
-    if (reason?.kind !== 'aborted' && compactionBlocks(ctx.agents.get(session.id))) {
-      cancelTimer(session.id)
-      return
-    }
-    const state = stateOf(session.id)
-    const decision = state.decideTurnEnd(reason, remainingTodos(session).length > 0)
-    if (reason?.kind !== 'error') providerErrorPending.delete(session.id)
-    if (decision.kind === 'continue') {
-      scheduleRetry(session, decision.delayMs)
-    } else if (decision.kind === 'blocked') {
-      audit(session, AUDIT_TYPES.continuationBlocked, { notice: decision.notice })
-      ctx.logger?.warn?.(`todo-driver: ${decision.notice}`)
     }
   })
-
-  ctx.tools.register({
+  const stopTool = {
     name: 'stop_continuation',
-    description: STOP_CONTINUATION_DESCRIPTION,
+    description: `Stop automatic task continuation only for a genuine overall blocker such as missing permission, a user decision or repeated identical failures. Continue independent authorized work first. Supply a concrete reason. This does not pause a tree or suppress settlement notices. New user input permits reassessment, not automatic resumption.`,
     parameters: {
-      type: 'object',
-      properties: {
-        reason: { type: 'string', description: 'State the concrete blocker in a non-blank string.' },
-      },
-      required: ['reason'],
+      type: 'object', properties: { reason: { type: 'string', description: 'State the concrete blocker in a non-blank string.' } }, required: ['reason'],
     },
-    output: {
-      schema: { type: 'object' },
-      render: (_args, value) => [{ type: 'text', text: `Continuation stopped: ${value.reason}` }],
-    },
+    output: { schema: { type: 'object' }, render: (_args, value) => [{ type: 'text', text: `Continuation stopped: ${value.reason}` }] },
     async execute(args, exec) {
-      if (!exec.agent) throw new Error('stop_continuation requires an owning agent session')
       if (!isRecord(args) || !nonBlank(args.reason)) {
         throw argumentError('STOP_CONTINUATION_INVALID_REASON',
           ['Supply an object with reason: a non-blank string describing the concrete blocker.'],
           'This request did not stop continuation.')
       }
+      const row = lookup(exec.agent)
+      if (!row || exec.signal?.aborted) throw Error('stop_continuation requires a live owning main agent')
       const reason = args.reason.trim()
-      stateOf(exec.agent.id).onStopContinuation(reason)
-      cancelTimer(exec.agent.id)
-      providerErrorPending.delete(exec.agent.id)
-      audit(exec.agent.session, AUDIT_TYPES.continuationStop, { reason })
+      if (row.budget.armed) {
+        row.stopKind = 'stop'
+        row.budget.onStopContinuation(reason)
+        row.scope.interrupt()
+        audit(row.session, AUDIT_TYPES.continuationStop, { reason })
+      }
       return { stopped: true, reason }
     },
-  })
-
-  const offStatusProbe = registerStatusProbe('todoDriver', ({ agent, sessionId }) => {
-    if (!agent || ctx.agents.get(sessionId) !== agent) return null
-    const state = states.get(sessionId)
-    const retryAt = retryDeadlines.get(sessionId) ?? null
-    return {
-      enabled: opts.enabled, armed: state?.armed ?? true, consecutive: state?.consecutive ?? 0,
-      maxConsecutive: opts.maxConsecutive, retrying: retryAt !== null, retryAt,
-      pausedReason: state?.stopReason ?? null,
-    }
-  })
-  const offDisposed = ctx.on('agent/disposed', ({ agent }) => {
-    cancelTimer(agent.id)
-    states.delete(agent.id)
-    providerErrorPending.delete(agent.id)
-  })
-  // Dispose: drop all pending timers.
+  }
+  ctx.tools.register(stopTool)
+  disposers.push(registerStatusProbe('todoDriver', ({ agent, sessionId, session }) => {
+    const row = lookup(agent)
+    if (!row || row.session !== session || session.id !== sessionId) return null
+    const read = row.scope.inspect()
+    const { source, todos, scope } = read
+    const retrying = !!row.ticket && !read.problem && !read.cut.disabled && read.cut.planning === false
+    const { state, reason } = retrying ? { state: 'retrying', reason: 'provider' } : decision(row, read, 'status')
+    const { armed, consecutive, stopReason, errorStreak } = row.budget
+    return { enabled: opts.enabled, armed, consecutive, maxConsecutive: opts.maxConsecutive,
+      retrying, retryAt: retrying ? row.ticket.at : null, pausedReason: stopReason,
+      source, todos: todos?.length ? { total: todos.length, completed: todos.filter(t => t.status === 'completed').length } : null,
+      retryCount: errorStreak, state, reason, unresolved: !['idle', 'done'].includes(state) && (state !== 'disabled' || !!scope.tree || !!todos?.some(t => t.status !== 'completed')) }
+  }))
   return () => {
-    offStatusProbe()
-    if (typeof offDisposed === 'function') offDisposed()
-    for (const handle of timers.values()) clearTimeout(handle)
-    timers.clear()
-    retryDeadlines.clear()
-    states.clear()
-    providerErrorPending.clear()
+    closed = true
+    for (const agent of live.keys()) detach(agent)
+    listeners.clear()
+    for (const dispose of disposers.splice(0)) dispose?.()
   }
 }
-
-export { name, inject, apply }

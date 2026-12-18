@@ -53,3 +53,22 @@ test('the mounted supervision probe never rehydrates and terminal facts notify a
     assert.equal(catalogReads, 1)
   } finally { mount.dispose() }
 })
+
+test('task changes identify the precise live instance without reading probes or disturbing peers', async () => {
+  const { onTaskExecutionChanged, emitTaskExecutionChanged } = await import('../src/status/bridge.js')
+  const agent = { id: 'root' }, seen = []
+  let reads = 0
+  registerStatusProbe('todoDriver', () => { reads++; return null })
+  onTaskExecutionChanged(() => { throw Error('observer failed') })
+  const off = onTaskExecutionChanged(instance => seen.push(instance))
+  assert.deepEqual(seen, [])
+  emitTaskExecutionChanged(agent)
+  off(); off()
+  emitTaskExecutionChanged({ ...agent })
+  onTaskExecutionChanged(instance => seen.push(instance))
+  clearStatusBridge()
+  emitTaskExecutionChanged(agent)
+  assert.equal(reads, 0)
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0], agent)
+})

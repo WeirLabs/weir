@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { apply as delegate } from '../../src/delegate/index.js'
-import { apply as todoDriver } from '../../src/todo-driver/index.js'
+import { harness } from '../helpers/task-execution.js'
 
 test('delegation guidance and admission share the current ceiling', async () => {
   let ceiling = 'readonly-only', render
@@ -22,29 +22,18 @@ test('delegation guidance and admission share the current ceiling', async () => 
   dispose()
 })
 
-test('mode suppression does not consume the continuation cap, including on provider errors', () => {
-  let enabled = true, steered = 0, retries = 0
-  const listeners = new Map()
-  const session = { id: 's', snapshotEvents: () => [{ type: 'todo/write', data: { todos: [{ status: 'pending', content: 'Task' }] } }] }
-  const agent = { id: 's', session, steer: () => { steered++ }, followup: () => { retries++ } }
-  const timers = []
-  const ctx = { get: key => key === 'weirModes' ? { todoDriverEnabledFor: () => enabled } : undefined, agents: { get: () => agent }, on: (event, fn) => listeners.set(event, fn),
-    tools: { register() {} }, setTimeout: fn => { timers.push(fn); return 1 } }
-  const dispose = todoDriver(ctx, { maxConsecutive: 2 })
-  const stop = () => listeners.get('agent/turn-stopping')({ agent })
-  const error = () => listeners.get('session/event')(session, { type: 'turn/end', data: { reason: { kind: 'error', error: { status: 503 } } } })
-  stop()
+test('mode suppression preserves delivery budget; a full cap cannot reserve a retry', async t => {
+  const h = harness(t, { timeline: false, list: true, config: { maxConsecutive: 2 } })
+  let enabled = true
+  h.services.weirModes = { todoDriverEnabledFor: () => enabled }
+  h.write(); await h.boundary()
   enabled = false
-  stop(); error()
-  assert.equal(steered, 1)
-  assert.equal(timers.length, 0)
+  h.start('runtime'); h.write(); await h.boundary(); h.end()
+  assert.equal(h.steers.length, 1)
+  assert.equal(h.timers.length, 0)
   enabled = true
-  stop(); stop()
-  assert.equal(steered, 2)
-  error()
-  assert.equal(timers.length, 1)
-  enabled = false
-  timers[0]()
-  assert.equal(retries, 0)
-  dispose()
+  h.start('runtime'); h.write(); await h.boundary(); h.agent.inbox.nextStep = []; h.end()
+  assert.equal(h.steers.length, 2)
+  assert.equal(h.timers.length, 0)
+  assert.equal(h.status().consecutive, 2)
 })

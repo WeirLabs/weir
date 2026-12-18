@@ -198,7 +198,7 @@
 
                     Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
 
-                    The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
+                    The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not mirror an unapproved plan into a checklist or task tree. Submit the plan only through exit_plan_mode. Reserve implementation tracking for approved execution.
 
                     Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
 
@@ -213,6 +213,7 @@
               toolResultPruner: true
               weirCompactionCoordinator: true
               weirSupervisionEvidence: true
+              weirTaskExecution: true
               # Worktree lanes service: provider (worktree) and consumer
               # (delegate) share this realm (S24 / S26 S-A).
               weirWorktreeLanes: true
@@ -265,7 +266,7 @@
               # 会话黑板：会话级 KV + 写入权仲裁 + 五个模型工具（提供 weirBlackboard 服务）
               - id: blackboard
                 name: 'weir-harness/blackboard'
-              # F4 todo 续推：空转续推 + 用户打断/供应商错误语义 + 逃生舱
+              # F4 任务续推：空转续推 + 用户打断/供应商错误语义 + 逃生舱
               - id: todo-driver
                 name: 'weir-harness/todo-driver'
               # 文件租约（编辑锁新实现）：进程内共享一个租约 client，发布五个所有权
@@ -405,7 +406,7 @@
 
                     Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
 
-                    The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
+                    The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not mirror an unapproved plan into a checklist or task tree. Submit the plan only through exit_plan_mode. Reserve implementation tracking for approved execution.
 
                     Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
 
@@ -420,6 +421,7 @@
               toolResultPruner: true
               weirCompactionCoordinator: true
               weirSupervisionEvidence: true
+              weirTaskExecution: true
               weirWorktreeLanes: true
               weirBlackboard: true
               weirModes: true
