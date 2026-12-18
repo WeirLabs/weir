@@ -2,6 +2,63 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { active, harness, todo } from './helpers/task-execution.js'
 import { readStatusProbe } from '../src/status/bridge.js'
+import { createTimelineEvidence } from '../src/delegate/timeline-evidence.js'
+
+test('stopped Todo attribution retains neither counters nor a fallback to Timeline', async t => {
+  const h = harness(t, { list: true })
+  h.write(); await h.stop('waiting for permission')
+  assert.equal(h.status().source, 'todo')
+  assert.equal(h.status().todos, null)
+  assert.equal(h.handoff().valid, false)
+  h.tools.delete('todo_write'); h.handlers['tools/change']()
+  assert.equal(h.status().source, null)
+  h.start()
+  assert.equal(h.status().source, 'timeline')
+})
+
+for (const policy of ['mode', 'disabled']) test(`${policy} permits accepted closure but never dispatches review`, async t => {
+  const h = harness(t, { config: { enabled: policy === 'mode' } })
+  if (policy === 'mode') h.services.weirModes = { todoDriverEnabledFor: () => false }
+  h.event('step/start', {})
+  h.tree(); h.patch([active('T')])
+  assert.deepEqual(h.scope().eligible, ['T'])
+  await h.boundary()
+  assert.equal(h.status().reason, policy)
+  const facts = h.services.weirSupervisionEvidence.tasksFor()
+  h.services.weirSupervisionEvidence.tasksFor = () => facts
+  facts.review.push('T')
+  h.patch([{ id: 'T', status: 'done', done: [1, 1] }])
+  await h.boundary(); h.end()
+  assert.equal(h.status().unresolved, true)
+  assert.equal(h.steers.length + h.timers.length, 0)
+  facts.review.length = 0
+  assert.equal(h.status().state, 'done')
+  assert.equal(h.status().unresolved, false)
+})
+
+for (const enabled of [true, false]) test(`verified Timeline completion survives background bash (enabled=${enabled})`, async t => {
+  const h = harness(t, { config: { enabled } })
+  const jobs = []
+  h.services.jobs.list = () => jobs
+  const evidence = createTimelineEvidence({ get: key => h.services[key], on() {} }, h.api.scopeFor)
+  t.after(evidence.dispose)
+  h.services.weirSupervisionEvidence = evidence
+  h.tree(); h.patch([active('T')])
+  const job = { owner: h.agent.id, id: 'shell', kind: 'bash', status: 'running' }
+  if (enabled) jobs.push(job)
+  await h.boundary()
+  assert.equal(h.steers.length, 0)
+  assert.equal(h.status().unresolved, true)
+  h.patch([{ id: 'T', note: 'verified', status: 'done', done: [1, 1] }])
+  h.end({ kind: 'completed' })
+  assert.equal(h.status().state, 'done')
+  assert.equal(h.status().unresolved, false)
+  jobs.splice(0, jobs.length, { ...job, kind: 'subagent' })
+  assert.equal(h.status().unresolved, true)
+  jobs.length = 0
+  h.services.weirSupervisionEvidence = undefined
+  assert.equal(h.status().unresolved, true)
+})
 
 test('both tools prefer Timeline; current Todo wins over history only until actual tree uptake', t => {
   const h = harness(t, { list: true })
@@ -525,4 +582,49 @@ test('a paused assignment remains paused when a settlement notice supplies no fr
   assert.equal(h.status().state, 'paused')
   assert.equal(h.status().unresolved, true)
   assert.equal(h.steers.length, 0)
+})
+
+for (const delivery of ['unknown', 'answered', 'sending']) test(`fresh tree pause outlives grant but not subsequent questions: ${delivery}`, async t => {
+  const h = work(t)
+  h.end()
+  const insert = () => h.insert({ id: 'official', source: { kind: 'user' } })
+  if (delivery === 'unknown') insert()
+  const pause = control(h, 'pause', null, 'sending')
+  if (delivery !== 'unknown') insert()
+  h.start()
+  pause.delivery = delivery === 'answered' ? 'accepted' : delivery
+  if (delivery === 'answered') pause.outcome = { status: 'answered' }
+  h.publish(); await h.step(); h.end({ kind: 'completed' })
+  assert.equal(h.scope().tree, null)
+  assert.equal(h.status().state, 'paused')
+  assert.equal(h.status().unresolved, true)
+  assert.equal(h.handoff().valid, false)
+  h.timers[0].fire()
+  assert.equal(h.followups.length + h.steers.length, 0)
+  h.start(); await h.step(); h.end({ kind: 'completed' })
+  assert.equal(h.status().unresolved, false)
+})
+
+test('a concurrent done write cannot conceal a tree pause', t => {
+  const h = harness(t)
+  h.tree(); h.patch([active('T')])
+  h.patch([{ id: 'T', status: 'done', done: [1, 1] }], { beforeResult: () => control(h, 'pause') })
+  assert.equal(h.status().state, 'paused')
+  assert.equal(h.status().unresolved, true)
+  assert.equal(h.handoff().valid, false)
+})
+
+for (const target of ['inside', 'outside']) test(`reply-only pause checks the granted leaves: ${target}`, async t => {
+  const h = harness(t)
+  h.tree(); h.patch([active('inside'), active('outside')]); h.start()
+  h.patch([{ id: 'inside', status: 'active', note: 'only this leaf' }])
+  assert.deepEqual(h.scope().eligible, ['inside'])
+  h.end({ kind: 'completed' })
+  const pause = control(h, 'pause', target, 'sending')
+  h.insert({ id: 'control', source: { kind: 'user' } }); h.start()
+  pause.delivery = 'unknown'; pause.outcome = { status: 'answered' }; h.publish()
+  await h.boundary(); h.end({ kind: 'completed' })
+  assert.equal(h.status().state, target === 'inside' ? 'paused' : 'idle')
+  assert.equal(h.scope().tree, null)
+  assert.equal(h.steers.length + h.followups.length, 0)
 })

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createHandlerRecorder, createSpawnHarness, createSpawnSurface } from './helpers/spawn-harness.js'
+import { harness as driver, active } from './helpers/task-execution.js'
 import { createDelegateTool } from '../src/delegate/tool.js'
 import { apply } from '../src/delegate/index.js'
 import { apply as mountWorktree } from '../src/worktree/index.js'
@@ -452,4 +453,155 @@ test('real land attempt requires actual merge even after failed preflight, decli
   await h.call('worktree_land', { lane })
   assert.equal(sh(f.repo, 'show', 'HEAD:a.txt'), 'delivery')
   assert.deepEqual(await accept(), [])
+})
+
+for (const whole of [true, false]) test(`unbound escalation after grant reset respects whole-tree pause only: ${whole}`, async t => {
+  const d = driver(t)
+  d.tree(); d.patch([active('T')])
+  const h = harness({ result: () => {
+    if (d.view.annotations.length) return { stopReason: 'completed', output: [] }
+    const target = whole ? { kind: 'tree', tree: 'A' } : { kind: 'task', tree: 'A', task: 'T' }
+    d.view.annotations.push({ id: 'pause', target,
+      control: { action: 'pause', delivery: 'sending', outcome: null } })
+    d.publish(); d.insert({ id: 'notice', source: { kind: 'user' } }); d.start()
+    if (!whole) d.patch([{ id: 'T', status: 'paused', note: 'held' }])
+    return { stopReason: 'completed', output: [{ type: 'text', text: 'ESCALATE: deep-plus\nfirst findings' }] }
+  } })
+  h.deps.scopeFor = d.scope
+  const result = await h.run(item)
+  assert.equal(d.scope().tree, null)
+  if (!whole) return assert.equal(h.children.length, 2)
+  assert.equal(h.children.length, 1)
+  assert.match(h.render(result), /first findings/)
+  assert.match(h.render(result), /Escalation withheld/)
+})
+
+async function backgroundDeep(d, assignment = {}) {
+  const first = Promise.withResolvers(), running = Promise.withResolvers()
+  let done
+  const h = createSpawnHarness({ result: spec => spec.label.endsWith('(escalated)')
+    ? { stopReason: 'completed', output: [{ type: 'text', text: 'verified' }] } : first.promise })
+  h.deps.scopeFor = d.api.scopeFor
+  h.deps.jobs = { start(spec) {
+    done = spec.run({ id: 'job', updateProgress: running.resolve }).done
+    return 'job'
+  } }
+  await createDelegateTool(h.deps).execute({ ...item, ...assignment, run_in_background: true }, { agent: d.agent })
+  await running.promise
+  assert.equal(h.spawned.length, 1)
+  return { ...h, escalate() {
+    first.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'ESCALATE: deep-plus\nfirst findings' }] })
+    return done
+  } }
+}
+
+for (const phase of ['off', 'active', 'pending', 'unknown', 'routing', 'reserved']) {
+  test(`unbound background escalation rechecks native Plan: ${phase}`, async t => {
+    const d = driver(t)
+    if (phase !== 'pending') { d.tree(); d.patch([active('T')]) }
+    const h = await backgroundDeep(d)
+    const switchPlan = () => {
+      if (phase === 'unknown') d.overrides.plan = { error: true }
+      else d.values.plan[phase === 'pending' ? 'pending' : 'active'] = true
+      d.publish('plan')
+    }
+    if (phase === 'routing') {
+      const resolve = h.deps.resolveTarget
+      h.deps.resolveTarget = async (...args) => { const target = await resolve(...args); switchPlan(); return target }
+    } else if (phase === 'reserved') {
+      h.deps.tasteBroker = () => ({ renderChildSlice: async () => { switchPlan(); return '' } })
+    } else if (phase !== 'off') switchPlan()
+    const end = await h.escalate()
+    assert.equal(h.spawned.length, phase === 'off' ? 2 : 1)
+    if (phase === 'off') assert.equal(end.result, 'verified')
+    else assert.match(end.detail, /first findings\nEscalation withheld/)
+  })
+}
+
+for (const whole of [true, false]) test(`late unbound escalation after independent question, whole-tree pause: ${whole}`, async t => {
+  const d = driver(t)
+  d.tree(); d.patch([active('T')])
+  const old = await backgroundDeep(d)
+  d.end({ kind: 'completed' })
+  const target = whole ? { kind: 'tree', tree: 'A' } : { kind: 'task', tree: 'A', task: 'T' }
+  const control = { action: 'pause', delivery: 'sending', outcome: null }
+  d.view.annotations.push({ id: 'pause', target, control })
+  d.publish(); d.insert({ id: 'notice', source: { kind: 'user' } }); d.start()
+  control.delivery = 'accepted'
+  d.patch([{ id: 'T', status: 'paused', note: 'held' }], { beforeResult: () => { control.outcome = { status: 'applied' } } })
+  d.end({ kind: 'completed' })
+  assert.equal(d.status().state, 'paused')
+  d.start(); await d.boundary(); d.end({ kind: 'completed' })
+  assert.equal(d.status().unresolved, false)
+  const result = await old.escalate()
+  assert.equal(old.spawned.length, whole ? 1 : 2)
+  if (whole) assert.match(result.detail, /first findings\nEscalation withheld/)
+  else assert.equal(result.result, 'verified')
+
+  d.start()
+  const fresh = await backgroundDeep(d)
+  assert.equal((await fresh.escalate()).result, 'verified')
+  assert.equal(fresh.spawned.length, 2)
+})
+
+for (const change of ['branch', 'plan', 'unmounted', 'broken']) test(`unbound escalation during ${change} transition`, async t => {
+  const d = driver(t)
+  d.tree(); d.patch([active('T')])
+  const h = await backgroundDeep(d)
+  if (change === 'branch') {
+    d.view.annotations.push({ id: 'branch', target: { kind: 'task', tree: 'A', task: 'T' },
+      control: { action: 'pause', delivery: 'sending', outcome: null } })
+    d.publish()
+  } else if (change === 'plan') {
+    d.values.plan.active = true; d.publish('plan')
+    d.values.plan.active = false; d.publish('plan'); d.start()
+  } else if (change === 'broken') {
+    d.overrides.timeline = { error: true }; d.publish()
+    delete d.overrides.timeline; d.publish(); d.start()
+  } else d.dispose()
+  const result = await h.escalate()
+  assert.equal(h.spawned.length, change === 'branch' ? 2 : 1)
+  if (change !== 'branch') assert.match(result.detail, /Escalation withheld/)
+})
+
+for (const change of ['ordinary', 'branch', 'tree', 'active', 'pending', 'projection', 'withdrawn', 'switched', 'stop', 'idle']) {
+  for (const first of ['input', 'control']) test(`queued unbound escalation: ${change}, ${first} first`, async t => {
+    const d = driver(t)
+    d.tree(); d.patch([active('T')])
+    const h = await backgroundDeep(d)
+    const enqueue = () => d.insert({ id: 'notice', source: { kind: 'user' } })
+    if (first === 'input') enqueue()
+    if (change === 'branch' || change === 'tree') {
+      const target = change === 'tree' ? { kind: 'tree', tree: 'A' } : { kind: 'task', tree: 'A', task: 'T' }
+      d.view.annotations.push({ id: 'pause', target, control: { action: 'pause', delivery: 'sending', outcome: null } })
+      d.publish()
+    } else if (change === 'active' || change === 'pending') {
+      d.values.plan[change] = true; d.publish('plan')
+    } else if (change === 'projection') {
+      d.overrides.timeline = { error: true }; d.publish()
+    } else if (change === 'withdrawn') {
+      d.tools.delete('timeline_tasks'); d.publish()
+    } else if (change === 'switched') d.tree('B')
+    else if (change === 'stop') await d.stop('Stopped')
+    else if (change === 'idle') d.end({ kind: 'completed' })
+    if (first === 'control') enqueue()
+    const result = await h.escalate()
+    assert.equal(d.scope().revoked, true)
+    assert.equal(d.scope().tree, null)
+    const allowed = ['ordinary', 'branch', 'idle'].includes(change)
+    assert.equal(h.spawned.length, allowed ? 2 : 1)
+    if (allowed) assert.equal(result.result, 'verified')
+    else assert.match(result.detail, /first findings\nEscalation withheld/)
+    d.start()
+    assert.equal(d.scope().tree, null)
+  })
+}
+
+test('queued user input still fences a previously bound escalation', async t => {
+  const d = driver(t)
+  d.tree(); d.patch([active('T')])
+  const h = await backgroundDeep(d, { timeline: { tree: 'A', tasks: ['T'] } })
+  d.insert({ id: 'notice', source: { kind: 'user' } })
+  assert.match((await h.escalate()).result, /first findings\nEscalation withheld/)
+  assert.equal(h.spawned.length, 1)
 })

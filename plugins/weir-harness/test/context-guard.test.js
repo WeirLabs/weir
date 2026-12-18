@@ -130,7 +130,7 @@ describe('context-guard plugin', () => {
     let route = { provider: 'mock', model: 'test', contextWindow: options.window ?? 100000 }, header
     const contents = (message) => message.content.filter(block => block.type === 'text').map(block => block.text).join('')
     const price = (message) => 4 + Math.ceil(contents(message).length / 4)
-    const session = {
+    const session = options.shared?.session ?? {
       id: 's1', seq: 10, firstLiveSeq: 10, header: options.masking ? { id: 's1', createdAt: 1 } : { cwd: '/workspace' },
       surface: { replaceGeneration: 0, contentGeneration: 0, nodes: [] },
       requestContext: () => route,
@@ -151,7 +151,7 @@ describe('context-guard plugin', () => {
         return committed
       },
     }
-    const agent = {
+    const agent = options.shared?.agent ?? {
       id: 's1', session, get status() { return phase === 'maintenance' ? 'idle' : phase },
       inject(message) { if (publishing) throw new Error('append reentry'); injected.push(message) },
       followup(message) { if (publishing) throw new Error('append reentry'); followups.push(message) },
@@ -188,7 +188,7 @@ describe('context-guard plugin', () => {
           return hit
         },
       },
-      agents: { get: (id) => agents.get(id) },
+      agents: options.shared?.ctx.agents ?? { get: (id) => agents.get(id) },
       tokenMeter: { estimateMessage: price, measure(current) {
         assert.equal(current, session)
         measurements.push({ revision: session.seq, tokens })
@@ -276,6 +276,55 @@ describe('context-guard plugin', () => {
     }
   }
 
+  it('accepts the exact Host mirror tool only for an empty or preset-free composition', async () => {
+    const h = harness()
+    const dispose = await h.mounted
+    try {
+      const read = () => readStatusProbe('contextGuard', { agent: h.agent, sessionId: h.session.id })
+      const modules = []
+      h.services.agentPresets = {
+        composedPreset: () => 'weir', serviceFor: () => undefined,
+        inspectCompositions: () => [{ id: 'weir', modules }],
+      }
+      assert.equal(read()?.compactionState, 'idle')
+      modules.push({ moduleName: 'other' })
+      assert.equal(read(), null)
+      modules.pop()
+      h.ctx.tools.get = () => ({ name: 'compact_context' })
+      assert.equal(read(), null)
+    } finally { dispose() }
+  })
+  for (const ownerFirst of [false, true]) {
+    it(`reads pending from the retained coordinator (owner registered ${ownerFirst ? 'first' : 'last'})`, async () => {
+      const first = harness()
+      const second = harness(0.5, { shared: first })
+      const [owner, other] = ownerFirst ? [first, second] : [second, first]
+      const { agent, session } = first
+      const target = { agent, session, sessionId: session.id }
+      const read = overrides => readStatusProbe('contextGuard', { ...target, ...overrides })
+      const dispose = await Promise.all([first.mounted, second.mounted])
+      try {
+        const registry = {
+          composedPreset: () => 'weir-creative',
+          serviceFor: (current, key) => current === agent ? owner.services[key] : undefined,
+        }
+        for (const mount of [owner, other]) mount.services.agentPresets = registry
+        await owner.event('turn/start', { turn: 1 })
+        await owner.event('user/message', { source: { kind: 'user' } }, { surfaceOp: 'append' })
+        assert.equal((await owner.request()).queued, true)
+        owner.ctx.tools.get = () => undefined
+        assert.equal(read()?.compactionState, 'pending')
+        assert.equal(read({ session: { ...session } }), null)
+        assert.equal(read({ sessionId: 'other' }), null)
+        registry.serviceFor = (_, key) => other.services[key]
+        assert.equal(read()?.compactionState, 'idle')
+        registry.serviceFor = () => undefined
+        assert.equal(read(), null)
+      } finally {
+        for (const off of dispose) off()
+      }
+    })
+  }
   async function nativeCheckpoint(h, { id = 'native', turn = 2, sourceCommandId, error, checkpoint = true } = {}) {
     const start = h.session.seq
     await h.event('user/message', { source: { kind: 'user' } }, { surfaceOp: 'append' })

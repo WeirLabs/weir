@@ -33,7 +33,7 @@ const apply = (ctx) => {
     const agent = context?.agent, session = agent?.session
     if (session?.header?.origin === 'subagent') return ''
     const task = session && readStatusProbe('todoDriver', { agent, session, sessionId: session.id })
-    return DOCTRINE + taskGuidance(task?.reason === 'plan' ? null : task?.source)
+    return DOCTRINE + taskGuidance(task?.armed && task.reason !== 'plan' ? task.source : null)
   })
   return () => {
     disposeSection()

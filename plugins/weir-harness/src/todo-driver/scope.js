@@ -36,12 +36,39 @@ function paused(tree, id, resumed) {
   return held
 }
 
+// Veto evidence only: a queued notice may arrive before its pause is visible.
+// Keep the affected leaf identities, not their paths or an executable grant.
+function runnableLeaves(target, tree) {
+  const ids = []
+  for (const [id, path] of target.paths) {
+    if (path === tree.paths.get(id) && present(tree, id) && runnable(tree.tasks.get(id).status)) ids.push(id)
+  }
+  return ids
+}
+
 export function createScope(ctx, agent, invalidate) {
   let epoch = token(), version = token(), input = false, owner = null, draft = null, grant = null
   let revoked = false, fault = null, previous, todoValue, writeCount = 0
   const calls = new Map(), seen = new Set(), freshControls = new Set(), resumed = new Set()
   let knownControls = new Set(), resumeRequests = new Set(), staleStep = false
-  let pauseResult = false, pendingResume = null
+  let pauseResult = false, pendingResume = null, interruptedTree = null
+  let freshPause = null, treePause = false
+  // An unassigned deep worker can outlive the turn and its grant. Rotate only
+  // on a veto, never on ordinary input or a task-level pause.
+  let escalationEpoch = token(), queuedEscalation = null
+  // Terminal attribution is for inspect() only. Never retain paths or Todo content.
+  let terminal = null
+  function sourceLost(source, cut) {
+    if (source === 'timeline') return !cut.view || !same(previous.definitions, cut.definitions)
+    return source === 'todo' && (cut.todos === undefined || previous.todo !== cut.todo || (!previous.timeline && cut.timeline))
+  }
+  function targetChanged(target, tree) {
+    return target && (target.id !== tree?.id || target.createdAt !== tree.createdAt)
+  }
+  function terminalSource(cut) {
+    if (!terminal || cut.planning !== false || sourceLost(terminal.source, cut)) return null
+    return terminal.source === 'timeline' && targetChanged(terminal, cut.view.selected) ? null : terminal.source
+  }
 
   function touch(replace = false) {
     if (replace) epoch = token()
@@ -51,6 +78,7 @@ export function createScope(ctx, agent, invalidate) {
   }
   function revoke(reason, transition = false) {
     revoked = !!owner || !!grant || revoked
+    if (reason) escalationEpoch = token()
     owner = draft = grant = todoValue = null
     if (!transition) calls.clear()
     else for (const [key, call] of calls) {
@@ -64,7 +92,12 @@ export function createScope(ctx, agent, invalidate) {
   }
   function reset() {
     input = true
-    pauseResult = false
+    queuedEscalation = null
+    terminal = null
+    treePause = freshPause === 'tree'
+    pauseResult = freshPause !== null
+    freshPause = null
+    interruptedTree = null
     revoked = false
     owner = draft = grant = todoValue = fault = null
     resumeRequests = new Set(freshControls)
@@ -72,9 +105,20 @@ export function createScope(ctx, agent, invalidate) {
     calls.clear()
     touch(true)
   }
-  function interrupt(queued = false) {
+  function interrupt(kind = 'invalid') {
+    const queued = kind === 'queued'
+    // Queueing retires the main grant, not an already valid unbound dispatch.
+    // Repeated inserts must never capture a replacement epoch after a veto.
+    if (queued && input) queuedEscalation = describe(previous).scope.escalationEpoch
     input = false
-    if (!queued) freshControls.clear()
+    terminal = kind === 'terminal' && owner ? { source: owner, id: grant?.id, createdAt: grant?.createdAt } : null
+    if (queued && grant) interruptedTree = { id: grant.id, createdAt: grant.createdAt, leaves: runnableLeaves(grant, previous.view.selected) }
+    if (!queued) {
+      escalationEpoch = token()
+      interruptedTree = null
+      freshPause = null
+      freshControls.clear()
+    }
     resumeRequests.clear()
     revoke(null)
   }
@@ -88,23 +132,36 @@ export function createScope(ctx, agent, invalidate) {
 
   function sample(targetTree = undefined) {
     const cut = readCut(ctx, agent, previous?.view, targetTree)
+    if (terminal && !terminalSource(cut)) terminal = null
     const tree = cut.view?.selected
     if (cut.view) {
       const ids = new Set()
+      const target = grant ?? interruptedTree
+      if (target && !targetChanged(target, tree)) {
+        const pauses = tree.controls.filter(c => c.action === 'pause' && !knownControls.has(c.id))
+        if (pauses.some(c => c.root === null)) {
+          freshPause = 'tree'
+          escalationEpoch = token()
+        } else if (pauses.length && !freshPause) {
+          const leaves = target.leaves ?? runnableLeaves(target, tree)
+          if (leaves.some(id => present(tree, id) && pauses.some(c => covers(c, tree.paths.get(id)))) &&
+              leaves.every(id => present(tree, id) && paused(tree, id, resumed))) freshPause = 'branch'
+        }
+      }
       for (const candidate of cut.view.trees.values()) for (const control of candidate.controls) {
         ids.add(control.id)
         if (previous?.view && !knownControls.has(control.id) && control.action === 'resume' && control.status === null) freshControls.add(control.id)
       }
       knownControls = ids
     }
+    const lost = sourceLost(owner, cut)
     const prior = previous
     previous = cut
     if (prior) {
       const changed = !same(prior.definitions, cut.definitions) || prior.todo !== cut.todo
       const policy = cut.planning !== prior.planning || cut.disabled !== prior.disabled
-      const lost = owner === 'timeline' && (!cut.view || !same(prior.definitions, cut.definitions)) ||
-        owner === 'todo' && (cut.todos === undefined || prior.todo !== cut.todo || (!prior.timeline && cut.timeline))
       if (changed || policy) staleStep = true
+      if (policy || changed || prior.view && !cut.view || targetChanged(interruptedTree, tree)) escalationEpoch = token()
       if (lost || cut.planning !== false && owner) revoke(cut.planning ? 'plan' : 'source')
       else if (policy || changed) {
         calls.clear()
@@ -113,7 +170,7 @@ export function createScope(ctx, agent, invalidate) {
       }
     }
     if (draft && (draft.id !== tree?.id || draft.createdAt !== tree.createdAt)) draft = null
-    if (grant && (grant.id !== tree?.id || grant.createdAt !== tree.createdAt)) revoke('scope', tree?.id ?? false)
+    if (targetChanged(grant, tree)) revoke('scope', tree?.id ?? false)
     if (grant) {
       const controls = controlsOf(tree)
       if (!same(grant.controls, controls.slice(0, grant.controls.length))) revoke('projection')
@@ -137,6 +194,8 @@ export function createScope(ctx, agent, invalidate) {
   function take(tree, allowed, whole = false) {
     grant = { id: tree.id, createdAt: tree.createdAt, whole, controls: controlsOf(tree),
       paths: new Map([...allowed].map(id => [id, tree.paths.get(id)])) }
+    freshPause = null
+    treePause = pauseResult = false
     owner = 'timeline'; fault = draft = todoValue = null; revoked = false
     touch(true)
   }
@@ -167,16 +226,17 @@ export function createScope(ctx, agent, invalidate) {
   function inspect() {
     const cut = readCut(ctx, agent, previous?.view)
     const tree = cut.view?.selected
-    if (grant && (!tree || !same(previous.definitions, cut.definitions) || tree.id !== grant.id || tree.createdAt !== grant.createdAt) ||
-        owner === 'todo' && (previous.todo !== cut.todo || cut.todos === undefined)) {
+    if (sourceLost(owner, cut) || targetChanged(grant, tree)) {
       return { cut, scope: emptyScope(epoch), source: null, todos: null, problem: 'source' }
     }
-    return describe(cut)
+    const read = describe(cut)
+    return terminal ? { ...read, source: terminalSource(cut) } : read
   }
   function describe(cut) {
-    const source = owner ?? (cut.timeline && cut.view ? 'timeline' : cut.todo && cut.todos !== undefined && !cut.partial ? 'todo' : null)
+    const preferred = cut.timeline ? (cut.view ? 'timeline' : null) : cut.todo && cut.todos !== undefined && !cut.partial ? 'todo' : null
+    const source = fault || revoked || cut.planning === null ? null : owner ?? preferred
     const problem = cut.planning === null ? 'projection' : fault ?? (!source && (cut.partial || cut.timeline || cut.todo) ? 'source' : null)
-    const scope = emptyScope(epoch, revoked || !!problem || !input)
+    const scope = emptyScope(epoch, revoked || !!problem || !input || cut.planning !== false)
     const pending = []
     if (grant && !problem && input) {
       const tree = cut.view.selected
@@ -184,8 +244,7 @@ export function createScope(ctx, agent, invalidate) {
       for (const id of grant.paths.keys()) {
         if (!present(tree, id)) continue
         const { status } = tree.tasks.get(id)
-        if (status === 'done') scope.done.push(id)
-        else if (paused(tree, id, resumed)) scope.paused.push(id)
+        if (paused(tree, id, resumed)) scope.paused.push(id)
         else if (status === 'pending') pending.push(id)
         else scope[status].push(id)
       }
@@ -193,7 +252,11 @@ export function createScope(ctx, agent, invalidate) {
       if (!grant.paths.size) scope.revoked = true
     }
     const todos = owner === 'todo' && JSON.stringify(cut.todos) === todoValue ? cut.todos : null
-    return { source, scope, pending, todos, problem, version, cut, pauseResult: pauseResult && !owner }
+    // A fresh whole-tree veto applies even before the grant is reset. It
+    // must not follow a new delegation made after an independent question.
+    const queued = queuedEscalation === escalationEpoch && cut.planning === false
+    scope.escalationEpoch = (scope.revoked && !queued) || treePause || freshPause === 'tree' ? null : escalationEpoch
+    return { source, scope, pending, todos, problem, version, cut, pauseResult: !owner && (freshPause !== null || pauseResult) }
   }
   function begin(exec) {
     if (!writers.includes(exec.name) || !input || !exec.callId || exec.parent || exec.rootCallId !== exec.callId) return

@@ -22,11 +22,11 @@ export function evidenceFor(ctx, row, scope) {
   return { unknown: true, waiting: [] }
 }
 
-function runningJobs(ctx, row, strict) {
+function runningJobs(ctx, row, strict, closing) {
   try {
     const jobs = ctx.get('jobs')?.list(row.session.id)
     if (Array.isArray(jobs)) return jobs.some(job => (job.owner == null || job.owner === row.session.id) &&
-      ['running', 'stopping'].includes(job.status))
+      ['running', 'stopping'].includes(job.status) && (!closing || job.kind !== 'bash'))
   } catch (error) {
     ctx.logger?.warn?.(`todo-driver: could not list jobs for "${row.session.id}": ${error?.message ?? error}`)
   }
@@ -109,7 +109,9 @@ export function decide(ctx, row, read, opts, phase) {
   if (read.pauseResult || scope.paused.length && !scope.eligible.length && !scope.blocked.length && !scope.done.length) {
     return verdict('paused', 'pause')
   }
-  if (!opts.enabled || cut.disabled) return verdict('disabled', cut.disabled ? 'mode' : 'disabled')
+  const closing = scope.done.length && !scope.eligible.length && !scope.blocked.length && !scope.paused.length
+  const disabled = cut.disabled ? 'mode' : !opts.enabled ? 'disabled' : null
+  if (disabled && !closing) return verdict('disabled', disabled)
   if (!scope.tree && !todos?.length) return verdict('idle')
   if (cut.interaction === null) return unknown('interaction')
   if (cut.interaction || row.interactions.size) return wait('interaction')
@@ -119,16 +121,18 @@ export function decide(ctx, row, read, opts, phase) {
   if (phase !== 'status') row.compaction = !!ctx.get('weirCompactionCoordinator')?.blocksContinuation(agent)
   if (row.compaction) return wait('compaction')
   if (row.sending) return wait('busy')
-  const jobs = runningJobs(ctx, row, !!scope.tree)
   if (source === 'todo') {
     const remaining = todos.filter(t => t.status !== 'completed').map(t => t.content)
     if (!remaining.length) return verdict('done')
-    if (jobs) return wait('jobs')
+    if (runningJobs(ctx, row, false, false)) return wait('jobs')
     return verdict('active', null, { message: renderContinuation(remaining, cut.stop) })
   }
   if (!row.currentTurn) return wait('input')
   const facts = evidenceFor(ctx, row, scope)
+  // A shell can compete with a review, but cannot own an accepted result.
+  const jobs = runningJobs(ctx, row, true, closing && !facts.review?.length)
   if (facts.unknown || jobs === null) return unknown('evidence')
+  if (disabled && facts.review.length) return verdict('disabled', disabled)
   if (phase !== 'status') progress.observe(read, facts)
   const review = [...scope.done, ...scope.eligible].filter(id => facts.review.includes(id))
   const recheck = scope.blocked.filter(id => progress.dependencies.has(id) && facts.recheck.includes(id))

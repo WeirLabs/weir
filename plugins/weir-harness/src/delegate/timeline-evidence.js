@@ -272,9 +272,11 @@ export function createTimelineEvidence(ctx, scopeFor, receiptFor) {
     // Active/pending, lack of an owner and disjoint paths are NOT independence.
     const rows = parents.get(parent)
     const owned = id => rows?.get(id)?.assignment.epoch === scope.epoch
+    // A resident shell blocks new work, not an already accepted scope.
+    const closing = scope.done.length && !scope.eligible.length && !scope.blocked.length && !scope.paused.length && !review.size
     const unassigned = supervision?.statusFor({ agent: parent })?.children.some(member => member.status === 'running' && !owned(member.id)) ||
       ctx.get('agents').list().some(agent => agent.session.header?.parentSession === parent.id && agent.status === 'running' && !owned(agent.id)) ||
-      [...jobs.values()].some(job => activeJob(job) && ![...(rows?.values() ?? [])].some(row => row.jobId === job.id && owned(row.id)))
+      [...jobs.values()].some(job => activeJob(job) && (!closing || job.kind !== 'bash') && ![...(rows?.values() ?? [])].some(row => row.jobId === job.id && owned(row.id)))
     if (unassigned) for (const id of eligible) if (!scope.paused.includes(id)) waiting.add(id)
     // Only review an actual delivery beside still-busy, disjoint peers of
     // that same concurrent dispatch. No independence for a follow-up run,
