@@ -177,3 +177,56 @@ test('Job identity follows escalation; successful output pull must precede accep
   h.scope.epoch = {}
   assert.deepEqual(h.facts().evidence, [])
 })
+
+function end(h, agent, kind, text, turn = 1) {
+  const feed = (type, data) => h.handlers['session/event'](agent.session, { type, data: { ...data, turn } })
+  if (text) feed('assistant/message', { message: { content: [{ type: 'text', text }] } })
+  agent.status = 'idle'
+  feed('turn/end', { reason: { kind } })
+}
+
+test('backoff pause blocks in place, without spending an attempt, stale timers or lane release', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const h = mounted(t)
+  const settled = []
+  h.services.weirWorktreeLanes = { enabled: () => true,
+    prepareBind: async () => ({ lane: { id: 'lane' }, spec: { laneId: 'lane' }, commit() {} }),
+    childSettled: async id => settled.push(id) }
+  const result = await h.run({ ...item, timeline: ref('a'), mode: 'continuable', worktree: 'lane' })
+  const id = result.members[0].id
+  const agent = h.agents.get(id)
+  end(h, agent, 'error')
+  assert.deepEqual(h.facts().waiting, ['a'])
+  h.scope.paused.push('a'); h.change()
+  assert.equal(h.evidence.childStatusFor(parent, id), 'blocked')
+  await assert.rejects(h.call('resume_agent', { agent: id, context: 'continue' }), /paused/)
+  assert.deepEqual(settled, [])
+  h.scope.paused = []; h.scope.epoch = {}; h.change()
+  assert.equal(h.sent.length, 0)
+  await h.call('resume_agent', { agent: id, context: 'explicit' })
+  assert.deepEqual(h.facts().waiting, ['a'])
+  t.mock.timers.tick(30001)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(h.sent.length, 1)
+  assert.deepEqual(settled, [])
+  end(h, agent, 'completed', 'STATUS: completed\nREPORT: delivered', 2)
+  h.handlers['agent/disposed']({ agent })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(settled, [id])
+})
+
+test('running mixed assignment yields on the next step; unrelated and unbound members can nudge', async t => {
+  const h = mounted(t)
+  await h.run({ group: 'g', tasks: [{ ...item, timeline: ref('a','b') }, { ...item, timeline: ref('b') }, item] })
+  const [first, other, ordinary] = h.children.map(child => child.agent)
+  const step = agent => h.handlers['agent/pre-step']({ agent }, async () => ({ kind: 'enter', messages: [], startsRequestSeries: true }))
+  h.scope.paused.push('a'); h.change()
+  const [held] = await step(first)
+  assert.equal(held.startsRequestSeries, true)
+  assert.match(held.messages[0].content[0].text, /paused.*report/i)
+  assert.equal((await step(other))[0].messages.length, 0)
+  for (const child of [first, other, ordinary]) end(h, child, 'completed')
+  assert.equal(h.evidence.childStatusFor(parent, first.id), 'blocked')
+  assert.deepEqual(h.sent.map(entry => entry.id), [other.id, ordinary.id])
+  assert.deepEqual(h.facts().waiting, ['b'])
+})

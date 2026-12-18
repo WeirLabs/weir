@@ -74,7 +74,12 @@ const apply = (ctx, config = {}) => {
   const receiptPolicy = { agents, categories: { ...DEFAULT_CATEGORIES, ...(config.categories ?? {}) }, shellName: overlay.shellName }
   const replayStore = createChildReplayStore(ctx.get?.('profileContext'))
   const scopeFor = agent => ctx.get?.('weirTaskExecution')?.scopeFor(agent)
-  const timeline = createTimelineEvidence(ctx, scopeFor)
+  const timeline = createTimelineEvidence(ctx, scopeFor, (parent, id) => {
+    if (!ctx.get?.('profileContext')) return
+    const receipt = replayStore.read(id, parent.session.header?.cwd)
+    if (receipt?.timeline && !validReceipt(receipt, id, parent.id, receiptPolicy)) throw new Error('Invalid Timeline replay receipt')
+    return receipt
+  })
   const mount = mountSupervision({
     timeline,
     ctx,
@@ -90,6 +95,7 @@ const apply = (ctx, config = {}) => {
     },
   })
   const { coordinatorFor } = mount
+  const offScope = timeline.observe(mount.hold)
   // Delivery companion in the existing delegation realm. The mount checks
   // the exact live parent, not just a reusable session id.
   ctx.reflect?.provide?.('weirSupervisionEvidence', { childStatusFor: mount.childStatusFor, tasksFor: timeline.tasksFor, tasksUpdated: timeline.tasksUpdated })
@@ -151,6 +157,7 @@ const apply = (ctx, config = {}) => {
     lanes,
     ...receiptPolicy,
     replayStore,
+    authorizeReplay: timeline.authorizeReplay,
     presetOf: (agent) => ctx.get?.('agentPresets')?.presetForSession?.(agent.session) ?? undefined,
     notifyRefusal: (parentId, message) => {
       const parent = ctx.get?.('agents')?.get?.(parentId)
@@ -233,6 +240,7 @@ const apply = (ctx, config = {}) => {
     offStatusProbe()
     offModeGuard()
     mount.dispose()
+    offScope?.()
     timeline.dispose()
     composition.dispose()
   }

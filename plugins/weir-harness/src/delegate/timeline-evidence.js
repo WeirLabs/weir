@@ -1,13 +1,100 @@
 // Live, exact-agent evidence. Receipts constrain replays; they never populate this
 // index. A dispatch gets one contribution per item, not per label or group name.
-import { holdReason, readScope } from './timeline.js'
+import { userTextMessage } from '../shared/user-message.js'
+import { assertCurrent, holdReason, readScope } from './timeline.js'
 
 const activeJob = job => ['running', 'stopping'].includes(job?.status)
 const unavailable = () => ({ unknown: true, waiting: [], review: [], evidence: [], independent: [], recheck: [] })
 
-export function createTimelineEvidence(ctx, scopeFor) {
+export function createTimelineEvidence(ctx, scopeFor, receiptFor) {
   const parents = new Map()
-  const current = agent => ctx.get('agents')?.get(agent.id) === agent
+  let disposed = false
+  const current = agent => !disposed && ctx.get('agents')?.get(agent.id) === agent
+  function reason(parent, id) {
+    const row = parents.get(parent)?.get(id)
+    if (!row) return
+    const { assignment } = row
+    return assignment.held ??= holdReason(assignment, readScope(scopeFor, parent))
+  }
+  function observe(hold) {
+    return ctx.inject?.(['weirTaskExecution'], scope => {
+      function changed(parent, withdrawn = false) {
+        const rows = parents.get(parent)
+        if (!rows) return
+        const live = withdrawn ? null : readScope(scopeFor, parent)
+        for (const row of rows.values()) {
+          const why = holdReason(row.assignment, live)
+          if (!why) continue
+          row.assignment.held = why
+          if (row.channel === 'supervised') hold(parent, row.id, why)
+        }
+      }
+      const off = scope.weirTaskExecution.onScopeChange(changed)
+      return () => {
+        off()
+        for (const parent of parents.keys()) changed(parent, true)
+      }
+    })
+  }
+  function authorizeReplay(agent, receipt) {
+    const parent = ctx.get('agents')?.get(receipt.parentId)
+    const row = parents.get(parent)?.get(agent.id)
+    if (!row || JSON.stringify(row.assignment.ref) !== JSON.stringify(receipt.timeline) ||
+        row.channel === 'one-shot' || (row.channel === 'supervised' && row.status !== 'running')) {
+      throw new Error('No live Timeline assignment; authorize the work and resume explicitly')
+    }
+    assertCurrent(row.assignment, { scopeFor }, parent)
+  }
+  function restore(parent, children) {
+    for (const child of children) {
+      let receipt
+      try { receipt = receiptFor(parent, child.id) } catch { continue }
+      if (!receipt?.timeline || receipt.lane !== 'supervised') continue
+      if (child.status === 'running' && !ctx.get('agents')?.get(child.id)) {
+        child.status = 'blocked'
+        child.report = 'Timeline execution not restored; confirm scope before explicit resume.'
+      }
+    }
+  }
+  function prepareResume(parent, id) {
+    const prior = parents.get(parent)?.get(id)
+    const receipt = prior ? null : receiptFor(parent, id)
+    const ref = prior?.assignment.ref ?? receipt?.timeline
+    if (!ref) return
+    const assignment = { ref, epoch: readScope(scopeFor, parent)?.epoch, path: 'resume_agent' }
+    const check = () => assertCurrent(assignment, { scopeFor }, parent)
+    check()
+    const row = publish(parent, { assignment }, { id }, 'supervised')
+    if (!row) throw new Error('Timeline parent unavailable')
+    row.run = (prior?.run ?? 0) + 1
+    row.lane = prior?.lane ?? (!receipt?.readOnly ? receipt?.worktree?.laneId : undefined)
+    return { check, rollback() {
+      const rows = parents.get(parent)
+      if (rows?.get(id) !== row) return
+      if (prior) rows.set(id, prior)
+      else rows.delete(id)
+    } }
+  }
+  function childOf(agent) {
+    const parentId = agent?.session?.header?.parentSession
+    if (!parentId) return
+    const parent = ctx.get('agents')?.get(parentId)
+    if (parents.get(parent)?.has(agent.id)) return parent
+  }
+  const offStep = ctx.on('agent/pre-step', async ({ agent }, next) => {
+    const decision = await next()
+    if (decision.kind !== 'enter') return decision
+    const parent = childOf(agent)
+    const why = parent && reason(parent, agent.id)
+    if (!why) return decision
+    const message = userTextMessage(`${why}. Stop work on this entire assignment now. Do not call tools. Report completed evidence and the blocker through your existing final report contract.`, 'weir-supervision')
+    return { ...decision, messages: [...decision.messages, message] }
+  })
+  const offGuard = ctx.tools?.guard?.(exec => {
+    const parent = childOf(exec.agent)
+    const why = parent && reason(parent, exec.agent.id)
+    if (why) return `${why}. Stop and report to the parent.`
+  })
   function publish(parent, item, started, channel, binding, jobId) {
     if (!item.assignment || !current(parent)) return
     let rows = parents.get(parent)
@@ -86,6 +173,6 @@ export function createTimelineEvidence(ctx, scopeFor) {
     try { snapshot(parent, scope, ids) } catch { /* Absent proof cannot accept a contribution. */ }
   }
   const offDisposed = ctx.on('agent/disposed', ({ agent }) => { parents.delete(agent) })
-  return { publish, replace, settle, tasksFor, tasksUpdated,
-    dispose() { offResult?.(); offDisposed?.(); parents.clear() } }
+  return { observe, authorizeReplay, restore, prepareResume, reason, publish, replace, settle, tasksFor, tasksUpdated,
+    dispose() { disposed = true; offGuard?.(); offStep?.(); offResult?.(); offDisposed?.(); parents.clear() } }
 }

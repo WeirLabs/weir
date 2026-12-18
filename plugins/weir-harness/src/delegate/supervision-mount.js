@@ -111,6 +111,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
       ...(pending?.events.filter(([session]) => session.id !== id).map(([session]) => session.id) ?? []),
     ])
     entry?.disposeDelivery()
+    entry?.coordinator.dispose()
     pending?.disposeDelivery?.()
     coordinators.delete(id)
     pendingCoordinators.delete(id)
@@ -159,17 +160,20 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
     build.disposeDelivery = delivery.dispose
     const coordinator = createGroupCoordinator(
       {
-        sendTo: async (childId, text) => {
-          await ctx.subagents.sendMessage(parent, childId, [{ type: 'text', text }], { signal: new AbortController().signal })
+        holdReason: childId => timeline?.reason(parent, childId),
+        prepareResume: childId => timeline?.prepareResume(parent, childId),
+        sendTo: async (childId, text, signal) => {
+          await ctx.subagents.sendMessage(parent, childId, [{ type: 'text', text }], { signal })
         },
-        resumeTo: (childId, text) =>
-          ctx.subagents.sendMessage(parent, childId, [{ type: 'text', text }], { signal: new AbortController().signal }),
+        resumeTo: (childId, text, signal) =>
+          ctx.subagents.sendMessage(parent, childId, [{ type: 'text', text }], { signal }),
         interruptChild: (childId) => {
           ctx.subagents.interrupt(childId, { kind: 'ancestor', agent: parent })
         },
         schedule: (delayMs, fn) => {
           const timer = setTimeout(() => { if (isCurrent()) fn() }, delayMs)
           timer.unref?.()
+          return () => clearTimeout(timer)
         },
         onAudit: (note) => {
           audit(parent.session, AUDIT_TYPES.supervision, { note })
@@ -219,6 +223,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
       if (!facts.has(fact.childId)) facts.set(fact.childId, fact)
     }
     coordinator.setSupervision(supervisionNow())
+    timeline?.restore(parent, state.children)
     coordinator.hydrate(state)
     coordinators.set(parent.id, { coordinator, parent, disposeDelivery: delivery.dispose })
     for (const [session, event] of events) onSessionEvent(session, event)
@@ -324,6 +329,9 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
       }
       return
     }
+    const runtime = quiescence.get(session.id)
+    if (runtime?.agent?.session?.id && runtime.agent.session !== session) return
+    if (event?.type === 'turn/start') entry.coordinator.beginTurn(session.id)
     if (event?.type === 'assistant/message') {
       const text = contentText(event.data?.message?.content)
       entry.coordinator.noteAssistantText(session.id, text)
@@ -359,7 +367,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
   const dispose = () => {
     offSettings?.()
     for (const off of [offCreated, offDisposed, offEnd, offSession]) if (typeof off === 'function') off()
-    for (const entry of coordinators.values()) entry.disposeDelivery()
+    for (const entry of coordinators.values()) { entry.coordinator.dispose(); entry.disposeDelivery() }
     for (const build of pendingCoordinators.values()) build.disposeDelivery?.()
     coordinators.clear()
     pendingCoordinators.clear()
@@ -386,7 +394,11 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
     const { children, groups } = entry?.coordinator.snapshot() ?? { children: [], groups: [] }
     return { children, groups, spawns: [...(spawns?.values() ?? [])].map(fact => ({ ...fact })) }
   }
-  return { coordinatorFor, childStatusFor, statusFor, noteSpawnFact, dispose }
+  function hold(parent, id, reason) {
+    const entry = coordinators.get(parent.id)
+    if (entry?.parent === parent) entry.coordinator.hold(id, reason)
+  }
+  return { hold, coordinatorFor, childStatusFor, statusFor, noteSpawnFact, dispose }
 }
 
 // Read only the child's own latest matched turn. The installed host persists
