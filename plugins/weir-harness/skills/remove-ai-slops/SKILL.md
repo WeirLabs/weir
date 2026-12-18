@@ -113,9 +113,18 @@ A pass is complete only when all applicable gates are green. Skip gates that are
 
 ## Process
 
-### Phase 0: Plan with todo_write
+### Phase 0: Track the cleanup
 
-Create todos for all phases below. Mark `in_progress` one at a time.
+All phases, including delegation, are subject to your role, available tools and
+permissions. In Plan mode wait for approval before tracking or starting
+implementation. Workers report evidence to the parent instead of maintaining
+its plan.
+
+Use one tracker for the goal: follow its current owner; for new work prefer
+Timeline if writable, otherwise Todo if writable. Never mirror between them.
+With neither writable, outline the phases in your response. Register the
+phases below before starting, within the authorized scope. Start one phase
+at a time and close it only after checking its evidence.
 
 ### Phase 1: Determine scope
 

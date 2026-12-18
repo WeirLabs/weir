@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { discoverSkillInventory, resolveSkillRoots } from '../../src/capabilities/skill-inventory.js'
 import { createSkillSelectionProvider } from '../../src/capabilities/skill-selection-provider.js'
 import { createModeSkills, registerModePrompt } from '../../src/modes/prompt.js'
@@ -79,5 +80,32 @@ test('real selected Skill files carry per-field display precedence through list 
     const { active } = foldModeState(running, { type: 'command/done', data: { commandId: 'pin', ...result } })
     assert.equal(active.id, name)
     assert.deepEqual(display(active), badgeDisplay, `${name}: active projection badge`)
+  }
+})
+
+test('direct and pinned bundle skills give the same conditional tracking and verification rules', async () => {
+  const root = fileURLToPath(new URL('../../skills/', import.meta.url))
+  const roots = await resolveSkillRoots({ includeDefaultRoots: false, customSkillDirs: [root] })
+  const inventory = (_options, previous) => discoverSkillInventory({ roots, previous, machineId: 'local' })
+  const { candidates } = await inventory()
+  const provider = createSkillSelectionProvider({ control: { invalidate() {} }, inventory, readSelection: async () => candidates.map(row => row.identity) })
+  const skills = createModeSkills({ providerFor: () => provider })
+  const agent = { id: 'main', session: { id: 'main', header: { cwd: root } } }
+  const options = skillOptions(agent)
+  const selected = await provider.list(options)
+  for (const [name, evidence] of [
+    ['deep-work', 'TESTS ALONE NEVER PROVE DONE'],
+    ['refactor', 'Post-step verification (MANDATORY)'],
+    ['remove-ai-slops', 'Lock behavior with regression tests (non-negotiable)'],
+  ]) {
+    const candidate = selected.candidates.find(row => row.name === name && row.selected)
+    const { content } = await provider.get(candidate, options)
+    assert.equal((await skills.load(agent, name)).instructions, content)
+    const text = content.replace(/\s+/g, ' ')
+    assert.ok(text.includes(evidence))
+    assert.match(text, /one tracker.*current owner.*prefer Timeline if writable, otherwise Todo if writable/)
+    assert.match(text, /Never mirror between them.*neither writable/)
+    assert.match(text, /Plan mode wait for approval.*Workers report evidence to the parent/)
+    assert.doesNotMatch(text, /todo_write|timeline_(tree|tasks)/)
   }
 })
