@@ -174,7 +174,8 @@ export function createScope(ctx, agent, invalidate) {
     return describe(cut)
   }
   function describe(cut) {
-    const source = owner ?? (cut.timeline && cut.view ? 'timeline' : cut.todo && cut.todos !== undefined && !cut.partial ? 'todo' : null)
+    const preferred = cut.timeline ? (cut.view ? 'timeline' : null) : cut.todo && cut.todos !== undefined && !cut.partial ? 'todo' : null
+    const source = fault || revoked || cut.planning === null ? null : owner ?? preferred
     const problem = cut.planning === null ? 'projection' : fault ?? (!source && (cut.partial || cut.timeline || cut.todo) ? 'source' : null)
     const scope = emptyScope(epoch, revoked || !!problem || !input)
     const pending = []
