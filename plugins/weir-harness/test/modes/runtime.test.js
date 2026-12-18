@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createModeRuntime } from '../../src/modes/runtime.js'
+import { createModeRuntime } from '../../src/modes/preset-runtime.js'
 import { foldModeState, initialModeState, transitionReceipt } from '../../src/modes/projection.js'
 import { createModeStore } from '../../src/modes/loader.js'
 

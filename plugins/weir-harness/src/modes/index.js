@@ -8,7 +8,7 @@ import { createCapabilityAxis, createModeCoordinator } from './coordination.js'
 import { createModeSkills, registerModePrompt } from './prompt.js'
 import { modeProjection } from './projection.js'
 import { feedModesBridge } from './remote.js'
-import { createModeRuntime } from './runtime.js'
+import { createModeRuntime } from './preset-runtime.js'
 import { registerStatusProbe } from '../status/bridge.js'
 
 export const name = 'weir-modes'

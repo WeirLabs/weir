@@ -91,7 +91,7 @@ Sticky Skill 的图标与配色可写在 `SKILL.md` 的 YAML frontmatter 顶层�
 - 主会话指令由 `weir:custom-mode`（order `640`）在黑板之后组装；委派子代理不继承该段。Sticky Skill 每步重新解析 Skill 内容，不从上一步复用正文。自定义模式不改变原生 `/plan` 的状态。
 - 模型走原生 `agent.model.select()`，不改全局默认。Capability Preset 复用 [Capabilities Apply](session-capability-manager.md)。退出只在仍持有模式应用的值／选择版本时恢复；用户手动选择的模型或手动 Apply 的能力优先。权限预设不参与退出恢复。
 - Host 的 Typert `weirModes/catalog`、`status`、`save`、`delete`、`duplicate` 均不向会话追加事件；查看胶囊菜单或管理文件不会产生 `/mode` 命令日志。Profile／Project 保存先验证 schema 和路径，再进行原子替换。
-- 工具目录门控与动态同步（DSH 0.3）：`src/modes/tool-gate.js` 通过 `tools.getAll(agent)` 与 `tools.getAll(undefined)` 发现可限制工具名并计算 `tools.restrict` 遮蔽集（`allow` 先与已知工具名求交，避免未知工具名触发 RC1 `tools.restrict()` 抛错），同时在 `src/modes/runtime.js` 订阅 `tools/change` 事件调用 `toolGate.resync(agent)` 重算动态增减后的遮蔽；Weir 自管的逐会话工具（受管 `write`、黑板、品味、LSP、回读指针等）统一经 `src/shared/conditional-tools.js` 的 `tools.include({ get, getAll })` 注册，在准入与执行两侧同步检查当前模式的 `toolAllowedFor`。
+- 工具目录门控与动态同步（DSH 0.3）：`src/modes/tool-gate.js` 通过 `tools.getAll(agent)` 与 `tools.getAll(undefined)` 发现可限制工具名并计算 `tools.restrict` 遮蔽集（`allow` 先与已知工具名求交，避免未知工具名触发 RC1 `tools.restrict()` 抛错），同时在 `src/modes/preset-runtime.js` 订阅 `tools/change` 事件调用 `toolGate.resync(agent)` 重算动态增减后的遮蔽；Weir 自管的逐会话工具（受管 `write`、黑板、品味、LSP、回读指针等）统一经 `src/shared/conditional-tools.js` 的 `tools.include({ get, getAll })` 注册，在准入与执行两侧同步检查当前模式的 `toolAllowedFor`。
 
 ## 边界与失败语义
 
