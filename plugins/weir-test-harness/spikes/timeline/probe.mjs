@@ -6,6 +6,10 @@ import { createRequire } from 'node:module'
 import { textChunks, toolCallChunks } from '../../src/mock-kit.js'
 import { userTextMessage } from '../../../weir-harness/src/shared/user-message.js'
 
+import { scripts, todo, done } from './script.mjs'
+import { textOf } from '../../src/message-text.js'
+import { setTimeout as wait } from 'node:timers/promises'
+
 export const name = 'timeline-it'
 export const inject = ['agentPresets', 'agents', 'tools', 'llm']
 const preset = process.env.TIMELINE_PRESET
@@ -22,7 +26,18 @@ function versions(ctx) {
 
 export function apply(ctx) {
   let agent, started = false
-  const requests = []
+  const test = process.env.TIMELINE_CASE
+  const script = scripts[test]
+  const requests = [], results = [], inbox = []
+  const cut = () => ctx.get('sessionProjections').getProjections(agent.session, ['todos', 'timeline', 'plan'])
+  ctx.on('tools/result', (exec, result) => {
+    if (exec.agent !== agent) return
+    results.push({ id: exec.callId, root: exec.rootCallId, name: exec.name, args: exec.arguments, error: result.isError,
+      value: result.value, failure: result.error, cut: cut() })
+  })
+  ctx.on('agent/inbox/inserted', payload => {
+    if (payload.agent === agent) inbox.push({ source: payload.message.source.kind, text: textOf(payload.message).slice(0, 500) })
+  })
   async function* stream(options) {
     if (options.purpose === 'session-title') return yield* textChunks('Fixture')
     if (options.tools?.some(tool => tool.deferLoading !== true && tool.parameters?.type !== 'object')) throw Error('Invalid tool schema')
@@ -31,8 +46,23 @@ export function apply(ctx) {
       started = true
       return yield* toolCallChunks('run_timeline_probe', {})
     }
-    requests.push({ tools: options.tools.map(tool => tool.name).sort() })
-    yield* textChunks('Finished.')
+    const index = requests.length
+    const filter = tool => test === 'mount' || /^(todo_write|timeline_.*|stop_continuation)$/.test(tool.name)
+    requests.push({ tools: options.tools.filter(filter).map(tool => tool.name).sort(),
+      scoped: ctx.tools.getAll(agent).filter(filter).map(tool => tool.name).sort() })
+    if (test === 'switch' && index === 1) {
+      const row = [...ctx.get('loader').entries()].find(e => e.options.name === '@deepseek-ai/dsh-timeline')
+      await row.update({ config: { allowTodo: false } })
+    }
+    const action = script[index] ?? (index === script.length + 1 && test === 'absent' ? todo('completed') :
+      index === script.length + 1 && test === 'replace' ? done : null)
+    if (!action) return yield* textChunks('Finished.')
+    const id = 'fixture-' + index
+    for (const chunk of toolCallChunks(...action)) {
+      if (chunk.type === 'tool-call-delta') chunk.id = id
+      if (chunk.block?.type === 'tool-call') chunk.block.id = id
+      yield chunk
+    }
   }
   const retryPolicy = { mode: 'normal', maxRetries: 0, retryableCodes: [], initialDelayMs: 0, maxDelayMs: 0, jitterRatio: 0 }
   const info = (provider, id) => ({ provider, id, name: id, inputModalities: ['text'], context: { contextWindow: 128000 } })
@@ -54,9 +84,11 @@ export function apply(ctx) {
       try {
         agent.followup(userTextMessage('Exercise the current task.', 'user'))
         await agent.whenIdle()
+        const idle = Date.now()
+        await wait(220)
         const turns = agent.session.snapshotEvents().filter(e => e.type === 'turn/end').map(e => e.data.reason.kind)
         const row = { started: ctx.get('profileContext').startedBundles, versions: versions(ctx), composed: registry.composedPreset(agent.ctx) ?? null,
-          selected: registry.presetForSession(agent.session) ?? null, host: ctx.tools.getAll().map(tool => tool.name).sort(), requests, turns }
+          selected: registry.presetForSession(agent.session) ?? null, host: ctx.tools.getAll().map(tool => tool.name).sort(), requests, turns, quietMs: Date.now() - idle, results, inbox, final: cut() }
         writeFileSync(process.env.TIMELINE_TRACE, JSON.stringify(row))
         return {}
       } catch (e) { console.error(e); throw e } finally { await handle.dispose() }
