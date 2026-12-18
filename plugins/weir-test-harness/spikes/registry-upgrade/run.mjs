@@ -4,6 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
+import { desktopVersionFor } from '../../../../scripts/release-upgrade-evidence.mjs'
 import { connectCdp, waitFor } from '../taste/cdp.mjs'
 import { cli, contents, launchDesktop, redact, reservePort } from './desktop.mjs'
 import { candidateSnapshot, classifyCandidate, prepareCandidate, probeCandidate, seedCandidate } from './candidate.mjs'
@@ -33,7 +34,7 @@ const isolated = () => Object.fromEntries(Object.entries({ home, dshHome, userDa
 }))
 
 const version = execFileSync('/usr/libexec/PlistBuddy', ['-c', 'Print CFBundleShortVersionString', join(contents, 'Info.plist')], { encoding: 'utf8' }).trim()
-assert.equal(version, Number(to.split('.')[0]) >= 3 ? '0.3.0-rc.1' : '0.2.2-rc.5', 'Wrong installed Desktop version')
+assert.equal(version, desktopVersionFor(to), 'Wrong installed Desktop version')
 if (fresh) assert.equal(registry.hostname, '127.0.0.1', 'Use a private loopback candidate registry')
 const output = process.env.WEIR_QA_ROOT ?? join(import.meta.dirname, '.qa')
 assert(isAbsolute(output), 'Use an absolute QA output directory')

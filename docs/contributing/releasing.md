@@ -28,6 +28,8 @@ node scripts/release.mjs <X.Y.Z> [--dry-run] [--skip-it]
 
 默认要求完整升级矩阵。**只有当前 manifest 为 `2.7.6`、目标为 `3.0.0`** 时，要求一轮 DSH `0.3.0-rc.1` 原生全新安装与启动：旧包不支持新宿主，不能用旧宿主或升级回执代替。预检按版本对选择，不能用环境变量切换。两种路径共用打包步骤与 `WEIR_UPGRADE_EVIDENCE`。
 
+发布 `3.1.0` 时，从 `3.0.0` 分别运行 `mounted` 和 `idle` 升级探针。探针检查已安装的 Desktop，发布预检逐条检查 `run.json` 的 `version`，均须精确匹配 DSH `0.3.0-rc.4`。
+
 在与待发布代码一致的独立 checkout 中把 bundle manifest 的 `version` 改为目标版本（只改该字段，保留原字节格式），按发布流程装好依赖，再正常打包，不跳过 `prepack`。别在准备打版的干净工作树里改 manifest：
 
 ```sh

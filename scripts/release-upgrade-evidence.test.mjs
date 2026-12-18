@@ -95,7 +95,7 @@ function mountedHistory(row) {
   }
 }
 
-function matrixFixture(t, version = '2.7.5', previous = '2.7.4') {
+function matrixFixture(t, version = '2.7.5', previous = '2.7.4', desktop = '0.2.2-rc.5') {
   const { root, product, installed } = fixture(t)
   const registry = 'http://127.0.0.1:50000/'
   const pkg = 'weir-harness'
@@ -142,7 +142,7 @@ function matrixFixture(t, version = '2.7.5', previous = '2.7.4') {
       } } } },
     }
     for (const [name, value] of Object.entries({
-      run: { mode, from, to: version, version: '0.2.2-rc.5', candidateProbe: true, profile, dshHome, registry },
+      run: { mode, from, to: version, version: desktop, candidateProbe: true, profile, dshHome, registry },
       'pinned-packages': { source, target },
       'native-rpc': rpc,
       clicks: [{ label: 'stock Update confirmation', observed: { trusted: true, at: 95 } }],
@@ -188,9 +188,20 @@ test('later releases use the currently published predecessor plus idle control',
   assert.equal(check().integrity, targetIntegrity)
 })
 
+test('3.1.0 requires exact DSH 0.3.0-rc.4 on both native upgrade legs', t => {
+  const { check, change } = matrixFixture(t, '3.1.0', '3.0.0', '0.3.0-rc.4')
+  const setDesktop = (leg, version) => change(`${leg}/run.json`, run => { run.version = version })
+  assert.equal(check().integrity, targetIntegrity)
+  for (const [leg, wrong] of [['mounted-74', '0.3.0-rc.1'], ['idle', '0.3.0-rc.5']]) {
+    setDesktop(leg, wrong)
+    assert.throws(check, error => error.message.startsWith(`Native Desktop leg ${leg}/run.json: Expected DSH 0.3.0-rc.4`))
+    setDesktop(leg, '0.3.0-rc.4')
+  }
+})
+
 function freshFixture(t) {
   const version = '3.0.0'
-  const fixture = matrixFixture(t, version, '2.7.6')
+  const fixture = matrixFixture(t, version, '2.7.6', '0.3.0-rc.1')
   const { root, installed, put, load } = fixture
   const dir = join(root, 'fresh')
   const dshHome = join(dir, 'dsh'), workspace = join(dir, 'workspace')

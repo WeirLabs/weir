@@ -1,6 +1,6 @@
 # macOS Desktop 原生安装与更新回归
 
-要求：macOS 图形会话、Node 24、`/Applications/DeepSeek Harness.app`（Weir 3.x 使用 **0.3.0-rc.1**；历史 2.x 回归使用 **0.2.2-rc.5**）。这是独立测试窗口，不替换用户的 Desktop。不要在测试窗口手动操作；各轮顺序执行。
+要求：macOS 图形会话、Node 24、`/Applications/DeepSeek Harness.app`。按 Weir 目标版本精确匹配 Desktop：`3.1.0` 的 `mounted` 和 `idle` 均使用 **0.3.0-rc.4**，`3.0.x` 使用 **0.3.0-rc.1**，历史 `2.x` 回归使用 **0.2.2-rc.5**。这是独立测试窗口，不替换用户的 Desktop。不要在测试窗口手动操作；各轮顺序执行。
 
 ## 3.0.0 全新安装（仅 2.7.6 → 3.0.0）
 

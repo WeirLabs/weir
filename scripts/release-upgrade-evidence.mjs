@@ -13,6 +13,11 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 const hex = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 const text = value => typeof value === 'string' && value.trim().length > 0
 
+export function desktopVersionFor(target) {
+  if (target === '3.1.0') return '0.3.0-rc.4'
+  return Number(target.split('.')[0]) >= 3 ? '0.3.0-rc.1' : '0.2.2-rc.5'
+}
+
 // The raw fixture pins extracted tarballs and checks every installed file against
 // this kind of map. Sort paths lexically, not according to the machine's locale.
 export function payloadDigest(files) {
@@ -143,7 +148,7 @@ function checkTarget(target, run, digest) {
 function checkFreshInstall(read, file, run, digest) {
   const { mode, to, profile, version, workspace } = run
   const root = dirname(file('run.json'))
-  assert(mode === 'fresh' && run.from === undefined && version === '0.3.0-rc.1', 'Expected a fresh installation on DSH 0.3.0-rc.1')
+  assert(mode === 'fresh' && run.from === undefined, 'Expected a fresh installation')
   assert(run.dshHome === join(root, 'dsh') && profile === join(root, 'dsh/profiles/desktop') && workspace === join(root, 'workspace'), 'Wrong isolated fresh profile')
   const empty = read('fresh-profile.json')
   assert.deepEqual(empty.dependencies, {}, 'Expected empty initial dependencies')
@@ -203,6 +208,8 @@ function checkLeg(read, file, { version, digest, sources, fresh }) {
   assert.equal(to, version, 'Wrong target version')
   assert(run.candidateProbe === true && text(run.version) && isAbsolute(run.profile), 'Expected a stock Desktop candidate probe in an isolated profile')
   assert(/^http:\/\/127\.0\.0\.1:\d+\/$/.test(run.registry), 'Candidate registry must be on loopback')
+  const expected = desktopVersionFor(to)
+  assert.equal(run.version, expected, `Expected DSH ${expected} for Weir ${to}`)
   if (fresh) return checkFreshInstall(read, file, run, digest)
   assert(['mounted', 'idle'].includes(mode) && sources.includes(from), 'Wrong source, target, or mode')
   const rpc = read('native-rpc.json')
