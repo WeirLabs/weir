@@ -153,7 +153,7 @@ export function apply(ctx, config = {}) {
     row.stopKind = reason
     row.stopState = state
     row.budget.onStopContinuation(notice)
-    row.scope.interrupt()
+    row.scope.interrupt('terminal')
     audit(row.session, AUDIT_TYPES.continuationBlocked, { notice })
     ctx.logger?.warn?.(`todo-driver: ${notice}`)
   }
@@ -206,7 +206,7 @@ export function apply(ctx, config = {}) {
     }
     if (isGenuineUserMessage(message)) {
       row.queued = true
-      row.scope.interrupt(true)
+      row.scope.interrupt('queued')
     }
     cancel(row)
   })
@@ -230,7 +230,7 @@ export function apply(ctx, config = {}) {
     const result = row.budget.decideAtTurnStopping({ signal, error: row.error, eligible: !!verdict?.message })
     if (!row.budget.armed && !row.stopKind) {
       row.stopKind = 'interrupt'
-      row.scope.interrupt()
+      row.scope.interrupt('terminal')
     }
     if (result.kind === 'continue' && row.scope.version === read.version) deliver(row, verdict, false)
     else if (result.kind === 'blocked') freeze(row, 'budget', 'Task continuation budget exhausted.', 'blocked')
@@ -304,7 +304,7 @@ export function apply(ctx, config = {}) {
         const result = row.budget.decideTurnEnd(data.reason, !!verdict?.message)
         if (!row.budget.armed && !row.stopKind) {
           row.stopKind = 'interrupt'
-          row.scope.interrupt()
+          row.scope.interrupt('terminal')
         }
         if (result.kind === 'blocked') freeze(row, 'budget', result.notice)
         if (result.kind === 'continue' && read.version === row.scope.version) schedule(row, result.delayMs, read, verdict)
@@ -331,7 +331,7 @@ export function apply(ctx, config = {}) {
       if (row.budget.armed) {
         row.stopKind = 'stop'
         row.budget.onStopContinuation(reason)
-        row.scope.interrupt()
+        row.scope.interrupt('terminal')
         audit(row.session, AUDIT_TYPES.continuationStop, { reason })
       }
       return { stopped: true, reason }

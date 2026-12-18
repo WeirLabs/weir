@@ -4,6 +4,17 @@ import { active, harness, todo } from './helpers/task-execution.js'
 import { readStatusProbe } from '../src/status/bridge.js'
 import { createTimelineEvidence } from '../src/delegate/timeline-evidence.js'
 
+test('stopped Todo attribution retains neither counters nor a fallback to Timeline', async t => {
+  const h = harness(t, { list: true })
+  h.write(); await h.stop('waiting for permission')
+  assert.equal(h.status().source, 'todo')
+  assert.equal(h.status().todos, null)
+  assert.equal(h.handoff().valid, false)
+  h.tools.delete('todo_write'); h.handlers['tools/change']()
+  assert.equal(h.status().source, null)
+  h.start()
+  assert.equal(h.status().source, 'timeline')
+})
 for (const enabled of [true, false]) test(`verified Timeline completion survives background bash (enabled=${enabled})`, async t => {
   const h = harness(t, { config: { enabled } })
   const jobs = []

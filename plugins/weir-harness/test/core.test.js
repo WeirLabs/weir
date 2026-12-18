@@ -176,3 +176,30 @@ it('withdrawn Timeline does not redirect guidance to residual Todo', async t => 
   h.event('step/start', {}); h.write()
   expect(prompt()).toContain('todo_write')
 })
+
+for (const state of ['stalled', 'blocked', 'failed']) it(`keeps ${state} attribution out of model guidance and handoff`, async t => {
+  const { harness, active } = await import('./helpers/task-execution.js')
+  const h = harness(t, { list: true, config: { maxConsecutive: 1, errorRetryMax: 0 } }), ctx = fakeCtx()
+  t.after(apply(ctx))
+  h.write(); h.tree(); h.patch([active('T')])
+  if (state === 'failed') h.end()
+  else {
+    await h.boundary(); h.agent.inbox.nextStep = []
+    if (state === 'blocked') h.patch([{ id: 'T', done: [1, 1] }])
+    await h.boundary(); h.end({ kind: 'completed' })
+  }
+  expect(h.status().state).toBe(state)
+  expect(h.status().source).toBe('timeline')
+  expect(h.status().todos).toBe(null)
+  expect(h.scope().revoked).toBe(true)
+  expect(h.handoff().valid).toBe(false)
+  const prompt = ctx.variables.get(DOCTRINE_VARIABLE_NAME)({ agent: h.agent })
+  expect(prompt).not.toContain('timeline_tasks')
+  expect(prompt).not.toContain('todo_write')
+  if (state === 'blocked') h.tree('B')
+  else {
+    h.tools.delete('timeline_tasks'); h.handlers['tools/change']()
+    h.tools.set('timeline_tasks', { name: 'timeline_tasks' }); h.handlers['tools/change']()
+  }
+  expect(h.status().source).toBe(null)
+})

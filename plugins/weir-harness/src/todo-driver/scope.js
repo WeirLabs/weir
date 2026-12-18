@@ -45,6 +45,19 @@ export function createScope(ctx, agent, invalidate) {
   // A queued input revokes authority immediately. Keep only the identity needed
   // to observe a racing control until that input commits, never its task paths.
   let interruptedTree = null, treePause = false
+  // Terminal attribution is for inspect() only. Never retain paths or Todo content.
+  let terminal = null
+  function sourceLost(source, cut) {
+    if (source === 'timeline') return !cut.view || !same(previous.definitions, cut.definitions)
+    return source === 'todo' && (cut.todos === undefined || previous.todo !== cut.todo || (!previous.timeline && cut.timeline))
+  }
+  function targetChanged(target, tree) {
+    return target && (target.id !== tree?.id || target.createdAt !== tree.createdAt)
+  }
+  function terminalSource(cut) {
+    if (!terminal || cut.planning !== false || sourceLost(terminal.source, cut)) return null
+    return terminal.source === 'timeline' && targetChanged(terminal, cut.view.selected) ? null : terminal.source
+  }
 
   function touch(replace = false) {
     if (replace) epoch = token()
@@ -67,6 +80,7 @@ export function createScope(ctx, agent, invalidate) {
   }
   function reset() {
     input = true
+    terminal = null
     treePause = freshPause
     pauseResult = false
     freshPause = false
@@ -78,8 +92,10 @@ export function createScope(ctx, agent, invalidate) {
     calls.clear()
     touch(true)
   }
-  function interrupt(queued = false) {
+  function interrupt(kind = 'invalid') {
     input = false
+    const queued = kind === 'queued'
+    terminal = kind === 'terminal' && owner ? { source: owner, id: grant?.id, createdAt: grant?.createdAt } : null
     if (queued && grant) interruptedTree = { id: grant.id, createdAt: grant.createdAt }
     if (!queued) {
       interruptedTree = null
@@ -99,6 +115,7 @@ export function createScope(ctx, agent, invalidate) {
 
   function sample(targetTree = undefined) {
     const cut = readCut(ctx, agent, previous?.view, targetTree)
+    if (terminal && !terminalSource(cut)) terminal = null
     const tree = cut.view?.selected
     if (cut.view) {
       const ids = new Set()
@@ -111,13 +128,12 @@ export function createScope(ctx, agent, invalidate) {
       }
       knownControls = ids
     }
+    const lost = sourceLost(owner, cut)
     const prior = previous
     previous = cut
     if (prior) {
       const changed = !same(prior.definitions, cut.definitions) || prior.todo !== cut.todo
       const policy = cut.planning !== prior.planning || cut.disabled !== prior.disabled
-      const lost = owner === 'timeline' && (!cut.view || !same(prior.definitions, cut.definitions)) ||
-        owner === 'todo' && (cut.todos === undefined || prior.todo !== cut.todo || (!prior.timeline && cut.timeline))
       if (changed || policy) staleStep = true
       if (lost || cut.planning !== false && owner) revoke(cut.planning ? 'plan' : 'source')
       else if (policy || changed) {
@@ -127,7 +143,7 @@ export function createScope(ctx, agent, invalidate) {
       }
     }
     if (draft && (draft.id !== tree?.id || draft.createdAt !== tree.createdAt)) draft = null
-    if (grant && (grant.id !== tree?.id || grant.createdAt !== tree.createdAt)) revoke('scope', tree?.id ?? false)
+    if (targetChanged(grant, tree)) revoke('scope', tree?.id ?? false)
     if (grant) {
       const controls = controlsOf(tree)
       if (!same(grant.controls, controls.slice(0, grant.controls.length))) revoke('projection')
@@ -182,11 +198,11 @@ export function createScope(ctx, agent, invalidate) {
   function inspect() {
     const cut = readCut(ctx, agent, previous?.view)
     const tree = cut.view?.selected
-    if (grant && (!tree || !same(previous.definitions, cut.definitions) || tree.id !== grant.id || tree.createdAt !== grant.createdAt) ||
-        owner === 'todo' && (previous.todo !== cut.todo || cut.todos === undefined)) {
+    if (sourceLost(owner, cut) || targetChanged(grant, tree)) {
       return { cut, scope: emptyScope(epoch), source: null, todos: null, problem: 'source' }
     }
-    return describe(cut)
+    const read = describe(cut)
+    return terminal ? { ...read, source: terminalSource(cut) } : read
   }
   function describe(cut) {
     const preferred = cut.timeline ? (cut.view ? 'timeline' : null) : cut.todo && cut.todos !== undefined && !cut.partial ? 'todo' : null
