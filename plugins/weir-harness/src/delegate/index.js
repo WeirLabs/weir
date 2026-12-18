@@ -21,7 +21,7 @@ import { createDelegateTool } from './tool.js'
 import { attachWorktreeModeGuard } from './worktree-mode.js'
 import { DOCTRINE_SECTION_ORDER } from '../core/doctrine.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
-import { createChildComposition, validReceipt } from './child-composition.js'
+import { ChildResumeError, createChildComposition, validReceipt } from './child-composition.js'
 import { createChildReplayStore } from './child-replay-store.js'
 import { userTextMessage } from '../shared/user-message.js'
 import { registerStatusProbe } from '../status/bridge.js'
@@ -76,9 +76,13 @@ const apply = (ctx, config = {}) => {
   const scopeFor = agent => ctx.get?.('weirTaskExecution')?.scopeFor(agent)
   const timeline = createTimelineEvidence(ctx, scopeFor, (parent, id) => {
     if (!ctx.get?.('profileContext')) return
-    const receipt = replayStore.read(id, parent.session.header?.cwd)
-    if (receipt?.timeline && !validReceipt(receipt, id, parent.id, receiptPolicy)) throw new Error('Invalid Timeline replay receipt')
-    return receipt
+    try {
+      const receipt = replayStore.read(id, parent.session.header?.cwd)
+      if (receipt?.timeline && !validReceipt(receipt, id, parent.id, receiptPolicy)) throw new Error('Invalid Timeline replay receipt')
+      return receipt
+    } catch {
+      throw new ChildResumeError(id, new Error('cannot verify the original assignment'))
+    }
   })
   const mount = mountSupervision({
     timeline,

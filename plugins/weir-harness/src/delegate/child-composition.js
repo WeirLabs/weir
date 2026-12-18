@@ -35,7 +35,7 @@ export function childResumeRefusal(error) {
   }
 }
 
-class ChildResumeError extends Error {
+export class ChildResumeError extends Error {
   code = CHILD_RESUME_REFUSAL
   constructor(childId, cause) {
     super(`delegate: cannot resume Weir child "${childId}" — ${String(cause?.message ?? cause)}. Re-delegate through the normal supervision or worktree flow; the previous session and any lane work are preserved.`, { cause })
