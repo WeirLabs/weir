@@ -23,7 +23,10 @@ function versions(ctx) {
   const resolve = createRequire(cli).resolve
   const read = path => {
     const { name, version } = JSON.parse(readFileSync(path, 'utf8'))
-    return { name, version, origin: path.split('/Contents/Resources/').at(-1) }
+    const portable = path.replaceAll('\\', '/')
+    const origin = portable.includes('/app.asar/') ? `app.asar/${portable.split('/app.asar/').at(-1)}` :
+      `node_modules/${portable.split('/node_modules/').at(-1)}`
+    return { name, version, origin }
   }
   try { return [read(cli), read(resolve('@deepseek-ai/dsh-timeline/package.json'))] }
   catch (error) {

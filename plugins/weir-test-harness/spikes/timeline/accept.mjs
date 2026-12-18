@@ -19,6 +19,7 @@ for (const id of names.length ? names : timelineScenarios.map(s => s.id)) {
   console.log(run.trace)
   const view = makeRunView(run, { check: (label, ok, detail) => verdicts.check(id, label, ok, detail),
     skip: (label, detail) => verdicts.skip(id, label, detail) })
+  view.requireTimeline = true
   if (diagnostic) diagnostic.assert(view)
   else scenario.assert(view)
   if (directory && verdicts.results.every(r => r.ok)) {

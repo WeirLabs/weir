@@ -260,6 +260,7 @@ async function runProductionPreset(scenario, preset, probe, extraRows = []) {
 
 /** The context handed to a scenario's optional run override (rehydrate, filelease-*). */
 const driverCtx = { IT_ROOT: RUN_ROOT, WS_ROOT, spawnHeadless, scenarioEnv, runProductionPreset,
+  node: NODE, get launcher() { return launcher },
   runPresetDelegationSurface: (scenario, preset) => runProductionPreset(scenario, preset, 'preset-delegation-surface-probe.js') }
 
 // ---------- assertion collection ----------

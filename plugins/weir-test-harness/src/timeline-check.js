@@ -31,7 +31,11 @@ function verifyMount(row) {
   assert.deepEqual(started, bundles)
   for (const [i, pkg] of ['@deepseek-ai/dsh', '@deepseek-ai/dsh-timeline'].entries()) {
     if (i && !timeline && versions[i].absent === 'MODULE_NOT_FOUND') continue
-    assert.deepEqual(versions[i], { name: pkg, version: '0.3.0-rc.2', origin: `app.asar/dsh/node_modules/${pkg}/package.json` })
+    const { name: pkgName, origin, version } = versions[i]
+    assert.equal(pkgName, pkg)
+    assert.ok([`app.asar/dsh/node_modules/${pkg}/package.json`, `node_modules/${pkg}/package.json`].includes(origin))
+    assert.match(version, /^\d+\.\d+\.\d+(?:-.*)?$/)
+    if (timeline) assert.equal(version, versions[0].version)
   }
   // The harness fork controller selects its own empty placeholder (not a
   // production preset). Host registration and startedBundles distinguish it.

@@ -3,12 +3,17 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { resolveDshLauncher } from '../../src/launcher.js'
 import { isRetry, hasTimeline, allowsTodo, notifyCase } from './script.mjs'
 import { ensureWorkspaceHead } from '../../src/git-repo.js'
 import { delay } from './retry.mjs'
 const here = import.meta.dirname
-export function boot(preset, name, { launcher = process.env.WEIR_IT_DSH_EXEC, root = mkdtempSync(join(here, '.run-')), resume, joint = false } = {}) {
-  assert.ok(launcher, 'Set WEIR_IT_DSH_EXEC to the installed desktop CLI')
+const windows = process.platform === 'win32'
+export function cliCommand(launcher, node = process.env.WEIR_IT_NODE ?? process.execPath) {
+  return launcher.kind === 'exec' ? [launcher.path] : [node, launcher.path]
+}
+export function boot(preset, name, { launcher = resolveDshLauncher(), node, root = mkdtempSync(join(here, '.run-')), resume, joint = false } = {}) {
   const cwd = join(root, 'ws')
   const home = join(root, 'home')
   const profile = join(home, 'profiles', 'weir-it')
@@ -17,7 +22,7 @@ export function boot(preset, name, { launcher = process.env.WEIR_IT_DSH_EXEC, ro
     mkdirSync(modules, { recursive: true })
     mkdirSync(cwd)
     // Only the two local workspace links used by run.mjs; no install or registry.
-    for (const pkg of ['weir-test-harness', 'weir-harness']) symlinkSync(join(here, '../../..', pkg), join(modules, pkg), 'dir')
+    for (const pkg of ['weir-test-harness', 'weir-harness']) symlinkSync(join(here, '../../..', pkg), join(modules, pkg), windows ? 'junction' : 'dir')
     if (name === 'lane') ensureWorkspaceHead(cwd)
   }
   const mirror = preset === 'mirror'
@@ -28,22 +33,24 @@ export function boot(preset, name, { launcher = process.env.WEIR_IT_DSH_EXEC, ro
     'tool-subagent', 'tool-subagent-fork', 'workflow-ptc', 'tool-workflow', 'tool-subagent-control', 'tool-subagent-list-agents', 'weir-notify',
   ]
   const notify = joint && !mirror && notifyCase(name)
-  const patch = disabled.filter(id => !(notify && id === 'weir-notify')).map(id => ({ id, disabled: true }))
+  const patch = disabled.filter(id => !(notify && !windows && id === 'weir-notify')).map(id => ({ id, disabled: true }))
   // Desktop disables the base job listener; otherwise both it and the preset
   // publish job completion and the host leaks full output.
   if (joint && !mirror && preset !== 'plain') patch.push({ id: 'tool-jobs', disabled: true })
-  if (notify) {
+  const timing = { settleMs: 120, childSettleMs: 120, coalesceMs: 0 }
+  if (notify && !windows) {
     assert.ok(['darwin', 'linux'].includes(process.platform), 'Notification command capture requires POSIX')
     // Stub only the last OS hop. Store the title, never the session label or body.
     const stub = `#!/bin/sh
 exec "$NOTIFY_NODE" -e 'require("node:fs").appendFileSync(process.env.NOTIFY_LOG, JSON.stringify({ time: Date.now(), title: process.argv.at(-2) })+"\\n")' -- "$@"
 `
     for (const command of ['osascript', 'notify-send']) writeFileSync(join(root, command), stub, { mode: 0o755 })
-    patch.push({ id: 'weir-notify', config: { settleMs: 120, childSettleMs: 120, coalesceMs: 0 } })
+    patch.push({ id: 'weir-notify', config: timing })
   }
   patch.push({ id: 'agent-default-model', config: { provider: 'mock', model: 'mock-1' } })
   if (!mirror) patch.push({ id: 'agent-preset-registry', disabled: false, config: { default: preset } })
   const insert = [{ id: 'timeline-it', name: join(here, 'probe.mjs') }]
+  if (notify && windows) insert.push({ id: 'timeline-notify', name: join(here, 'windows-notify.mjs'), config: timing })
   if (!mirror) insert.unshift({ id: 'cordis-host-runner', name: '@deepseek-ai/dsh-cordis-host-runner' })
   if (allowsTodo(name)) patch.push({ id: 'timeline-experimental', config: { allowTodo: true } })
   if (name === 'report') patch.push({ id: 'timeline-experimental', config: { intervalMs: 60000 } })
@@ -63,10 +70,15 @@ exec "$NOTIFY_NODE" -e 'require("node:fs").appendFileSync(process.env.NOTIFY_LOG
   const trace = join(root, resume ? 'restore.json' : 'trace.json')
   const log = join(root, 'notifications.jsonl')
   if (notify) writeFileSync(log, '')
-  const out = spawnSync(launcher, ['weir-it', 'Run the isolated fixture.'], { cwd, timeout: 100_000, encoding: 'utf8', env: {
-    PATH: process.env.PATH, DSH_TELEMETRY_DISABLED: '1', HOME: root, DSH_HOME: home, TMPDIR: root, WEIR_EDITLOCKD_SOCKET: './lease.sock',
+  const [command, ...args] = cliCommand(launcher, node)
+  const out = spawnSync(command, [...args, 'weir-it', 'Run the isolated fixture.'], { cwd, timeout: 100_000, encoding: 'utf8', env: {
+    PATH: process.env.PATH, DSH_TELEMETRY_DISABLED: '1', HOME: root, DSH_HOME: home, TMPDIR: root,
+    WEIR_EDITLOCKD_SOCKET: windows ? `\\\\.\\pipe\\weir-timeline-${randomUUID()}` : './lease.sock',
+    ...(windows && { USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root, TEMP: root, TMP: root,
+      SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, PATHEXT: process.env.PATHEXT }),
     WEIR_IT_ROOT: root, WEIR_IT_TRACE: join(root, 'events.jsonl'), TIMELINE_TRACE: trace, TIMELINE_PRESET: preset, TIMELINE_CASE: name,
-    ...(notify && { PATH: `${root}:${process.env.PATH}`, NOTIFY_NODE: process.execPath, NOTIFY_LOG: log }),
+    ...(notify && { NOTIFY_LOG: log }),
+    ...(notify && !windows && { PATH: `${root}:${process.env.PATH}`, NOTIFY_NODE: process.execPath }),
     ...(joint && { TIMELINE_JOINT: '1' }), ...(resume && { TIMELINE_RESUME: resume, WEIR_IT_BLACKBOARD_FORK: '1' }),
   } })
   if (out.status !== 0 || !out.stdout.includes('OWNER_DONE')) throw Error(`${root}: ${out.error ?? out.signal}\n${out.stdout}\n${out.stderr}`)

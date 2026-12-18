@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { boot } from '../spikes/timeline/boot.mjs'
 import { hasTimeline } from '../spikes/timeline/script.mjs'
 import { toolCallChunks } from './mock-kit.js'
@@ -29,13 +29,11 @@ function keys(id) {
   return roots.flatMap(preset => expectedCases[id].split(' ').map(name => `${preset}/${name}`))
 }
 
-function launch(id, { IT_ROOT }, filter) {
-  const launcher = resolveDshLauncher()
-  assert.equal(launcher.kind, 'exec', 'Set WEIR_IT_DSH_EXEC to the installed RC2 CLI')
-  const dir = mkdtempSync(join(IT_ROOT, `.run-${id}-`))
+function launch(id, { IT_ROOT, node, launcher = resolveDshLauncher() }, filter) {
+  const dir = mkdtempSync(resolve(IT_ROOT, `.run-${id}-`))
   const trace = join(dir, 'trace.jsonl')
   const rows = []
-  const options = { launcher: launcher.path, joint: true }
+  const options = { launcher, node, joint: true }
   // Resolve from the installed CLI anchor, not this checkout. A broken plugin
   // boot or an incomplete positive trace is never an absence signal.
   const { versions, code } = boot('weir', 'mount', { ...options, root: join(dir, 'discovery') }).row
@@ -67,7 +65,9 @@ export function assertMatrix(id, view, filter) {
     assert.deepEqual(plugin, { name: '@deepseek-ai/dsh-timeline', absent: 'MODULE_NOT_FOUND' })
     for (const key of expected) if (hasTimeline(key.split('/')[1])) view.skip(key, `${host.origin} ${host.version}: ${plugin.name} ${plugin.absent}`)
     expected = expected.filter(key => !hasTimeline(key.split('/')[1]))
-    check('official Timeline required for joint acceptance', false, 'No enhanced run; do not record')
+    // Optional capability for the generic suite. Strict joint acceptance and
+    // recording reject SKIP; replay has no skip callback at all.
+    if (view.requireTimeline) check('official Timeline required for joint acceptance', false, 'No enhanced run; do not record')
   }
   let rows
   try {
@@ -79,6 +79,9 @@ export function assertMatrix(id, view, filter) {
     return
   }
   for (const [i, row] of rows.entries()) {
+    if (view.requireTimeline || !view.skip) {
+      check(`${row.preset}/${row.name}: target RC2`, row.versions.every(v => v.version === '0.3.0-rc.2'), JSON.stringify(row.versions))
+    }
     const verify = (label, fn) => {
       const title = `${row.preset}/${row.name}: ${label}`
       let failure

@@ -47,7 +47,7 @@ test('missing official package is evidenced and live-only, never a green replay'
     { name: '@deepseek-ai/dsh-timeline', absent: 'MODULE_NOT_FOUND' }] }
   const skips = [], failures = []
   const view = { records: [missing], code: 0, check: (label, ok) => { if (!ok) failures.push(label) } }
-  assertMatrix('timeline-sources', { ...view, skip: label => skips.push(label) })
+  assertMatrix('timeline-sources', { ...view, requireTimeline: true, skip: label => skips.push(label) })
   assert.equal(skips.length, 15)
   assert.ok(!skips.some(label => label.includes('absent')))
   assert.equal(failures.length, 2) // incomplete enhanced acceptance + absent controls not run
@@ -63,4 +63,21 @@ test('redaction preserves identity joins and rejects path leakage', () => {
   assert.equal(row.text, `child of ${row.session}`)
   assert.notEqual(row.session, row.other)
   assert.throws(() => redact([{ text: '/Users/fixture/private' }]))
+})
+
+import { cliCommand } from '../spikes/timeline/boot.mjs'
+import { captureDelivery } from '../spikes/timeline/windows-notify.mjs'
+
+test('Timeline CLI preserves launcher kind and explicit node path', () => {
+  assert.deepEqual(cliCommand({ kind: 'node', path: 'C:/DSH/lib/bin.js' }, 'C:/Node/node.exe'), ['C:/Node/node.exe', 'C:/DSH/lib/bin.js'])
+  assert.deepEqual(cliCommand({ kind: 'exec', path: '/Desktop CLI/bin/dsh' }), ['/Desktop CLI/bin/dsh'])
+})
+
+test('Windows captures the OS delivery command without invoking PowerShell', () => {
+  const records = []
+  captureDelivery(row => records.push(row)).send({ title: 'Task finished', body: 'private' }, { sound: false })
+  assert.equal(records.length, 1)
+  assert.equal(records[0].file, 'powershell.exe')
+  assert.equal(records[0].title, 'Task finished')
+  assert.ok(!JSON.stringify(records).includes('private'))
 })
