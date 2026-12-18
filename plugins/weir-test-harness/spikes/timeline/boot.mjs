@@ -71,8 +71,12 @@ exec "$NOTIFY_NODE" -e 'require("node:fs").appendFileSync(process.env.NOTIFY_LOG
   } })
   if (out.status !== 0 || !out.stdout.includes('OWNER_DONE')) throw Error(`${root}: ${out.error ?? out.signal}\n${out.stdout}\n${out.stderr}`)
   const row = JSON.parse(readFileSync(trace, 'utf8'))
-  Object.assign(row, { name, preset, bundles })
+  Object.assign(row, { name, preset, bundles, code: out.status })
   if (notify) row.notifications = readFileSync(log, 'utf8').split('\n').filter(Boolean).map(JSON.parse)
     .filter(n => n.time <= row.closed).map(n => ({ title: n.title, at: n.time - row.startedAt }))
+  if (name === 'lane') {
+    const { lanes } = JSON.parse(readFileSync(join(cwd, '.weir/worktrees/lanes.json'), 'utf8'))
+    row.lanes = lanes.map(({ id, ownerSession, boundChild, state }) => ({ id, ownerSession, boundChild, state }))
+  }
   return { root, row }
 }

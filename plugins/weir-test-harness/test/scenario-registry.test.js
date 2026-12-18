@@ -78,6 +78,7 @@ EXPECTED_ORDER.push('taste-injection', 'taste-capture', 'taste-auto-answer')
 EXPECTED_ORDER.push('custom-modes')
 EXPECTED_ORDER.push('mcp-connectors-dual-mode')
 EXPECTED_ORDER.push('delegate-contracts', 'managed-editor-sandbox')
+EXPECTED_ORDER.push('timeline-plain')
 
 describe('scenario registry', () => {
   it('holds exactly the registered scenarios, in the historical order (append-only)', () => {
@@ -199,6 +200,7 @@ RUN_OVERRIDE.push('filelease-release-watch', 'filelease-watch-reset')
   RUN_OVERRIDE.push('custom-skill-paths')
   RUN_OVERRIDE.push('taste-injection', 'taste-capture', 'taste-auto-answer')
   RUN_OVERRIDE.push('custom-modes', 'mcp-connectors-dual-mode')
+  RUN_OVERRIDE.push('timeline-plain')
 
   it('exactly the declared scenarios carry a run override', () => {
     for (const scenario of SCENARIOS) {

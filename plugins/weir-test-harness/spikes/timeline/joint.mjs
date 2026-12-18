@@ -59,7 +59,7 @@ export function observeJoint(ctx, test, current, cut, requests, inbox) {
       const text = options.messages.map(m => textOf(m)).join('\n')
       const tools = options.tools?.map(t => t.name) ?? []
       children.push({ session: options.sessionId, purpose: options.purpose ?? 'main', tools,
-        text: text.split('\n').filter(line => /JOINT_CHILD|tree-|[Tt]imeline|[Tt]asks?:|Continue the task now/.test(line)), at: elapsed() })
+        text: text.split('\n').filter(line => /JOINT_CHILD|tree-[a-f0-9]{16}|[Tt]imeline|[Tt]asks?:|Continue the task now/.test(line) && !line.includes(process.cwd())), at: elapsed() })
       if (['supervised', 'lane'].includes(test) && children.length === 1) {
         yield { type: 'finish', reason: { kind: 'error', failure: { code: 'RATE_LIMIT', status: 429, message: 'Child rate limit' } } }
         return

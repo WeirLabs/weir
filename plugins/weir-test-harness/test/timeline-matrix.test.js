@@ -1,0 +1,66 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { timelineScenarios, assertMatrix } from '../src/timeline.js'
+import { readFileSync } from 'node:fs'
+import { redact } from '../src/timeline-trace.js'
+
+// Independent of the launcher and model scripts. A case removed from the live
+// loop must not shrink the replay oracle with it.
+test('an empty recording cannot satisfy any Timeline matrix', () => {
+  assert.deepEqual(timelineScenarios.map(s => s.id), ['timeline-plain', 'timeline-sources', 'timeline-controls', 'timeline-retries', 'timeline-coordination'])
+  for (const scenario of timelineScenarios) {
+    const failures = []
+    assertMatrix(scenario.id, { records: [], code: 0, check: (label, ok) => { if (!ok) failures.push(label) } })
+    assert.ok(failures.length > 0)
+  }
+})
+
+const plain = new URL('./fixtures/traces/timeline-plain/trace.jsonl', import.meta.url)
+function replay(mutate) {
+  const records = readFileSync(plain, 'utf8').trim().split('\n').map(JSON.parse)
+  const failures = []
+  mutate(records[0], records)
+  assertMatrix('timeline-plain', { records, code: 0, check: (label, ok) => { if (!ok) failures.push(label) } })
+  return failures
+}
+
+test('standalone non-Weir recording rejects missing calls, forged evidence and extra traffic', () => {
+  assert.deepEqual(replay(() => {}), [])
+  for (const mutate of [
+    row => { row.composed = 'weir' },
+    row => { row.results[1].error = true },
+    row => { row.results[1].value.receipt.tree = 'wrong' },
+    row => { row.results[1].cut.meta.timeline.seq-- },
+    row => { row.events.find(e => e.type === 'tool/result').callId = 'wrong' },
+    row => { row.events.push({ type: 'weir/forbidden' }) },
+    row => { row.inbox[0].id = 'rewritten' },
+    row => { row.quietMs = 0 },
+    row => { row.notifications.push(row.notifications[0]) },
+    row => { row.reports.push({ purpose: 'judge' }) },
+    (_, records) => { records[1].tools.push('stop_continuation') },
+    (_, records) => { records.splice(1, 2) },
+  ]) assert.ok(replay(mutate).length > 0, String(mutate))
+})
+
+test('missing official package is evidenced and live-only, never a green replay', () => {
+  const missing = { kind: 'missing-timeline', versions: [{ name: '@deepseek-ai/dsh', origin: 'app.asar', version: '0.3.0-rc.2' },
+    { name: '@deepseek-ai/dsh-timeline', absent: 'MODULE_NOT_FOUND' }] }
+  const skips = [], failures = []
+  const view = { records: [missing], code: 0, check: (label, ok) => { if (!ok) failures.push(label) } }
+  assertMatrix('timeline-sources', { ...view, skip: label => skips.push(label) })
+  assert.equal(skips.length, 15)
+  assert.ok(!skips.some(label => label.includes('absent')))
+  assert.equal(failures.length, 2) // incomplete enhanced acceptance + absent controls not run
+  assertMatrix('timeline-plain', view)
+  assert.equal(failures.length, 3)
+})
+
+test('redaction preserves identity joins and rejects path leakage', () => {
+  const id = '4e50c700-3749-4b78-8575-24de62129b00'
+  const [row] = redact([{ session: id, parent: id, text: `child of ${id}`, other: 'tree-abcdef1234567890' }])
+  assert.notEqual(row.session, id)
+  assert.equal(row.session, row.parent)
+  assert.equal(row.text, `child of ${row.session}`)
+  assert.notEqual(row.session, row.other)
+  assert.throws(() => redact([{ text: '/Users/fixture/private' }]))
+})
