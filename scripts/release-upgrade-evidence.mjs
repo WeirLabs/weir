@@ -14,7 +14,7 @@ const hex = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
 const text = value => typeof value === 'string' && value.trim().length > 0
 
 export function desktopVersionFor(target) {
-  if (target === '3.1.0' || target === '3.1.1') return '0.3.0-rc.4'
+  if (target === '3.1.0' || target === '3.1.1' || target === '3.1.2') return '0.3.0-rc.4'
   return Number(target.split('.')[0]) >= 3 ? '0.3.0-rc.1' : '0.2.2-rc.5'
 }
 
