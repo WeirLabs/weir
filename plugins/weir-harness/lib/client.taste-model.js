@@ -58,6 +58,7 @@ window.__ModuleLoader__.load({
         const suggestions = Array.isArray(entry.pendingSuggestions) ? entry.pendingSuggestions : [];
         if (tab === "active") {
           if (entry.status !== "active" && entry.status !== "trial") return false;
+          if (filter.trialsOnly && entry.status !== "trial") return false;
         } else if (tab === "pending") {
           if (entry.status !== "candidate" && (!entry.userLocked || suggestions.length === 0)) return false;
         } else if (tab === "inactive") {
@@ -70,6 +71,81 @@ window.__ModuleLoader__.load({
       });
     }
 
+    const includesText = (text, query) => String(text ?? "").toLowerCase().includes(query.trim().toLowerCase());
+
+    function excerpt(text, query) {
+      const start = query.trim() ? String(text).toLowerCase().indexOf(query.trim().toLowerCase()) : -1;
+      if (start < 8) return text;
+      const before = Array.from(text.slice(0, start)).slice(-4).join("");
+      return `…${before}${text.slice(start)}`;
+    }
+
+    function entrySummary(entry, query = "") {
+      const title = excerpt(entry.prefer, query);
+      if (!includesText(entry.prefer, query) && !includesText(entry.when, query)) {
+        for (const field of ["over", "because", "exceptions"]) {
+          const values = field === "exceptions" ? entry.exceptions ?? [] : [entry[field]];
+          const hit = values.find(value => includesText(value, query));
+          if (hit) return { title, field, text: excerpt(hit, query) };
+        }
+      }
+      return { title, text: excerpt(entry.when, query) };
+    }
+
+    function activeResults(entries, filter) {
+      const matches = filterEntries(entries, { ...filter, trialsOnly: false });
+      const trials = matches.filter(entry => entry.status === "trial");
+      return { rows: filter.trialsOnly ? trials : matches, trialCount: trials.length };
+    }
+
+    // The store unions exceptions but replaces other fields. Compare the resulting values.
+    function changedFields(entry, patch) {
+      const changes = [];
+      for (const field of ["prefer", "when", "over", "because", "exceptions", "categories", "tier", "status", "ownerId"]) {
+        if (!Object.hasOwn(patch, field)) continue;
+        const before = entry[field], after = patch[field];
+        if (field === "exceptions") {
+          const additions = after.filter(value => !before?.includes(value));
+          if (additions.length) changes.push({ field, after: additions });
+        } else if (JSON.stringify(before) !== JSON.stringify(after)) changes.push({ field, before, after });
+      }
+      return changes;
+    }
+
+    function reviewQueue(entries, docs) {
+      const pending = filterEntries(entries, { tab: "pending" });
+      return [
+        ...pending.filter(entry => entry.status === "candidate").map(entry => ({
+          key: `candidate:${entry.entryId}`, kind: "candidate", entry, title: entry.prefer, ownerId: entry.ownerId,
+        })),
+        ...pending.flatMap(entry => !entry.userLocked ? [] : (entry.pendingSuggestions ?? []).map(suggestion => ({
+          key: `update:${entry.entryId}:${suggestion.suggestionId}`, kind: "update", entry, suggestion,
+          title: entry.prefer, ownerId: entry.ownerId, changes: changedFields(entry, suggestion.patch ?? {}),
+        }))),
+        ...docs.map(doc => ({ key: `doc:${doc.suggestionId}`, kind: "doc", doc, title: doc.title, ownerId: doc.ownerId })),
+      ];
+    }
+
+    function filterReviews(queue, query) {
+      return queue.filter(item => includesText(item.title, query) || (item.kind === "candidate" ? matchesQuery(item.entry, query) :
+        item.kind === "doc" ? includesText(item.doc.content, query) || includesText(item.doc.targetDoc, query) :
+          item.changes.some(change => includesText(change.text ?? change.after, query) || includesText(change.original ?? change.before, query))));
+    }
+
+    function filterHistory(history, query) {
+      return history.filter(item => {
+        const answers = item.state === "applied" ? item.finalAnswers : item.proposedAnswers;
+        return includesText(item.rationale, query) || item.questions?.some(question => includesText(question.question, query) ||
+          includesText(formatAnswerText(answers?.find(answer => answer.id === question.id)), query));
+      });
+    }
+
+    function adjacentKey(before, current, after) {
+      const index = before.indexOf(current);
+      const remaining = new Set(after);
+      return before.slice(index + 1).find(key => remaining.has(key)) ??
+        before.slice(0, index).reverse().find(key => remaining.has(key)) ?? after[0] ?? null;
+    }
     function badgeCountOf(overview) {
       const counts = overview?.counts;
       if (!counts || typeof counts !== "object") return 0;
@@ -109,7 +185,7 @@ window.__ModuleLoader__.load({
 
     function hasActiveFilter(filter) {
       if (!filter || typeof filter !== "object") return false;
-      return Boolean(filter.scope && filter.scope !== "all") || [filter.category, filter.tier].some(value => value && value !== "all") ||
+      return Boolean(filter.trialsOnly || (filter.scope && filter.scope !== "all")) || [filter.category, filter.tier].some(value => value && value !== "all") ||
         (typeof filter.query === "string" && filter.query.trim().length > 0);
     }
 
@@ -811,6 +887,7 @@ window.__ModuleLoader__.load({
     exports.TUPLE_LIMITS = TUPLE_LIMITS;
     exports.tasteRpc = tasteRpc;
     exports.filterEntries = filterEntries;
+    Object.assign(exports, { includesText, entrySummary, activeResults, reviewQueue, filterReviews, filterHistory, adjacentKey });
     exports.badgeCountOf = badgeCountOf;
     exports.hotCardMetricsOf = hotCardMetricsOf;
     exports.usageMetricsOf = usageMetricsOf;
