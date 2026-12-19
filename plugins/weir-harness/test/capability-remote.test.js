@@ -118,7 +118,7 @@ test('blocked remote and command list share sanitized diagnostics without a seco
     writeFileSync(join(root, 'skills/private.md'), '---\nname: secret\ndescription: sensitive\n---')
     let scans = 0
     createSkillSelectionPlugin({
-      readSelection: async () => { throw new Error('Inherited skill snapshot is absent') },
+      readSelection: async () => { throw new Error(`Inherited skill snapshot is absent: PRIVATE_MARKER ${root}/private.txt`) },
       inventory: async () => {
         scans++
         return discoverSkillInventory({ roots, machineId: 'test', provenanceFor() { throw new Error(`private failure: ${root}`) } })
@@ -137,9 +137,17 @@ test('blocked remote and command list share sanitized diagnostics without a seco
     const before = scans
     const command = await harness.command().handler({ agent, rawInput: 'list' })
     expect(JSON.parse(command.text)).toEqual(remote)
+    expect(remote.selectionError.hint).toContain('Apply')
+    for (const reply of [remote, command]) {
+      const wire = JSON.stringify(reply)
+      expect(wire.includes('PRIVATE_MARKER')).toBe(false)
+      expect(wire.includes('private.txt')).toBe(false)
+      expect(wire.includes('weir-remote-blocked-')).toBe(false)
+    }
     expect(scans - before).toBe(1)
   } finally {
     for (const dispose of harness.effects.reverse()) dispose()
+    rmSync(root, { recursive: true, force: true })
   }
 })
 test('remote receipt/list/conditions are byte-identical to the /capabilities verbs', { skip: storePlatformSkip }, async () => {

@@ -6,6 +6,7 @@
 // ctx, no singletons.
 import { createHash } from 'node:crypto'
 import { skillIdentityKey } from './skill-identity.js'
+import { classifySelectionFailure } from './selection-status.js'
 import { workspaceKeyOf } from './preset-library.js'
 import { createDefaultsTransaction } from './defaults-transaction.js'
 import { enumeratePresetUnits } from './store/enumerate.js'
@@ -56,6 +57,15 @@ export async function buildReceiptPayload(deps, options) {
     warnings: result?.complete === false || status?.error
       ? [String(status?.reason ?? 'selection-unavailable')] : [],
   }
+}
+
+function publicSelectionError(status) {
+  // A writer-held failure may have been identified by code alone. Never
+  // forward the provider's diagnostic text, even for a recognized reason.
+  const { reason, hint } = classifySelectionFailure({ reason: status.reason, message: status.error })
+  const error = reason === 'inherited-snapshot-unavailable'
+    ? 'Inherited skill snapshot is absent or unreadable.' : 'Skill selection is unavailable.'
+  return { error, reason, hint }
 }
 
 /**
@@ -119,9 +129,7 @@ export async function buildListPayload(deps, options) {
       mcpMode: listing.mcpMode ?? 'classic',
       mcpLegacyMigration: listing.legacyMigration ?? null,
     } : {}),
-    ...(status?.error ? {
-      selectionError: { error: status.error, reason: status.reason ?? null, hint: status.hint ?? null },
-    } : {}),
+    ...(status?.error ? { selectionError: publicSelectionError(status) } : {}),
   }
 }
 
