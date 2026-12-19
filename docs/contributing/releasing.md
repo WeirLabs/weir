@@ -14,21 +14,28 @@
 
 ## 2. `scripts/release.mjs`
 
+常规打版只需可用的 DSH CLI，不需要图形会话、测试 registry 或原生回执。以 `3.1.1 → 3.1.2` 为例，在干净的发布 checkout 中先预演，确认通过后再正式打版：
+
 ```sh
-node scripts/release.mjs <X.Y.Z> [--dry-run] [--skip-it]
+node scripts/release.mjs 3.1.2 --dry-run
+node scripts/release.mjs 3.1.2
 ```
 
-- **前置**：工作树干净、`vX.Y.Z` tag 尚不存在；版本号必须是精确 `X.Y.Z`（不接受区间与 prerelease 版本号）。
-- **动作顺序**：原生 Desktop 证据预检 → 固化 CHANGELOG、bump manifest → 静态检查、单元测试、集成测试 → 提交（`chore: release vX.Y.Z`，只暂存 CHANGELOG 与 manifest）→ 轻量 tag → 输出 GitHub handoff。
+- **前置**：工作树干净、`vX.Y.Z` tag 尚不存在；当前 manifest 与目标版本均为精确 `X.Y.Z` 且不同，CHANGELOG 的 `[Unreleased]` 不为空。
+- **动作顺序**：通用预检（如需桌面专项，按 §2.1 加验）→ 固化 CHANGELOG、bump manifest → 静态检查、单元测试、全量无界面集成测试 → 提交（`chore: release vX.Y.Z`，只暂存 CHANGELOG 与 manifest）→ 轻量 tag → 输出 GitHub handoff。
 - **`--dry-run`**：全部计算与门禁照跑，但不写文件、不提交、不打 tag；完成文案只预告真实运行的 commit/tag 与 GitHub handoff。
 - **`--skip-it`**：仅跳过集成测试；不能跳过原生 Desktop 预检。打版前仍必须确保全量集成测试已实际运行并通过（见 [testing.md](testing.md)）。
 - **迁移兼容**：旧调用中的 `--no-publish` 仍被接受，但只发出弃用提示且不影响任何选项或步骤；新调用不要传该参数。
 
-### 2.1 原生 Desktop 证据
+常规路径不设置 `WEIR_UPGRADE_EVIDENCE`。日志 `native Desktop evidence not required` 表示未要求桌面专项，不表示原生升级通过。自动检查失败不会提交或打 tag；正式运行已写入的版本文件需先核对，再恢复干净工作树。
 
-默认要求完整升级矩阵。**只有当前 manifest 为 `2.7.6`、目标为 `3.0.0`** 时，要求一轮 DSH `0.3.0-rc.1` 原生全新安装与启动：旧包不支持新宿主，不能用旧宿主或升级回执代替。预检按版本对选择，不能用环境变量切换。两种路径共用打包步骤与 `WEIR_UPGRADE_EVIDENCE`。
+### 2.1 原生 Desktop 专项（非常规步骤）
 
-发布 `3.1.2` 时从公开版 `3.1.1` 升级；发布 `3.1.1` 时从 `3.1.0` 升级；发布 `3.1.0` 时从 `3.0.3` 升级。每条升级路径都须分别运行 `mounted` 和 `idle` 探针。探针检查已安装的 Desktop，发布预检逐条检查 `run.json` 的 `version`，均须精确匹配 DSH `0.3.0-rc.4`。
+已知升级失败必须阻止发布。升级事故需复验或维护者明确指定时，由发布负责人记录原因、运行探针，预演与正式打版均将 `WEIR_UPGRADE_EVIDENCE` 设为同一份本轮 `matrix.json` 的绝对路径。只要设置该变量（包括空值）就强制校验；相对路径、文件缺失、证据不匹配或不完整均在写入前失败。无法取得合格证据时报告阻塞，不让用户代跑，也不得清掉变量按常规重试。校验通过才输出证据类型、文件摘要和 tarball SRI，仍须执行自动检查。
+
+两种历史情况即使未设置变量也强制要求证据：目标 `2.7.5` 要求 §2.1.2 的双源升级矩阵；**只有当前 manifest 为 `2.7.6`、目标为 `3.0.0`** 时，要求一轮 DSH `0.3.0-rc.1` 原生全新安装与启动：旧包不支持新宿主，不能用旧宿主或升级回执代替。预检按版本对选择，不能用环境变量切换。两种路径共用打包步骤与 `WEIR_UPGRADE_EVIDENCE`。
+
+升级专项中，`3.1.1 → 3.1.2`、`3.1.0 → 3.1.1` 和 `3.0.3 → 3.1.0` 使用相同的宿主约束。每条升级路径都须分别运行 `mounted` 和 `idle` 探针。探针检查已安装的 Desktop，发布预检逐条检查 `run.json` 的 `version`，均须精确匹配 DSH `0.3.0-rc.4`。
 
 在与待发布代码一致的独立 checkout 中把 bundle manifest 的 `version` 改为目标版本（只改该字段，保留原字节格式），按发布流程装好依赖，再正常打包，不跳过 `prepack`。别在准备打版的干净工作树里改 manifest：
 
@@ -42,7 +49,7 @@ export QA_TARBALL="$QA_PACK_DIR/weir-harness-$WEIR_QA_TO.tgz"
 export WEIR_QA_TO_INTEGRITY="sha512-$(openssl dgst -sha512 -binary "$QA_TARBALL" | openssl base64 -A)"
 ```
 
-测试 registry 只监听 `127.0.0.1`，仅以 `GET`/`HEAD` 提供原样 tarball，不代理写操作。下列命令在同一终端启动最小只读 registry，候选的 metadata 取自刚打包的 manifest，`time` 中的候选时间取原始打包文件的实际 `mtime`，不回填旧日期，也不放宽 pnpm 或 registry 策略。`3.0.0` 不传源版本；普通升级在 `node --input-type=module -` 后追加当前发布 manifest 对应的公开源版本（历史目标 `2.7.5` 追加 `2.7.3 2.7.4`），从公共 npm 下载并校验源包。
+测试 registry 只监听 `127.0.0.1`，仅以 `GET`/`HEAD` 提供原样 tarball，不代理写操作。下列命令在同一终端启动最小只读 registry，候选的 metadata 取自刚打包的 manifest，`time` 中的候选时间取原始打包文件的实际 `mtime`，不回填旧日期，也不放宽 pnpm 或 registry 策略。`3.0.0` 不传源版本；升级专项在 `node --input-type=module -` 后追加当前发布 manifest 对应的公开源版本（历史目标 `2.7.5` 追加 `2.7.3 2.7.4`），从公共 npm 下载并校验源包。
 
 ```sh
 node --input-type=module - <<'JS'
@@ -111,7 +118,7 @@ node plugins/weir-test-harness/spikes/registry-upgrade/run.mjs fresh --candidate
 
 只接受退出 `0`、`fresh-verified`。保留 `Evidence:` 指向的整个原始目录（包括 `pinned/` 和隔离 profile），不移动或修改文件。回到干净的发布 checkout，运行 `WEIR_UPGRADE_EVIDENCE=/absolute/path/to/fresh-xxxxxx/matrix.json node scripts/release.mjs 3.0.0 --dry-run`。预检核对空 profile、原生 CLI 精确安装与退出码、tarball SRI、pnpm 锁、已安装包清单、运行中 Host 的 `dsh-base` 版本和 Weir 启用状态、Desktop 版本显示，以及同一 Host 和窗口中新建 Weir 会话的原生能力回执、Skill marker 和可交互面板。此轮不声称验证了旧会话或设置迁移。
 
-#### 2.1.2 普通升级（以下以 2.7.5 为例）
+#### 2.1.2 升级专项（以下以 2.7.5 为例）
 在另一终端从仓库根目录运行 [stock Desktop 探针](../../plugins/weir-test-harness/spikes/registry-upgrade/README.md)。它在独立 profile 中装源包，用原生 GUI 确认更新，并自动植入会话、设置和 inert Skill marker，用于回读；无需在 Desktop 里手工操作。逐条运行，不用 `WEIR_QA_EXPECT`：
 
 ```sh
@@ -125,7 +132,7 @@ WEIR_QA_FROM=2.7.4 node "$fixture/run.mjs" mounted --candidate-probe
 WEIR_QA_FROM=2.7.3 node "$fixture/run.mjs" idle --candidate-probe
 ```
 
-`2.7.5` 必须有公开 `2.7.3` 和 `2.7.4` 各一条 mounted 路径，及至少一条来自其中之一的 idle 对照；后续版本改为当前发布 manifest 对应的公开版本各跑一条 `mounted` 和 `idle`，并将公共 registry 中该源版本的 `dist.integrity` 设为 `WEIR_QA_FROM_INTEGRITY`（`2.7.3`、`2.7.4` 的值已内置）。保留打包产物和每轮原始目录。把下面的 `matrix.json` 放在这些目录的共同父目录（如探针的 `.qa/`），按真实目录名改相对路径，不修改原始 JSON：
+`2.7.5` 必须有公开 `2.7.3` 和 `2.7.4` 各一条 mounted 路径，及至少一条来自其中之一的 idle 对照；其他升级专项改为当前发布 manifest 对应的公开版本各跑一条 `mounted` 和 `idle`，并将公共 registry 中该源版本的 `dist.integrity` 设为 `WEIR_QA_FROM_INTEGRITY`（`2.7.3`、`2.7.4` 的值已内置）。保留打包产物和每轮原始目录。把下面的 `matrix.json` 放在这些目录的共同父目录（如探针的 `.qa/`），按真实目录名改相对路径，不修改原始 JSON：
 
 ```json
 {
@@ -144,7 +151,7 @@ WEIR_QA_FROM=2.7.3 node "$fixture/run.mjs" idle --candidate-probe
 
 npm 发布只能由 GitHub Actions 执行，使用 OIDC Trusted Publishing：
 
-1. 设置 `WEIR_UPGRADE_EVIDENCE` 为 §2.1 的绝对路径，再运行 `node scripts/release.mjs <X.Y.Z>`，得到 release 提交与 `vX.Y.Z` tag；
+1. 按 §2 完成预演和正式打版（仅专项需按 §2.1 提供证据），得到 release 提交与 `vX.Y.Z` tag；
 2. 执行 `git push origin main`，再执行 `git push origin vX.Y.Z`；
 3. `.github/workflows/release.yml` 由 tag 推送触发：先校验 tag 与 manifest 版本一致（防手工乱打 tag），再由 `prepare release notes` 提取 CHANGELOG 对应版本段并校验非空，随后经 npm OIDC Trusted Publishing 以 `--provenance --access public` 发布 `weir-harness`，最后只用已验证的 `/tmp/release-notes.md` 创建 GitHub Release。
 
@@ -162,6 +169,6 @@ manifest 契约（`files` 白名单、`prepack` 门禁、patch 行说明符）�
 ## 5. 打版前门禁
 
 - 静态检查、单元测试、集成测试全绿（矩阵见 [testing.md](testing.md)）；集成测试的运行环境与运行时覆盖见该文档 §4。
-- 原生 Desktop 证据通过，且与本次目标版本的打包文件一致（见 §2.1）。
+- 仅桌面专项：原生 Desktop 证据通过，且与本次目标版本的打包文件一致（见 §2.1）。
 - CHANGELOG 的 `[Unreleased]` 段落已写全（新增 / 修复 / 破坏性变更），格式见 [documentation.md](documentation.md)。
 - README 版本信息与 `docs/compatibility.md` 矩阵按 §4 更新完毕。

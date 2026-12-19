@@ -35,9 +35,9 @@ Weir 以 `weir-harness` 包发布到公共 npm registry。DSH 的插件管理原
 
 **Registry 安装的两道校验**：装前 preflight（`pnpm view` 读 peer，仅 registry spec 触发）与装后校验（恰好新增一个依赖、patch 可加载、peer 复查；失败回滚 profile 的 `package.json` + `pnpm-lock.yaml`）。路径/tarball 安装只有装后校验。
 
-**打版与发布分工**：`scripts/release.mjs` 在本地完成候选验证、提交与打 tag；只有 GitHub Actions 可以通过 OIDC 发布 npm 包和创建 GitHub Release。打版前的桌面证据与完整操作顺序见[发布指南](../contributing/releasing.md)。
+**打版与发布分工**：`scripts/release.mjs` 在本地完成候选验证、提交与打 tag；只有 GitHub Actions 可以通过 OIDC 发布 npm 包和创建 GitHub Release。常规打版不要求桌面或测试源。升级事故复验、维护者指定的专项、历史目标 `2.7.5` 和 `2.7.6 → 3.0.0` 必须提供原始证据；显式设置 `WEIR_UPGRADE_EVIDENCE` 后校验失败也会阻止打版。操作顺序见[发布指南](../contributing/releasing.md)。
 
-日常门禁由 `.github/workflows/ci.yml` 承担：push/PR 触发静态检查、单元测试、release 脚本测试与 pack 冒烟（prepack 门禁 + tarball 形状断言）。集成测试因依赖桌面运行时留在本地 release 门禁，不进 CI。
+日常门禁由 `.github/workflows/ci.yml` 承担：push/PR 触发静态检查、单元测试、release 脚本测试与 pack 冒烟（prepack 门禁 + tarball 形状断言）。全量无界面集成测试依赖 DSH CLI，留在本地 release 门禁，不进 CI。
 
 ## 边界与失败语义
 
@@ -56,4 +56,4 @@ Weir 以 `weir-harness` 包发布到公共 npm registry。DSH 的插件管理原
 - 单元测试：`plugins/weir-harness/test/packaging.test.js`——manifest 无 `private`、`files` 覆盖五个运行时必需路径且路径存在于磁盘、peer 区间是合法 semver、`prepack` 钩子存在。
 - 分发自包含：`plugins/weir-harness/test/patch-rows.test.js`——patch 中每个模块说明符都可解析（本包 `exports` + `files` 白名单，或运行时 `@deepseek-ai/*`），且每个 `exports` 目标都在 `files` 内；另有两组反例钉（`weir-model-picker` 事故形状、未导出/未随包的子路径）。
 - `scripts/release.mjs` 的纯逻辑（版本解析、CHANGELOG 固化文本变换、参数归一化与 GitHub handoff 文案）及发布工作流预检顺序有配套契约测试（`scripts/release.test.mjs`）。
-- 原生更新验收：使用[隔离桌面装置](../../plugins/weir-test-harness/spikes/registry-upgrade/README.md)，从已发布版本在官方桌面点更新到真实候选；核对界面、原生响应、已安装版本和会话。仅在提示重启时退出并重开同一 profile，不在两次启动之间重新安装。冷安装与 tarball 形状检查不能替代这项验收。
+- 原生更新专项（非常规门禁）：使用[隔离桌面装置](../../plugins/weir-test-harness/spikes/registry-upgrade/README.md)，从已发布版本在官方桌面点更新到真实候选；核对界面、原生响应、已安装版本和会话。仅在提示重启时退出并重开同一 profile，不在两次启动之间重新安装。冷安装与 tarball 形状检查不能替代这项验收。

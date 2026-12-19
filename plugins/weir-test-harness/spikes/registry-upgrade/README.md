@@ -1,10 +1,12 @@
 # macOS Desktop 原生安装与更新回归
 
-要求：macOS 图形会话、Node 24、`/Applications/DeepSeek Harness.app`。按 Weir 目标版本精确匹配 Desktop：`3.1.0`、`3.1.1` 和 `3.1.2` 的 `mounted` 和 `idle` 均使用 **0.3.0-rc.4**，`3.0.x` 使用 **0.3.0-rc.1**，历史 `2.x` 回归使用 **0.2.2-rc.5**。这是独立测试窗口，不替换用户的 Desktop。不要在测试窗口手动操作；各轮顺序执行。
+常规打版不运行本探针。升级事故复验、维护者指定的专项及历史 `2.7.5`、`2.7.6 → 3.0.0` 才要求桌面证据。发布负责人保留各轮原始目录，按[发布指南](../../../../docs/contributing/releasing.md)在预演和正式打版时用 `WEIR_UPGRADE_EVIDENCE` 指向同一份 `matrix.json`（绝对路径）。设置后即强制校验，缺失或失败时停止发布，不得清空变量绕过。
+
+专项要求：macOS 图形会话、Node 24、`/Applications/DeepSeek Harness.app`。按 Weir 目标版本精确匹配 Desktop：`3.1.0`、`3.1.1` 和 `3.1.2` 的 `mounted` 和 `idle` 均使用 **0.3.0-rc.4**，`3.0.x` 使用 **0.3.0-rc.1**，历史 `2.x` 回归使用 **0.2.2-rc.5**。这是独立测试窗口，不替换用户的 Desktop。不要在测试窗口手动操作；各轮顺序执行。
 
 ## 3.0.0 全新安装（仅 2.7.6 → 3.0.0）
 
-按[发布流程](../../../../docs/contributing/releasing.md)准备候选包、只读 loopback registry、版本、SRI 和 `WEIR_QA_ROOT`，运行 `node plugins/weir-test-harness/spikes/registry-upgrade/run.mjs fresh --candidate-probe`。该模式拒绝指定源包或预期结果，在全新隔离 profile 用原生 `dsh plugin --profile desktop add weir-harness@3.0.0` 安装后首次启动 Desktop，不点击更新、不复用旧会话。`before.json` 此时是已安装目标版的启动检查点。`rpc-bundles.json`、`rpc-created.json`、`rpc-receipt.json` 和 `rpc-listing.json` 记录真实 Host 与新 Weir 会话；沿用下述能力、交互面板、资源字节和清理检查。仅成功后生成 `matrix.json`（单条 `run.json`），输出 `fresh: fresh-verified`。完整保留原目录，其他版本仍需升级矩阵。
+按[发布流程](../../../../docs/contributing/releasing.md)准备候选包、只读 loopback registry、版本、SRI 和 `WEIR_QA_ROOT`，运行 `node plugins/weir-test-harness/spikes/registry-upgrade/run.mjs fresh --candidate-probe`。该模式拒绝指定源包或预期结果，在全新隔离 profile 用原生 `dsh plugin --profile desktop add weir-harness@3.0.0` 安装后首次启动 Desktop，不点击更新、不复用旧会话。`before.json` 此时是已安装目标版的启动检查点。`rpc-bundles.json`、`rpc-created.json`、`rpc-receipt.json` 和 `rpc-listing.json` 记录真实 Host 与新 Weir 会话；沿用下述能力、交互面板、资源字节和清理检查。仅成功后生成 `matrix.json`（单条 `run.json`），输出 `fresh: fresh-verified`。完整保留原目录，其他升级专项须提供升级矩阵。
 
 ## 历史 2.7.3 → 2.7.4 更新回归（OpenSpec 1.1）
 
@@ -37,7 +39,7 @@ node "$PWD/plugins/weir-test-harness/spikes/registry-upgrade/run.mjs" idle
 - `native-rpc.json`：原生确认点击后的完整请求/响应（不记录认证头）。`update-result.json`：包括 pnpm exit code、阶段与诊断、`restore` 和适用时的 `restartReason`。`baseline-cli.json`：基线 CLI 的命令和退出结果。
 - `cleanup.json`：进程身份、发送信号的 PID、退出状态、CDP / Host 端口与 lease socket 清理结果。
 
-## 候选探针（显式启用）
+## 候选升级探针（显式启用，以 2.7.5 双源矩阵为例）
 
 请先启动仅提供测试 tarball 的只读 loopback registry；下列命令从车道根执行。不要打开第二个测试 Desktop，也不要在窗口里手动点击。`WEIR_QA_EXPECT` 只用于以上诊断，不用于候选验收。
 
@@ -68,4 +70,4 @@ WEIR_QA_FROM=2.7.3 node "$fixture/run.mjs" idle --candidate-probe
 
 新建 Weir 必须读出非空、无降级的实际 capability receipt，并列出隔离用户 Skill marker。首次 trusted 点击「偏好与品味」才请求 `client.taste-page.js`；CDP 被动验证 HTTP `200`、未使用缓存、目标 revision 及与安装 chunk 匹配的响应字节。再打开可编辑的新建偏好表单，不保存。详见 `candidate-checks.json`、`candidate-*.json`、`rpc-*.json`、`candidate-panel.png` 和 `cleanup.json`。
 
-探针不覆盖跨版本会话写入、模型对话、其它功能面、连续升级或独立的服务端模块归属。只有打包产物对应的完整真机矩阵才可作为发布验收，scratch 候选和单次 idle 对照不能代替。
+探针不覆盖跨版本会话写入、模型对话、其它功能面、连续升级或独立的服务端模块归属。只有打包产物对应的完整真机矩阵才可作为升级专项证据，scratch 候选和单次 idle 对照不能代替。

@@ -3,7 +3,7 @@
 //
 //   node scripts/release.mjs <X.Y.Z> [--dry-run] [--skip-it]
 //
-// Sequence: clean-worktree check → native Desktop evidence precheck →
+// Sequence: release preconditions → native Desktop evidence when required →
 // CHANGELOG and manifest writes → check, unit and integration gates → commit → tag.
 // npm publication runs only through GitHub Actions after main and the tag are pushed.
 // --no-publish is accepted as a deprecated no-op.
@@ -134,13 +134,23 @@ export async function main(argv) {
 
   // 2. Compute the release in memory, then check evidence before any writes.
   const currentManifest = readFileSync(MANIFEST, 'utf8')
+  const previous = JSON.parse(currentManifest).version
+  if (typeof previous !== 'string' || parseVersion(previous).text !== previous || previous === version) {
+    throw new Error('Expected a distinct X.Y.Z version in the current release manifest')
+  }
   const manifest = bumpManifestVersion(currentManifest, version)
-  const { digest, integrity, fresh } = requireUpgradeEvidence(process.env.WEIR_UPGRADE_EVIDENCE, {
-    version, previous: JSON.parse(currentManifest).version, product: dirname(MANIFEST), manifest,
-  })
-  const proof = fresh ? 'fresh install on DSH 0.3.0-rc.1' : 'upgrade matrix'
-  console.log(`\n=== precheck: native Desktop ${proof} verified (sha256:${digest}; tarball ${integrity})`)
   const changelog = finalizeChangelog(readFileSync(CHANGELOG, 'utf8'), version, today())
+  const evidence = process.env.WEIR_UPGRADE_EVIDENCE
+  const historical = version === '2.7.5' || (previous === '2.7.6' && version === '3.0.0')
+  if (historical || evidence !== undefined) {
+    const { digest, integrity, fresh } = requireUpgradeEvidence(evidence, {
+      version, previous, product: dirname(MANIFEST), manifest,
+    })
+    const proof = fresh ? 'fresh install on DSH 0.3.0-rc.1' : 'upgrade matrix'
+    console.log(`\n=== precheck: native Desktop ${proof} verified (sha256:${digest}; tarball ${integrity})`)
+  } else {
+    console.log('\n=== precheck: native Desktop evidence not required')
+  }
   console.log(`release ${tag}: CHANGELOG finalized, manifest bumped to ${version}${dryRun ? ' (dry-run: not writing)' : ''}`)
 
   // 3. write (skipped in dry-run)
