@@ -234,6 +234,21 @@ window.__ModuleLoader__.load({
 
 /* ---- Preferences & Taste Panel (layered surface & semantic visual UI) --- */
 .weir-taste-page { overflow: hidden; }
+@media (forced-colors: none) {
+  .weir-taste-page,
+  .weir-taste-page :is(.weir-ui-record-list, .weir-ui-record-detail-pane, .weir-taste-view-scroll, .weir-taste-notice-list, .weir-taste-decay-strip) {
+    &::-webkit-scrollbar { width: 12px; height: 12px; }
+    &::-webkit-scrollbar-track { background: transparent; }
+    &::-webkit-scrollbar-thumb {
+      border: 3px solid transparent;
+      border-radius: var(--dsw-radius-md);
+      background-clip: padding-box;
+      background-color: color-mix(in srgb, var(--dsw-alias-label-primary) 26%, transparent);
+    }
+    &::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--dsw-alias-label-primary) 42%, transparent); }
+    &::-webkit-scrollbar-thumb:active { background-color: color-mix(in srgb, var(--dsw-alias-label-primary) 58%, transparent); }
+  }
+}
 .weir-taste-page .weir-ui-badge[data-variant="success"] { background: var(--dsw-alias-state-success-tertiary); }
 .weir-taste-page .weir-ui-badge[data-variant="warn"] { background: var(--dsw-alias-state-warn-tertiary); }
 .weir-taste-page .weir-ui-badge[data-variant="error"] { background: var(--dsw-alias-interactive-bg-hover-danger); }
@@ -244,9 +259,10 @@ window.__ModuleLoader__.load({
 .weir-taste-header-meta svg, .weir-taste-capacity-label svg { flex: none; }
 .weir-taste-header-meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .weir-taste-nav-bar { flex: 0 0 auto; min-width: 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px; container-type: inline-size; }
-.weir-taste-nav-bar .weir-ui-primary-nav { background: transparent; padding: 0; gap: 4px 12px; }
-.weir-taste-nav-bar .weir-ui-primary-nav .weir-ui-button { gap: 6px; padding: 4px; border: 0; border-radius: 0; color: var(--dsw-alias-label-secondary); }
-.weir-taste-nav-bar .weir-ui-primary-nav .weir-ui-button[aria-pressed="true"] { background: transparent; color: var(--dsw-alias-label-primary); font-weight: 600; box-shadow: inset 0 -2px var(--dsw-alias-state-business-primary); }
+.weir-taste-nav-bar .weir-ui-primary-nav { gap: 4px; border-radius: var(--dsw-radius-lg); }
+.weir-taste-nav-bar .weir-ui-primary-nav .weir-ui-button { gap: 6px; padding: 4px 8px; border: 0; border-radius: var(--dsw-radius-md); }
+.weir-taste-nav-bar .weir-ui-primary-nav .weir-ui-button[aria-pressed="true"] { background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, var(--dsw-alias-bg-layer-2)); color: var(--dsw-alias-label-primary); font-weight: 600; }
+.weir-taste-nav-bar .weir-ui-button:focus-visible { outline-offset: 1px; }
 .weir-taste-count-pill { padding: 0 4px; border-radius: var(--dsw-radius-xs); color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-small-size); line-height: var(--weir-font-small-line); font-variant-numeric: tabular-nums; }
 .weir-taste-count-pill[data-tone="warn"] { background: var(--dsw-alias-state-warn-tertiary); color: var(--dsw-alias-state-warn-label); }
 .weir-taste-capacity { display: inline-flex; align-items: center; max-width: 100%; gap: 6px; color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-small-size); line-height: var(--weir-font-small-line); }
