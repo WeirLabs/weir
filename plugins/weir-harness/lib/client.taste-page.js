@@ -301,7 +301,7 @@ window.__ModuleLoader__.load({
           snapshot ? hs("div", { children: [h("span", { className: "weir-ui-caption", children: scopeLabel(snapshot.ownerId) }), h(EntryText, { t, entry: snapshot })] }) : null,
           h("div", { className: "weir-ui-actions", children: h(ui.Button, {
             disabled: busy, onClick: event => confirm(event, "tasteRestoreConfirmTitle", "tasteRestoreConfirmBody", "tasteRestoreConfirmAction",
-              () => mutate("rollbackEntry", { entryId: entry.entryId, targetRevision: revision }), { values: { revision } }),
+              () => mutate("rollbackEntry", { entryId: entry.entryId, targetRevision: revision }, null, { target: entry }), { values: { revision }, target: entry }),
             children: t("tasteRestoreRevision"),
           }) }),
         ] }, revision)) });
@@ -1044,13 +1044,22 @@ window.__ModuleLoader__.load({
         setFocus(null);
       }, [focus, busy, dialog, sync, compact, tab]);
       react.useEffect(() => {
-        if (!data || busy || editorIsCurrent || committed || !position?.key || keys.includes(position.key)) return;
+        if (!data || busy || editorIsCurrent || committed || jump || !position?.key || keys.includes(position.key)) return;
         place(tab, null);
         announce(t("tasteRemoved"));
       }, [data, tab, position, filter, busy, committed, editorIsCurrent]);
-      const confirm = (event, title, bodyKey, label, run, { values, danger = false, body } = {}) => {
+      react.useLayoutEffect(() => {
+        const target = dialog?.target;
+        if (target && byId.get(target.entryId)?.revision !== target.revision) {
+          setDialog(null);
+          setActionError("tasteConfirmChanged");
+        }
+      }, [byId, dialog]);
+      const confirm = (event, title, bodyKey, label, run, { values, danger = false, body, target } = {}) => {
         destination.current = null;
-        setDialog({ title, body: body ?? t(bodyKey, values), label, run, danger, origin: event.currentTarget });
+        const message = body ?? t(bodyKey, values);
+        setDialog({ title, body: target ? `${scopeLabel(target.ownerId)} · ${target.prefer} — ${message}` : message,
+          label, run, danger, target, origin: event.currentTarget });
       };
       const switchTarget = (event, next) => {
         if (busyRef.current) return;
@@ -1073,20 +1082,20 @@ window.__ModuleLoader__.load({
         if (!jump || !data || busy || editorIsCurrent || dialog || sync) return;
         setJump(null);
         const { id, update } = jump;
-        const group = pending.filter(item => item.kind === "update" && item.entry.entryId === id);
-        const next = update ? "pending" : inactive.some(entry => entry.entryId === id) ? "inactive" : "active";
-        const all = update ? group : next === "inactive" ? inactive : active;
-        if (!all.some(item => (update ? item.entry : item).entryId === id)) {
+        const kind = update ? "update" : "candidate";
+        const group = pending.filter(item => item.kind === kind && item.entry.entryId === id);
+        const next = update || group.length ? "pending" : inactive.some(entry => entry.entryId === id) ? "inactive" : "active";
+        if (next === "pending" ? !group.length : !(next === "inactive" ? inactive : active).some(entry => entry.entryId === id)) {
           announce(t("tasteMissing")); return;
         }
         remember(); setNotices(false); setOutside(null); announce(""); setTab(next);
-        const visible = update ? group.every(item => reviews.includes(item)) : (next === "inactive" ? disabled : matching).some(entry => entry.entryId === id);
+        const visible = next === "pending" ? group.every(item => reviews.includes(item)) : (next === "inactive" ? disabled : matching).some(entry => entry.entryId === id);
         if (!visible) {
           setSavedFilters(old => ({ ...old, [next]: filters[next] }));
           setFilters(old => ({ ...old, [next]: NO_FILTER }));
         }
         const single = !update || group.length === 1;
-        place(next, update ? group[0].key : id, single);
+        place(next, group[0]?.key ?? id, single);
         setFocus(single ? "detail" : "row");
       }, [jump, data, busy, editorIsCurrent, dialog, sync]);
       const edit = (event, entry, mode = "edit") => {
@@ -1110,12 +1119,21 @@ window.__ModuleLoader__.load({
         setActionError(null);
         setFocus(editor.entry && editor.mode !== "row" && current?.entry?.entryId === editor.entry.entryId ? "edit" : "origin");
       });
-      const mutate = async (method, args, onSaved, { refresh = true, onError, refreshOnError = false } = {}) => {
+      const mutate = async (method, args, onSaved, { refresh = true, onError, refreshOnError = false, target } = {}) => {
         if (busyRef.current || committed) return;
         busyRef.current = true;
         setBusy(true);
         setActionError(null);
         try {
+          // These two endpoints have no atomic expectedRevision check. Re-read before dispatch.
+          if (target) {
+            const latest = await rpc("getEntry", { entryId: target.entryId });
+            if (latest?.revision !== target.revision || latest.entryId !== target.entryId) {
+              setActionError("tasteConfirmChanged");
+              await load();
+              return;
+            }
+          }
           const result = await rpc(method, args);
           if (method === "importLegacyDecision" && result?.ok !== true) throw new Error("Legacy import unavailable");
           if (refresh) {
@@ -1151,7 +1169,9 @@ window.__ModuleLoader__.load({
           place(tab, key, open);
           setFocus(!key ? "search" : open || tab === "inactive" ? "detail" : "row");
           if (!keys.includes(id)) announce(t("tasteRemoved"));
-        } else if (["createEntry", "updateEntry", "setTier", "rollbackEntry"].includes(method)) {
+        } else if (method === "rollbackEntry") {
+          jumpToEntry(args.entryId);
+        } else if (["createEntry", "updateEntry", "setTier"].includes(method)) {
           const id = result?.entryId ?? args.entryId;
           setTab("active");
           if (matching.some(entry => entry.entryId === id)) {
@@ -1170,7 +1190,7 @@ window.__ModuleLoader__.load({
       const reject = (event, entry, trial = false) => confirm(event, trial ? "tasteWithdrawAndSuppress" : "tasteDismissAndSuppress",
         "tasteSuppressConfirmBody", trial ? "tasteWithdrawAndSuppress" : "tasteDismissAndSuppress", () => status(entry, "rejected"), { danger: true });
       const remove = (event, entry) => confirm(event, "tasteDeleteConfirmTitle", "tasteDeleteConfirmBody", "tasteDeleteConfirmAction",
-        () => mutate("deleteEntry", { entryId: entry.entryId, hard: true }), { danger: true });
+        () => mutate("deleteEntry", { entryId: entry.entryId, hard: true }, null, { target: entry }), { danger: true, target: entry });
       const change = patch => setEditor(current => ({ ...current, draft: { ...current.draft, ...patch }, errors: { ...current.errors, ...Object.fromEntries(Object.keys(patch).map(field => [field, undefined])) } }));
       // An untouched scope isn't a target: a group can be unbound or move while the editor is open.
       const originalOption = editor?.entry && (isGlobal(editor.entry) ? globalOption :

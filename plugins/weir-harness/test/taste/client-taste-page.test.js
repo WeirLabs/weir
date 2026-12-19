@@ -1195,3 +1195,102 @@ test('an absent external target never focuses the automatic preview', async t =>
   assert.match(textOf(h.one(n => n['aria-live'] === 'polite', 'missing target')), /no longer available/)
   assert.equal(h.refreshes.length, 0)
 })
+
+for (const language of ['en', 'zh']) test(`scope-only proposal previews the actual merged owner (${language})`, async t => {
+  const h = await mount(t, { language })
+  const entry = await h.broker.createEntry({ entry: tuple, target: { scope: 'workspace', workspaceId: h.workspaces[0].id } })
+  const proposed = await h.broker.entries.update(entry.entryId, { scope: 'global' }, { actor: 'auto_refine' })
+  assert.deepEqual(proposed.pendingSuggestions[0].patch, { scope: 'global' })
+  await h.settle()
+  await h.tab(language === 'en' ? 'Pending review' : '待确认')
+  const detail = h.one(n => n['data-review'] === 'update', 'update')
+  const diff = h.all(n => ['del', 'ins'].includes(n.type), detail).map(textOf)
+  await h.click(h.props.t('tasteMergeSuggestion'), detail)
+  const merged = h.broker.getEntry(entry)
+  assert.equal(merged.scope, 'global')
+  assert.equal(merged.ownerId, null)
+  assert.equal(diff[1], language === 'en' ? 'Global' : '全局')
+  assert.match(diff[0], /Writing.*writing-a/)
+  assert.ok(!textOf(detail).includes(entry.ownerId))
+  const [same] = h.props.model.reviewQueue([{ ...merged, pendingSuggestions: [{ patch: { ownerId: entry.ownerId } }] }], [])
+  assert.deepEqual(same.changes, [])
+})
+
+for (const status of ['candidate', 'disabled']) test(`restore locates the filtered ${status} among identical titles`, async t => {
+  const h = await mount(t)
+  const make = when => h.broker.entries.create({ ...tuple, when, status, actor: 'auto_extract' })
+  const entry = await make('Original context')
+  await make('Another context')
+  await h.settle()
+  await h.tab(status === 'candidate' ? 'Pending review' : 'Disabled & suppressed')
+  if (status === 'candidate') {
+    await h.review('Original context')
+    await h.click('Adopt')
+  } else {
+    await h.click('Re-enable', h.one(n => n.type === 'article' && textOf(n).includes('Original context'), 'inactive'))
+  }
+  h.change(h.search(), 'Another')
+  await h.tab('Active')
+  await h.click('History (v2)')
+  await h.click('Restore this version', h.one(n => n.type === 'li' && textOf(n).startsWith('Revision 1'), 'original'))
+  await h.confirm('Restore')
+  const tree = await h.settle()
+  assert.equal(h.broker.getEntry(entry).status, status)
+  assert.ok(!textOf(tree).includes('Saved outside the current results.'))
+  const target = status === 'candidate' ? h.one(n => n['data-review'] === 'candidate', 'candidate') : h.one(n => n.target === h.focused(), 'focused row')
+  assert.match(textOf(target), /Original context/)
+  if (status === 'candidate') assert.ok(h.all(n => n.target === h.focused(), target).length)
+  await h.click('Restore filters')
+  assert.equal(h.search().value, 'Another')
+})
+
+for (const [method, refresh] of [['deleteEntry', true], ['rollbackEntry', true], ['deleteEntry', false], ['rollbackEntry', false]]) {
+  test(`${method} rejects external edits ${refresh ? 'after' : 'before'} inventory refresh`, async t => {
+    const h = await mount(t)
+    const entry = await h.broker.createEntry({ entry: tuple, target: { scope: 'workspace', workspaceId: h.workspaces[0].id } })
+    await h.broker.entries.update(entry.entryId, { prefer: 'Current wording' })
+    let reload
+    h.props.subscribePendingChanges = notify => { reload = notify }
+    await h.settle()
+    const open = async version => {
+      if (method === 'deleteEntry') {
+        await h.click('More')
+        await h.click('Delete permanently')
+      } else {
+        if (!h.button(`History (v${version})`)['aria-expanded']) await h.click(`History (v${version})`)
+        await h.click('Restore this version', h.one(n => n.type === 'li' && textOf(n).startsWith('Revision 1'), 'original'))
+      }
+      return textOf(h.dialog())
+    }
+    const prompt = await open(2)
+    await h.broker.entries.update(entry.entryId, { prefer: 'External wording' })
+    if (refresh) { reload(); await h.settle() }
+    const label = method === 'deleteEntry' ? 'Delete permanently' : 'Restore'
+    if (h.all(n => n.type === 'dialog').length) await h.confirm(label)
+    assert.equal(h.calls.filter(call => call.name === method).length, 0)
+    assert.equal(h.broker.getEntry(entry)?.prefer, 'External wording')
+    assert.match(prompt, /Current wording/)
+    assert.match(prompt, /Writing/)
+    assert.match(textOf(h.render()), /confirm again/)
+    assert.match(await open(3), /External wording/)
+    await h.confirm(label)
+    assert.equal(h.calls.filter(call => call.name === method).length, 1)
+  })
+}
+
+test('inventory removal closes delete confirmation without retargeting a namesake', async t => {
+  const h = await mount(t)
+  const entry = await h.broker.createEntry(tuple)
+  let reload
+  h.props.subscribePendingChanges = notify => { reload = notify }
+  await h.settle()
+  await h.click('More')
+  await h.click('Delete permanently')
+  assert.match(textOf(h.dialog()), /Global/)
+  await h.broker.deleteEntry({ entryId: entry.entryId, hard: true })
+  await h.broker.createEntry(tuple)
+  reload()
+  assert.match(textOf(await h.settle()), /confirm again/)
+  assert.equal(h.all(n => n.type === 'dialog').length, 0)
+  assert.equal(h.calls.some(call => call.name === 'deleteEntry'), false)
+})

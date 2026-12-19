@@ -101,6 +101,8 @@ window.__ModuleLoader__.load({
     // The store unions exceptions but replaces other fields. Compare the resulting values.
     function changedFields(entry, patch) {
       const changes = [];
+      // Like the store's canonicalFields, a global result always clears ownership.
+      if ((patch.scope ?? entry.scope) === "global") patch = { ...patch, ownerId: null };
       for (const field of ["prefer", "when", "over", "because", "exceptions", "categories", "tier", "status", "ownerId"]) {
         if (!Object.hasOwn(patch, field)) continue;
         const before = entry[field], after = patch[field];
@@ -397,6 +399,7 @@ window.__ModuleLoader__.load({
         tasteLoadFailed: "Preferences could not be loaded.",
         tasteRetry: "Retry",
         tasteActionFailed: "That change could not be saved.",
+        tasteConfirmChanged: "This preference changed or was removed. Review the latest version and confirm again if available.",
         tasteRevisionConflict: "This preference changed elsewhere. Reopen it before saving.",
         tasteDialogFailed: "The confirmation dialog could not be opened.",
         tasteTabActive: "Active",
@@ -682,6 +685,7 @@ window.__ModuleLoader__.load({
         tasteLoadFailed: "偏好与品味加载失败。",
         tasteRetry: "重试",
         tasteActionFailed: "更改未能保存，请重试。",
+        tasteConfirmChanged: "这条偏好已更改或移除。如仍可用，请查看最新版本后重新确认。",
         tasteRevisionConflict: "这条偏好已在其他位置更新。请重新打开后再保存。",
         tasteDialogFailed: "无法打开确认对话框。",
         tasteTabActive: "生效中",

@@ -2707,7 +2707,7 @@ describe('weir settings client half', () => {
     'tastePendingBubbleTitle', 'tastePendingAnnounce', 'tasteChainProvider', 'tasteChainModel',
     'tasteChainEffort', 'tasteChainIncomplete', 'tastePageTitle', 'tastePageSummaryGlobal',
     'tastePageSummaryWorkspace', 'tastePageSummaryAll', 'tasteNewPreference', 'tasteLoadFailed',
-    'tasteRetry', 'tasteActionFailed', 'tasteRevisionConflict', 'tasteDialogFailed',
+    'tasteRetry', 'tasteActionFailed', 'tasteRevisionConflict', 'tasteConfirmChanged', 'tasteDialogFailed',
     'tasteTabActive', 'tasteTabPending', 'tasteTabInactive', 'tasteLegacyBannerTitle',
     'tasteLegacyBannerBody', 'tasteLegacyImportButton', 'tasteLegacyConfirmTitle', 'tasteLegacyConfirmBody',
     'tasteLegacyConfirmAction', 'tasteLegacyResult', 'tasteLegacyReviewButton',
