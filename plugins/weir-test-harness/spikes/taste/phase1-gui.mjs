@@ -285,6 +285,17 @@ async function manage(legacyDigest) {
   await until('new preference and all tuple fields', async () => await hasText(recordRows, tuple.prefer) &&
     (await Promise.all(Object.values(tuple).map(text => hasText(detail, text)))).every(Boolean))
   check('create and read full preference in the active list', await visible(`${management} nav button[aria-pressed="true"]`) && await hasText(`${management} nav button[aria-pressed="true"]`, '生效中'))
+  const rowEdit = `${management} [data-taste-action="edit-row"][aria-label="编辑：${tuple.prefer}"]`
+  await click(rowEdit)
+  check('editor starts with placement collapsed', await visible(`${form} [data-taste-action="settings"][aria-expanded="false"]`) && !(await visible(`${form} [role="radio"]`)))
+  await fill(`${form} textarea[id$="-prefer"]`, edited)
+  await click(`${form} button`, '取消')
+  await click(`${dialog} button`, '取消')
+  check('declining discard keeps the draft', await cdp.evaluate(`document.querySelector('${form} textarea[id$="-prefer"]').value === ${JSON.stringify(edited)}`))
+  await click(`${form} button`, '取消')
+  await click(`${dialog} button`, '放弃更改')
+  await until('discard returns to the row edit button', () => cdp.evaluate(`document.activeElement.matches(${JSON.stringify(rowEdit)})`))
+  await click(recordRows, tuple.prefer, { prefix: true })
   await click(detailButtons, '编辑')
   await fill(`${form} textarea[id$="-prefer"]`, edited)
   await click(`${form} button[type="submit"]`, '保存')
@@ -296,7 +307,9 @@ async function manage(legacyDigest) {
   await until('pinned Tier 1 radio', () => visible(`${tier} [data-value="hot"][aria-checked="true"]`))
   check('Tier 1 pin is reflected in the detail and live capacity', await visible(`${recordRows}[data-tier="hot"][aria-pressed="true"]`) &&
     await cdp.evaluate(`document.querySelector(${JSON.stringify(`${management} [role="meter"]`)})?.getAttribute('aria-valuetext').includes('手动置顶 1 条')`))
-  await click(detailButtons, '停用')
+  const more = `${detail} [data-taste-action="more"]`
+  await click(more, '更多')
+  await click('[role="menuitem"][data-menu-value="disable"]', '停用')
   await until('disabled preference leaves active list', async () => !(await hasText(recordRows, edited)))
   await click(`${management} nav button`, '已停用与抑制', { prefix: true })
   await until('disabled preference shown in its view', () => hasText(`${management} article`, edited))
@@ -309,11 +322,23 @@ async function manage(legacyDigest) {
   await until('revision history includes the original tuple', () => hasText(`${detail} ol`, tuple.prefer))
   check('revision history shows the original and later versions', await hasText(`${detail} ol`, '第 1 版') && await hasText(`${detail} ol`, '第 2 版'))
   await cdp.screenshot(join(root, 'management.png'))
-  await click(detailButtons, '永久删除')
+  await click(`${detail} ol li:last-child button`, '恢复到此版本')
+  await until('restore first version', () => hasText(dialog, '第 1 版'))
+  await click(`${dialog} button`, '确认恢复')
+  await until('original wording restored', () => hasText(`${detail} h2`, tuple.prefer))
+  const requestDelete = async () => {
+    await click(more, '更多')
+    await click('[role="menuitem"][data-menu-value="delete"]', '永久删除')
+  }
+  await requestDelete()
+  await click(`${dialog} button`, '取消')
+  await until('cancel returns to More', () => cdp.evaluate(`document.activeElement.matches(${JSON.stringify(more)})`))
+  check('cancel keeps the restored preference', await hasText(recordRows, tuple.prefer))
+  await requestDelete()
   await until('native delete confirmation', () => visible(dialog))
   assert(await hasText(dialog, '确认永久删除这条偏好？'))
   await click(`${dialog} button`, '永久删除')
-  await until('deleted preference no longer in the active list', async () => !(await hasText(recordRows, edited)))
+  await until('deleted preference no longer in the active list', async () => !(await hasText(recordRows, tuple.prefer)))
   check('permanent deletion removes only the confirmed preference from the rendered list', await hasText(recordRows, description) && await hasText(recordRows, principle) && digest(legacyPath) === legacyDigest)
 }
 

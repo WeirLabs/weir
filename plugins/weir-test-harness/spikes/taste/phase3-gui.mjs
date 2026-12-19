@@ -316,6 +316,11 @@ async function review() {
 
   await click('button,[role="button"]', '偏好与品味')
   await click(`${page} nav button`, '代答记录', { prefix: true })
+  const record = '[data-taste-history] article'
+  const why = '.weir-ui-disclosure-trigger[aria-expanded="false"]'
+  await until('two collapsed rationales', () => cdp.evaluate(`document.querySelectorAll('${record} ${why}').length === 2`))
+  check('history initially hides both rationales', !(await visible(record, rationale)))
+  for (const position of ['first', 'last']) await click(`${record}:${position}-of-type ${why}`, '依据')
   const history = await until('rendered history entries', () => cdp.evaluate(`(() => {
     const rows = [...document.querySelectorAll('[data-taste-history] article')];
     if (rows.length !== 2) return null;

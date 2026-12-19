@@ -16,7 +16,7 @@ Weir 的浏览器半区（`plugins/weir-harness/lib/client.*.js`）不是一堆�
 - **禁止 `var(--dsw-x, fallback)`**：fallback 会掩盖拼错的令牌名。历史上正是靠 fallback 藏着 9 个不存在的令牌（`--dsw-alias-focus-ring`、`--dsw-alias-interactive-bg-solid` 等）。
 - 唯一允许的字面色是与主题无关的模态黑色蒙层 `rgba(0, 0, 0, .32)`。
 - 插件不通过 `ctx.theme.overrideTokens` 改写全局主题。
-- 状态与强调分别使用语义令牌：试运行警示用 `--dsw-alias-state-warn-*`，已应用答案用 `--dsw-alias-state-success-*`；偏好做法的强调面与中性对照面不可代替状态标记。保留状态文案与图标，不靠颜色独立传达含义。
+- 状态与强调分别使用语义令牌：试运行警示用 `--dsw-alias-state-warn-*`，已应用答案用 `--dsw-alias-state-success-*`；偏好列表用浅底和边标指示当前行，图钉只表示置顶，试运行保留文字。详情以做法为标题，「相较于」使用次要文字。保留状态文案与图标，不靠颜色独立传达含义。
 
 ## 3. 圆角与材质
 
@@ -69,7 +69,7 @@ Weir 的浏览器半区（`plugins/weir-harness/lib/client.*.js`）不是一堆�
 ## 8. 验证与已知边界
 
 - 单元与契约测试覆盖原语行为、焦点/滚动锁/几何夹取。
-- 真实渲染证据用隔离 profile 的 Desktop 截图。偏好与品味的 [Desktop 视觉测试](../../plugins/weir-test-harness/spikes/taste/uiux-visual.mjs) 用超过视口容量的实库列表，在中英、明暗、360/768/1440 CSS px 和 100%/200% 下检查列表及数据与同步对话框；另验证窄屏进入/返回详情、键盘切换层级和 Esc 归还焦点。证据以 `screenshots.json` 的绝对路径为索引，辅以 `checks.json` 和运行时错误、清理记录。原生下拉的 OS 弹出菜单不在键盘验证范围；200% 是视觉视口缩放，非 OS 放大。
+- 以下是验收计划，实际结果以隔离 profile 的 Desktop 运行记录与截图为准。偏好与品味的 [Desktop 视觉测试](../../plugins/weir-test-harness/spikes/taste/uiux-visual.mjs) 在 1440 × 900、100% 下对比两组各 200 条生效偏好（含 4 或 40 条试运行、均有多条未读通知）的页头高度和首行位置；用 40 条试运行组，在中英、明暗、360/768/1440 CSS px 和 100%/200% 下检查列表及数据与同步对话框；另验证方向键预览、窄屏连续审阅后返回原行、键盘切换层级和 Esc 归还焦点。证据以 `screenshots.json` 的绝对路径为索引，辅以 `checks.json` 和运行时错误、清理记录。原生下拉的 OS 弹出菜单不在键盘验证范围；200% 是视觉视口缩放，非 OS 放大。
 - 360px、200% 下另以 Tab 进入溢出导入表单的文本框，并检查对话框实际滚动；待确认、已停用与抑制、代答记录的截图另在 1440px、100% 采集。
 - 已知边界：状态圆点（6–8px）仍使用 `border-radius: 50%`，未配对 `corner-shape: round`（该尺寸下视觉差异不可辨，记为有意例外）。
 

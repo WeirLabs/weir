@@ -123,3 +123,40 @@ test('hotCardMetricsOf, usageMetricsOf, hasActiveFilter and categoryIconOf norma
   assert.equal(model.categoryIconOf('coding'), 'cat-coding')
   assert.equal(model.categoryIconOf('unknown'), 'cat-general')
 })
+
+test('trial count respects other filters; long plain-text hits explain matches', () => {
+  const a = { ...tuple, status: 'trial', ownerId: 'a', categories: ['ui'], tier: 'auto', exceptions: ['x'.repeat(340) + '<Test>'] }
+  const entries = [a, { ...a, ownerId: 'b' }, { ...a, status: 'active' }]
+  const filter = { ownerId: 'a', tier: 'auto', category: 'ui', query: ' <test> ' }
+  assert.deepEqual(model.activeResults(entries, filter), { rows: [a, entries[2]], trialCount: 1 })
+  assert.deepEqual(model.activeResults(entries, { ...filter, trialsOnly: true }), { rows: [a], trialCount: 1 })
+  assert.deepEqual(model.activeResults(entries, { ...filter, category: 'coding' }), { rows: [], trialCount: 0 })
+  assert.equal(model.hasActiveFilter({ trialsOnly: true }), true)
+  assert.deepEqual(model.entrySummary(a, filter.query), { title: a.prefer, text: '…xxxx<Test>', field: 'exceptions' })
+  for (const field of ['when', 'prefer', 'because', 'over']) {
+    const summary = model.entrySummary({ ...a, [field]: 'x'.repeat(300) + 'End' }, 'end')
+    assert.equal(field === 'prefer' ? summary.title : summary.text, '…xxxxEnd')
+  }
+})
+
+test('review keys identify decisions, not titles; movement follows pre-write order', () => {
+  const a = { ...tuple, entryId: 'a', ownerId: null, status: 'candidate' }
+  const b = { ...a, entryId: 'b', ownerId: 'team', status: 'disabled', userLocked: true, exceptions: ['old'], pendingSuggestions: [
+    { suggestionId: '1', patch: { ...tuple, exceptions: ['old', 'new'] } }, { suggestionId: '2', patch: { prefer: 'changed' } },
+  ] }
+  const queue = model.reviewQueue([b, a], [{ suggestionId: '1', title: a.prefer, content: 'doc text' }])
+  assert.deepEqual(queue.map(item => item.key), ['candidate:a', 'update:b:1', 'update:b:2', 'doc:1'])
+  assert.deepEqual(queue[1].changes, [{ field: 'exceptions', after: ['new'] }])
+  for (const [i, query] of ['review', 'new', 'changed', 'doc text'].entries()) assert.deepEqual(model.filterReviews(queue, query), [queue[i]])
+  assert.equal(model.badgeCountOf({ counts: { candidate: 1 } }), 1)
+  const order = ['a', 'b', 'c', 'd']
+  assert.equal(model.adjacentKey(order, 'b', ['d', 'a', 'c']), 'c')
+  assert.equal(model.adjacentKey(order, 'd', ['a', 'b']), 'b')
+  assert.equal(model.adjacentKey(order, 'a', []), null)
+})
+
+test('history searches only displayed answers and preserves loaded order', () => {
+  const a = { state: 'applied', questions: [{ id: 'q', question: 'Which?' }], finalAnswers: [{ id: 'q', selected: ['Blue'] }], proposedAnswers: [{ id: 'q', custom: 'Red' }] }
+  const b = { ...a, state: 'held', rationale: 'reason' }
+  for (const [query, expected] of [['blue', [a]], ['red', [b]], ['reason', [b]], ['which', [a, b]]]) assert.deepEqual(model.filterHistory([a, b], query), expected)
+})

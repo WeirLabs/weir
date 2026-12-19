@@ -240,23 +240,24 @@ window.__ModuleLoader__.load({
 .weir-taste-page .weir-ui-page-inner { gap: 14px; padding: 20px 24px; height: 100%; min-height: 0; overflow: hidden; }
 .weir-taste-page .weir-ui-page-header { flex: 0 0 auto; align-items: center; }
 .weir-taste-page .weir-ui-page-header > div { min-width: 0; }
-.weir-taste-header-meta { box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; padding: 3px 10px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-card-fill); color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); max-width: 100%; }
+.weir-taste-header-meta { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; color: var(--dsw-alias-label-secondary); }
 .weir-taste-header-meta svg, .weir-taste-capacity-label svg { flex: none; }
 .weir-taste-header-meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .weir-taste-nav-bar { flex: 0 0 auto; min-width: 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px; }
-.weir-taste-nav-bar .weir-ui-primary-nav { border: 0.5px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-module-platform); padding: 3px; gap: 2px; }
-.weir-taste-nav-bar .weir-ui-primary-nav .weir-ui-button { gap: 6px; padding: 0 11px; color: var(--dsw-alias-label-secondary); }
-.weir-taste-nav-bar .weir-ui-primary-nav .weir-ui-button[aria-pressed="true"] { background: var(--dsw-alias-settings-card-fill); border: 0.5px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-primary); font-weight: 600; box-shadow: var(--dsw-elevation-soft); }
-.weir-taste-count-pill { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-card-fill-hover); color: var(--dsw-alias-label-secondary); font-size: var(--dsw-font-xxxs-11-font-size); line-height: var(--dsw-font-xxxs-11-line-height); font-weight: 600; font-variant-numeric: tabular-nums; }
+.weir-taste-nav-bar .weir-ui-primary-nav { background: transparent; padding: 0; gap: 4px 12px; }
+.weir-taste-nav-bar .weir-ui-primary-nav .weir-ui-button { gap: 6px; padding: 4px; border: 0; border-radius: 0; color: var(--dsw-alias-label-secondary); }
+.weir-taste-nav-bar .weir-ui-primary-nav .weir-ui-button[aria-pressed="true"] { background: transparent; color: var(--dsw-alias-label-primary); font-weight: 600; box-shadow: inset 0 -2px var(--dsw-alias-state-business-primary); }
+.weir-taste-count-pill { padding: 0 4px; border-radius: var(--dsw-radius-xs); color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-small-size); line-height: var(--weir-font-small-line); font-variant-numeric: tabular-nums; }
 .weir-taste-count-pill[data-tone="warn"] { background: var(--dsw-alias-state-warn-tertiary); color: var(--dsw-alias-state-warn-label); }
-.weir-taste-capacity { display: inline-flex; align-items: center; gap: 8px; padding: 5px 11px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); }
+.weir-taste-capacity { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-small-size); line-height: var(--weir-font-small-line); }
 .weir-taste-capacity-label { display: inline-flex; align-items: center; gap: 4px; font-weight: 500; white-space: nowrap; }
 .weir-taste-capacity-track { position: relative; flex: 0 1 68px; min-width: 18px; height: 6px; display: flex; overflow: hidden; border-radius: var(--dsw-radius-xs); background: var(--dsw-alias-bg-module-platform); border: 0.5px solid var(--dsw-alias-border-l1); }
 .weir-taste-capacity-pinned { height: 100%; background: var(--dsw-alias-state-business-primary); }
 .weir-taste-capacity-auto { height: 100%; background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 40%, transparent); }
 .weir-taste-capacity-ratio { color: var(--dsw-alias-label-primary); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .weir-taste-alerts:empty { display: none; }
-.weir-taste-alerts { flex: 0 0 auto; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.weir-taste-alerts { flex: 0 0 auto; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; overflow-wrap: anywhere; }
+.weir-taste-alerts > div { flex-basis: 100%; min-width: 0; }
 .weir-taste-banner { min-width: 0; width: 100%; display: flex; flex-direction: column; gap: 8px; }
 .weir-taste-notice-list { display: flex; flex-direction: column; gap: 6px; max-height: 150px; overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 .weir-taste-notice-list > * { flex: 0 0 auto; }
@@ -266,16 +267,12 @@ window.__ModuleLoader__.load({
 .weir-taste-view-scroll { flex: 1 1 0%; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; }
 .weir-taste-view-scroll > * { flex: 0 0 auto; }
 .weir-taste-view-scroll .weir-ui-section > * { min-width: 0; }
-.weir-taste-attention { min-height: 0; max-height: 38%; flex: 0 1 auto; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; overscroll-behavior: contain; }
-.weir-taste-attention > * { flex: 0 0 auto; }
-.weir-taste-trial-strip { flex: 0 0 auto; min-width: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 45%, transparent); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-state-warn-tertiary); box-shadow: inset 3px 0 0 var(--dsw-alias-state-warn-primary); }
-.weir-taste-trial-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
-.weir-taste-trial-title { margin: 0; display: inline-flex; align-items: center; gap: 6px; color: var(--dsw-alias-state-warn-label); font-size: var(--weir-font-body-size, 13px); line-height: var(--weir-font-body-line, 18px); font-weight: 600; }
-.weir-taste-trial-list { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-.weir-taste-trial-item { min-width: 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 8px 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-settings-card-fill); }
-.weir-taste-trial-copy { min-width: 0; flex: 1 1 220px; display: grid; gap: 2px; overflow-wrap: anywhere; }
-.weir-taste-decay-strip { flex: 0 0 auto; min-width: 0; }
-.weir-taste-decay-strip .weir-ui-disclosure-trigger { border: 0.5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-card-fill); }
+.weir-taste-decay-list { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.weir-taste-decay-item { min-width: 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 8px 12px; }
+.weir-taste-decay-copy { min-width: 0; flex: 1 1 220px; display: grid; gap: 2px; overflow-wrap: anywhere; }
+.weir-taste-decay-strip { min-height: 0; max-height: 25%; display: flex; flex-direction: column; overflow-y: auto; }
+.weir-taste-decay-strip > * { flex: 0 0 auto; }
+.weir-taste-toolbar [data-taste-action="trials"][aria-pressed="true"] { color: var(--dsw-alias-state-warn-label); background: var(--dsw-alias-state-warn-tertiary); }
 .weir-taste-toolbar { flex: 0 0 auto; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .weir-taste-search-wrap { position: relative; flex: 1 1 200px; min-width: 0; display: flex; align-items: center; }
 .weir-taste-search-icon { position: absolute; left: 9px; color: var(--dsw-alias-label-tertiary); pointer-events: none; display: inline-flex; }
@@ -286,48 +283,48 @@ window.__ModuleLoader__.load({
 .weir-taste-filter-options:not([hidden]) { display: flex; flex-wrap: wrap; gap: 8px; }
 .weir-taste-filter-options { min-width: 0; }
 .weir-taste-filter-select { box-sizing: border-box; min-height: 32px; max-width: 160px; padding: 0 10px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); color: var(--dsw-alias-label-primary); font: inherit; font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); cursor: pointer; }
-.weir-taste-scope-filter { min-width: 80px; }
+.weir-taste-scope-filter { min-width: 0; max-width: min(240px, 100%); text-overflow: ellipsis; }
 .weir-taste-scope-field { width: 100%; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
 .weir-taste-scope-field:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
-.weir-taste-layout { flex: 1 1 0%; min-height: 0; grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); gap: 16px; }
-.weir-taste-layout .weir-ui-record-list { gap: 6px; padding-right: 4px; }
-.weir-taste-layout .weir-ui-record-detail-pane { gap: 12px; padding-right: 2px; }
+.weir-taste-layout { flex: 1 1 0%; min-height: 0; grid-template-columns: 38% minmax(0, 1fr); gap: 24px; }
+.weir-taste-layout .weir-ui-record-list { gap: 0; padding-right: 4px; container-type: inline-size; }
+.weir-taste-layout .weir-ui-record-detail-pane { gap: 12px; padding: 4px 8px; }
 .weir-taste-layout .weir-ui-record-back { align-self: flex-start; }
-.weir-taste-row { box-sizing: border-box; width: 100%; min-height: 62px; display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); color: var(--dsw-alias-label-primary); text-align: start; white-space: normal; overflow-wrap: anywhere; cursor: pointer; transition: background .12s ease, border-color .12s ease; }
-.weir-taste-row[data-tier="hot"] { box-shadow: inset 3px 0 0 color-mix(in srgb, var(--dsw-alias-state-business-primary) 55%, transparent); }
-.weir-taste-row[aria-pressed="true"] { background: var(--dsw-alias-state-business-tertiary); border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 42%, transparent); box-shadow: inset 3px 0 0 var(--dsw-alias-state-business-primary); }
+.weir-taste-result { min-width: 0; display: flex; align-items: center; flex-wrap: wrap; border-bottom: 0.5px solid var(--dsw-alias-border-l1); }
+.weir-taste-result[data-selected="true"] { background: var(--dsw-alias-state-business-tertiary); box-shadow: inset 3px 0 0 var(--dsw-alias-state-business-primary); }
+.weir-taste-result > .weir-ui-actions { justify-content: flex-end; margin-inline-start: auto; padding-right: 8px; gap: 4px; max-width: 100%; }
+.weir-taste-result .weir-ui-button { min-height: 32px; padding: 0 6px; font-size: var(--weir-font-small-size); line-height: var(--weir-font-small-line); }
+.weir-taste-row { box-sizing: border-box; min-width: 0; flex: 1 1 220px; display: flex; align-items: flex-start; gap: 8px; padding: 16px 12px; border: 0; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; text-align: start; white-space: normal; overflow-wrap: anywhere; cursor: pointer; }
 @media (hover: hover) {
-  .weir-taste-row:hover:not(:disabled):not([aria-pressed="true"]) { background: var(--dsw-alias-card-fill-hover); border-color: var(--dsw-alias-border-l3); }
+  .weir-taste-result[data-selected="false"]:hover { background: var(--dsw-alias-interactive-bg-hover); }
 }
-.weir-taste-row:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
-.weir-taste-icon-badge { flex: none; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-bg-module-platform); border: 0.5px solid var(--dsw-alias-border-l1); color: var(--dsw-alias-label-secondary); }
-.weir-taste-row[aria-pressed="true"] .weir-taste-icon-badge { background: var(--dsw-alias-settings-card-fill); color: var(--dsw-alias-state-business-primary); border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 25%, transparent); }
+.weir-taste-row:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: -2px; }
+.weir-taste-icon-badge { flex: none; display: inline-flex; margin-top: 2px; color: var(--dsw-alias-label-secondary); }
+.weir-taste-row[aria-pressed="true"] .weir-taste-icon-badge { color: var(--dsw-alias-state-business-primary); }
+@container (max-width: 260px) {
+  .weir-taste-result > .weir-ui-actions { flex-basis: 100%; padding-bottom: 8px; }
+  .weir-taste-row { padding-bottom: 8px; }
+}
 .weir-taste-row-body { flex: 1 1 0%; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .weir-taste-row-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; min-width: 0; }
 .weir-taste-row-title { font-size: var(--weir-font-body-size, 13px); line-height: var(--weir-font-body-line, 18px); font-weight: 600; color: var(--dsw-alias-label-primary); }
-.weir-taste-row-when { color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); }
+.weir-taste-row-when { display: flex; align-items: baseline; min-width: 0; gap: 4px; color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-caption-size); line-height: var(--weir-font-caption-line); }
+.weir-taste-row-when > :first-child { max-width: 38%; flex: none; }
 .weir-taste-row-icons { flex: none; display: inline-flex; align-items: center; gap: 5px; color: var(--dsw-alias-label-tertiary); margin-top: 2px; }
-.weir-taste-trial-mark { color: var(--dsw-alias-state-warn-label); }
-.weir-taste-row-icons .weir-taste-pin-mark { color: var(--dsw-alias-state-business-primary); }
-.weir-taste-row-icons .weir-taste-warm-mark { color: var(--dsw-alias-state-done-primary); }
+.weir-taste-trial-mark { color: var(--dsw-alias-state-warn-label); font-size: var(--weir-font-small-size); line-height: var(--weir-font-small-line); }
 .weir-taste-decay-dot { width: 7px; height: 7px; border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-state-warn-primary); display: inline-block; }
-.weir-taste-detail-card { min-width: 0; display: flex; flex-direction: column; gap: 14px; padding: 18px 20px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-xl); background: var(--dsw-alias-settings-card-fill); box-shadow: var(--dsw-elevation-soft); color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
+.weir-taste-detail-card, .weir-taste-history-record, .weir-taste-field-group, .weir-taste-reading { min-width: 0; display: flex; flex-direction: column; gap: 16px; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
+.weir-taste-detail-card { gap: 20px; padding-block: 8px 24px; }
+.weir-taste-history-record { gap: 12px; border-bottom: 0.5px solid var(--dsw-alias-border-l1); padding: 16px 4px; }
+.weir-taste-history-record .weir-ui-card-header { flex-wrap: wrap; }
+.weir-taste-reading p { margin: 0; white-space: pre-wrap; }
+.weir-taste-detail-meta span + span::before { content: "·"; margin-right: 6px; }
 .weir-taste-detail-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
 .weir-taste-detail-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .weir-taste-detail-tier-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding-bottom: 12px; border-bottom: 0.5px solid var(--dsw-alias-border-l1); }
-.weir-taste-context-strip { display: flex; align-items: flex-start; gap: 8px; padding: 9px 12px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); color: var(--dsw-alias-label-primary); font-size: var(--weir-font-caption-size, 13px); line-height: var(--weir-font-caption-line, 18px); }
-.weir-taste-context-icon { flex: none; margin-top: 2px; color: var(--dsw-alias-label-secondary); display: inline-flex; }
-.weir-taste-context-label { color: var(--dsw-alias-label-secondary); font-weight: 600; margin-inline-end: 6px; }
-.weir-taste-compare { min-width: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.weir-taste-prefer-box { min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 13px 15px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 28%, transparent); border-radius: var(--dsw-radius-lg); background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 7%, var(--dsw-alias-settings-card-fill)); box-shadow: inset 3px 0 0 var(--dsw-alias-state-business-primary); }
-.weir-taste-over-box { min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 13px 15px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-card-fill); }
-.weir-taste-box-kicker { display: inline-flex; align-items: center; gap: 5px; font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); font-weight: 600; }
-.weir-taste-prefer-box .weir-taste-box-kicker { color: var(--dsw-alias-state-business-primary); }
-.weir-taste-over-box .weir-taste-box-kicker { color: var(--dsw-alias-label-secondary); }
-.weir-taste-prefer-heading { margin: 0; font-size: var(--weir-font-title-size, 16px); line-height: var(--weir-font-title-line, 24px); font-weight: 650; color: var(--dsw-alias-label-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
-.weir-taste-over-copy { margin: 0; font-size: var(--weir-font-body-size, 13px); line-height: var(--weir-font-body-line, 18px); color: var(--dsw-alias-label-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
-.weir-taste-exceptions-box { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); }
-.weir-taste-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); }
+.weir-taste-prefer-heading { margin: 0; font-size: var(--weir-font-section-size); line-height: var(--weir-font-section-line); font-weight: 650; color: var(--dsw-alias-label-primary); white-space: pre-wrap; overflow-wrap: anywhere; scroll-margin-top: 72px; }
+.weir-taste-reading .weir-taste-tuple-row:first-child dd { color: var(--dsw-alias-label-secondary); }
+.weir-taste-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 12px; }
 .weir-taste-metric { min-width: 0; display: flex; flex-direction: column; gap: 5px; }
 .weir-taste-metric-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); color: var(--dsw-alias-label-secondary); }
 .weir-taste-metric-label { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
@@ -340,19 +337,18 @@ window.__ModuleLoader__.load({
 .weir-taste-metric[data-metric="recalled"] .weir-taste-metric-fill { background: var(--dsw-alias-state-done-primary); }
 .weir-taste-metric[data-metric="overridden"] .weir-taste-metric-label { color: var(--dsw-alias-state-warn-label); }
 .weir-taste-metric[data-metric="overridden"] .weir-taste-metric-fill { background: var(--dsw-alias-state-warn-primary); }
-.weir-taste-sources-box { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); }
+.weir-taste-sources-box { display: flex; flex-direction: column; gap: 8px; padding-inline-start: 12px; border-inline-start: 0.5px solid var(--dsw-alias-border-l2); }
 .weir-taste-sources-title { margin: 0; display: inline-flex; align-items: center; gap: 5px; font-weight: 600; color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); }
 .weir-taste-drawer { display: flex; flex-direction: column; gap: 8px; }
 .weir-taste-drawer-panel > .weir-taste-sources-box { border: 0; padding: 0; }
-.weir-taste-drawer-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-top: 10px; border-top: 0.5px solid var(--dsw-alias-border-l1); }
-.weir-taste-drawer-tab { min-height: 28px; display: inline-flex; align-items: center; gap: 5px; padding: 0 10px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); background: var(--dsw-alias-card-fill); color: var(--dsw-alias-label-secondary); font: inherit; font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); font-weight: 500; cursor: pointer; }
-.weir-taste-drawer-tab[aria-expanded="true"] { background: var(--dsw-alias-state-business-tertiary); border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 35%, transparent); color: var(--dsw-alias-state-business-primary); font-weight: 600; }
+.weir-taste-drawer-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.weir-taste-page .weir-taste-drawer-tab[aria-expanded="true"] { color: var(--dsw-alias-state-business-primary); font-weight: 600; }
 .weir-taste-drawer-tab:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
 @media (hover: hover) { .weir-taste-drawer-tab:hover:not([aria-expanded="true"]) { background: var(--dsw-alias-card-fill-hover); color: var(--dsw-alias-label-primary); } }
-.weir-taste-drawer-panel { min-width: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); }
+.weir-taste-drawer-panel { min-width: 0; display: flex; flex-direction: column; gap: 12px; padding: 8px; }
 .weir-taste-markdown { min-width: 0; display: grid; gap: 8px; }
-.weir-taste-tuple { min-width: 0; display: grid; gap: 8px; margin: 0; }
-.weir-taste-tuple-row { min-width: 0; display: grid; gap: 2px; padding: 9px 12px; border: 0.5px solid var(--dsw-alias-border-l1); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-card-fill); }
+.weir-taste-tuple { min-width: 0; display: grid; gap: 16px; margin: 0; }
+.weir-taste-tuple-row { min-width: 0; display: grid; grid-template-columns: minmax(0, 24%) minmax(0, 1fr); gap: 8px; }
 .weir-taste-tuple-row dt { color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); font-weight: 600; }
 .weir-taste-change { display: grid; gap: 4px; }
 .weir-taste-change del { color: var(--dsw-alias-label-secondary); }
@@ -366,7 +362,10 @@ window.__ModuleLoader__.load({
 .weir-taste-chip:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
 .weir-taste-field-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .weir-taste-snippet { box-sizing: border-box; max-width: 100%; margin: 0; padding: 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-base); font-family: var(--dsw-font-mono); font-size: var(--weir-font-small-size, 12px); line-height: var(--weir-font-small-line, 16px); white-space: pre-wrap; overflow-wrap: anywhere; }
-.weir-taste-editor-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.weir-taste-page form.weir-taste-editor { min-width: 0; display: flex; flex-direction: column; gap: 20px; overflow-wrap: anywhere; }
+.weir-taste-page .weir-taste-editor :is(textarea, input, select, button) { scroll-margin-block: 12px 72px; }
+.weir-taste-save { position: sticky; bottom: 0; padding: 12px 0; background: var(--dsw-alias-bg-base); border-top: 0.5px solid var(--dsw-alias-border-l1); }
+@media (max-height: 460px) { .weir-taste-save { position: static; } }
 .weir-taste-revisions { min-width: 0; display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
 .weir-taste-revisions li { min-width: 0; display: grid; gap: 6px; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-settings-card-fill); }
 .weir-taste-sync-dialog { box-sizing: border-box; width: min(580px, calc(100vw - 32px)); max-height: min(680px, calc(100dvh - 32px)); }
@@ -404,45 +403,28 @@ window.__ModuleLoader__.load({
 .weir-taste-empty-box { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 16px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-card-fill); color: var(--dsw-alias-label-secondary); }
 .weir-taste-full-width { width: 100%; }
 .weir-taste-text-list { margin-block: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.weir-taste-title-button { min-width: 0; padding: 0; border: 0; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-weight: 600; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
-.weir-taste-title-button:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
-.weir-taste-inactive-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 12px; overflow-wrap: anywhere; background: var(--dsw-alias-card-fill); border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); }
+.weir-taste-inactive-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 16px 12px; overflow-wrap: anywhere; border-bottom: 0.5px solid var(--dsw-alias-border-l1); }
 .weir-taste-inactive-row:focus { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: -2px; }
 .weir-taste-inactive-actions { flex: 0 0 auto; max-width: 100%; margin-inline-start: auto; }
-.weir-taste-surface-card h3 { margin: 0; }
-.weir-taste-surface-card { min-width: 0; display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; border: 0.5px solid var(--dsw-alias-border-l2); box-shadow: var(--dsw-elevation-soft); }
 @media (max-width: 680px) {
-  .weir-taste-compare, .weir-taste-editor-grid, .weir-taste-sync-cards, .weir-taste-metrics { grid-template-columns: minmax(0, 1fr); }
+  .weir-taste-sync-cards, .weir-taste-metrics { grid-template-columns: minmax(0, 1fr); }
 }
-/* Under a narrow/short viewport, scroll the whole page rather than letting
-   fixed chrome or notices consume the records' entire scrollport. */
-@media (max-width: 760px), (max-height: 520px) {
-  .weir-taste-page { overflow-y: auto; }
-  .weir-taste-page .weir-ui-page-inner { height: auto; min-height: 100%; overflow: visible; padding: 14px 16px; gap: 12px; }
-  .weir-taste-canvas, .weir-taste-attention, .weir-taste-view-scroll,
-  .weir-taste-layout, .weir-taste-layout .weir-ui-record-list, .weir-taste-layout .weir-ui-record-detail-pane { flex: 0 0 auto; overflow: visible; max-height: none; }
-  .weir-taste-notice-list { max-height: none; overflow: visible; }
-}
-@media (max-width: 760px) {
-  .weir-taste-layout { grid-template-columns: minmax(0, 1fr); }
-  .weir-taste-canvas[data-detail-open="true"] > .weir-taste-attention,
-  .weir-taste-canvas[data-detail-open="true"] > .weir-taste-toolbar { display: none; }
-  .weir-taste-search-wrap { flex-basis: 100%; }
-  .weir-taste-inactive-actions { flex-basis: 100%; }
-}
-/* Reserve clearance for the collapsed Desktop shell's top-left controls.
-   On narrow pages the clearance must sit outside the scrollport. */
+/* Keep Desktop shell clearance outside the compact page scrollport. */
 .weir-taste-page .weir-ui-page-inner { padding-top: 52px; }
-@media (max-width: 760px) {
-  .weir-taste-page:not([data-visual-viewport="compact"]) { border-block-start: 52px solid var(--dsw-alias-bg-base); }
-  .weir-taste-page:not([data-visual-viewport="compact"]) .weir-ui-page-inner { padding-top: 0; }
-}
-.weir-taste-page[data-visual-viewport="compact"] { overflow-y: auto; }
-.weir-taste-page[data-visual-viewport="compact"] .weir-ui-page-inner { height: auto; min-height: 100%; overflow: visible; padding: 10px; gap: 10px; }
-.weir-taste-page[data-visual-viewport="compact"] :is(.weir-taste-canvas, .weir-taste-attention, .weir-taste-view-scroll, .weir-taste-layout, .weir-ui-record-list, .weir-ui-record-detail-pane, .weir-taste-notice-list) { flex: 0 0 auto; overflow: visible; max-height: none; }
-.weir-taste-page[data-visual-viewport="compact"] .weir-taste-canvas[data-detail-open="true"] > :is(.weir-taste-attention, .weir-taste-toolbar) { display: none; }
-.weir-taste-page[data-visual-viewport="compact"] :is(.weir-taste-compare, .weir-taste-editor-grid, .weir-taste-metrics) { grid-template-columns: minmax(0, 1fr); }
-.weir-taste-page[data-visual-viewport="compact"] .weir-taste-search-wrap { flex-basis: 100%; }
+.weir-taste-page[data-compact="true"]:not([data-visual-viewport="compact"]) { border-block-start: 52px solid var(--dsw-alias-bg-base); }
+.weir-taste-page[data-compact="true"] { overflow-y: auto; }
+.weir-taste-page[data-compact="true"] .weir-ui-page-inner { height: auto; min-height: 100%; overflow: visible; padding: 0 12px 12px; gap: 12px; }
+.weir-taste-page[data-compact="true"] :is(.weir-taste-canvas, .weir-taste-decay-strip, .weir-taste-view-scroll, .weir-taste-layout, .weir-ui-record-list, .weir-ui-record-detail-pane, .weir-taste-notice-list) { flex: 0 0 auto; overflow: visible; max-height: none; }
+.weir-taste-page[data-compact="true"] .weir-taste-layout[data-drill-in="true"] .weir-ui-record-list,
+.weir-taste-page[data-compact="true"] .weir-taste-canvas[data-detail-open="true"] > :is(.weir-taste-decay-strip, .weir-taste-toolbar) { display: none; }
+.weir-taste-page[data-compact="true"] .weir-ui-record-back { display: inline-flex; }
+.weir-taste-page[data-compact="true"] :is(.weir-taste-layout, .weir-taste-tuple-row, .weir-taste-metrics) { grid-template-columns: minmax(0, 1fr); }
+.weir-taste-page[data-compact="true"] .weir-taste-search-wrap, .weir-taste-page[data-compact="true"] .weir-taste-inactive-actions { flex-basis: 100%; }
+.weir-taste-page[data-compact="true"] .weir-ui-page-header { flex-wrap: wrap; }
+.weir-taste-page[data-compact="true"] .weir-ui-button { white-space: normal; overflow-wrap: anywhere; }
+.weir-taste-page[data-compact="true"] .weir-taste-filter-select { max-width: 100%; }
+.weir-taste-page[data-visual-viewport="compact"] .weir-ui-page-inner { padding: 10px; }
+.weir-taste-page[data-visual-viewport="compact"] .weir-taste-save { position: static; }
 /* The native dialog lives in the top layer, but remains a descendant of the page. */
 .weir-taste-page[data-visual-viewport="compact"] .weir-taste-sync-cards { grid-template-columns: minmax(0, 1fr); }
 .weir-taste-card { position: relative; min-width: 0; display: grid; gap: 12px; border: 0.5px solid var(--dsw-alias-border-l2); }

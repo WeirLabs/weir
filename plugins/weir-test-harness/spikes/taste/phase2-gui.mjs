@@ -14,7 +14,7 @@ const lane = fileURLToPath(new URL('../../../..', import.meta.url))
 const contents = '/Applications/DeepSeek Harness.app/Contents'
 const binary = join(contents, 'MacOS', 'DeepSeek Harness')
 const pnpm = join(contents, 'Resources/runtime/primary-runtime/dependencies/pnpm/bin/pnpm.mjs')
-export async function runIsolatedDesktop({ locale = 'zh-CN', seed, exercise } = {}) {
+export async function runIsolatedDesktop({ locale = 'zh-CN', seed, exercise, visualTrials } = {}) {
   const port = Number(process.env.WEIR_TASTE_GUI_PORT ?? 9472)
   assert.equal(process.platform, 'darwin', 'This acceptance uses the installed macOS Desktop')
   assert(Number.isInteger(port) && port >= 1024 && port <= 65535, 'WEIR_TASTE_GUI_PORT must be a valid unprivileged port')
@@ -40,14 +40,15 @@ export async function runIsolatedDesktop({ locale = 'zh-CN', seed, exercise } = 
   let app, cdp, interrupted, appError
   const page = 'main[data-page="weir-taste"]'
   const badge = '[data-weir-taste-bubble]'
-  const trialItems = `${page} .weir-taste-trial-list article`
+  const trials = `${page} [data-taste-action="trials"]`
   const detail = `${page} .weir-ui-record-detail-pane article`
   const rows = `${page} button.weir-taste-row`
   const dialog = `${page} dialog[open]`
   const trial = { prefer: '在变更摘要中列出复验命令', excerpt: '报告验收结果时，请列出能复验的命令。' }
   const withdraw = { prefer: '按功能归类每项界面变更', excerpt: '写交接时，我倾向按功能归类变更。' }
   const candidate = { prefer: '在交接时先列出开放问题', excerpt: '这个交接先列出开放问题，然后列改动清单。' }
-  const locked = { prefer: '保留用户撰写的措辞', excerpt: '对外发布的文字例外，请沿用官方术语。', exception: '对外发布时采用官方术语。' }
+  const locked = { prefer: '保留用户撰写的措辞', excerpt: '对外发布的文字例外，请沿用官方术语。', exception: '对外发布时采用官方术语。', other: '草稿先沿用内部简称。' }
+  const adopted = '交接先列开放问题，再列改动清单'
   const suggestion = { title: '记录仓库的验收约定', targetDoc: 'docs/spikes.md', content: '## 验收约定\n\n- 回归用例必须覆盖空工作区。' }
   const report = (file, data) => writeFileSync(join(root, file), `${JSON.stringify(data, null, 2)}\n`)
   function check(name, pass, details) {
@@ -60,10 +61,11 @@ export async function runIsolatedDesktop({ locale = 'zh-CN', seed, exercise } = 
   async function prepare() {
     for (const dir of [profile, userData, workspace, dirname(workspaceStore)]) mkdirSync(dir, { recursive: true })
     const workspaceId = randomUUID()
+    const title = visualTrials ? 'Release review · 跨团队验收与发布说明 · '.repeat(4).trim() : 'Phase 2 fixture'
     const timestamp = new Date().toISOString()
     writeFileSync(workspaceStore, JSON.stringify({ unit: { name: 'workspace', version: 2 },
       global: { initialized: true, workspaceIds: [workspaceId], defaultWorkspaceId: workspaceId },
-      tables: { workspaces: { [workspaceId]: { path: workspace, title: 'Phase 2 fixture', sessionIds: [], createdAt: timestamp, updatedAt: timestamp } } },
+      tables: { workspaces: { [workspaceId]: { path: workspace, title, sessionIds: [], createdAt: timestamp, updatedAt: timestamp } } },
     }))
     execFileSync('/usr/bin/git', ['init', '--quiet', workspace], { env, timeout: 5000 })
     const bundle = join(lane, 'plugins/weir-harness')
@@ -73,6 +75,24 @@ export async function runIsolatedDesktop({ locale = 'zh-CN', seed, exercise } = 
     // Desktop startup derives its UI language from the Host locale preference,
     // not Chromium's --lang alone on macOS.
     const patch = [{ id: 'locale', config: { preference: locale === 'en-US' ? 'en' : 'zh' } }]
+    if (visualTrials) {
+      assert(seed && exercise && [4, 40].includes(visualTrials))
+      // The feed is process-local. Only the isolated Desktop Host can populate it.
+      writeFileSync(join(profile, 'visual-notices.mjs'), `
+export const name = 'taste-visual-notices'
+export const inject = ['weirTasteBroker']
+export function apply(ctx) {
+  if (process.env.DSH_HOME !== ${JSON.stringify(home)}) throw Error('Unexpected visual fixture home')
+  const broker = ctx.get('weirTasteBroker')
+  const trials = broker.listEntries({ status: 'trial' })
+  if (trials.length !== ${visualTrials}) throw Error('Unexpected visual fixture trials')
+  for (const entry of trials.slice(0, 3)) {
+    broker.notifications.record({ kind: 'trial_created', entryId: entry.entryId, summary: entry.prefer })
+  }
+}
+`)
+      patch.push({ insert: [{ id: 'taste-visual-notices', name: './visual-notices.mjs' }] })
+    }
     if (!seed) {
       const probe = new URL('./portable-workspace-fixture.mjs', import.meta.url).href
       writeFileSync(join(profile, 'request-probe.mjs'), `export { name, inject, apply } from ${JSON.stringify(probe)}\n`)
@@ -85,11 +105,11 @@ export async function runIsolatedDesktop({ locale = 'zh-CN', seed, exercise } = 
     writeFileSync(join(profile, 'pnpm-workspace.yaml'), 'packages:\n  - .\nnodeLinker: hoisted\nautoInstallPeers: false\n')
     execFileSync(process.execPath, [pnpm, 'install', '--dir', profile, '--offline', '--reporter', 'silent'], { cwd: lane, env, stdio: 'inherit', timeout: 30_000 })
     assert.equal(realpathSync(join(profile, 'node_modules/weir-harness')), bundle)
-    const registered = { id: workspaceId, path: workspace, title: 'Phase 2 fixture', sessionIds: [] }
+    const registered = { id: workspaceId, path: workspace, title, sessionIds: [] }
     const broker = new TasteBroker({ profileContext: { name: 'desktop', home },
       workspaceRegistry: { list: () => [registered], get: id => id === workspaceId ? registered : undefined } })
     try {
-      if (seed) return await seed({ broker, workspaceId })
+      if (seed) return await seed({ broker, workspaceId, visualTrials })
       const scope = { scope: 'workspace', workspaceId }
       const target = broker.workspaces.selection(scope)
       const ownerId = await broker.entries.database.write(db => broker.workspaces.saveTarget(db, target).ownerId)
@@ -97,7 +117,9 @@ export async function runIsolatedDesktop({ locale = 'zh-CN', seed, exercise } = 
         const entry = await broker.entries.create({ when: '编写项目验收和交接说明时', prefer: fixture.prefer,
           over: '按事项出现的时间顺序摘要', because: '便于团队独立复核结果', status, categories: ['writing'],
           actor: fixture === locked ? 'user' : 'auto_extract', reinforcements: 1 })
-        if (fixture === locked) await broker.entries.update(entry.entryId, { addExceptions: [locked.exception] }, { actor: 'auto_refine' })
+        if (fixture === locked) {
+          for (const text of [locked.exception, locked.other]) await broker.entries.update(entry.entryId, { addExceptions: [text] }, { actor: 'auto_refine' })
+        }
         await broker.entries.addEvidence({ entryId: entry.entryId, sessionId: randomUUID(), seqStart: 4, seqEnd: 7,
           excerpt: fixture.excerpt, triggerKind: fixture === candidate ? 'question_answer' : 'explicit_preference' })
       }
@@ -183,7 +205,7 @@ export async function runIsolatedDesktop({ locale = 'zh-CN', seed, exercise } = 
         const name = (el.getAttribute('aria-label') || el.innerText || '').trim();
         const parent = ${JSON.stringify(within)};
         return el.getClientRects().length && !el.disabled && el.getAttribute('aria-disabled') !== 'true' &&
-          (!parent || el.closest('article')?.innerText.includes(parent)) &&
+          (!parent || el.closest('article,.weir-taste-result')?.innerText.includes(parent)) &&
           (${prefix} ? name.startsWith(${JSON.stringify(text)}) : name === ${JSON.stringify(text)});
       });
       if (nodes.length !== 1) throw new Error('matching controls: ' + nodes.length);
@@ -200,40 +222,62 @@ export async function runIsolatedDesktop({ locale = 'zh-CN', seed, exercise } = 
     await until('isolated composer', () => visible('[data-composer-input][contenteditable="true"]'))
     await cdp.submit('PORTABLE_TASTE phase2-review')
     await until('workspace-backed session ready', () => visible('body', 'Observed request: PORTABLE_TASTE phase2-review'))
-    check('sidebar starts at exactly 5: two trials, a candidate, a locked suggestion and a repo-doc suggestion', await until('badge 5', () => badgeIs(5)))
+    check('two trials, a candidate, two updates and a document', await until('badge 6', () => badgeIs(6)))
     await click('button,[role="button"]', '偏好与品味')
-    await until('second trial visible', () => visible(trialItems, withdraw.prefer))
-    check('active tab highlights trials at top with all three review actions', await visible(`${page} .weir-taste-trial-strip`, '试运行中的新偏好') &&
-      await cdp.evaluate(`(() => {const article = document.querySelector(${JSON.stringify(trialItems)}); return article &&
-        article.closest('.weir-taste-trial-strip') && !article.closest('.weir-ui-record-list') && ['保留转正','编辑','撤回并抑制'].every(s => article.innerText.includes(s));})()`))
-    await click(`${trialItems} button`, trial.prefer)
-    check('trial detail shows the source excerpt', await until('trial source', async () => await visible(detail, '来源摘录') && await visible(detail, trial.excerpt)))
+    const count = selector => cdp.evaluate(`document.querySelectorAll(${JSON.stringify(selector)}).length`)
+    await click(trials, '只看试运行 2')
+    await until('two filtered rows', async () => await count(rows) === 2 && await visible(rows, trial.prefer) && await visible(rows, withdraw.prefer))
+    check('each trial has one row with direct edit and keep', await count(`${page} .weir-taste-result:has([data-taste-action="edit-row"]):has([data-taste-action="keep"])`) === 2 && await count(`${page} [data-taste-action="keep"]`) === 2)
+    await click(`${page} [data-taste-action="keep"]`, '保留转正', { within: trial.prefer })
+    check('one keep removes just that trial', await until('badge 5', async () => await badgeIs(5) && await count(rows) === 1 && await visible(rows, withdraw.prefer)))
+    await click(rows, withdraw.prefer, { prefix: true })
+    check('trial detail shows the source excerpt', await until('trial source', async () => await visible(detail, '来源摘录') && await visible(detail, withdraw.excerpt)))
     await cdp.screenshot(join(root, 'trial.png'))
-    await click(`${trialItems} button`, '保留转正', { within: trial.prefer })
-    check('a single keep click moves the trial to active and badge 5 → 4', await until('promoted and badge 4', async () => await visible(rows, trial.prefer) && await badgeIs(4) && !(await visible(trialItems, trial.prefer))))
+    await click(`${detail} button`, '撤回并抑制')
+    await click(`${dialog} button`, '取消')
+    check('cancel preserves trial and count', await badgeIs(5) && await visible(detail, withdraw.prefer))
+    await click(`${detail} button`, '撤回并抑制')
+    await click(`${dialog} button`, '撤回并抑制')
+    await until('last trial withdrawn', async () => await badgeIs(4) && await count(rows) === 0)
+    await click(`${trials}[aria-pressed="true"]`, '只看试运行 0')
+    check('one click exits the empty trial filter', await until('promoted row', () => visible(rows, trial.prefer)))
     await changeTab('待确认')
-    check('Pending shows the candidate, its source, and the locked exception', await until('pending sources', async () =>
-      await visible(`${page} article`, candidate.prefer) && await visible(`${page} article`, candidate.excerpt) && await visible(`${page} article`, locked.exception) && await visible(`${page} article`, locked.excerpt)))
-    check('repo-doc suggestion shows its target and verbatim Markdown', await visible(`${page} article`, suggestion.title) &&
-      await visible(`${page} article`, suggestion.targetDoc) && await cdp.evaluate(`[...document.querySelectorAll(${JSON.stringify(`${page} article pre.weir-taste-snippet`)})].some(el => el.textContent === ${JSON.stringify(suggestion.content)})`))
+    const review = `${page} article[data-review]`
+    const current = (kind, text, remaining, focused = true) => until(`${kind}: ${text}`, async () => {
+      const card = `${review}[data-review="${kind}"]`
+      return await count(review) === 1 && await count(`${page} [data-review-kind]`) === remaining && await badgeIs(remaining) &&
+        await visible(card, text) && (!focused || await visible(`${card} h2:focus`))
+    })
+    check('one candidate with its evidence, not the next update', await current('candidate', candidate.excerpt, 4, false) &&
+      await visible(review, candidate.prefer) && !(await visible(review, locked.excerpt)))
     await cdp.screenshot(join(root, 'pending.png'))
-    await cdp.evaluate(`document.querySelector(${JSON.stringify(`${page} article pre.weir-taste-snippet`)})?.scrollIntoView({ block: 'center' })`)
+    await click(`${review} button`, '忽略并抑制')
+    await click(`${dialog} button`, '取消')
+    await current('candidate', candidate.excerpt, 4, false)
+    await click(`${review} button`, '编辑后采纳')
+    const prefer = `${page} form textarea[id$="-prefer"]`
+    await until('candidate editor focuses preference', () => visible(`${prefer}:focus`))
+    await cdp.key('a', 4)
+    await cdp.request('Input.insertText', { text: adopted })
+    await click(`${page} form button[type="submit"]`, '编辑后采纳')
+    await current('update', locked.exception, 3)
+    check('only the first change and locked preference evidence', await until('locked source', () => visible(review, locked.excerpt)) &&
+      !(await visible(review, candidate.excerpt)) && !(await visible(review, locked.other)))
+    await click(`${review} button`, '合并建议')
+    await current('update', locked.other, 2)
+    await click(`${review} button`, '忽略')
+    await current('doc', suggestion.title, 1)
+    check('repo-doc target and verbatim Markdown', await visible(review, suggestion.targetDoc) && await visible(`${review} button`, '复制 Markdown') &&
+      await cdp.evaluate(`document.querySelector('${review} pre.weir-taste-snippet').textContent === ${JSON.stringify(suggestion.content)}`))
     await cdp.screenshot(join(root, 'repo-doc.png'))
-    await click(`${page} article button`, '合并建议', { within: locked.prefer })
-    check('merging the exception clears only its pending item and badge 4 → 3', await until('merged and badge 3', async () =>
-      !(await visible(`${page} article`, locked.exception)) && await visible(`${page} article`, candidate.prefer) && await badgeIs(3)))
-    await click(`${page} article button`, '已处理', { prefix: true, within: suggestion.title })
-    check('marking the repo-doc suggestion handled changes badge 3 → 2 without writing a repo file', await until('repo-doc dismissed and badge 2', async () =>
-      !(await visible(`${page} article`, suggestion.title)) && await badgeIs(2)) && readdirSync(workspace).every(name => name === '.git' || name === '.weir'))
+    await click(`${review} button`, '已处理')
+    check('empty queue without writing a repo file', await until('empty pending', async () => await badgeIs(0) && await visible(page, '当前没有待确认的偏好或建议。')) &&
+      readdirSync(workspace).every(name => name === '.git' || name === '.weir'))
     await changeTab('生效中')
     await click(rows, locked.prefer, { prefix: true })
-    check('merged exception appears with the original locked preference prose', await until('locked detail', async () => await visible(detail, locked.prefer) && await visible(detail, locked.exception)))
-    await click(`${trialItems} button`, '撤回并抑制', { within: withdraw.prefer })
-    await until('withdrawal confirmation', () => visible(dialog))
-    await click(`${dialog} button`, '撤回并抑制')
-    await until('withdrawn and badge 1', async () => !(await visible(trialItems, withdraw.prefer)) && await badgeIs(1))
+    check('only merged exception appears with original preference', await until('locked detail', async () => await visible(detail, locked.prefer) && await visible(detail, locked.exception)) && !(await visible(detail, locked.other)))
     await changeTab('已停用与抑制')
-    check('withdrawal persists as a visible suppression, with only the candidate remaining on the badge', await until('suppression visible', () => visible(`${page} article`, withdraw.prefer)))
+    check('withdrawal persists as a visible suppression', await until('suppression visible', () => visible(`${page} article`, withdraw.prefer)))
     await cdp.screenshot(join(root, 'suppressed.png'))
   }
 
@@ -248,7 +292,7 @@ export async function runIsolatedDesktop({ locale = 'zh-CN', seed, exercise } = 
       check('the reviewed statuses, suppression and locked exception survive reopening SQLite',
         kept?.status === 'active' && rejected?.status === 'rejected' && suppressed.some(item => item.entryId === rejected.entryId) &&
         merged?.userLocked && merged.exceptions.includes(locked.exception) && merged.pendingSuggestions.length === 0 &&
-        entries.get(candidate.prefer)?.status === 'candidate' && (await broker.listDocSuggestions({})).length === 0)
+        !merged.exceptions.includes(locked.other) && !entries.has(candidate.prefer) && entries.get(adopted)?.status === 'active' && (await broker.listDocSuggestions({})).length === 0)
     } finally { await broker.close() }
   }
 

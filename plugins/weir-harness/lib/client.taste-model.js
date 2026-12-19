@@ -58,6 +58,7 @@ window.__ModuleLoader__.load({
         const suggestions = Array.isArray(entry.pendingSuggestions) ? entry.pendingSuggestions : [];
         if (tab === "active") {
           if (entry.status !== "active" && entry.status !== "trial") return false;
+          if (filter.trialsOnly && entry.status !== "trial") return false;
         } else if (tab === "pending") {
           if (entry.status !== "candidate" && (!entry.userLocked || suggestions.length === 0)) return false;
         } else if (tab === "inactive") {
@@ -70,6 +71,83 @@ window.__ModuleLoader__.load({
       });
     }
 
+    const includesText = (text, query) => String(text ?? "").toLowerCase().includes(query.trim().toLowerCase());
+
+    function excerpt(text, query) {
+      const start = query.trim() ? String(text).toLowerCase().indexOf(query.trim().toLowerCase()) : -1;
+      if (start < 8) return text;
+      const before = Array.from(text.slice(0, start)).slice(-4).join("");
+      return `…${before}${text.slice(start)}`;
+    }
+
+    function entrySummary(entry, query = "") {
+      const title = excerpt(entry.prefer, query);
+      if (!includesText(entry.prefer, query) && !includesText(entry.when, query)) {
+        for (const field of ["over", "because", "exceptions"]) {
+          const values = field === "exceptions" ? entry.exceptions ?? [] : [entry[field]];
+          const hit = values.find(value => includesText(value, query));
+          if (hit) return { title, field, text: excerpt(hit, query) };
+        }
+      }
+      return { title, text: excerpt(entry.when, query) };
+    }
+
+    function activeResults(entries, filter) {
+      const matches = filterEntries(entries, { ...filter, trialsOnly: false });
+      const trials = matches.filter(entry => entry.status === "trial");
+      return { rows: filter.trialsOnly ? trials : matches, trialCount: trials.length };
+    }
+
+    // The store unions exceptions but replaces other fields. Compare the resulting values.
+    function changedFields(entry, patch) {
+      const changes = [];
+      // Like the store's canonicalFields, a global result always clears ownership.
+      if ((patch.scope ?? entry.scope) === "global") patch = { ...patch, ownerId: null };
+      for (const field of ["prefer", "when", "over", "because", "exceptions", "categories", "tier", "status", "ownerId"]) {
+        if (!Object.hasOwn(patch, field)) continue;
+        const before = entry[field], after = patch[field];
+        if (field === "exceptions") {
+          const additions = after.filter(value => !before?.includes(value));
+          if (additions.length) changes.push({ field, after: additions });
+        } else if (JSON.stringify(before) !== JSON.stringify(after)) changes.push({ field, before, after });
+      }
+      return changes;
+    }
+
+    function reviewQueue(entries, docs) {
+      const pending = filterEntries(entries, { tab: "pending" });
+      return [
+        ...pending.filter(entry => entry.status === "candidate").map(entry => ({
+          key: `candidate:${entry.entryId}`, kind: "candidate", entry, title: entry.prefer, ownerId: entry.ownerId,
+        })),
+        ...pending.flatMap(entry => !entry.userLocked ? [] : (entry.pendingSuggestions ?? []).map(suggestion => ({
+          key: `update:${entry.entryId}:${suggestion.suggestionId}`, kind: "update", entry, suggestion,
+          title: entry.prefer, ownerId: entry.ownerId, changes: changedFields(entry, suggestion.patch ?? {}),
+        }))),
+        ...docs.map(doc => ({ key: `doc:${doc.suggestionId}`, kind: "doc", doc, title: doc.title, ownerId: doc.ownerId })),
+      ];
+    }
+
+    function filterReviews(queue, query) {
+      return queue.filter(item => includesText(item.title, query) || (item.kind === "candidate" ? matchesQuery(item.entry, query) :
+        item.kind === "doc" ? includesText(item.doc.content, query) || includesText(item.doc.targetDoc, query) :
+          item.changes.some(change => includesText(change.text ?? change.after, query) || includesText(change.original ?? change.before, query))));
+    }
+
+    function filterHistory(history, query) {
+      return history.filter(item => {
+        const answers = item.state === "applied" ? item.finalAnswers : item.proposedAnswers;
+        return includesText(item.rationale, query) || item.questions?.some(question => includesText(question.question, query) ||
+          includesText(formatAnswerText(answers?.find(answer => answer.id === question.id)), query));
+      });
+    }
+
+    function adjacentKey(before, current, after) {
+      const index = before.indexOf(current);
+      const remaining = new Set(after);
+      return before.slice(index + 1).find(key => remaining.has(key)) ??
+        before.slice(0, index).reverse().find(key => remaining.has(key)) ?? after[0] ?? null;
+    }
     function badgeCountOf(overview) {
       const counts = overview?.counts;
       if (!counts || typeof counts !== "object") return 0;
@@ -109,7 +187,7 @@ window.__ModuleLoader__.load({
 
     function hasActiveFilter(filter) {
       if (!filter || typeof filter !== "object") return false;
-      return Boolean(filter.scope && filter.scope !== "all") || [filter.category, filter.tier].some(value => value && value !== "all") ||
+      return Boolean(filter.trialsOnly || (filter.scope && filter.scope !== "all")) || [filter.category, filter.tier].some(value => value && value !== "all") ||
         (typeof filter.query === "string" && filter.query.trim().length > 0);
     }
 
@@ -282,6 +360,36 @@ window.__ModuleLoader__.load({
 
     const dictionaries = {
       en: {
+        tasteHistoryFailed: "Auto-answer history could not be loaded.",
+        tasteNotifications: "Notifications · {count}",
+        tasteLocate: "View",
+        tasteMissing: "This item is no longer available.",
+        tasteRestoreFilters: "Restore filters",
+        tasteOutside: "Saved outside the current results.",
+        tasteSavedRefresh: "Saved. Refresh to see the latest results.",
+        tasteRefresh: "Refresh",
+        tasteTrialsOnly: "Trials only · {count}",
+        tasteTrialActive: "Trial · Active in its assigned scope",
+        tasteMatches: "Matches: {count}",
+        tasteNoMatches: "No matches. Try changing your filters.",
+        tasteSearchPending: "Search proposals and documents…",
+        tasteSearchInactive: "Search disabled preferences and topics…",
+        tasteSearchHistory: "Search questions, answers or reasons…",
+        tasteLoadedHistory: "Search covers the latest {count} loaded records (up to 100).",
+        tasteRemoveFilter: "Remove {value}",
+        tasteEditRow: "Edit: {title}",
+        tasteMore: "More",
+        tasteRowHint: "Use Up and Down to move, Enter to open.",
+        tasteUpdate: "Update",
+        tasteDocument: "Document",
+        tasteNotActive: "Not active",
+        tasteNotMerged: "Not merged · Original: {status}",
+        tasteEntrySources: "Preference sources",
+        tasteSame: "These changes already match the preference.",
+        tasteFieldStatus: "Status",
+        tasteUsage: "Usage",
+        tasteCurrentScope: "{name} (current)",
+        tasteRemoved: "Removed from these results.",
         tastePageTitle: "Preferences & Taste",
         tastePageSummaryGlobal: "Session uses global preferences",
         tastePageSummaryWorkspace: "Session uses global + {name}",
@@ -291,6 +399,7 @@ window.__ModuleLoader__.load({
         tasteLoadFailed: "Preferences could not be loaded.",
         tasteRetry: "Retry",
         tasteActionFailed: "That change could not be saved.",
+        tasteConfirmChanged: "This preference changed or was removed. Review the latest version and confirm again if available.",
         tasteRevisionConflict: "This preference changed elsewhere. Reopen it before saving.",
         tasteDialogFailed: "The confirmation dialog could not be opened.",
         tasteTabActive: "Active",
@@ -324,8 +433,6 @@ window.__ModuleLoader__.load({
         tasteSyncTooLarge: "The sync package must be 32 MiB or smaller.",
         tasteSyncExportTooLarge: "The export exceeds 32 MiB.",
         tasteSyncWriteFailed: "Couldn't save the export. Check that the export folder is writable.",
-        tasteTrialNoticeTitle: "New preferences in trial",
-        tasteTrialNoticeBody: "These preferences are active in trial mode. Keep the ones that fit or withdraw any that do not.",
         tasteNoticeTitle: "Preference updates",
         tasteNoticeTrialCreated: "New trial preference: {summary}",
         tasteNoticeTrialPromoted: "Repeated preference now in trial: {summary}",
@@ -339,18 +446,17 @@ window.__ModuleLoader__.load({
         tasteSuppressConfirmBody: "Weir will stop applying this preference and avoid suggesting it again. You can lift the suppression later.",
         tasteEdit: "Edit",
         tasteFilterScope: "Scope",
-        tasteFilterScopeAll: "All",
+        tasteFilterScopeAll: "All workspaces & global",
         tasteFilterCategory: "Category",
         tasteFilterCategoryAll: "All categories",
         tasteFilterTier: "Priority",
         tasteFilterTierAll: "All priorities",
         tasteFilterSearch: "Search",
-        tasteFilterSearchPlaceholder: "Search situations, preferences, or reasons…",
+        tasteFilterSearchPlaceholder: "Search preferences…",
         tasteBackToList: "Back to list",
         tasteEmptyActive: "No active preferences match these filters yet.",
         tasteEmptyPending: "Nothing waiting for your review right now.",
         tasteEmptyInactive: "No disabled preferences or suppressed topics.",
-        tasteSelectPrompt: "Choose a preference to inspect or edit it.",
         tasteFieldWhen: "When",
         tasteFieldWhenHint: "Describe the situation where this preference applies.",
         tasteFieldPrefer: "Prefer",
@@ -519,8 +625,6 @@ window.__ModuleLoader__.load({
         tasteEmptyNoEntries: "No preferences yet. Create one or keep chatting to let Weir learn naturally.",
         tasteFilterMore: "More filters",
         tasteSearchClear: "Clear search",
-        tasteTrialStripExpand: "Show all {count}",
-        tasteTrialStripCollapse: "Show fewer",
         tasteDecayBadge: "Needs review",
         tasteUsageEmpty: "No usage recorded yet",
         tasteUsageApplied: "Applied",
@@ -542,6 +646,36 @@ window.__ModuleLoader__.load({
         tasteLegacyReviewButton: "Review import",
       },
       zh: {
+        tasteHistoryFailed: "代答记录加载失败。",
+        tasteNotifications: "通知 {count}",
+        tasteLocate: "查看",
+        tasteMissing: "找不到该条目，可能已被移除。",
+        tasteRestoreFilters: "恢复筛选",
+        tasteOutside: "已保存，不在当前筛选结果中。",
+        tasteSavedRefresh: "已保存，请刷新查看最新结果。",
+        tasteRefresh: "刷新",
+        tasteTrialsOnly: "只看试运行 {count}",
+        tasteTrialActive: "试运行 · 已在所属范围生效",
+        tasteMatches: "匹配 {count} 条",
+        tasteNoMatches: "没有匹配项，请调整筛选条件。",
+        tasteSearchPending: "搜索建议或文档…",
+        tasteSearchInactive: "搜索停用偏好或抑制主题…",
+        tasteSearchHistory: "搜索问题、回答或依据…",
+        tasteLoadedHistory: "仅搜索最近加载的 {count} 条记录（最多 100 条）。",
+        tasteRemoveFilter: "移除「{value}」",
+        tasteEditRow: "编辑：{title}",
+        tasteMore: "更多",
+        tasteRowHint: "上下键移动，回车打开详情。",
+        tasteUpdate: "修订建议",
+        tasteDocument: "文档建议",
+        tasteNotActive: "未生效",
+        tasteNotMerged: "未合并 · 原偏好：{status}",
+        tasteEntrySources: "偏好来源摘录",
+        tasteSame: "建议内容与当前偏好一致。",
+        tasteFieldStatus: "状态",
+        tasteUsage: "使用情况",
+        tasteCurrentScope: "{name}（当前）",
+        tasteRemoved: "已移出当前结果。",
         tastePageTitle: "偏好与品味",
         tastePageSummaryGlobal: "会话使用全局偏好",
         tastePageSummaryWorkspace: "会话使用全局偏好与「{name}」",
@@ -551,6 +685,7 @@ window.__ModuleLoader__.load({
         tasteLoadFailed: "偏好与品味加载失败。",
         tasteRetry: "重试",
         tasteActionFailed: "更改未能保存，请重试。",
+        tasteConfirmChanged: "这条偏好已更改或移除。如仍可用，请查看最新版本后重新确认。",
         tasteRevisionConflict: "这条偏好已在其他位置更新。请重新打开后再保存。",
         tasteDialogFailed: "无法打开确认对话框。",
         tasteTabActive: "生效中",
@@ -584,8 +719,6 @@ window.__ModuleLoader__.load({
         tasteSyncTooLarge: "同步变更包不能超过 32 MiB。",
         tasteSyncExportTooLarge: "导出内容超过 32 MiB。",
         tasteSyncWriteFailed: "无法保存导出文件，请检查导出文件夹是否可写。",
-        tasteTrialNoticeTitle: "试运行中的新偏好",
-        tasteTrialNoticeBody: "这些偏好正在试运行并已生效。你可以保留转正、编辑，或撤回并抑制。",
         tasteNoticeTitle: "偏好更新",
         tasteNoticeTrialCreated: "新偏好开始试运行：{summary}",
         tasteNoticeTrialPromoted: "反复确认的偏好开始试运行：{summary}",
@@ -599,18 +732,17 @@ window.__ModuleLoader__.load({
         tasteSuppressConfirmBody: "这条偏好将不再生效，Weir 也不会再次建议它。你可以之后解除抑制。",
         tasteEdit: "编辑",
         tasteFilterScope: "范围",
-        tasteFilterScopeAll: "全部",
+        tasteFilterScopeAll: "全部工作区与全局",
         tasteFilterCategory: "领域",
         tasteFilterCategoryAll: "全部领域",
         tasteFilterTier: "层级",
         tasteFilterTierAll: "全部层级",
         tasteFilterSearch: "搜索",
-        tasteFilterSearchPlaceholder: "搜索适用情境、偏好做法或理由…",
+        tasteFilterSearchPlaceholder: "搜索偏好…",
         tasteBackToList: "返回列表",
         tasteEmptyActive: "当前筛选条件下暂无生效中的偏好。",
         tasteEmptyPending: "当前没有待确认的偏好或建议。",
         tasteEmptyInactive: "暂无已停用的偏好或抑制记录。",
-        tasteSelectPrompt: "选择一条偏好以查看详情或编辑。",
         tasteFieldWhen: "适用情境",
         tasteFieldWhenHint: "描述这条偏好在什么情况下适用。",
         tasteFieldPrefer: "偏好做法",
@@ -779,8 +911,6 @@ window.__ModuleLoader__.load({
         tasteEmptyNoEntries: "还没有生效中的偏好。你可以手动新建，或在日常对话中让 Weir 自然沉淀。",
         tasteFilterMore: "筛选",
         tasteSearchClear: "清空搜索",
-        tasteTrialStripExpand: "展开全部 {count} 条",
-        tasteTrialStripCollapse: "收起",
         tasteDecayBadge: "建议检视",
         tasteUsageEmpty: "尚无使用记录",
         tasteUsageApplied: "已生效",
@@ -811,6 +941,7 @@ window.__ModuleLoader__.load({
     exports.TUPLE_LIMITS = TUPLE_LIMITS;
     exports.tasteRpc = tasteRpc;
     exports.filterEntries = filterEntries;
+    Object.assign(exports, { includesText, entrySummary, activeResults, reviewQueue, filterReviews, filterHistory, adjacentKey });
     exports.badgeCountOf = badgeCountOf;
     exports.hotCardMetricsOf = hotCardMetricsOf;
     exports.usageMetricsOf = usageMetricsOf;

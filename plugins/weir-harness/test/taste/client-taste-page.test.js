@@ -70,6 +70,8 @@ async function mount(t, { bound = true, registry = true, language = 'en', visual
   }
   let tree, focused
   let dom = new Map()
+  const noop = () => {}
+  const ownerDocument = { addEventListener: noop, removeEventListener: noop, defaultView: { innerWidth: 1440, innerHeight: 900, addEventListener: noop, removeEventListener: noop } }
   const render = () => {
     const mounted = new Set()
     const nextDom = new Map()
@@ -89,6 +91,12 @@ async function mount(t, { bound = true, registry = true, language = 'en', visual
             if (!memo.current || deps.some((dep, i) => !Object.is(dep, memo.current.deps[i]))) memo.current = { fn, deps }
             return memo.current.fn
           }
+          react.useMemo = (fn, deps) => {
+            const memo = react.useRef(null)
+            if (!memo.current || deps.some((dep, i) => !Object.is(dep, memo.current.deps[i]))) memo.current = { value: fn(), deps }
+            return memo.current.value
+          }
+          react.useLayoutEffect = react.useEffect
           const originalId = react.useId
           const prefix = runtimes.size
           react.useId = () => `${prefix}-${originalId()}`
@@ -103,6 +111,7 @@ async function mount(t, { bound = true, registry = true, language = 'en', visual
       }
       const domKey = `${path}/${elementType}`
       const target = dom.get(domKey) ?? {
+        ownerDocument, style: {}, querySelectorAll: () => [], getBoundingClientRect: () => ({ left: 80, right: 120, top: 70, bottom: 110 }),
         focus() { focused = this }, getClientRects: () => [1],
         ...(elementType === 'dialog' ? { showModal() { this.open = true }, close() { this.open = false } } : {}),
       }
@@ -166,10 +175,14 @@ async function mount(t, { bound = true, registry = true, language = 'en', visual
   const row = prefer => one(n => n.className === 'weir-taste-row' && textOf(n).startsWith(prefer), `row ${prefer}`)
   const select = async prefer => { row(prefer).onClick({ currentTarget: row(prefer).target }); return settle() }
   const change = (control, value) => { control.onChange({ target: { value } }); return render() }
+  const action = (name, root) => one(n => n['data-taste-action'] === name, name, root)
+  const invoke = async control => { assert.notEqual(control.disabled, true); await control.onClick({ currentTarget: control.target }); return settle() }
+  const review = text => invoke(one(n => n.className === 'weir-taste-row' && textOf(n).includes(text), text))
+  const search = () => one(n => n.inputType === 'search', 'search')
   const fields = () => all(n => n.type === 'textarea')
   const save = async () => { await one(n => n.type === 'form', 'editor form').onSubmit({ preventDefault() {} }); return settle() }
   const selectField = label => one(n => n.type === 'select' && (n['aria-label'] === label || all(item => item.type === 'label' && item.htmlFor === n.id && textOf(item) === label).length), label)
-  return { broker, workspaces, legacy, calls, counts, refreshes, props, one, all, button, click, tab, dialog, syncDialog, group, radio, choose, focused: () => focused, confirm, render, settle, row, select, change, fields, save, selectField, cleanup }
+  return { action, invoke, review, search, broker, workspaces, legacy, calls, counts, refreshes, props, one, all, button, click, tab, dialog, syncDialog, group, radio, choose, focused: () => focused, confirm, render, settle, row, select, change, fields, save, selectField, cleanup }
 }
 
 test('four tabs show real counts with workspace scope, readable text, and no internal identifiers', async t => {
@@ -215,18 +228,24 @@ test('review surfaces show source excerpts and acknowledge notices without clear
   await h.broker.entries.addEvidence({ entryId: candidate.entryId, sessionId: 'candidate-private-session-id', excerpt: candidateText, triggerKind: 'question_answer' })
   const notice = h.broker.notifications.record({ kind: 'trial_created', entryId: trial.entryId, summary: trial.prefer })
   let tree = await h.settle()
+  assert.doesNotMatch(textOf(tree), /新偏好开始试运行：Keep changes small/)
+  tree = await h.click('通知 1')
   assert.match(textOf(tree), /新偏好开始试运行：Keep changes small/)
+  await h.click('查看')
+  assert.equal(h.focused(), h.one(n => n.type === 'h2', 'trial').target)
+  assert.equal(h.broker.listNotifications({ unacknowledgedOnly: true }).length, 1)
+  await h.click('通知 1')
   assert.deepEqual(h.calls.find(call => call.name === 'listNotifications').args, { unacknowledgedOnly: true })
-  assert.equal(h.calls.some(call => call.name === 'listEvidence'), false)
+  assert.equal(h.calls.filter(call => call.name === 'listEvidence').length, 1)
   assert.equal(h.all(node => node.autoFocus).length, 0)
   tree = await h.click('关闭通知')
   assert.doesNotMatch(textOf(tree), /新偏好开始试运行：/)
-  assert.match(textOf(tree), /试运行中的新偏好/)
+  assert.match(textOf(tree), /只看试运行 1/)
   assert.deepEqual(h.calls.find(call => call.name === 'ackNotification').args, { notificationId: notice.notificationId })
   assert.equal(h.broker.listNotifications({ unacknowledgedOnly: true }).length, 0)
   assert.equal(h.counts.at(-1)[0], 2)
-  tree = await h.click(trial.prefer)
-  assert.match(textOf(tree), new RegExp(`来源摘录${trialText}`))
+  tree = await h.select(trial.prefer)
+  assert.match(textOf(tree), new RegExp(trialText))
   assert.doesNotMatch(textOf(tree), new RegExp(candidateText))
   for (const secret of [trial.entryId, notice.notificationId, evidence.evidenceId, 'trial-private-session-id']) assert.equal(JSON.stringify(tree).includes(secret), false)
   tree = await h.tab('待确认')
@@ -248,9 +267,10 @@ test('Pending shows both workspace docs but the runtime badge counts only A; Mar
   t.after(() => { if (oldClipboard) Object.defineProperty(navigator, 'clipboard', oldClipboard); else delete navigator.clipboard })
   await h.settle()
   const tree = await h.tab('Pending review')
-  assert.match(textOf(tree), /Suggested project documentation/)
+  assert.equal(h.all(n => n['data-review-kind'] === 'doc').length, 2)
+  await h.review('Record the review workflow')
   assert.match(textOf(tree), /Record the review workflow/)
-  assert.match(textOf(tree), /Suggested file.*docs\/spikes\.md/)
+  assert.match(textOf(tree), /Document.*docs\/spikes\.md/)
   assert.match(textOf(tree), /Research workspace documentation/)
   const doc = h.one(n => n.type === 'article' && textOf(n).includes('Record the review workflow'), 'A document suggestion')
   assert.equal(h.one(n => n.type === 'pre' && n.className === 'weir-taste-snippet', 'Markdown', doc).children, suggestion.content)
@@ -276,10 +296,11 @@ test('create, edit, pin, disable, re-enable, roll back and permanently delete in
   assert.equal(h.all(n => n['data-variant'] === 'primary').map(textOf).join(), 'Save')
   await h.save()
   assert.match(textOf(h.render()), /This field is required/)
-  const fields = ['when', 'prefer', 'over', 'because']
+  const fields = ['prefer', 'when', 'over', 'because']
   fields.forEach((field, i) => h.change(h.fields()[i], tuple[field]))
   assert.match(textOf(h.render()), /26\/600/)
   assert.equal(h.selectField('Applies to').value, 'workspace:workspace-a')
+  await h.invoke(h.action('settings'))
   await h.click('Coding')
   await h.click('Add exception')
   h.change(h.one(n => n['aria-label'] === 'Exception 1', 'exception'), 'To meet a release')
@@ -302,12 +323,12 @@ test('create, edit, pin, disable, re-enable, roll back and permanently delete in
   await setTier('warm')
   assert.equal(h.broker.getEntry(entry).tier, 'warm')
   await h.click('Edit')
-  h.change(h.fields()[1], 'Keep reviews focused')
+  h.change(h.fields()[0], 'Keep reviews focused')
   await h.tab('Pending review')
   assert.match(textOf(h.dialog()), /Discard unsaved changes/)
   assert.equal(h.focused(), h.button('Cancel', h.dialog()).target, 'native Cancel receives initial focus')
   await h.click('Cancel', h.dialog())
-  assert.equal(h.fields()[1].value, 'Keep reviews focused')
+  assert.equal(h.fields()[0].value, 'Keep reviews focused')
   await h.save()
   assert.equal(h.broker.getEntry(entry).prefer, 'Keep reviews focused')
   assert.equal(h.calls.some(call => call.name === 'revisions'), false, 'history is lazy')
@@ -320,6 +341,7 @@ test('create, edit, pin, disable, re-enable, roll back and permanently delete in
   await h.click('Doc snippet')
   assert.match(textOf(h.one(n => n.type === 'pre', 'copyable Markdown')), /\*\*Prefer\*\*: Keep changes small/)
 
+  await h.click('More')
   await h.click('Disable')
   assert.equal(h.broker.getEntry(entry).status, 'disabled')
   await h.tab('Disabled & suppressed')
@@ -327,6 +349,11 @@ test('create, edit, pin, disable, re-enable, roll back and permanently delete in
   assert.equal(h.broker.getEntry(entry).status, 'active')
   await h.tab('Active')
   await h.select(tuple.prefer)
+  await h.click('More')
+  await h.click('Delete permanently')
+  await h.click('Cancel', h.dialog())
+  assert.equal(h.focused(), h.button('More').target)
+  await h.click('More')
   await h.click('Delete permanently')
   assert.ok(h.broker.getEntry(entry), 'delete requires confirmation')
   await h.confirm('Delete permanently')
@@ -349,30 +376,38 @@ test('review trials, adopt or suppress candidates, and merge or dismiss locked s
   await h.broker.entries.update(locked.entryId, { prefer: 'Do not merge this' }, { actor: 'auto_refine' })
   await h.settle()
   const item = title => h.one(n => n.type === 'article' && textOf(n).includes(title), `card ${title}`)
+  await h.review('Keep this trial')
   await h.click('Keep & promote', item('Keep this trial'))
   assert.equal(h.broker.getEntry(kept).status, 'active')
+  await h.review('Withdraw this trial')
   await h.click('Withdraw & suppress', item('Withdraw this trial'))
   assert.equal(h.broker.getEntry(withdrawn).status, 'trial')
   await h.confirm('Withdraw & suppress')
   assert.equal(h.broker.getEntry(withdrawn).status, 'rejected')
   assert.ok(h.broker.entries.listSuppressions().some(item => item.entryId === withdrawn.entryId))
   await h.tab('Pending review')
+  await h.review('Adopt this candidate')
   await h.click('Adopt', item('Adopt this candidate'))
   assert.equal(h.broker.getEntry(adopted).status, 'active')
+  await h.review('Suppress this candidate')
   await h.click('Dismiss & suppress', item('Suppress this candidate'))
   await h.confirm('Dismiss & suppress')
   assert.equal(h.broker.getEntry(rejected).status, 'rejected')
-  const suggestion = text => h.one(n => n.className === 'weir-ui-answer-summary' && textOf(n).includes(text), 'suggestion')
+  await h.review('Do not merge this')
+  const suggestion = text => h.one(n => n['data-review'] === 'update' && textOf(n).includes(text), 'suggestion')
   assert.match(textOf(item('Locked')), /Original reason for keeping patches small/)
   assert.equal(textOf(h.one(n => n.type === 'del', 'existing preference', suggestion('Do not merge this'))), 'Locked')
   assert.equal(textOf(h.one(n => n.type === 'ins', 'proposed preference', suggestion('Do not merge this'))), 'Do not merge this')
+  await h.review('Merge this')
   await h.click('Merge suggestion', suggestion('Merge this'))
+  await h.review('Do not merge this')
   await h.click('Ignore', suggestion('Do not merge this'))
   assert.equal(h.broker.getEntry(locked).prefer, 'Locked')
   assert.deepEqual(h.broker.getEntry(locked).exceptions, ['Generated changes', 'Merge this'])
   assert.deepEqual(h.broker.getEntry(locked).pendingSuggestions, [])
+  await h.review('Edit this candidate')
   await h.click('Edit & adopt', item('Edit this candidate'))
-  h.change(h.fields()[1], 'Refined candidate')
+  h.change(h.fields()[0], 'Refined candidate')
   await h.save()
   assert.equal(h.broker.getEntry(edited).status, 'active')
   assert.equal(h.broker.getEntry(edited).prefer, 'Refined candidate')
@@ -386,7 +421,7 @@ test('legacy confirmation reports imported/skipped and leaves the source byte-id
   // Seed one already-imported preference, so both counts are checked on the UI.
   await h.broker.importLegacyDecision()
   const tree = await h.settle()
-  assert.match(textOf(tree), /Found 1 preference/)
+  assert.match(textOf(tree), /Import preferences from Decision Assistant/)
   await h.click('Review import')
   assert.ok(h.syncDialog().ref.current.open)
   const close = h.one(n => n.type === 'button' && n['aria-label'] === 'Close', 'sync close', h.syncDialog())
@@ -436,7 +471,8 @@ test('compact drill-in tracks the 200% visual viewport without page timers or bo
   viewport.scale = 1
   listeners.get('resize')()
   assert.equal(h.render().style, undefined)
-  assert.match(uiCss(page), /data-visual-viewport="compact"\] \.weir-ui-page-inner \{ height: auto; min-height: 100%; overflow: visible/)
+  assert.equal(page['data-compact'], true)
+  assert.match(uiCss(page), /data-compact="true"\] \.weir-ui-page-inner \{ height: auto; min-height: 100%; overflow: visible/)
   assert.match(uiCss(page), /@media \(max-width: 760px\)[\s\S]*data-drill-in="true"\] \.weir-ui-record-list \{ display: none; \}/)
   h.cleanup()
   assert.equal(listeners.size, 0)
@@ -489,7 +525,9 @@ test('Auto-answer history tab lists records in reverse chronological order and s
   // Reverse chronological order: hist-2 first, hist-1 second
   assert.match(textOf(cards[0]), /要不要拆成小补丁？/)
   assert.match(textOf(cards[0]), /小补丁/)
-  assert.match(textOf(cards[0]), /命中试运行最小改动偏好/)
+  assert.doesNotMatch(textOf(cards[0]), /命中试运行最小改动偏好/)
+  await h.click('依据', cards[0])
+  assert.match(textOf(h.all(n => n['data-history-state'] === 'applied')[0]), /命中试运行最小改动偏好/)
   assert.match(textOf(cards[1]), /是否直接替换旧字段？/)
   assert.match(textOf(cards[1]), /当前会话/)
   assert.equal(textOf(cards[1]).split(q1[0].question).length - 1, 1)
@@ -512,6 +550,13 @@ test('Auto-answer history tab lists records in reverse chronological order and s
   assert.deepEqual(h.all(n => n['data-variant'] === 'primary').map(textOf), ['发送纠正'])
   const noteField = h.one(n => n.type === 'textarea', 'history correction textarea')
   h.change(noteField, '这次例外需要保留兼容一天')
+  h.change(h.search(), 'no such note')
+  assert.equal(h.fields().length, 0)
+  await h.click('清空筛选')
+  assert.equal(h.fields()[0].value, '这次例外需要保留兼容一天')
+  await h.click(h.props.t('tasteNewPreference'))
+  await h.click('取消')
+  assert.equal(h.fields()[0].value, '这次例外需要保留兼容一天')
   tree = await h.click('发送纠正')
   assert.match(textOf(tree), /已纠正/)
   assert.deepEqual(h.all(n => n['data-variant'] === 'primary').map(textOf), [h.props.t('tasteNewPreference')])
@@ -540,19 +585,28 @@ test('an applied History citation follows a preference into Disabled without cha
   await h.tab('Auto-answer history')
   await h.click(preference)
   assert.equal(h.focused(), h.one(n => n.type === 'h2' && textOf(n) === preference, 'active preference heading').target)
+  await h.click('More')
   await h.click('Disable')
   const before = h.broker.getEntry({ entryId: entry.entryId })
   assert.equal(before.status, 'disabled')
+  await h.tab('Disabled & suppressed')
+  h.change(h.search(), 'does-not-match')
   await h.tab('Auto-answer history')
+  h.change(h.search(), 'small reviews')
   const calls = h.calls.length
   await h.click(preference)
   const currentTab = h.one(n => n.type === 'button' && n['aria-pressed'] === true, 'selected tab', h.one(n => n.type === 'nav', 'nav'))
   assert.equal(textOf(currentTab), 'Disabled & suppressed1')
   const disabledRow = h.one(n => n.type === 'article' && textOf(n).includes(preference), 'cited disabled row')
-  assert.match(textOf(disabledRow), /Writing · When reviewing patches/)
+  assert.match(textOf(disabledRow), /Writing.*writing-a.*current.* · When reviewing patches/)
   assert.equal(h.focused(), disabledRow.target)
   assert.equal(h.calls.length, calls, 'following a citation is local navigation')
   assert.deepEqual(h.broker.getEntry({ entryId: entry.entryId }), before)
+  await h.click('Restore filters')
+  assert.equal(h.search().value, 'does-not-match')
+  assert.equal(h.all(n => n.type === 'article').length, 0)
+  await h.tab('Auto-answer history')
+  assert.equal(h.search().value, 'small reviews')
 })
 
 test('quiet decay disclosure offers editing and disabling without adding to the sidebar badge', async t => {
@@ -578,7 +632,8 @@ test('quiet decay disclosure offers editing and disabling without adding to the 
 })
 
 test('Data & Sync exports, previews, validates pasted input, then imports from a file and reloads', async t => {
-  const h = await mount(t, { bound: false })
+  let fail = false
+  const h = await mount(t, { bound: false, beforeRpc(name) { if (fail && name === 'overview') throw Error('offline') } })
   await h.broker.createEntry(tuple)
   await h.settle()
   assert.equal(h.button('Data & Sync')['aria-haspopup'], 'dialog')
@@ -636,7 +691,14 @@ test('Data & Sync exports, previews, validates pasted input, then imports from a
   await h.settle()
   assert.equal(textOf(fileStatus()), name)
   assert.equal(field().value, jsonl)
+  fail = true
   tree = await submit()
+  assert.equal(h.button('Refresh', h.syncDialog()).disabled, undefined)
+  assert.equal(action('open-import-ops').disabled, true)
+  assert.equal(h.all(n => n['data-action'] === 'import-ops').length, 0)
+  fail = false
+  tree = await h.click('Refresh', h.syncDialog())
+  assert.equal(h.calls.filter(call => call.name === 'importSyncOps' && call.args.jsonl === jsonl).length, 1)
   assert.match(textOf(tree), /Created 1, merged 0, skipped 0, protected by user lock 0/)
   assert.equal(h.all(n => n.type === 'textarea').length, 0)
   assert.equal(h.broker.entries.get(incoming.entryId).prefer, incoming.prefer)
@@ -713,7 +775,7 @@ test('advanced filter, tier radio arrows and clearing filters leave focus on a u
   assert.equal(h.broker.getEntry(entry).tier, 'hot')
   assert.deepEqual(h.calls.find(call => call.name === 'setTier').args, { entryId: entry.entryId, expectedRevision: entry.revision, tier: 'hot' })
   assert.match(textOf(filtered), /No active preferences match/)
-  assert.equal(textOf(h.one(n => n['aria-live'] === 'polite', 'placement announcement')), 'Moved to Pinned')
+  assert.equal(textOf(h.one(n => n['aria-live'] === 'polite', 'placement announcement')), 'Moved to Pinned Saved outside the current results.')
   const search = h.one(n => n.inputType === 'search', 'search')
   assert.equal(h.focused(), search.target)
   await h.click('Clear filters', h.one(n => n.className === 'weir-taste-empty-box', 'no matches'))
@@ -722,25 +784,33 @@ test('advanced filter, tier radio arrows and clearing filters leave focus on a u
 })
 
 
-test('trial actions live above records, collapse long queues, and reach a filtered-out trial', async t => {
+test('one trial list: conditional counts, direct promotion, cancellable withdrawal and last-trial exit', async t => {
   const h = await mount(t)
   for (const prefer of ['Trial A', 'Trial B', 'Trial C', 'Trial D']) {
     await h.broker.entries.create({ ...tuple, prefer, status: 'trial', actor: 'auto_extract' })
   }
   await h.settle()
-  const strip = () => h.one(n => n.className === 'weir-taste-trial-strip', 'trial strip')
-  const shown = () => h.all(n => n.className === 'weir-taste-trial-item', strip())
-  assert.equal(shown().length, 2)
-  const fullLabel = h.props.t('tasteTrialStripExpand', { count: 4 })
-  await h.click(fullLabel, strip())
-  assert.equal(shown().length, 4)
-  assert.equal(h.all(n => n.className === 'weir-taste-trial-strip', h.one(n => n.className === 'weir-ui-record-list', 'records')).length, 0)
-  h.change(h.one(n => n.inputType === 'search', 'search'), 'not a match')
-  await h.click('Trial D', strip())
-  assert.equal(textOf(h.one(n => n.className === 'weir-taste-prefer-heading', 'selected trial')), 'Trial D')
-  assert.equal(h.one(n => n.inputType === 'search', 'search').value, '')
-  await h.click(h.props.t('tasteTrialStripCollapse'), strip())
-  assert.equal(shown().length, 2)
+  assert.equal(h.all(n => n.className === 'weir-taste-trial-strip').length, 0)
+  assert.equal(h.all(n => n.className === 'weir-taste-row').length, 4)
+  assert.equal(h.all(n => n['data-taste-action'] === 'keep').length, 4)
+  h.change(h.search(), 'not a match')
+  assert.equal(textOf(h.action('trials')), 'Trials only · 0')
+  h.change(h.search(), 'Trial')
+  await h.click('Trials only · 4')
+  for (const title of ['Trial A', 'Trial B', 'Trial C']) {
+    await h.invoke(h.action('keep', h.one(n => n.className === 'weir-taste-result' && textOf(n).includes(title), title)))
+  }
+  assert.equal(h.all(n => n.className === 'weir-taste-row').length, 1)
+  await h.select('Trial D')
+  await h.click('Withdraw & suppress')
+  await h.click('Cancel', h.dialog())
+  assert.equal(h.calls.filter(call => call.name === 'setStatus').length, 3)
+  await h.click('Withdraw & suppress')
+  await h.confirm('Withdraw & suppress')
+  assert.equal(h.all(n => n.className === 'weir-taste-row').length, 0)
+  await h.click('Trials only · 0')
+  assert.equal(h.search().value, 'Trial')
+  assert.equal(h.all(n => n.className === 'weir-taste-row').length, 3)
 })
 
 test('history labels every non-applied state as proposed and separates a multi-question record', async t => {
@@ -780,7 +850,7 @@ for (const bound of [true, false]) test(`concrete scope saves to B ${bound ? 'fr
   assert.deepEqual(options.map(textOf), ['Global', `Writing — ${a.path}`, `Writing — ${b.path}`])
   assert.equal(field().value, options[bound ? 1 : 0].value)
   h.change(field(), options[2].value)
-  for (const [i, key] of ['when', 'prefer', 'over', 'because'].entries()) h.change(h.fields()[i], tuple[key])
+  for (const [i, key] of ['prefer', 'when', 'over', 'because'].entries()) h.change(h.fields()[i], tuple[key])
   await h.save()
   const inventory = await h.broker.listWorkspaces({})
   const ownerId = inventory.workspaces.find(item => item.workspaceId === b.id).ownerId
@@ -802,7 +872,7 @@ for (const bound of [true, false]) test(`concrete scope saves to B ${bound ? 'fr
   await h.click('Edit')
   const current = h.one(n => n.type === 'option' && n.value === field().value, 'selected B scope', field())
   assert.equal(textOf(current), `Writing — ${b.path}`)
-  h.change(h.fields()[1], 'Edited in place')
+  h.change(h.fields()[0], 'Edited in place')
   await h.save()
   assert.equal(h.broker.getEntry(entry).ownerId, ownerId)
   const update = h.calls.find(call => call.name === 'updateEntry').args
@@ -877,15 +947,384 @@ test('a stale editor target keeps the draft and focuses the scope instead of sil
   const scope = () => h.selectField('Applies to')
   const b = h.one(n => n.type === 'option' && n.value === 'workspace:workspace-b', 'B option', scope())
   h.change(scope(), b.value)
-  for (const [i, key] of ['when', 'prefer', 'over', 'because'].entries()) h.change(h.fields()[i], tuple[key])
+  for (const [i, key] of ['prefer', 'when', 'over', 'because'].entries()) h.change(h.fields()[i], tuple[key])
   const rejected = await h.save()
   assert.match(textOf(rejected), /That workspace is no longer available. Choose another scope./)
   assert.equal(h.focused(), scope().target)
-  assert.equal(h.fields()[1].value, tuple.prefer)
+  assert.equal(h.fields()[0].value, tuple.prefer)
   assert.equal(h.broker.listEntries({}).length, 0)
   h.change(scope(), 'global')
   await h.save()
   const [entry] = h.broker.listEntries({})
   assert.equal(entry.ownerId, null)
   assert.equal(entry.prefer, tuple.prefer)
+})
+
+
+test('wide browsing is read-only, lazy and keyboard reachable; row edit cancels to its origin', async t => {
+  let fail = true
+  const h = await mount(t, { beforeRpc(name) { if (name === 'listEvidence' && fail) throw Error('offline') } })
+  for (let i = 0; i < 15; i++) await h.broker.createEntry({ ...tuple, prefer: `Short change ${i}` })
+  await h.settle()
+  const rows = () => h.all(n => n.className === 'weir-taste-row')
+  const title = () => h.one(n => n.type === 'h2', 'preview')
+  assert.equal(rows().length, 15)
+  assert.ok(textOf(rows()[0]).startsWith(textOf(title())))
+  assert.equal(h.focused(), undefined)
+  assert.equal(h.calls.filter(c => ['listEvidence', 'revisions'].includes(c.name)).length, 0)
+  assert.equal(rows().filter(row => row.tabIndex === 0).length, 1)
+  assert.equal(h.all(n => n['data-taste-action'] === 'edit-row' && n.tabIndex === 0).length, 1)
+  const list = h.one(n => n.className === 'weir-ui-record-list', 'list').target
+  list.scrollTop = 100
+  rows()[0].onKeyDown({ key: 'ArrowDown', preventDefault() {} })
+  await h.settle()
+  assert.equal(h.focused(), rows()[1].target)
+  assert.equal(rows()[1].tabIndex, 0)
+  assert.ok(textOf(rows()[1]).startsWith(textOf(title())))
+  const origin = h.all(n => n['data-taste-action'] === 'edit-row')[7]
+  await h.invoke(origin)
+  assert.ok(textOf(rows()[7]).startsWith(h.fields()[0].value))
+  h.change(h.fields()[0], 'new draft')
+  assert.ok(rows().every(row => row.disabled))
+  await h.click('Cancel')
+  await h.click('Cancel', h.dialog())
+  assert.equal(h.fields()[0].value, 'new draft')
+  await h.click('Cancel')
+  await h.confirm('Discard changes')
+  assert.equal(h.focused(), origin.target)
+  assert.equal(list.scrollTop, 100)
+  await h.click('Sources')
+  assert.match(textOf(h.one(n => n.className === 'weir-taste-sources-box', 'source')), /could not be loaded/)
+  fail = false
+  await h.click('Retry')
+  assert.match(textOf(h.one(n => n.className === 'weir-taste-sources-box', 'source')), /No source excerpts/)
+  await h.click('Doc snippet')
+  assert.equal(h.all(n => n.className === 'weir-taste-sources-box').length, 0)
+  assert.equal(h.refreshes.length, 0)
+})
+
+test('editing outside results retains conditions and a committed write only retries the refresh', async t => {
+  let fail = false
+  const h = await mount(t, { beforeRpc(name) { if (name === 'listEntries' && fail) throw Error('offline') } })
+  const entry = await h.broker.createEntry(tuple)
+  await h.settle()
+  h.change(h.search(), 'changes small')
+  await h.invoke(h.action('edit-row'))
+  h.change(h.fields()[0], 'Edited preference')
+  fail = true
+  await h.save()
+  assert.equal(h.broker.getEntry(entry).prefer, 'Edited preference')
+  assert.match(textOf(h.one(n => n.role === 'alert', 'read failure')), /Saved. Refresh/)
+  assert.equal(h.fields().length, 0)
+  assert.equal(h.action('edit-row').disabled, true)
+  fail = false
+  await h.click('Refresh')
+  assert.equal(h.calls.filter(c => c.name === 'updateEntry').length, 1)
+  assert.equal(h.search().value, 'changes small')
+  assert.equal(h.focused(), h.search().target)
+  await h.click('View')
+  assert.equal(textOf(h.one(n => n.type === 'h2', 'located preference')), 'Edited preference')
+  await h.click('Restore filters')
+  assert.equal(h.search().value, 'changes small')
+  assert.equal(h.all(n => n.className === 'weir-taste-row').length, 0)
+})
+
+test('live revision conflicts retain the original draft and preserve the other write', async t => {
+  const h = await mount(t)
+  const entry = await h.broker.createEntry(tuple)
+  await h.settle()
+  await h.click('Edit')
+  h.change(h.fields()[0], 'My draft')
+  await h.broker.entries.update(entry.entryId, { prefer: 'Other write' }, { actor: 'user' })
+  await h.save()
+  assert.equal(h.fields()[0].value, 'My draft')
+  assert.match(textOf(h.one(n => n.role === 'alert', 'conflict')), /changed elsewhere/)
+  assert.equal(h.broker.getEntry(entry).prefer, 'Other write')
+})
+
+test('pending mounts one source reader, cancels stale responses and keeps per-view queries', async t => {
+  let release
+  const delayed = new Promise(resolve => { release = resolve })
+  let reads = 0
+  const h = await mount(t, { beforeRpc(name) { if (name === 'listEvidence' && ++reads === 1) return delayed } })
+  for (const prefer of ['First', 'Second']) {
+    const item = await h.broker.entries.create({ ...tuple, prefer, status: 'candidate', actor: 'auto_extract' })
+    await h.broker.entries.addEvidence({ entryId: item.entryId, excerpt: `${prefer} excerpt`, triggerKind: 'explicit_preference' })
+  }
+  await h.settle()
+  h.change(h.search(), 'active search')
+  await h.tab('Pending review')
+  const first = h.calls.find(c => c.name === 'listEvidence')
+  assert.equal(reads, 1)
+  const other = h.one(n => n.className === 'weir-taste-row' && n.tabIndex === -1, 'second candidate')
+  await h.invoke(other)
+  assert.ok(first.signal.aborted)
+  assert.equal(reads, 2)
+  release()
+  await h.settle()
+  const title = textOf(h.one(n => n.type === 'h2', 'selected candidate'))
+  assert.match(textOf(h.one(n => n.className === 'weir-taste-sources-box', 'source')), new RegExp(`${title} excerpt`))
+  h.change(h.search(), title)
+  assert.equal(h.all(n => n.className === 'weir-taste-row').length, 1)
+  await h.tab('Active')
+  assert.equal(h.search().value, 'active search')
+  await h.tab('Pending review')
+  assert.equal(h.search().value, title)
+  assert.equal(h.calls.filter(c => c.name === 'listEntries').length, 1)
+})
+
+test('narrow keyboard review continues across candidate, two independent updates and one document', async t => {
+  let fail = true
+  const h = await mount(t, { visualViewport: { scale: 2, width: 180, height: 385 }, beforeRpc(name) {
+    if (name === 'acceptSuggestion' && fail) throw Error('offline')
+  } })
+  const candidate = await h.broker.entries.create({ ...tuple, prefer: 'Candidate 1', status: 'candidate', actor: 'auto_extract' })
+  const locked = await h.broker.createEntry({ ...tuple, prefer: 'Locked' })
+  for (const exception of ['Release', 'Preview']) await h.broker.entries.update(locked.entryId, { addExceptions: [exception] }, { actor: 'auto_refine' })
+  await h.broker.entries.addDocSuggestion({ ownerId: locked.ownerId, title: 'Doc', content: 'Full note', targetDoc: 'AGENTS.md' })
+  await h.settle()
+  await h.tab('Pending review')
+  const rows = () => h.all(n => n.className === 'weir-taste-row')
+  const heading = () => h.one(n => n.type === 'h2', 'review title')
+  assert.equal(rows().length, 4)
+  assert.notEqual(textOf(rows()[1]), textOf(rows()[2]))
+  rows()[0].onKeyDown({ key: 'ArrowDown', preventDefault() {} })
+  await h.settle()
+  assert.equal(h.focused(), rows()[1].target)
+  assert.equal(h.calls.filter(c => c.name === 'listEvidence').length, 0)
+  assert.equal(h.all(n => n['data-review']).length, 0)
+  await h.invoke(rows()[0])
+  assert.equal(h.focused(), heading().target)
+  await h.click('Edit & adopt')
+  h.change(h.fields()[0], 'Refined')
+  await h.save()
+  assert.equal(h.broker.getEntry(candidate).status, 'active')
+  assert.equal(rows().length, 3)
+  assert.equal(h.focused(), heading().target)
+  assert.equal(textOf(heading()), 'Locked')
+  const first = textOf(h.one(n => n.type === 'ins', 'first proposal'))
+  await h.click('Merge suggestion')
+  assert.equal(textOf(h.one(n => n.type === 'ins', 'same proposal')), first)
+  fail = false
+  await h.click('Merge suggestion')
+  assert.notEqual(textOf(h.one(n => n.type === 'ins', 'second proposal')), first)
+  assert.equal(h.focused(), heading().target)
+  await h.click('Back to list')
+  assert.equal(h.focused(), rows()[0].target)
+  await h.invoke(rows()[0])
+  await h.click('Ignore')
+  assert.equal(h.focused(), heading().target)
+  assert.equal(textOf(heading()), 'Doc')
+  await h.click('Mark handled')
+  assert.equal(h.focused(), h.search().target)
+  assert.equal(rows().length, 0)
+  assert.match(textOf(h.one(n => n.className === 'weir-ui-state', 'queue complete')), /Nothing waiting/)
+})
+
+test('optional History errors stay local and retry independently of writing preferences', async t => {
+  let fail = true
+  const h = await mount(t, { beforeRpc(name) { if (name === 'autoAnswerHistory' && fail) throw Error('offline') } })
+  await h.broker.createEntry(tuple)
+  await h.settle()
+  assert.ok(h.row(tuple.prefer))
+  await h.tab('Auto-answer history')
+  assert.match(textOf(h.one(n => n.role === 'alert', 'history error')), /history could not be loaded/)
+  fail = false
+  await h.click('Retry')
+  assert.match(textOf(h.one(n => n.className === 'weir-ui-state', 'empty history')), /No auto-answer history/)
+})
+
+
+test('notification targets show the whole update group, not an invented suggestion or a stale link', async t => {
+  const h = await mount(t, { language: 'zh' })
+  const locked = await h.broker.createEntry(tuple)
+  for (const text of ['一', '二']) await h.broker.entries.update(locked.entryId, { addExceptions: [text] }, { actor: 'auto_refine' })
+  h.broker.notifications.record({ kind: 'locked_suggestion', entryId: locked.entryId, summary: '两项修改' })
+  h.broker.notifications.record({ kind: 'trial_created', entryId: 'gone', summary: '旧通知' })
+  await h.settle()
+  await h.tab('待确认')
+  h.change(h.search(), '二')
+  await h.tab('生效中')
+  await h.click('通知 2')
+  const missing = h.one(n => n.type === 'li' && textOf(n).includes('旧通知'), 'stale notice')
+  assert.equal(h.all(n => n.type === 'button', missing).length, 1)
+  await h.click('关闭通知', missing)
+  await h.click('查看')
+  assert.equal(h.focused(), h.all(n => n.className === 'weir-taste-row')[0].target)
+  assert.equal(h.all(n => n['data-review-kind'] === 'update').length, 2)
+  assert.equal(h.broker.listNotifications({ unacknowledgedOnly: true }).length, 1)
+  await h.click('恢复筛选')
+  assert.equal(h.search().value, '二')
+  assert.equal(h.all(n => n['data-review-kind'] === 'update').length, 1)
+})
+
+test('measured panel width controls automatic preview without dropping an editor draft', async t => {
+  const h = await mount(t)
+  let resize, root, disconnected = false
+  globalThis.window.ResizeObserver = class {
+    constructor(callback) { resize = callback }
+    observe(node) { root = node; root.clientWidth = 900; resize() }
+    disconnect() { disconnected = true }
+  }
+  await h.broker.createEntry(tuple)
+  await h.settle()
+  assert.equal(h.all(n => n.className === 'weir-taste-prefer-heading').length, 1)
+  root.clientWidth = 360
+  resize()
+  await h.settle()
+  assert.equal(h.all(n => n.className === 'weir-taste-prefer-heading').length, 0)
+  await h.invoke(h.action('edit-row'))
+  h.change(h.fields()[0], 'Unsaved edit')
+  for (const width of [768, 1440, 180]) {
+    root.clientWidth = width
+    resize()
+    const tree = await h.settle()
+    assert.equal(tree['data-compact'], width <= 760)
+    assert.equal(h.fields()[0].value, 'Unsaved edit')
+  }
+  h.cleanup()
+  assert.ok(disconnected)
+})
+
+test('an absent external target never focuses the automatic preview', async t => {
+  const h = await mount(t)
+  await h.broker.createEntry(tuple)
+  h.props.consumeOpenEntry = () => 'missing'
+  await h.settle()
+  assert.equal(h.focused(), undefined)
+  assert.match(textOf(h.one(n => n['aria-live'] === 'polite', 'missing target')), /no longer available/)
+  assert.equal(h.refreshes.length, 0)
+})
+
+for (const language of ['en', 'zh']) test(`scope-only proposal previews the actual merged owner (${language})`, async t => {
+  const h = await mount(t, { language })
+  const entry = await h.broker.createEntry({ entry: tuple, target: { scope: 'workspace', workspaceId: h.workspaces[0].id } })
+  const proposed = await h.broker.entries.update(entry.entryId, { scope: 'global' }, { actor: 'auto_refine' })
+  assert.deepEqual(proposed.pendingSuggestions[0].patch, { scope: 'global' })
+  await h.settle()
+  await h.tab(language === 'en' ? 'Pending review' : '待确认')
+  const detail = h.one(n => n['data-review'] === 'update', 'update')
+  const diff = h.all(n => ['del', 'ins'].includes(n.type), detail).map(textOf)
+  await h.click(h.props.t('tasteMergeSuggestion'), detail)
+  const merged = h.broker.getEntry(entry)
+  assert.equal(merged.scope, 'global')
+  assert.equal(merged.ownerId, null)
+  assert.equal(diff[1], language === 'en' ? 'Global' : '全局')
+  assert.match(diff[0], /Writing.*writing-a/)
+  assert.ok(!textOf(detail).includes(entry.ownerId))
+  const [same] = h.props.model.reviewQueue([{ ...merged, pendingSuggestions: [{ patch: { ownerId: entry.ownerId } }] }], [])
+  assert.deepEqual(same.changes, [])
+})
+
+for (const status of ['candidate', 'disabled']) test(`restore locates the filtered ${status} among identical titles`, async t => {
+  const h = await mount(t)
+  const make = when => h.broker.entries.create({ ...tuple, when, status, actor: 'auto_extract' })
+  const entry = await make('Original context')
+  await make('Another context')
+  await h.settle()
+  await h.tab(status === 'candidate' ? 'Pending review' : 'Disabled & suppressed')
+  if (status === 'candidate') {
+    await h.review('Original context')
+    await h.click('Adopt')
+  } else {
+    await h.click('Re-enable', h.one(n => n.type === 'article' && textOf(n).includes('Original context'), 'inactive'))
+  }
+  h.change(h.search(), 'Another')
+  await h.tab('Active')
+  await h.click('History (v2)')
+  await h.click('Restore this version', h.one(n => n.type === 'li' && textOf(n).startsWith('Revision 1'), 'original'))
+  await h.confirm('Restore')
+  const tree = await h.settle()
+  assert.equal(h.broker.getEntry(entry).status, status)
+  assert.ok(!textOf(tree).includes('Saved outside the current results.'))
+  const target = status === 'candidate' ? h.one(n => n['data-review'] === 'candidate', 'candidate') : h.one(n => n.target === h.focused(), 'focused row')
+  assert.match(textOf(target), /Original context/)
+  if (status === 'candidate') assert.ok(h.all(n => n.target === h.focused(), target).length)
+  await h.click('Restore filters')
+  assert.equal(h.search().value, 'Another')
+})
+
+for (const [method, refresh] of [['deleteEntry', true], ['rollbackEntry', true], ['deleteEntry', false], ['rollbackEntry', false]]) {
+  test(`${method} rejects external edits ${refresh ? 'after' : 'before'} inventory refresh`, async t => {
+    const h = await mount(t)
+    const entry = await h.broker.createEntry({ entry: tuple, target: { scope: 'workspace', workspaceId: h.workspaces[0].id } })
+    await h.broker.entries.update(entry.entryId, { prefer: 'Current wording' })
+    let reload
+    h.props.subscribePendingChanges = notify => { reload = notify }
+    await h.settle()
+    const open = async version => {
+      if (method === 'deleteEntry') {
+        await h.click('More')
+        await h.click('Delete permanently')
+      } else {
+        if (!h.button(`History (v${version})`)['aria-expanded']) await h.click(`History (v${version})`)
+        await h.click('Restore this version', h.one(n => n.type === 'li' && textOf(n).startsWith('Revision 1'), 'original'))
+      }
+      return textOf(h.dialog())
+    }
+    const prompt = await open(2)
+    await h.broker.entries.update(entry.entryId, { prefer: 'External wording' })
+    if (refresh) { reload(); await h.settle() }
+    const label = method === 'deleteEntry' ? 'Delete permanently' : 'Restore'
+    if (h.all(n => n.type === 'dialog').length) await h.confirm(label)
+    assert.equal(h.calls.filter(call => call.name === method).length, 0)
+    assert.equal(h.broker.getEntry(entry)?.prefer, 'External wording')
+    assert.match(prompt, /Current wording/)
+    assert.match(prompt, /Writing/)
+    assert.match(textOf(h.render()), /confirm again/)
+    assert.match(await open(3), /External wording/)
+    await h.confirm(label)
+    assert.equal(h.calls.filter(call => call.name === method).length, 1)
+  })
+}
+
+test('inventory removal closes delete confirmation without retargeting a namesake', async t => {
+  const h = await mount(t)
+  const entry = await h.broker.createEntry(tuple)
+  let reload
+  h.props.subscribePendingChanges = notify => { reload = notify }
+  await h.settle()
+  await h.click('More')
+  await h.click('Delete permanently')
+  assert.match(textOf(h.dialog()), /Global/)
+  await h.broker.deleteEntry({ entryId: entry.entryId, hard: true })
+  await h.broker.createEntry(tuple)
+  reload()
+  assert.match(textOf(await h.settle()), /confirm again/)
+  assert.equal(h.all(n => n.type === 'dialog').length, 0)
+  assert.equal(h.calls.some(call => call.name === 'deleteEntry'), false)
+})
+
+test('compact tabs restore independent page positions and Back restores the list', async t => {
+  const h = await mount(t, { visualViewport: { width: 360, height: 700, scale: 1 } })
+  await h.broker.createEntry(tuple)
+  await h.broker.entries.create({ ...tuple, status: 'candidate', actor: 'auto_extract' })
+  const page = (await h.settle()).target
+  page.scrollTop = 340
+  await h.tab('Pending review')
+  assert.equal(page.scrollTop, 0)
+  page.scrollTop = 125
+  await h.tab('Active')
+  assert.equal(page.scrollTop, 340)
+  await h.select(tuple.prefer)
+  page.scrollTop = 75
+  await h.tab('Pending review')
+  assert.equal(page.scrollTop, 125)
+  await h.tab('Active')
+  assert.equal(page.scrollTop, 75)
+  await h.click('Back to list')
+  assert.equal(page.scrollTop, 340)
+  assert.equal(h.focused(), h.row(tuple.prefer).target)
+})
+
+test('short wide panels drill in instead of placing detail beside a long page', async t => {
+  const h = await mount(t)
+  globalThis.window.innerHeight = 520
+  for (let i = 0; i < 30; i++) await h.broker.createEntry({ ...tuple, prefer: `Preference ${i}` })
+  assert.equal((await h.settle())['data-compact'], true)
+  assert.equal(h.all(n => n.className === 'weir-taste-prefer-heading').length, 0)
+  await h.select('Preference 29')
+  assert.equal(textOf(h.one(n => n.target === h.focused(), 'heading')), 'Preference 29')
+  await h.click('Back to list')
+  assert.equal(h.focused(), h.row('Preference 29').target)
 })
