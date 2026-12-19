@@ -442,36 +442,155 @@ test('rejects differently packed target tarballs even with identical unpacked by
   assert.throws(check, /Native Desktop leg idle\/run\.json: Target tarball SRI/)
 })
 
-test('CLI dry run cannot skip evidence and never writes the version or changelog', (t) => {
-  const { root, product, matrixPath, check } = matrixFixture(t)
+const gates = ['--filter weir-harness run check', '--filter weir-harness test', '--filter weir-test-harness run test:integration']
+
+function cliFixture({ root, product }, previous, target, notes = changelog) {
+  const pkg = join(product, 'package.json')
+  writeFileSync(pkg, manifest(previous))
   const scripts = join(root, 'scripts')
   mkdirSync(scripts)
   for (const file of ['release.mjs', 'release-upgrade-evidence.mjs']) cpSync(new URL(file, import.meta.url), join(scripts, file))
-  writeFileSync(join(root, 'CHANGELOG.md'), changelog)
-  // Isolated fixture repository; the fake pnpm runs no product or Desktop code.
+  writeFileSync(join(root, 'CHANGELOG.md'), notes)
   const fakePnpm = join(root, 'fake-pnpm.mjs')
-  writeFileSync(fakePnpm, `import assert from 'node:assert/strict'; import { readFileSync } from 'node:fs';\nassert.equal(JSON.parse(readFileSync(${JSON.stringify(join(product, 'package.json'))})).version, '2.7.4');`)
-  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
-  git('init', '--quiet')
+  writeFileSync(fakePnpm, `
+    import { readFileSync } from 'node:fs'
+    const args = process.argv.slice(2).join(' ')
+    const { version } = JSON.parse(readFileSync('plugins/weir-harness/package.json'))
+    console.log('ran', version, args)
+    if (args === process.env.FAIL_GATE) process.exit(1)
+  `)
+  // Never inherit the caller's repository, signing, hooks or evidence settings.
+  const env = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1', WEIR_PNPM: fakePnpm }
+  const git = (...args) => execFileSync('git', args, { cwd: root, env, encoding: 'utf8' }).trim()
+  git('init', '--quiet', '--template=')
+  assert.equal(git('remote'), '')
+  git('config', '--local', 'user.name', 'Fixture')
+  git('config', '--local', 'user.email', 'fixture@example.invalid')
   git('add', '.')
-  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '--quiet', '-m', 'fixture')
-  const env = { ...process.env, WEIR_PNPM: fakePnpm }
-  delete env.WEIR_UPGRADE_EVIDENCE
-  const run = () => spawnSync(process.execPath, [join(scripts, 'release.mjs'), version, '--dry-run', '--skip-it'], { cwd: root, env, encoding: 'utf8' })
-  const denied = run()
+  git('commit', '--quiet', '-m', 'fixture')
+  const head = git('rev-parse', 'HEAD')
+  const run = (...flags) => spawnSync(process.execPath, [join(scripts, 'release.mjs'), target, ...flags], { cwd: root, env, encoding: 'utf8' })
+  function unchanged(tags = '') {
+    assert.equal(git('rev-parse', 'HEAD'), head)
+    assert.equal(git('tag', '--list'), tags)
+    assert.equal(readFileSync(pkg, 'utf8'), manifest(previous))
+    assert.equal(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'), notes)
+  }
+  return { git, run, unchanged, env, head }
+}
+
+function assertGates(stdout, version, expected = gates) {
+  assert.deepEqual(stdout.match(/^ran .*$/gm) ?? [], expected.map(args => `ran ${version} ${args}`))
+}
+
+for (const [previous, target] of [['3.1.1', '3.1.2'], ['3.1.2', '3.2.0']]) {
+  test(`CLI routine ${previous} → ${target} runs all gates without Desktop`, t => {
+    const { git, run, unchanged, head } = cliFixture(fixture(t), previous, target)
+    for (const dry of [true, false]) {
+      const result = dry ? run('--dry-run') : run()
+      assert.equal(result.status, 0, result.stderr)
+      assert.match(result.stdout, /native Desktop .*not required/)
+      assert.doesNotMatch(result.stdout, /verified/)
+      assertGates(result.stdout, dry ? previous : target)
+      if (dry) unchanged()
+      assert.equal(git('status', '--short'), '')
+    }
+    assert.equal(git('rev-parse', 'HEAD^'), head)
+    assert.equal(git('show', '--format=', '--name-only', 'HEAD'), 'CHANGELOG.md\nplugins/weir-harness/package.json')
+    assert.equal(git('tag', '--list'), `v${target}`)
+    assert.equal(git('rev-parse', `v${target}`), git('rev-parse', 'HEAD'))
+  })
+}
+
+test('CLI dry run cannot skip historical evidence and never writes the version or changelog', t => {
+  const matrix = matrixFixture(t)
+  const { env, run, unchanged } = cliFixture(matrix, '2.7.4', version)
+  const denied = run('--dry-run', '--skip-it')
   assert.equal(denied.status, 1, denied.stderr)
   assert.match(denied.stderr, /Set WEIR_UPGRADE_EVIDENCE/)
-  const initialHead = git('rev-parse', 'HEAD')
-  env.WEIR_UPGRADE_EVIDENCE = matrixPath
-  const allowed = run()
+  unchanged()
+  env.WEIR_UPGRADE_EVIDENCE = matrix.matrixPath
+  const allowed = run('--dry-run', '--skip-it')
   assert.equal(allowed.status, 0, allowed.stderr)
   assert.match(allowed.stdout, /native Desktop upgrade matrix verified/)
-  const { digest, integrity } = check()
+  const { digest, integrity } = matrix.check()
   assert(allowed.stdout.includes(`sha256:${digest}; tarball ${integrity}`))
   assert.match(allowed.stdout, /dry-run complete/)
-  assert.equal(readFileSync(join(product, 'package.json'), 'utf8'), manifest('2.7.4'))
-  assert.equal(readFileSync(join(root, 'CHANGELOG.md'), 'utf8'), changelog)
-  assert.equal(git('rev-parse', 'HEAD'), initialHead)
-  assert.equal(git('tag', '--list'), '')
-  assert.equal(git('status', '--short'), '')
+  assertGates(allowed.stdout, '2.7.4', gates.slice(0, 2))
+  unchanged()
+})
+
+function assertDenied(result, error) {
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, error)
+  assert.doesNotMatch(result.stdout, /verified|^ran /m)
+}
+
+for (const previous of [undefined, ['3.1.1'], ' 3.1.1 ', '3.1.1-rc.1', '3.1.2']) {
+  test(`CLI rejects source ${JSON.stringify(previous)} before writing`, t => {
+    const { run, unchanged } = cliFixture(fixture(t), previous, '03.1.2')
+    assertDenied(run(), /manifest|invalid version/)
+    unchanged()
+  })
+}
+
+test('CLI rejects a dirty tree, existing tag and empty notes before writing', t => {
+  const { git, run, unchanged } = cliFixture(fixture(t), '3.1.1', '3.1.2', '## [Unreleased]\n')
+  assertDenied(run(), /Unreleased section is empty/)
+  unchanged()
+  git('tag', 'v3.1.2')
+  assertDenied(run(), /tag v3.1.2 already exists/)
+  unchanged('v3.1.2')
+  git('rm', '--cached', 'fake-pnpm.mjs')
+  assertDenied(run(), /worktree is not clean/)
+  unchanged('v3.1.2')
+})
+
+for (const [index, gate] of gates.entries()) {
+  test(`CLI stops without commit or tag on failed ${gate}`, t => {
+    const { git, run, env, head } = cliFixture(fixture(t), '3.1.1', '3.1.2')
+    env.FAIL_GATE = gate
+    const result = run()
+    assert.equal(result.status, 1, result.stderr)
+    assertGates(result.stdout, '3.1.2', gates.slice(0, index + 1))
+    assert.equal(git('rev-parse', 'HEAD'), head)
+    assert.equal(git('tag', '--list'), '')
+  })
+}
+
+test('CLI requires proof for both historical incidents even without an explicit path', t => {
+  for (const [previous, target] of [['2.7.4', '2.7.5'], ['2.7.6', '3.0.0']]) {
+    const { run, unchanged } = cliFixture(fixture(t), previous, target)
+    assertDenied(run('--dry-run'), /Set WEIR_UPGRADE_EVIDENCE/)
+    assertDenied(run('--skip-it'), /Set WEIR_UPGRADE_EVIDENCE/)
+    unchanged()
+  }
+})
+
+test('CLI never falls back to routine release for invalid explicit evidence', t => {
+  const { root, matrixPath, product } = matrixFixture(t)
+  const { env, run, unchanged } = cliFixture({ root, product }, '3.1.1', '3.1.2')
+  for (const [path, error] of [
+    ['', /Set WEIR_UPGRADE_EVIDENCE/], ['  ', /Set WEIR_UPGRADE_EVIDENCE/],
+    ['matrix.json', /Set WEIR_UPGRADE_EVIDENCE/], [join(root, 'missing.json'), /ENOENT/],
+    [matrixPath, /Stale evidence version/],
+  ]) {
+    env.WEIR_UPGRADE_EVIDENCE = path
+    for (const flags of [[], ['--dry-run'], ['--skip-it'], ['--dry-run', '--skip-it']]) {
+      assertDenied(run(...flags), error)
+      unchanged()
+    }
+  }
+})
+
+test('CLI verifies explicit RC4 upgrade proof in addition to all three gates', t => {
+  const matrix = matrixFixture(t, '3.1.2', '3.1.1', '0.3.0-rc.4')
+  const { env, run } = cliFixture(matrix, '3.1.1', '3.1.2')
+  env.WEIR_UPGRADE_EVIDENCE = matrix.matrixPath
+  const { digest, integrity } = matrix.check()
+  const result = run()
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /native Desktop upgrade matrix verified/)
+  assert(result.stdout.includes(`sha256:${digest}; tarball ${integrity}`))
+  assertGates(result.stdout, '3.1.2')
 })
