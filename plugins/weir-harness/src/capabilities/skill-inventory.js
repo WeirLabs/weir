@@ -42,7 +42,7 @@ export async function resolveSkillRoots({ cwd, dshHome, agentsHome, customSkillD
   // Existing composition/default roots keep their source, scope and rank. User
   // registry roots append in registry order and never replace Creative's roots.
   if (skillScanPathRegistry) {
-    for (const path of await requireSkillScanPaths(skillScanPathRegistry)) add(path, 'custom', 'custom')
+    for (const path of await requireSkillScanPaths(skillScanPathRegistry)) add(path, 'custom', 'custom', { registryOnly: true })
   }
   // Canonical identity, not lexical spelling, controls enumeration. A root whose
   // canonical key cannot be proven stays independent so discovery's established

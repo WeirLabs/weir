@@ -25,7 +25,7 @@
 | `readPresetId` | 该挂载归属的预设 id | `weir` / `weir-creative` |
 | `customSkillDirs` | 组合附带的 custom 扫描根（scope `custom`、rank 300） | 仅 `weir-creative`：`@deepseek-ai/dsh-agent-preset` 的 cordis 开发技能目录 |
 | `supplementalSkillDirs` | 把 Apply 缺失名称分类为「已知但不适用于本预设」；同时作为宿主退役技能（宿主升级已移除）的判定根；不参与枚举 | 两预设行注入同一根 |
-| `baselineScopes` | 新根会话初始基线可纳入的 scope | `weir`：默认仅 `weir-builtin`；`weir-creative`：`weir-builtin` + `custom` |
+| `baselineScopes` | 新根会话初始基线可纳入的 scope | `weir`：默认仅 `weir-builtin`；`weir-creative`：`weir-builtin` + 预设提供的 `custom`。仅由用户注册的扫描根只供发现，不自动启用，也不会因同名阻断预设技能。 |
 | `weirBuiltinDir` / `bundledSkillDir` | Weir 内置技能根 / 宿主 bundled 根 | bundle 自身 `skills/`；`DSH_BUNDLED_SKILL_DIR` |
 | `machineId` | identity 的安装级 opaque 命名空间 | 缺省由 `profileContext` 的 home + name 派生 |
 | `dshHome` / `agentsHome` | 标准 user 根的家目录 | `profileContext.home` / `DSH_AGENTS_HOME` |

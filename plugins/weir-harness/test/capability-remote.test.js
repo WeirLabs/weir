@@ -5,11 +5,11 @@
 // contribution with the frozen validateBinding shape (S27), and stay inert —
 // never break the host composition — when typert is unavailable or throws.
 import { test, expect, storePlatformSkip, pinHermeticHostRoots } from './helpers.js'
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import zlib from 'node:zlib'
-import { createSkillSelectionPlugin, resolveSessionCwd, persistedSessionCwd } from '../src/capabilities/skill-selection-plugin.js'
+import { createSkillSelectionPlugin, resolveSessionCwd, persistedSessionCwd, skillSelectionFor } from '../src/capabilities/skill-selection-plugin.js'
 import {
   CAPABILITY_READ_METHODS,
   CAPABILITY_MUTATION_METHODS,
@@ -70,6 +70,42 @@ function makePluginCtx(root) {
   }
 }
 
+for (const name of ['new-nested', 'dev-fixture']) {
+  test(`Creative discovers registered ${name} without changing its initial baseline`, { skip: storePlatformSkip }, async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'weir-creative-baseline-')))
+    const harness = makePluginCtx(root)
+    try {
+      const preset = join(root, 'development')
+      const registered = join(root, 'registered')
+      mkdirSync(preset)
+      mkdirSync(registered)
+      writeFileSync(join(preset, 'dev.md'), '---\nname: dev-fixture\ndescription: Development\n---\nTrusted')
+      writeFileSync(join(registered, 'nested.md'), `---\nname: ${name}\ndescription: External\nmetadata:\n  credits:\n    author: Example\n---\nRegistered`)
+      createSkillSelectionPlugin({
+        skillScanPathRegistry: { read: async () => ({ status: 'ok', revision: 1, paths: [registered, preset] }) },
+      })(harness.ctx, {
+        readPresetId: 'weir-creative', machineId: 'test', agentsHome: root, dshHome: root, bundledSkillDir: join(root, 'bundled'),
+        customSkillDirs: [preset], baselineScopes: ['weir-builtin', 'custom'],
+      })
+      const agent = { id: name, session: { id: name, header: { cwd: root, agentPreset: 'weir-creative' } } }
+      harness.fireCreated({ agent })
+      const service = createCapabilityReadService({ sessionQuery: () => harness.ctx.get('sessionQuery') })
+      const { skills } = await service.list(name)
+      expect(skills.filter(row => row.scope === 'custom').map(row => [row.identity.root, row.name, row.selected])).toEqual([
+        [preset, 'dev-fixture', true], [registered, name, false],
+      ])
+      expect((await service.receipt(name)).warnings).toEqual([])
+      const options = { cwd: root, scope: agent }
+      const { provider } = skillSelectionFor(harness.ctx)
+      const { candidates } = await provider.list(options)
+      const custom = candidates.filter(candidate => candidate.identity?.scope === 'custom')
+      expect(await Promise.all(custom.map(async candidate => (await provider.get(candidate, options)).content))).toEqual(['Trusted'])
+    } finally {
+      for (const dispose of harness.effects.reverse()) dispose()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+}
 test('blocked remote and command list share sanitized diagnostics without a second inventory read', { skip: storePlatformSkip }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'weir-remote-blocked-'))
   const harness = makePluginCtx(root)
