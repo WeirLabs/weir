@@ -103,6 +103,10 @@ async function matrix({ cdp, root, report, check, until, visible, click }, langu
       overflowY: getComputedStyle(el).overflowY, display: getComputedStyle(el).display } : null
     const rows = [...page.querySelectorAll(ROWS)].filter(visible)
     const boxes = rows.map(row => rect(row.closest('.weir-taste-result')))
+    const meter = page.querySelector('[role="meter"]')
+    const label = meter?.querySelector('.weir-taste-capacity-label')
+    const ratio = meter?.querySelector('.weir-taste-capacity-ratio')
+    const singleLine = el => visible(el) && el.scrollWidth <= el.clientWidth + 1 && rect(el).height <= parseFloat(getComputedStyle(el).lineHeight) + 1
     const viewport = visualViewport
     const css = getComputedStyle(page)
     const { width, height, scale, offsetLeft, offsetTop } = viewport
@@ -111,6 +115,9 @@ async function matrix({ cdp, root, report, check, until, visible, click }, langu
       theme: { canvas: css.backgroundColor, card: css.getPropertyValue('--dsw-alias-card-fill').trim(),
         foreground: css.color, shell: document.documentElement.getAttribute('data-theme') },
       page: rect(page), heading: rect(page.querySelector('h1')), pageOverflow: overflow(page), list: overflow(list), detail: overflow(detail),
+      meter: rect(meter), nav: rect(page.querySelector('nav')), label: rect(label), ratio: rect(ratio),
+      meterIntact: singleLine(label) && singleLine(ratio) && label.innerText.trim() === meter.ariaLabel &&
+        ratio.innerText.trim() === `${meter.ariaValueNow}/${meter.ariaValueMax}`,
       scroller: overflow(page.querySelector(VIEW)), dialog: rect(page.querySelector(SYNC)), dialogOverflow: overflow(page.querySelector(SYNC)),
       listCount: rows.length, overlap: boxes.filter((box, index) => index && box.top < boxes[index - 1].bottom - 0.5).length,
       inBounds: boxes.every(box => box.left >= rect(page).left - 1 && box.right <= rect(page).right + 1),
@@ -160,7 +167,7 @@ async function matrix({ cdp, root, report, check, until, visible, click }, langu
     return {
       headerHeight: page.querySelector('header').getBoundingClientRect().height,
       rowTop: top('.weir-taste-result'),
-      visible: [SEARCH, '[data-taste-action="trials"]', '.weir-taste-result', '.weir-taste-prefer-heading'].every(fits),
+      visible: [SEARCH, '[data-taste-action="trials"]', '.weir-taste-result', 'h2.weir-taste-context-heading', 'h3.weir-taste-prefer-heading'].every(fits),
       rows: page.querySelectorAll('.weir-taste-result').length,
       trials: page.querySelectorAll('.weir-taste-result .weir-taste-trial-mark').length,
       keeps: page.querySelectorAll('[data-taste-action="keep"]').length,
@@ -171,7 +178,7 @@ async function matrix({ cdp, root, report, check, until, visible, click }, langu
   await capture(`${language}-${trialCount}-trials`, 'first screen before any navigation')
   check(`${trialCount} trials: first screen shows one list, search and ordinary preview`, first.visible && first.collapsed &&
     first.rows === numberOfRows && first.trials === trialCount && first.keeps === trialCount && first.counts[0] === numberOfRows && first.counts[1] === 3 &&
-    await visible(trialSwitch, String(trialCount)) && await visible(`${PAGE} h2`, target), first)
+    await visible(trialSwitch, String(trialCount)) && await visible(`${PAGE} h3.weir-taste-prefer-heading`, target), first)
   if (trialCount === 4) return first
   check('4 → 40 trials: stable header height and first row', Math.abs(first.headerHeight - baseline.headerHeight) <= 1 &&
     Math.abs(first.rowTop - baseline.rowTop) <= 1, { baseline, first })
@@ -205,6 +212,9 @@ async function matrix({ cdp, root, report, check, until, visible, click }, langu
         })
         const m = await geometry()
         await capture(`${id}-active`, 'active list')
+        check(`${id}: core label and count share one line clear of navigation`, m.meterIntact &&
+          m.label.left >= m.page.left - 1 && m.ratio.right <= m.page.right + 1 && m.label.right <= m.ratio.left &&
+          Math.abs(m.label.top - m.ratio.top) <= 1 && (m.meter.left >= m.nav.right || m.meter.top >= m.nav.bottom), m)
         check(`${id}: list fits, all rows keep their own height and can scroll`, horizontalFits(m) && m.listCount === numberOfRows &&
           (scale > 1 || m.heading.top >= m.page.top + 48) &&
           m.overlap === 0 && [m.pageOverflow, m.list].some(area => area?.y > 0 && area.overflowY === 'auto'), m)
@@ -307,7 +317,7 @@ async function matrix({ cdp, root, report, check, until, visible, click }, langu
   await until('collapsed auto filter remains removable', () => visible(`${PAGE} .weir-taste-toolbar button[aria-label]`, language === 'zh' ? '自动' : 'Auto'))
   await tabTo(ROWS)
   await cdp.key('Enter')
-  await until('narrow detail focus', () => matches(`${PAGE} .weir-taste-prefer-heading`))
+  await until('narrow detail focus', () => matches(`${PAGE} h2.weir-taste-context-heading`))
   const narrow = await geometry()
   await capture(`${language}-light-360-detail`, 'narrow drill-in')
   check('narrow detail stacks, hides the record list and has no horizontal clipping', horizontalFits(narrow) && narrow.listCount === 0, narrow)
@@ -316,7 +326,7 @@ async function matrix({ cdp, root, report, check, until, visible, click }, langu
   await until('back to the originating row', async () => await matches(ROWS) && (await geometry()).listCount > 0)
   check('keyboard Back returns to the originating row in the filtered list', await cdp.evaluate(`document.activeElement.innerText.includes(${JSON.stringify(target)})`))
   await cdp.key('Enter')
-  await until('reopened narrow detail focus', () => matches(`${PAGE} .weir-taste-prefer-heading`))
+  await until('reopened narrow detail focus', () => matches(`${PAGE} h2.weir-taste-context-heading`))
   await tabTo(`${TIER}[aria-checked="true"]`)
   await cdp.key('ArrowUp')
   const status = `${PAGE} [role="status"][aria-live="polite"]`
@@ -343,7 +353,8 @@ async function verifyNarrowCorrections({ cdp, root, report, check, until, visibl
   const snap = name => cdp.screenshot(join(root, `${language}-${name}.png`))
   const settlePaint = () => cdp.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
   const cite = `${VIEW} [data-history-state="applied"] .weir-taste-cited-chip`
-  const detail = `${PAGE} .weir-taste-prefer-heading`
+  const context = `${PAGE} h2.weir-taste-context-heading`
+  const detail = `${PAGE} h3.weir-taste-prefer-heading`
   const disabled = `${VIEW} .weir-taste-inactive-row`
   const fileInput = `${SYNC} input[type="file"]`
   const filePath = join(root, zh ? '同步变更包测试文件.jsonl' : 'preferences-from-a-second-device.jsonl')
@@ -382,14 +393,14 @@ async function verifyNarrowCorrections({ cdp, root, report, check, until, visibl
     document.querySelector('${applied} textarea')?.value === 'Keep this draft' && document.querySelectorAll('${PAGE} button[data-variant="primary"]').length === 1`)))
   await click(`${applied} button`, zh ? '事后纠正' : 'Correct this')
   await activate(cite)
-  await until('active citation jump focuses the detail', async () => await focused(detail) && await visible(detail, target))
+  await until('active citation jump focuses the detail', async () => await focused(context) && await visible(detail, target))
   check('active citation still selects the Active tab', await visible(`${PAGE} nav button[aria-pressed="true"]`, active))
 
   await click(`${PAGE} button`, zh ? '恢复筛选' : 'Restore filters')
   await until('prior active query restored', async () => await focused(SEARCH) && await visible(ROWS, 'Trial') && !(await visible(ROWS, target)))
   await switchTab(history)
   await activate(cite)
-  await until('reopened cited target', async () => await focused(detail) && await visible(detail, target))
+  await until('reopened cited target', async () => await focused(context) && await visible(detail, target))
   await cdp.setViewport(360, height)
   await until('collapsed, 360px panel', () => cdp.evaluate(`innerWidth === 360 && document.querySelector('${PAGE}').clientWidth >= 340`))
   for (const theme of ['light', 'dark']) {

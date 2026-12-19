@@ -216,6 +216,16 @@ test('routing lets actions wrap and keeps long selections shrinkable with visibl
 })
 
 
+test('Taste meter keeps name and count intact and lets only the track shrink', () => {
+  const css = readFileSync(new URL('client.weir-ui.js', LIB), 'utf8')
+  assert.match(css, /\.weir-taste-capacity-label \{[^}]*white-space: nowrap/)
+  assert.doesNotMatch(css, /\.weir-taste-capacity-label \{[^}]*overflow-wrap: anywhere/)
+  assert.match(css, /\.weir-taste-capacity-label \{[^}]*flex: none/)
+  assert.match(css, /\.weir-taste-capacity-ratio \{[^}]*flex: none[^}]*white-space: nowrap/)
+  assert.match(css, /\.weir-taste-capacity-track \{[^}]*flex: 0 1 auto; width: 68px; min-width: 0/)
+  assert.match(css, /\.weir-taste-nav-bar \{[^}]*flex-wrap: wrap[^}]*container-type: inline-size/)
+  assert.match(css, /@container \(max-width: 180px\) \{[^@]*\.weir-taste-capacity-label svg \{ display: none/)
+})
 test('Taste cards reserve the footer, not the title, for actions and separate reading from evidence', () => {
   const css = readFileSync(new URL('client.weir-ui.js', LIB), 'utf8')
   assert.match(css, /\.weir-taste-layout \.weir-ui-record-list \{ gap: 8px;[^}]*container-type: inline-size/)
@@ -228,6 +238,10 @@ test('Taste cards reserve the footer, not the title, for actions and separate re
   assert.match(css, /\.weir-taste-row-when \.weir-taste-trial-mark \{[^}]*state-warn-primary/)
   assert.match(css, /@container \(max-width: 240px\) \{\s*\.weir-taste-result > \.weir-ui-actions \{ position: static;[^@]*\.weir-taste-row-when \{ padding-inline-end: 0/)
   assert.match(css, /\.weir-taste-lead \{[^}]*bg-layer-2/)
+  assert.match(css, /\.weir-taste-context-heading \{[^}]*--weir-font-body-size[^}]*--weir-font-body-line[^}]*scroll-margin-top:/)
+  assert.match(css, /\.weir-taste-alternative \{[^}]*--dsw-alias-label-secondary/)
+  assert.match(css, /\.weir-taste-lead-label \{[^}]*--dsw-alias-state-business-primary/)
+  assert.doesNotMatch(css, /\.weir-taste-reading \.weir-taste-tuple-row:first-child/)
   assert.match(css, /\.weir-taste-prefer-heading \{[^}]*--weir-font-section-size[^}]*--weir-font-section-line[^}]*overflow-wrap: anywhere/)
   assert.match(css, /\.weir-taste-sources-box blockquote \{[^}]*label-secondary[^}]*--weir-font-caption-size/)
   assert.doesNotMatch(css, /\.weir-taste-capacity \{[^}]*flex-wrap: wrap/)

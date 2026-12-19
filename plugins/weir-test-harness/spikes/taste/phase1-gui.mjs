@@ -179,7 +179,8 @@ async function click(selector, label, { prefix = false } = {}) {
     const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible';
     const label = ${JSON.stringify(label ?? null)};
     const nodes = [...document.querySelectorAll(${JSON.stringify(selector)})].filter(el => {
-      const name = (el.getAttribute('aria-label') || el.innerText || '').trim();
+      const name = el.matches('button.weir-taste-row') ? el.querySelector('.weir-taste-row-title')?.textContent.trim() :
+        (el.getAttribute('aria-label') || el.innerText || '').trim();
       return visible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true' && (label === null || (${prefix} ? name.startsWith(label) : name === label));
     });
     if (nodes.length !== 1) throw new Error('matching controls: ' + nodes.length);
@@ -295,7 +296,7 @@ async function manage(legacyDigest) {
   await click(`${form} button`, '取消')
   await click(`${dialog} button`, '放弃更改')
   await until('discard returns to the row edit button', () => cdp.evaluate(`document.activeElement.matches(${JSON.stringify(rowEdit)})`))
-  await click(recordRows, tuple.prefer, { prefix: true })
+  await click(recordRows, tuple.prefer)
   await click(detailButtons, '编辑')
   await fill(`${form} textarea[id$="-prefer"]`, edited)
   await click(`${form} button[type="submit"]`, '保存')
@@ -316,7 +317,7 @@ async function manage(legacyDigest) {
   await click(`${management} article button`, '重新启用')
   await until('re-enabled preference leaves inactive view', async () => !(await hasText(`${management} article`, edited)))
   await click(`${management} nav button`, '生效中', { prefix: true })
-  await click(recordRows, edited, { prefix: true })
+  await click(recordRows, edited)
   check('disable and re-enable move the same preference between views', await hasText(detail, edited))
   await click(detailButtons, '修订历史 (v', { prefix: true })
   await until('revision history includes the original tuple', () => hasText(`${detail} ol`, tuple.prefer))
@@ -325,7 +326,7 @@ async function manage(legacyDigest) {
   await click(`${detail} ol li:last-child button`, '恢复到此版本')
   await until('restore first version', () => hasText(dialog, '第 1 版'))
   await click(`${dialog} button`, '确认恢复')
-  await until('original wording restored', () => hasText(`${detail} h2`, tuple.prefer))
+  await until('original wording restored', () => hasText(`${detail} h3.weir-taste-prefer-heading`, tuple.prefer))
   const requestDelete = async () => {
     await click(more, '更多')
     await click('[role="menuitem"][data-menu-value="delete"]', '永久删除')

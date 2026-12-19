@@ -202,7 +202,8 @@ export function apply(ctx) {
   async function click(selector, text, { prefix = false, within = '' } = {}) {
     const xy = await until(`click ${text}`, () => cdp.evaluate(`(() => {
       const nodes = [...document.querySelectorAll(${JSON.stringify(selector)})].filter(el => {
-        const name = (el.getAttribute('aria-label') || el.innerText || '').trim();
+        const name = el.matches('button.weir-taste-row') ? el.querySelector('.weir-taste-row-title')?.textContent.trim() :
+          (el.getAttribute('aria-label') || el.innerText || '').trim();
         const parent = ${JSON.stringify(within)};
         return el.getClientRects().length && !el.disabled && el.getAttribute('aria-disabled') !== 'true' &&
           (!parent || el.closest('article,.weir-taste-result')?.innerText.includes(parent)) &&
@@ -230,7 +231,7 @@ export function apply(ctx) {
     check('each trial has one row with direct edit and keep', await count(`${page} .weir-taste-result:has([data-taste-action="edit-row"]):has([data-taste-action="keep"])`) === 2 && await count(`${page} [data-taste-action="keep"]`) === 2)
     await click(`${page} [data-taste-action="keep"]`, '保留转正', { within: trial.prefer })
     check('one keep removes just that trial', await until('badge 5', async () => await badgeIs(5) && await count(rows) === 1 && await visible(rows, withdraw.prefer)))
-    await click(rows, withdraw.prefer, { prefix: true })
+    await click(rows, withdraw.prefer)
     check('trial detail shows the source excerpt', await until('trial source', async () => await visible(detail, '来源摘录') && await visible(detail, withdraw.excerpt)))
     await cdp.screenshot(join(root, 'trial.png'))
     await click(`${detail} button`, '撤回并抑制')
@@ -274,7 +275,7 @@ export function apply(ctx) {
     check('empty queue without writing a repo file', await until('empty pending', async () => await badgeIs(0) && await visible(page, '当前没有待确认的偏好或建议。')) &&
       readdirSync(workspace).every(name => name === '.git' || name === '.weir'))
     await changeTab('生效中')
-    await click(rows, locked.prefer, { prefix: true })
+    await click(rows, locked.prefer)
     check('only merged exception appears with original preference', await until('locked detail', async () => await visible(detail, locked.prefer) && await visible(detail, locked.exception)) && !(await visible(detail, locked.other)))
     await changeTab('已停用与抑制')
     check('withdrawal persists as a visible suppression', await until('suppression visible', () => visible(`${page} article`, withdraw.prefer)))
