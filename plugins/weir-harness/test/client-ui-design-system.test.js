@@ -214,3 +214,16 @@ test('routing lets actions wrap and keeps long selections shrinkable with visibl
   assert.match(css, /\.weir-route-fields input:focus-visible \{[^}]*outline:/)
   assert.match(css, /\.weir-ui-picker-trigger[^{}]*\{[^}]*flex-wrap: wrap/)
 })
+
+
+test('Taste separates current row from pin and hands short and compact scrolling back to the page', () => {
+  const css = readFileSync(new URL('client.weir-ui.js', LIB), 'utf8')
+  assert.match(css, /\.weir-taste-layout \{[^}]*grid-template-columns: 38% minmax\(0, 1fr\)/)
+  assert.match(css, /\.weir-taste-result\[data-selected="true"\] \{[^}]*box-shadow: inset/)
+  assert.doesNotMatch(css, /\.weir-taste-row\[data-tier="hot"\] \{[^}]*box-shadow/)
+  assert.match(css, /\.weir-taste-page\[data-compact="true"\] \{ overflow-y: auto/)
+  assert.match(css, /\.weir-taste-page\[data-compact="true"\] \.weir-ui-record-back \{ display: inline-flex/)
+  assert.match(css, /\.weir-taste-save \{ position: sticky; bottom: 0/)
+  assert.match(css, /@media \(max-height: 460px\) \{ \.weir-taste-save \{ position: static/)
+  assert.match(css, /\.weir-taste-decay-strip > \* \{ flex: 0 0 auto/)
+})
