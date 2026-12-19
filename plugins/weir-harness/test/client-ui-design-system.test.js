@@ -229,9 +229,17 @@ test('Taste cards reserve the footer, not the title, for actions and separate re
   assert.match(css, /@container \(max-width: 240px\) \{\s*\.weir-taste-result > \.weir-ui-actions \{ position: static;[^@]*\.weir-taste-row-when \{ padding-inline-end: 0/)
   assert.match(css, /\.weir-taste-lead \{[^}]*bg-layer-2/)
   assert.match(css, /\.weir-taste-prefer-heading \{[^}]*--weir-font-section-size[^}]*--weir-font-section-line[^}]*overflow-wrap: anywhere/)
-  assert.match(css, /\.weir-taste-tuple-row \{[^}]*grid-template-columns: fit-content/)
   assert.match(css, /\.weir-taste-sources-box blockquote \{[^}]*label-secondary[^}]*--weir-font-caption-size/)
   assert.doesNotMatch(css, /\.weir-taste-capacity \{[^}]*flex-wrap: wrap/)
+})
+
+test('Taste tuples share a label column only on the management page and stack in compact mode', () => {
+  const css = readFileSync(new URL('client.weir-ui.js', LIB), 'utf8')
+  // The conversation grace card uses a standalone tuple row for its rationale.
+  assert.match(css, /^\.weir-taste-tuple-row \{[^}]*grid-template-columns: minmax\(0, 24%\) minmax\(0, 1fr\); gap: 8px;/m)
+  assert.match(css, /^\.weir-taste-page \.weir-taste-tuple \{ grid-template-columns: fit-content\(9em\) minmax\(0, 1fr\); column-gap: 12px;/m)
+  assert.match(css, /^\.weir-taste-page \.weir-taste-tuple > \.weir-taste-tuple-row \{ grid-column: 1 \/ -1; grid-template-columns: subgrid;/m)
+  assert.match(css, /\.weir-taste-page\[data-compact="true"\] :is\([^)]*\.weir-taste-tuple, \.weir-taste-tuple-row[,)] [^{]*\{ grid-template-columns: minmax\(0, 1fr\);/)
 })
 
 test('Taste separates current row from pin and hands short and compact scrolling back to the page', () => {

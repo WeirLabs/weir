@@ -369,7 +369,7 @@ window.__ModuleLoader__.load({
         hs("div", { className: "weir-taste-lead", children: [
           h("span", { className: "weir-taste-lead-label", children: t("tasteFieldPrefer") }),
           h("h2", { className: "weir-taste-prefer-heading", ref: titleRef, tabIndex: -1, children: entry.prefer }),
-          hs("p", { children: [h("span", { className: "weir-ui-caption", children: t("tasteFieldWhen") }), entry.when] }),
+          hs("p", { children: [h("span", { className: "weir-ui-caption", children: t("tasteFieldWhen") }), " ", entry.when] }),
         ] }),
         h("dl", { className: "weir-taste-tuple", children: [["over", "arrow-right"], ["because", "bulb"], ["exceptions", "filter"]].map(([field, name]) =>
           field === "exceptions" && !entry.exceptions?.length ? null : hs("div", { className: "weir-taste-tuple-row", children: [
