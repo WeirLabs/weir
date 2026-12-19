@@ -352,7 +352,12 @@ window.__ModuleLoader__.load({
 .weir-taste-page :is(.weir-taste-history-record, .weir-taste-inactive-row, .weir-taste-decay-item, .weir-taste-reading[data-snapshot="false"]) {
   box-sizing: border-box; min-width: 0; padding: 16px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-xl); background: var(--dsw-alias-bg-layer-1); overflow-wrap: anywhere;
 }
+.weir-taste-reading { gap: var(--weir-gap-sm); }
 .weir-taste-read-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; margin: 0; }
+.weir-taste-reading > .weir-taste-read-field + .weir-taste-read-field {
+  border-block-start: 0.5px solid var(--dsw-alias-border-l2);
+  padding-block-start: var(--weir-gap-sm);
+}
 .weir-taste-read-field > :last-child { margin: 0; white-space: pre-wrap; }
 .weir-taste-read-label { color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-small-size); line-height: var(--weir-font-small-line); font-weight: 500; }
 .weir-taste-context-heading { font-size: var(--weir-font-body-size); line-height: var(--weir-font-body-line); font-weight: 500; scroll-margin-top: 72px; }
