@@ -188,7 +188,7 @@ test('later releases use the currently published predecessor plus idle control',
   assert.equal(check().integrity, targetIntegrity)
 })
 
-for (const [previous, target] of [['3.0.3', '3.1.0'], ['3.1.0', '3.1.1']]) {
+for (const [previous, target] of [['3.0.3', '3.1.0'], ['3.1.0', '3.1.1'], ['3.1.1', '3.1.2']]) {
   test(`${target} requires exact DSH 0.3.0-rc.4 on both native upgrade legs`, t => {
     const { check, change } = matrixFixture(t, target, previous, '0.3.0-rc.4')
     const setDesktop = (leg, version) => change(`${leg}/run.json`, run => { run.version = version })
