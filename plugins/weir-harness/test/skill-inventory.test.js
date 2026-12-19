@@ -10,7 +10,7 @@ import { sameSkillIdentity } from '../src/capabilities/skill-identity.js'
 const fixtures = fileURLToPath(new URL('./fixtures/skill-inventory/', import.meta.url))
 const reference = JSON.parse(await fs.readFile(join(fixtures, 'host-reference.json'), 'utf8'))
 // These accepted host inputs intentionally exceed the strict subset.
-const deviations = ['metadata-scalar.md', 'sequence.md', 'block.md', 'nested.md']
+const deviations = ['metadata-scalar.md', 'sequence.md', 'block.md']
 for (const [file, expected] of Object.entries(reference.files)) {
   test(`host parser fixture: ${file}`, async () => {
     const raw = await fs.readFile(join(fixtures, 'corpus', file), 'utf8')
@@ -26,11 +26,53 @@ test('fixture corpus and reference have exactly the same files', async () => {
 })
 
 test('strict YAML rejects unsupported syntax instead of interpreting it as a string', () => {
-  for (const field of ['description: &anchor text', 'description: *anchor', 'description: >\n  multiline', 'description: [one]', 'description: { a: b }', 'description: !tag text', 'description: plain\n  continuation', 'metadata:\n  child:\n    nested: value', 'description: "bad\\q"', 'metadata: null']) {
-    expect(() => parseSkillText(`---\nname: sample\ndescription: initial\n${field}\n---`)).toThrow()
+  for (const value of ['&anchor text', '*anchor', '>\n  multiline', '[one]', '{ a: b }', '!tag text', 'plain\n  continuation', '"bad\\q"']) {
+    expect(() => parseSkillText(`---\nname: sample\ndescription: ${value}\n---`)).toThrow()
+    expect(() => parseSkillText(`---\nname: sample\ndescription: valid\nmetadata:\n  credits:\n    author: ${value}\n---`)).toThrow()
   }
   expect(parseSkillText('---\nname: safe\ndescription: safe\nmetadata:\n  __proto__: safe\n---').metadata.__proto__).toBe('safe')
   expect(parseFrontmatter('---\nname: sample\ndescription: text\n---\n  body  ').body).toBe('body')
+})
+
+test('nested credits preserve scalars and special keys without overriding top-level controls', () => {
+  const skill = parseSkillText(`---
+name: pr
+metadata: # details
+  name: outer
+  credits:
+
+# comment
+    name: inner
+    skill: pr
+    author: 'Example'
+    organisation: Example Org
+    url: https://example.org/pr
+    disable-model-invocation: false
+  __proto__:
+    constructor: 1
+    __proto__: safe
+  version: 2
+description: Review
+disable-model-invocation: true
+---`)
+  expect(skill.name).toBe('pr')
+  expect(skill.invocation.modelInvocable).toBe(false)
+  expect(skill.metadata).toEqual({ name: 'outer', version: 2,
+    credits: { name: 'inner', skill: 'pr', author: 'Example', organisation: 'Example Org', url: 'https://example.org/pr', 'disable-model-invocation': false },
+    ['__proto__']: { constructor: 1, ['__proto__']: 'safe' } })
+})
+
+test('nested mappings respect indentation, per-map uniqueness, policy and depth limits', () => {
+  const parse = fields => parseSkillText(`---\nname: sample\ndescription: valid\n${fields}\n---`)
+  for (const fields of ['metadata: null', 'metadata:', 'other:\n  key: value', 'metadata:\n\tkey: value',
+    'metadata:\n  key: value\n    child: invalid', 'metadata:\n  key: null\n    child: invalid',
+    'metadata:\n  key:\n    child: one\n   other: two', 'metadata:\n  key:\n    - item',
+    'metadata:\n  key:\n    child: one\n    child: two', 'metadata:\n  key:\n    child: one\n  key: two',
+    'metadata:\n  key:\n    child: one\ndisable-model-invocation: maybe', 'metadata:\n  key:\n    child: one\nuser-invocable: 2',
+  ]) expect(() => parse(fields)).toThrow()
+  const nested = depth => 'metadata:\n' + Array.from({ length: depth }, (_, i) => ' '.repeat(i + 1) + 'key:').join('\n') + ' value'
+  expect(parse(nested(16)).name).toBe('sample')
+  expect(() => parse(nested(17))).toThrow()
 })
 
 test('optional Skill display strings are trimmed; blank and non-string scalars are omitted', () => {
