@@ -26,6 +26,7 @@ import {
   feedCapabilityReadBridge,
 } from '../src/capabilities/capability-remote.js'
 import { buildReceiptPayload, buildListPayload, buildConditionsPayload, buildPresetsPayload, buildDefaultGetPayload } from '../src/capabilities/read-payloads.js'
+import { discoverSkillInventory, resolveSkillRoots } from '../src/capabilities/skill-inventory.js'
 
 /** Mock ctx mounting the real skill-selection plugin and a read-only sessionQuery observation. */
 function makePluginCtx(root) {
@@ -69,6 +70,42 @@ function makePluginCtx(root) {
   }
 }
 
+test('blocked remote and command list share sanitized diagnostics without a second inventory read', { skip: storePlatformSkip }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'weir-remote-blocked-'))
+  const harness = makePluginCtx(root)
+  try {
+    const roots = await resolveSkillRoots({ agentsHome: root, dshHome: join(root, 'dsh'), cwd: root })
+    mkdirSync(join(root, 'skills/debugging'), { recursive: true })
+    writeFileSync(join(root, 'skills/debugging/SKILL.md'), 'private body')
+    mkdirSync(join(root, '.agents/skills'), { recursive: true })
+    writeFileSync(join(root, '.agents/skills/empty.md'), '')
+    writeFileSync(join(root, 'skills/private.md'), '---\nname: secret\ndescription: sensitive\n---')
+    let scans = 0
+    createSkillSelectionPlugin({
+      readSelection: async () => { throw new Error('Inherited skill snapshot is absent') },
+      inventory: async () => {
+        scans++
+        return discoverSkillInventory({ roots, machineId: 'test', provenanceFor() { throw new Error(`private failure: ${root}`) } })
+      },
+    })(harness.ctx, { readPresetId: 'weir', machineId: 'test' })
+    const agent = { id: 'blocked', session: { id: 'blocked', header: { cwd: root } } }
+    harness.fireCreated({ agent })
+    const service = createCapabilityReadService({ sessionQuery: () => harness.ctx.get('sessionQuery') })
+    const remote = JSON.parse(JSON.stringify(await service.list(agent.id)))
+    expect(remote.skills).toEqual([
+      { entryName: 'empty.md', reason: 'invalid-frontmatter', scope: 'project', status: 'unparsed', selected: false, identity: null },
+      { entryName: 'debugging', reason: 'invalid-frontmatter', scope: 'user', status: 'unparsed', selected: false, identity: null },
+      { entryName: 'private.md', reason: 'unavailable', scope: 'user', status: 'unparsed', selected: false, identity: null },
+    ])
+    expect(remote.selectionError?.reason).toBe('inherited-snapshot-unavailable')
+    const before = scans
+    const command = await harness.command().handler({ agent, rawInput: 'list' })
+    expect(JSON.parse(command.text)).toEqual(remote)
+    expect(scans - before).toBe(1)
+  } finally {
+    for (const dispose of harness.effects.reverse()) dispose()
+  }
+})
 test('remote receipt/list/conditions are byte-identical to the /capabilities verbs', { skip: storePlatformSkip }, async () => {
   // Hermetic roots: the mounted plugin resolves agentsHome/dshHome — pin the
   // host-dependent env so a runner with user-global skills never leaks in.
@@ -76,6 +113,8 @@ test('remote receipt/list/conditions are byte-identical to the /capabilities ver
   const root = mkdtempSync(join(tmpdir(), 'weir-remote-'))
   const harness = makePluginCtx(root)
   try {
+    mkdirSync(join(host.agentsHome, 'skills/debugging'), { recursive: true })
+    writeFileSync(join(host.agentsHome, 'skills/debugging/SKILL.md'), 'private body')
     createSkillSelectionPlugin()(harness.ctx, { readPresetId: 'weir', machineId: 'weir-it-machine', includeDefaultRoots: false, customSkillDirs: [], agentsHome: host.agentsHome, dshHome: root })
     const command = harness.command()
     expect(typeof command?.handler).toBe('function')
@@ -103,6 +142,10 @@ test('remote receipt/list/conditions are byte-identical to the /capabilities ver
     expect(JSON.stringify(remoteList)).toBe(commandList.text)
     expect(Array.isArray(remoteList.skills)).toBe(true)
     expect(remoteList.skills.every(row => Object.keys(row).at(-1) === 'identity')).toBe(true)
+    expect(remoteList.skills.filter(row => row.status === 'unparsed')).toEqual([
+      { entryName: 'debugging', reason: 'invalid-frontmatter', scope: 'user', status: 'unparsed', selected: false, identity: null },
+    ])
+    expect(remoteList.skills.find(row => row.name === 'debugging').selected).toBe(true)
     expect(remoteList.skills.filter(row => row.selected).map(row => row.identity)).toEqual(remoteReceipt.effective.skillIdentities)
     expect(Array.isArray(remoteList.mcpServers)).toBe(true)
 

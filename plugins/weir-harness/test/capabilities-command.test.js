@@ -273,6 +273,9 @@ test('/capabilities list under a failed selection view keeps inventory fidelity 
       mkdirSync(join(root, 'skills', name), { recursive: true })
       writeFileSync(join(root, 'skills', name, 'SKILL.md'), `---\nname: ${name}\ndescription: blocked fixture ${name}\n---\n${name}\n`)
     }
+    mkdirSync(join(root, 'skills/missing'))
+    symlinkSync(join(root, 'absent'), join(root, 'skills/broken'))
+    writeFileSync(join(root, 'skills/invalid.md'), 'private body')
     let registeredCommands = []
     let provider
     const ctx = {
@@ -308,6 +311,12 @@ test('/capabilities list under a failed selection view keeps inventory fidelity 
     const listing = await command.handler({ agent, rawInput: 'list' })
     expect(listing.kind).toBe('success')
     const payload = JSON.parse(listing.text)
+    const diagnostics = payload.skills.filter(row => row.status === 'unparsed')
+    expect(diagnostics).toEqual([
+      { entryName: 'broken', reason: 'unreadable', scope: 'custom', status: 'unparsed', selected: false, identity: null },
+      { entryName: 'invalid.md', reason: 'invalid-frontmatter', scope: 'custom', status: 'unparsed', selected: false, identity: null },
+      { entryName: 'missing', reason: 'unreadable', scope: 'custom', status: 'unparsed', selected: false, identity: null },
+    ])
     // Full raw inventory with real scope labels — never the 'unknown'/'other'
     // degradation — and every selection mark false.
     const names = payload.skills.map(row => row.name)
@@ -336,6 +345,7 @@ test('/capabilities list under a failed selection view keeps inventory fidelity 
     expect(JSON.parse(applied.text).status).toBe('applied')
     const healed = JSON.parse((await command.handler({ agent, rawInput: 'list' })).text)
     expect(healed.selectionError).toBeUndefined()
+    expect(healed.skills.filter(row => row.status === 'unparsed')).toEqual(diagnostics)
     const healedByName = Object.fromEntries(healed.skills.map(row => [row.name, row]))
     expect(healedByName.picked?.selected).toBe(true)
     expect(healedByName.unpicked?.selected).toBe(false)

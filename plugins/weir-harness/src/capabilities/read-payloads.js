@@ -74,6 +74,7 @@ export async function buildListPayload(deps, options) {
   const inventoryResult = await deps.inventory(options)
   const candidates = Array.isArray(inventoryResult?.candidates) ? inventoryResult.candidates : []
   const effectiveResult = await deps.provider.list(options)
+  const status = deps.provider.status?.(options)
   const selectedKeys = new Set()
   for (const candidate of Array.isArray(effectiveResult?.candidates) ? effectiveResult.candidates : []) {
     if (!candidate.selected || !candidate.identity) continue
@@ -82,15 +83,24 @@ export async function buildListPayload(deps, options) {
   const listing = await (deps.mcpManager?.list?.() ?? Promise.resolve({ managed: [], unmanaged: [] }))
   return {
     skills: candidates.map(candidate => {
+      if (candidate.status === 'unparsed') {
+        const { entryName, reason } = candidate
+        return {
+          entryName,
+          reason: reason === 'unreadable' || reason === 'invalid-frontmatter' ? reason : 'unavailable',
+          scope: candidate.root?.scope ?? 'unknown',
+          status: 'unparsed', selected: false, identity: null,
+        }
+      }
       /** @type {string | null} */
       let key = null
       try { key = candidate.identity ? skillIdentityKey(candidate.identity) : null } catch { key = null }
       return {
         name: candidate.name,
         description: candidate.description ?? '',
-        scope: candidate.source?.scope ?? candidate.scope ?? candidate.identity?.scope ?? 'unknown',
+        scope: candidate.identity?.scope ?? candidate.root?.scope ?? candidate.source?.scope ?? candidate.scope ?? 'unknown',
         status: candidate.status ?? 'unknown',
-        selected: key !== null && selectedKeys.has(key),
+        selected: !status?.error && key !== null && selectedKeys.has(key),
         conflict: Boolean(candidate.conflict),
         identity: candidate.identity ?? null,
       }
@@ -108,6 +118,9 @@ export async function buildListPayload(deps, options) {
     ...(deps.mcpManager ? {
       mcpMode: listing.mcpMode ?? 'classic',
       mcpLegacyMigration: listing.legacyMigration ?? null,
+    } : {}),
+    ...(status?.error ? {
+      selectionError: { error: status.error, reason: status.reason ?? null, hint: status.hint ?? null },
     } : {}),
   }
 }
