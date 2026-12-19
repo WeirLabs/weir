@@ -215,6 +215,11 @@ test('four tabs show real counts with workspace scope, readable text, and no int
   tree = await h.tab('已停用与抑制')
   assert.match(textOf(tree), /另一条停用记录/)
   assert.match(textOf(tree), /解除抑制/)
+  const rows = h.all(n => n.type === 'article' && n.className === 'weir-taste-inactive-row')
+  assert.equal(rows.length, 2)
+  assert.match(textOf(rows[0]), /另一条停用记录/)
+  assert.doesNotMatch(textOf(rows[0]), /解除抑制/)
+  assert.match(textOf(rows[1]), /解除抑制/)
   await h.click('解除抑制')
   assert.equal(h.broker.entries.listSuppressions().length, 0)
 })
@@ -527,6 +532,16 @@ test('Auto-answer history tab lists records in reverse chronological order and s
   let tree = await h.tab('代答记录')
   const cards = h.all(n => n['data-history-state'] === 'applied')
   assert.equal(cards.length, 2)
+  const list = h.one(n => n['data-taste-history'] === 'true', 'history')
+  assert.deepEqual(Array.from(list.children, card => card.type), ['article', 'article'])
+  for (const [i, card] of cards.entries()) {
+    assert.equal(card.className, 'weir-taste-history-record')
+    assert.equal(textOf(h.one(n => n.className === 'weir-taste-history-answer-value', 'answer', card)), i ? '直接替换' : '小补丁')
+    assert.equal(textOf(h.one(n => n.className === 'weir-taste-cited-chip', 'citation', card)), (i ? activePref : trialPref).prefer)
+    const footer = h.one(n => n.type === 'footer', 'feedback', card)
+    assert.match(textOf(footer), /事后纠正/)
+    assert.equal(textOf(footer).includes('认可并转正试运行偏好'), i === 0)
+  }
   // Reverse chronological order: hist-2 first, hist-1 second
   assert.match(textOf(cards[0]), /要不要拆成小补丁？/)
   assert.match(textOf(cards[0]), /小补丁/)
@@ -554,6 +569,9 @@ test('Auto-answer history tab lists records in reverse chronological order and s
   await h.settle()
   assert.deepEqual(h.all(n => n['data-variant'] === 'primary').map(textOf), ['发送纠正'])
   const noteField = h.one(n => n.type === 'textarea', 'history correction textarea')
+  const editingCards = h.all(n => n['data-history-state'] === 'applied')
+  assert.equal(h.all(n => n.type === 'textarea', editingCards[0]).length, 0)
+  assert.equal(h.one(n => n.type === 'textarea', 'second card editor', editingCards[1]), noteField)
   h.change(noteField, '这次例外需要保留兼容一天')
   h.change(h.search(), 'no such note')
   assert.equal(h.fields().length, 0)
@@ -626,7 +644,9 @@ test('quiet decay disclosure offers editing and disabling without adding to the 
   let tree = await h.click('建议检视的偏好（1 条）')
   assert.match(textOf(tree), /已被纠正 2 次.*已有 61 天未使用/)
   const panel = h.one(n => n.role === 'region' && n['aria-label'] === '建议检视的偏好（1 条）', 'decay panel')
-  const edit = h.all(n => n.type === 'button', panel)[0]
+  const suggestion = h.one(n => n.type === 'article' && n.className === 'weir-taste-decay-item', 'decay card', panel)
+  assert.ok(textOf(suggestion).includes(stale.prefer))
+  const edit = h.all(n => n.type === 'button', suggestion)[0]
   edit.onClick({ currentTarget: null })
   await h.settle()
   assert.ok(h.fields().some(field => field.value === stale.prefer))
@@ -807,19 +827,32 @@ test('advanced filter, tier radio arrows and clearing filters leave focus on a u
 })
 
 
+test('a preference without exceptions has exactly four reading fields', async t => {
+  const h = await mount(t)
+  const entry = await h.broker.createEntry({ ...tuple, exceptions: [] })
+  await h.settle()
+  assertReading(h, entry, false)
+})
 function assertReading(h, entry, zh, snapshot) {
   const reading = h.one(n => n.className === 'weir-taste-reading', 'complete reading', snapshot)
-  const comparison = h.one(n => n.className === 'weir-taste-lead', 'comparison', reading)
-  const context = `${zh ? '适用情境' : 'When'}${entry.when}`
-  const choice = `${zh ? '相较于' : 'Compared with'}${entry.over}${zh ? '更偏好' : 'Prefer'}${entry.prefer}`
-  const reason = `${zh ? '背后理由' : 'Because'}${entry.because}`
-  const exceptions = `${zh ? '例外情形' : 'Exceptions'}${entry.exceptions.join('')}`
-  assert.equal(textOf(comparison), choice)
-  assert.equal(textOf(reading), context + choice + reason + exceptions)
-  if (!snapshot) {
-    assert.equal(textOf(h.one(n => n.type === 'h2', 'context heading', reading)), context)
-    assert.equal(textOf(h.one(n => n.type === 'h3', 'preferred action', comparison)), entry.prefer)
-  }
+  const names = ['when', 'over', 'prefer', 'because']
+  if (entry.exceptions?.length) names.push('exceptions')
+  const labels = zh ? ['适用情境', '相较于', '更偏好', '背后理由', '例外情形'] : ['When', 'Compared with', 'Prefer', 'Because', 'Exceptions']
+  const fields = Array.from(reading.children).filter(Boolean)
+  assert.equal(reading['data-snapshot'], Boolean(snapshot))
+  assert.deepEqual(fields.map(field => field['data-read-field']), names)
+  fields.forEach((field, i) => {
+    assert.match(field.className, /\bweir-taste-read-field\b/)
+    assert.equal(field.children.length, 2)
+    const [label, body] = field.children
+    assert.equal(label.className, 'weir-taste-read-label')
+    assert.equal(label.children, labels[i])
+    assert.equal(textOf(body), names[i] === 'exceptions' ? entry.exceptions.join('') : entry[names[i]])
+  })
+  assert.equal(fields[0].type, snapshot ? 'p' : 'h2')
+  assert.match(fields[0].className, /\bweir-taste-context-heading\b/)
+  assert.equal(fields[2].children[1].type, snapshot ? 'p' : 'h3')
+  assert.equal(fields[2].children[1].className, 'weir-taste-prefer-heading')
 }
 for (const language of ['zh', 'en']) test(`active and candidate summaries preserve context before action and separate hidden hits (${language})`, async t => {
   const h = await mount(t, { language })
@@ -917,7 +950,7 @@ test('one trial list: conditional counts, direct promotion, cancellable withdraw
 test('history labels every non-applied state as proposed and separates a multi-question record', async t => {
   const h = await mount(t)
   const questions = [{ id: 'first', question: 'First question?' }, { id: 'second', question: 'Second question?' }]
-  const proposedAnswers = [{ id: 'first', selected: ['First proposal'] }, { id: 'second', selected: ['Second proposal'] }]
+  const proposedAnswers = [{ id: 'second', selected: ['Second proposal'] }, { id: 'first', selected: ['First proposal'] }]
   const states = ['grace_countdown', 'held', 'cancelled', 'interrupted', 'applied']
   for (const state of states) {
     const { caseId } = await h.broker.autoAnswerStore.createCase({ rootSessionId: 'fixture-session', callId: state, questions,
@@ -932,6 +965,15 @@ test('history labels every non-applied state as proposed and separates a multi-q
   for (const state of states) {
     const card = h.one(n => n['data-history-state'] === state, state)
     const text = textOf(card)
+    const applied = state === 'applied'
+    const pairs = h.all(n => n.className === 'weir-taste-history-answer', card)
+    assert.equal(pairs.length, 2)
+    for (const [i, pair] of pairs.entries()) {
+      assert.equal(pair['data-applied'], applied)
+      assert.equal(textOf(pair), questions[i].question + (applied ? 'Applied answer' : 'Proposed answer') +
+        (i ? 'Second' : 'First') + (applied ? ' final' : ' proposal'))
+    }
+    assert.equal(h.all(n => n.type === 'footer', card).length, applied ? 1 : 0)
     assert.equal(textOf(h.one(n => n.type === 'h2', 'history heading', card)), '2 questions')
     assert.equal(text.split(questions[0].question).length - 1, 1)
     assert.equal(text.split(questions[1].question).length - 1, 1)

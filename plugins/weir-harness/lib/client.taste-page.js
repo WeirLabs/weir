@@ -118,7 +118,7 @@ window.__ModuleLoader__.load({
     }
 
     function TextList({ items }) {
-      return h("ul", { className: "weir-ui-memory-summary weir-taste-text-list", children: items.map((item, index) => h("li", { children: item }, index)) });
+      return h("ul", { className: "weir-taste-text-list", children: items.map((item, index) => h("li", { children: item }, index)) });
     }
 
     function SourceExcerpts({ ui, t, entryId, revision, rpc, heading = false }) {
@@ -350,23 +350,19 @@ window.__ModuleLoader__.load({
       ] });
     }
 
-    function Reading({ ui, t, entry, titleRef, snapshot = false }) {
+    function Reading({ t, entry, titleRef, snapshot = false }) {
       const exceptions = list(entry.exceptions);
-      return hs("div", { className: "weir-taste-reading", children: [
-        hs(snapshot ? "p" : "h2", { className: "weir-taste-context-heading", ref: titleRef, tabIndex: snapshot ? undefined : -1, children: [
-          h("span", { className: "weir-ui-caption", children: t("tasteFieldWhen") }), entry.when,
-        ] }),
-        hs("div", { className: "weir-taste-lead", children: [
-          h("span", { className: "weir-ui-caption", children: t("tasteReadOver") }),
-          h("p", { className: "weir-taste-alternative", children: entry.over }),
-          h("span", { className: "weir-taste-lead-label", children: t("tasteReadPrefer") }),
-          h(snapshot ? "p" : "h3", { className: "weir-taste-prefer-heading", children: entry.prefer }),
-        ] }),
-        h("dl", { className: "weir-taste-tuple", children: [["because", "bulb"], ["exceptions", "filter"]].map(([field, name]) =>
-          field === "exceptions" && !exceptions.length ? null : hs("div", { className: "weir-taste-tuple-row", children: [
-            h("dt", { children: iconText(ui, name, t(`tasteField${cap(field)}`)) }),
-            h("dd", { children: field === "exceptions" ? h(TextList, { items: exceptions }) : entry[field] }),
-          ] }, field)) }),
+      const field = (name, label, body, heading = false) => hs(heading ? (snapshot ? "p" : "h2") : "div", {
+        className: heading ? "weir-taste-read-field weir-taste-context-heading" : "weir-taste-read-field",
+        "data-read-field": name, ref: heading ? titleRef : undefined, tabIndex: heading && !snapshot ? -1 : undefined,
+        children: [h("span", { className: "weir-taste-read-label", children: t(label) }), body],
+      });
+      return hs("div", { className: "weir-taste-reading", "data-snapshot": snapshot, children: [
+        field("when", "tasteFieldWhen", h("span", { children: entry.when }), true),
+        field("over", "tasteReadOver", h("p", { children: entry.over })),
+        field("prefer", "tasteReadPrefer", h(snapshot ? "p" : "h3", { className: "weir-taste-prefer-heading", children: entry.prefer })),
+        field("because", "tasteFieldBecause", h("p", { children: entry.because })),
+        exceptions.length ? field("exceptions", "tasteFieldExceptions", h(TextList, { items: exceptions })) : null,
       ] });
     }
 
@@ -538,7 +534,7 @@ window.__ModuleLoader__.load({
             className: "weir-taste-history-record",
             "data-history-state": item.state,
             children: [
-              hs("div", {
+              hs("header", {
                 className: "weir-ui-card-header",
                 children: [
                   h("h2", { children: single ? questions[0].question : t("tasteHistoryQuestionCount", { count: questions.length }) }, "title"),
@@ -584,7 +580,7 @@ window.__ModuleLoader__.load({
                   }, entry.entryId)),
                 ],
               }, "cited") : null,
-              item.state === "applied" ? hs("div", {
+              applied && (item.feedbackState !== "corrected" || statusNote[item.caseId]) ? hs("footer", {
                 className: "weir-ui-feedback-editor",
                 children: [
                   hs("div", {
