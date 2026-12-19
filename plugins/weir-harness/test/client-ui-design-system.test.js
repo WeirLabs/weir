@@ -238,9 +238,16 @@ test('Taste limits slim scrollbar paint to its scrollports outside forced colors
   assert.match(block, /:is\(\.weir-ui-record-list, \.weir-ui-record-detail-pane, \.weir-taste-view-scroll, \.weir-taste-notice-list, \.weir-taste-decay-strip\)/)
   assert.doesNotMatch(css.replace(block, ''), /::-webkit-scrollbar/)
   assert.doesNotMatch(block, /overflow|scrollbar-(?:color|width)|display:/)
-  assert.match(block, /&::-webkit-scrollbar \{ width: 12px; height: 12px;/)
+  const bar = '&::-webkit-scrollbar { width: 12px; height: 12px; }'
+  assert.ok(block.includes(bar))
+  assert.doesNotMatch(block.replace(bar, ''), /(?:\s|\{)(?:width|height)\s*:/)
   assert.match(block, /&::-webkit-scrollbar-track \{ background: transparent;/)
-  assert.match(block, /&::-webkit-scrollbar-thumb \{[^}]*border: 3px solid transparent;[^}]*border-radius:[^}]*background-clip: padding-box;/)
+  assert.match(block, /&:not\(\.weir-taste-notice-list\)::-webkit-scrollbar-track \{ margin-block: 2px;/)
+  assert.match(block, /&::-webkit-scrollbar-thumb \{[^}]*border: 4px solid transparent;[^}]*border-radius:[^}]*background-clip: padding-box;/)
+  const paint = [...block.matchAll(/&::-webkit-scrollbar-thumb(?: \{\s*border|:(?:hover|active) \{\s*border-width): (\d+)px/g)]
+    .map(match => 12 - 2 * Number(match[1]))
+  assert.ok(paint[0] < 5, 'idle thumb must be slimmer than the DSH default')
+  assert.deepEqual(paint, [4, 6, 6])
   const tones = [...block.matchAll(/&::-webkit-scrollbar-thumb(:hover|:active)? \{[^}]*color-mix\(in srgb, var\(--dsw-alias-label-primary\) (\d+)%, transparent\)/g)]
   assert.deepEqual(tones.map(match => match[1]), [undefined, ':hover', ':active'])
   const [rest, hover, active] = tones.map(match => Number(match[2]))

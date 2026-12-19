@@ -239,14 +239,21 @@ window.__ModuleLoader__.load({
   .weir-taste-page :is(.weir-ui-record-list, .weir-ui-record-detail-pane, .weir-taste-view-scroll, .weir-taste-notice-list, .weir-taste-decay-strip) {
     &::-webkit-scrollbar { width: 12px; height: 12px; }
     &::-webkit-scrollbar-track { background: transparent; }
+    &:not(.weir-taste-notice-list)::-webkit-scrollbar-track { margin-block: 2px; }
     &::-webkit-scrollbar-thumb {
-      border: 3px solid transparent;
+      border: 4px solid transparent;
       border-radius: var(--dsw-radius-md);
       background-clip: padding-box;
       background-color: color-mix(in srgb, var(--dsw-alias-label-primary) 26%, transparent);
     }
-    &::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--dsw-alias-label-primary) 42%, transparent); }
-    &::-webkit-scrollbar-thumb:active { background-color: color-mix(in srgb, var(--dsw-alias-label-primary) 58%, transparent); }
+    &::-webkit-scrollbar-thumb:hover {
+      border-width: 3px;
+      background-color: color-mix(in srgb, var(--dsw-alias-label-primary) 42%, transparent);
+    }
+    &::-webkit-scrollbar-thumb:active {
+      border-width: 3px;
+      background-color: color-mix(in srgb, var(--dsw-alias-label-primary) 58%, transparent);
+    }
   }
 }
 .weir-taste-page .weir-ui-badge[data-variant="success"] { background: var(--dsw-alias-state-success-tertiary); }
