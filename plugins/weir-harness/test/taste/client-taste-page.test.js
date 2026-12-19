@@ -246,10 +246,13 @@ test('review surfaces show source excerpts and acknowledge notices without clear
   assert.equal(h.counts.at(-1)[0], 2)
   tree = await h.select(trial.prefer)
   assert.match(textOf(tree), new RegExp(trialText))
+  assert.equal(textOf(h.one(n => n.type === 'blockquote', 'trial quote')), trialText)
   assert.doesNotMatch(textOf(tree), new RegExp(candidateText))
   for (const secret of [trial.entryId, notice.notificationId, evidence.evidenceId, 'trial-private-session-id']) assert.equal(JSON.stringify(tree).includes(secret), false)
   tree = await h.tab('待确认')
   assert.match(textOf(tree), new RegExp(`来源摘录${candidateText}`))
+  assert.equal(textOf(h.one(n => n.type === 'blockquote', 'candidate quote')), candidateText)
+  assert.equal(textOf(h.one(n => n.className === 'weir-taste-lead', 'candidate reading')), `偏好做法${candidate.prefer}适用情境${candidate.when}`)
   assert.doesNotMatch(textOf(tree), new RegExp(trialText))
   assert.deepEqual(h.calls.filter(call => call.name === 'listEvidence').map(call => call.args), [{ entryId: trial.entryId }, { entryId: candidate.entryId }])
 })
@@ -784,6 +787,50 @@ test('advanced filter, tier radio arrows and clearing filters leave focus on a u
 })
 
 
+for (const language of ['zh', 'en']) test(`long trial cards keep direct actions separate from reading (${language})`, async t => {
+  const h = await mount(t, { language })
+  const zh = language === 'zh'
+  const keep = zh ? '保留转正' : 'Keep & promote'
+  const edit = zh ? '编辑' : 'Edit'
+  const when = (zh ? '审阅多工作区的变更时，' : 'When reviewing cross-workspace changes, ').repeat(4).trim()
+  const entries = []
+  for (let i = 0; i < 12; i++) {
+    const prefer = `${i}: ${(zh ? '先单独核对每项变更。' : 'Review each change independently. ').repeat(5).trim()}`
+    entries.push(await h.broker.entries.create({ ...tuple, prefer, when, status: 'trial', actor: 'auto_extract' }))
+  }
+  await h.settle()
+  const cards = () => h.all(n => n.className === 'weir-taste-result')
+  assert.equal(cards().length, entries.length)
+  const selected = h.one(n => n.className === 'weir-taste-result' && n['data-selected'], 'current card')
+  for (const card of cards()) {
+    const row = h.one(n => n.className === 'weir-taste-row', 'row', card)
+    const title = textOf(h.one(n => n.type === 'strong' && n.className.includes('weir-ui-clamp-2'), 'title', row))
+    assert.ok(entries.some(entry => entry.prefer === title))
+    assert.equal(h.all(n => n.type === 'button', row).length, 1)
+    assert.equal(h.one(n => n.title === when, 'context', row).title, when)
+    const meta = h.one(n => n.className === 'weir-taste-row-when', 'metadata', row)
+    assert.equal(textOf(h.one(n => n.className === 'weir-taste-trial-mark', 'trial', meta)), zh ? '试运行' : 'Trial')
+    for (const [action, icon, label, tooltip] of [['keep', 'check', keep, keep], ['edit-row', 'edit', `${edit}${zh ? '：' : ': '}${title}`, edit]]) {
+      const button = h.action(action, card)
+      assert.equal(button.tabIndex, card === selected ? 0 : -1)
+      assert.equal(button['aria-label'], label)
+      assert.equal(button.title, tooltip)
+      assert.equal(textOf(button), '')
+      h.one(n => n['data-weir-icon'] === icon, icon, button)
+    }
+  }
+  const lead = h.one(n => n.className === 'weir-taste-lead', 'reading')
+  const title = textOf(h.one(n => n.type === 'h2', 'full title', lead))
+  assert.ok(textOf(selected).startsWith(title))
+  assert.equal(textOf(lead), `${zh ? '偏好做法' : 'Prefer'}${title}${zh ? '适用情境' : 'When'}${when}`)
+  assert.deepEqual(h.all(n => n.type === 'dt').map(textOf), zh ? ['相较于', '背后理由', '例外情形'] : ['Over', 'Because', 'Exceptions'])
+  assert.equal(h.button(keep)['data-variant'], 'primary')
+  await h.invoke(h.action('keep', selected))
+  assert.equal(h.broker.getEntry(entries.find(entry => entry.prefer === title)).status, 'active')
+  const other = cards().find(card => !textOf(card).startsWith(title))
+  await h.invoke(h.action('edit-row', other))
+  assert.equal(h.fields()[0].value, textOf(h.one(n => n.type === 'strong', 'edited preference', other)))
+})
 test('one trial list: conditional counts, direct promotion, cancellable withdrawal and last-trial exit', async t => {
   const h = await mount(t)
   for (const prefer of ['Trial A', 'Trial B', 'Trial C', 'Trial D']) {

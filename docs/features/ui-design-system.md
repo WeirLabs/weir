@@ -16,7 +16,7 @@ Weir 的浏览器半区（`plugins/weir-harness/lib/client.*.js`）不是一堆�
 - **禁止 `var(--dsw-x, fallback)`**：fallback 会掩盖拼错的令牌名。历史上正是靠 fallback 藏着 9 个不存在的令牌（`--dsw-alias-focus-ring`、`--dsw-alias-interactive-bg-solid` 等）。
 - 唯一允许的字面色是与主题无关的模态黑色蒙层 `rgba(0, 0, 0, .32)`。
 - 插件不通过 `ctx.theme.overrideTokens` 改写全局主题。
-- 状态与强调分别使用语义令牌：试运行警示用 `--dsw-alias-state-warn-*`，已应用答案用 `--dsw-alias-state-success-*`；偏好列表用浅底和边标指示当前行，图钉只表示置顶，试运行保留文字。详情以做法为标题，「相较于」使用次要文字。保留状态文案与图标，不靠颜色独立传达含义。
+- 状态与强调分别使用语义令牌：试运行警示用 `--dsw-alias-state-warn-*`，已应用答案用 `--dsw-alias-state-success-*`。偏好与待确认列表用圆角卡片分组，仅当前项用浅强调底、边标和较重标题，图钉只表示置顶。试运行文字标与归属同组，转正、编辑图标按钮常显并提供本地化名称与提示。详情用分节标题字号突出做法，情境紧随其后；对照、理由与例外有图标和文字标签，「相较于」和来源引文使用次要文字。
 
 ## 3. 圆角与材质
 

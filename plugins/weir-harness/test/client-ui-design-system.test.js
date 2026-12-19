@@ -216,6 +216,24 @@ test('routing lets actions wrap and keeps long selections shrinkable with visibl
 })
 
 
+test('Taste cards reserve the footer, not the title, for actions and separate reading from evidence', () => {
+  const css = readFileSync(new URL('client.weir-ui.js', LIB), 'utf8')
+  assert.match(css, /\.weir-taste-layout \.weir-ui-record-list \{ gap: 8px;[^}]*container-type: inline-size/)
+  assert.match(css, /\.weir-taste-result \{[^}]*bg-layer-1[^}]*border-radius: var\(--dsw-radius-lg\)/)
+  assert.match(css, /\.weir-taste-result\[data-selected="true"\] \{ background: color-mix\([^}]*state-business-primary\) 8%/)
+  assert.match(css, /\.weir-taste-row \{[^}]*width: 100%/)
+  assert.match(css, /\.weir-taste-row-title \{[^}]*--weir-font-body-size[^}]*--weir-font-body-line[^}]*font-weight: 500/)
+  assert.match(css, /\[aria-pressed="true"\] \.weir-taste-row-title \{ font-weight: 600/)
+  assert.match(css, /\.weir-taste-row-when \{ padding-inline-end: 76px; min-height: 36px/)
+  assert.match(css, /\.weir-taste-row-when \.weir-taste-trial-mark \{[^}]*state-warn-primary/)
+  assert.match(css, /@container \(max-width: 240px\) \{\s*\.weir-taste-result > \.weir-ui-actions \{ position: static;[^@]*\.weir-taste-row-when \{ padding-inline-end: 0/)
+  assert.match(css, /\.weir-taste-lead \{[^}]*bg-layer-2/)
+  assert.match(css, /\.weir-taste-prefer-heading \{[^}]*--weir-font-section-size[^}]*--weir-font-section-line[^}]*overflow-wrap: anywhere/)
+  assert.match(css, /\.weir-taste-tuple-row \{[^}]*grid-template-columns: fit-content/)
+  assert.match(css, /\.weir-taste-sources-box blockquote \{[^}]*label-secondary[^}]*--weir-font-caption-size/)
+  assert.doesNotMatch(css, /\.weir-taste-capacity \{[^}]*flex-wrap: wrap/)
+})
+
 test('Taste separates current row from pin and hands short and compact scrolling back to the page', () => {
   const css = readFileSync(new URL('client.weir-ui.js', LIB), 'utf8')
   assert.match(css, /\.weir-taste-layout \{[^}]*grid-template-columns: 38% minmax\(0, 1fr\)/)

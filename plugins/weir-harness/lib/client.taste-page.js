@@ -152,7 +152,7 @@ window.__ModuleLoader__.load({
         heading ? h("h3", { className: "weir-taste-sources-title", children: t("tasteEntrySources") }) : null,
         result === null ? h("span", { className: "weir-ui-caption", children: t("tasteSourcesLoading") }) :
           result === false ? hs("div", { className: "weir-ui-actions", children: [t("tasteSourcesFailed"), h(ui.Button, { onClick: () => retry(n => n + 1), children: t("tasteRetry") })] }) :
-          excerpts.length ? h(TextList, { items: excerpts }) : h("span", { className: "weir-ui-caption", children: t("tasteNoSources") }),
+          excerpts.length ? excerpts.map((text, index) => h("blockquote", { children: text }, index)) : h("span", { className: "weir-ui-caption", children: t("tasteNoSources") }),
       ] });
     }
 
@@ -364,13 +364,16 @@ window.__ModuleLoader__.load({
       ] });
     }
 
-    function Reading({ t, entry, titleRef }) {
+    function Reading({ ui, t, entry, titleRef }) {
       return hs("div", { className: "weir-taste-reading", children: [
-        h("h2", { className: "weir-taste-prefer-heading", ref: titleRef, tabIndex: -1, children: entry.prefer }),
-        h("p", { children: entry.when }),
-        h("dl", { className: "weir-taste-tuple", children: ["over", "because", "exceptions"].map(field =>
+        hs("div", { className: "weir-taste-lead", children: [
+          h("span", { className: "weir-taste-lead-label", children: t("tasteFieldPrefer") }),
+          h("h2", { className: "weir-taste-prefer-heading", ref: titleRef, tabIndex: -1, children: entry.prefer }),
+          hs("p", { children: [h("span", { className: "weir-ui-caption", children: t("tasteFieldWhen") }), entry.when] }),
+        ] }),
+        h("dl", { className: "weir-taste-tuple", children: [["over", "arrow-right"], ["because", "bulb"], ["exceptions", "filter"]].map(([field, name]) =>
           field === "exceptions" && !entry.exceptions?.length ? null : hs("div", { className: "weir-taste-tuple-row", children: [
-            h("dt", { children: t(`tasteField${cap(field)}`) }),
+            h("dt", { children: iconText(ui, name, t(`tasteField${cap(field)}`)) }),
             h("dd", { children: field === "exceptions" ? h(TextList, { items: entry.exceptions }) : entry[field] }),
           ] }, field)) }),
       ] });
@@ -387,7 +390,7 @@ window.__ModuleLoader__.load({
           ] }),
         ] }),
         h(Reading, props),
-        entry.status === "trial" ? hs("div", { className: "weir-ui-actions", children: [
+        entry.status === "trial" ? hs("div", { className: "weir-ui-actions weir-taste-trial-actions", children: [
           h("span", { className: "weir-taste-trial-mark", children: t("tasteTrialActive") }),
           h(ui.Button, { disabled: busy, variant: primary, onClick: () => status(entry, "active"), children: t("tasteKeepAndPromote") }),
           h(ui.Button, { disabled: busy, variant: "ghost", onClick: event => reject(event, entry, true), children: t("tasteWithdrawAndSuppress") }),
@@ -419,23 +422,24 @@ window.__ModuleLoader__.load({
       return hs("div", { className: "weir-taste-result", "data-selected": selected, "data-review-kind": kind, children: [
         hs("button", { className: "weir-taste-row", type: "button", "aria-pressed": selected, "aria-describedby": hint,
           "data-tier": entry?.tier, disabled: busy, tabIndex, onClick, ref: rowRef, onKeyDown, children: [
-            kind ? null : h("span", { className: "weir-taste-icon-badge", role: "img", "aria-label": t(`tasteCat${cap(category)}`), children: icon(ui, model.categoryIconOf(category), 16) }),
             hs("span", { className: "weir-taste-row-body", children: [
               kind ? h("span", { className: "weir-ui-caption", children: t(kindLabel[kind]) }) : null,
               hs("span", { className: "weir-taste-row-top", children: [
+                h("span", { className: "weir-taste-icon-badge", role: kind === "doc" ? undefined : "img", "aria-label": kind === "doc" ? undefined : t(`tasteCat${cap(category)}`), children: icon(ui, kind === "doc" ? "book" : model.categoryIconOf(category), 16) }),
                 h("strong", { className: "weir-taste-row-title weir-ui-clamp-2", children: summary.title }),
                 !kind && entry.tier !== "auto" ? h("span", { role: "img", className: "weir-taste-row-icons", "aria-label": t(`tasteTierShort${cap(entry.tier)}`), children: icon(ui, entry.tier === "hot" ? "pin" : "book") }) : null,
                 decay ? h("span", { className: "weir-taste-decay-dot", title: t("tasteDecayBadge"), role: "img", "aria-label": t("tasteDecayBadge") }) : null,
               ] }),
+              h("span", { className: "weir-taste-row-context weir-ui-truncate", title: secondary, children: secondary }),
               hs("span", { className: "weir-taste-row-when", children: [
-                h("span", { className: "weir-ui-truncate", title: owner, children: owner }), " · ",
-                h("span", { className: "weir-ui-truncate", children: secondary }),
+                trial ? h("span", { className: "weir-taste-trial-mark", children: t("tasteStatusTrial") }) : null,
+                h("span", { className: "weir-ui-truncate", title: owner, children: owner }),
               ] }),
-              trial ? h("span", { className: "weir-taste-trial-mark", children: t("tasteStatusTrial") }) : null,
             ] }),
           ] }),
         kind ? null : hs("div", { className: "weir-ui-actions", children: [
-          trial ? h(ui.Button, { tabIndex, variant: "ghost", disabled: busy, "data-taste-action": "keep", onClick: () => status(entry, "active"), children: t("tasteKeepAndPromote") }) : null,
+          trial ? h(ui.Button, { tabIndex, variant: "ghost", disabled: busy, "data-taste-action": "keep", title: t("tasteKeepAndPromote"),
+            "aria-label": t("tasteKeepAndPromote"), onClick: () => status(entry, "active"), children: icon(ui, "check", 16) }) : null,
           h(ui.Button, { tabIndex, variant: "ghost", disabled: busy, title: t("tasteEdit"), "data-taste-action": "edit-row",
             "aria-label": t("tasteEditRow", { title: entry.prefer }), onClick: event => edit(event, entry, "row"), children: icon(ui, "edit", 16) }),
         ] }),
@@ -449,7 +453,7 @@ window.__ModuleLoader__.load({
       return hs("article", { className: "weir-taste-detail-card", "data-review": kind, children: [
         h("span", { className: "weir-ui-caption", children: [t(kindLabel[kind]), scopeLabel(item.ownerId),
           doc ? doc.targetDoc : kind === "candidate" ? t("tasteNotActive") : t("tasteNotMerged", { status: t(`tasteStatus${cap(entry.status)}`) })].join(" · ") }),
-        kind === "candidate" ? h(Reading, { entry, titleRef, t }) : h("h2", { className: "weir-taste-prefer-heading", ref: titleRef, tabIndex: -1, children: item.title }),
+        kind === "candidate" ? h(Reading, { ui, entry, titleRef, t }) : h("h2", { className: "weir-taste-prefer-heading", ref: titleRef, tabIndex: -1, children: item.title }),
         doc ? h(MarkdownSnippet, { ui, t, snippet: doc.content, copyLabel: "tasteDocCopy" }) : null,
         changes ? changes.length ? h("dl", { className: "weir-taste-tuple", children: changes.map(change => hs("div", { className: "weir-taste-tuple-row", children: [
           h("dt", { children: t(fieldLabel(change.field)) }),
