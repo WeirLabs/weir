@@ -50,7 +50,9 @@ window.__ModuleLoader__.load({
 		function skillRowOf(candidate) {
 			const status = candidate?.status ?? "unknown";
 			return {
-				name: candidate?.name ?? "unknown",
+				// Display and search only: an unparsed basename is never a selection key.
+				name: (status === "unparsed" ? candidate.entryName : candidate?.name) ?? "unknown",
+				...(status === "unparsed" ? { reason: candidate.reason } : {}),
 				description: candidate?.description ?? "",
 				// scopeKey feeds the scope-grouped sections (D3); source stays the
 				// display label (12.2).

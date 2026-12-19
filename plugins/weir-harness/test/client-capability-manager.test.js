@@ -3,6 +3,7 @@
 // an identical hook count.
 import { test, expect } from './helpers.js'
 import { loadClientChunk } from './helpers/load-client-chunk.js'
+import { makeReactRuntime } from './helpers/react-test-helpers.js'
 import vm from 'node:vm'
 import { readFileSync } from 'node:fs'
 
@@ -331,6 +332,68 @@ test('same-named rows check independently and Apply carries the exact identity',
   expect(findAll(edited, node => node.children === '+1 skills')).toHaveLength(1)
   findAll(edited, node => node.__type === 'button' && node.children === 'Apply')[0].onClick()
   expect(applied.skills).toEqual([a])
+})
+
+test('both shells keep unparsed Skills read-only beside a pinned candidate, through repair and legacy staging', async () => {
+  const { exports: modes } = await loadClientChunk('lib/client.mode-model.js')
+  for (const shell of ['sidebar', 'popover']) {
+    const runtime = makeReactRuntime()
+    const { exports } = await loadClientChunk('lib/client.capability-manager.js', requireStubFor(runtime.react))
+    const identity = { name: 'same', scope: 'user', root: '/private/root' }
+    const selected = { name: 'same', scope: 'user', status: 'parsed', selected: true, identity }
+    const broken = { status: 'unparsed', identity: null, selected: false, entryName: 'same', scope: 'project', reason: 'invalid-frontmatter' }
+    let listing = { selectionError: { error: 'blocked', reason: '/private/error' }, skills: [selected, broken,
+      { ...broken, scope: 'custom', entryName: 'lost', reason: 'unreadable' },
+      { ...broken, scope: 'custom', entryName: 'other.md', reason: 'unavailable' }], mcpServers: [] }
+    let locale = 'en'
+    const props = { shell, sessionId: 's', model: loadModel(), t: key => exports.dictionaries[locale][key],
+      fetchConditions: async () => [], fetchListing: async () => listing,
+      fetchReceipt: async () => ({ status: 'applied', revision: 1, warnings: [], effective: { skills: ['same'], skillIdentities: [identity], mcpServers: [], digest: 'a'.repeat(64) } }),
+      loadModePin: async () => ({ model: modes, channel: { catalog: async () => ({ enabledSkills: [{ id: 'same' }] }), status: async () => ({ active: null }) } }) }
+    const render = () => { runtime.begin(); const tree = exports.CapabilityManagerPanel(props); runtime.effects(); return tree }
+    const settle = () => new Promise(resolve => setImmediate(resolve))
+    render(); await settle(); render(); await settle()
+    const boxes = tree => findAll(tree, node => node.type === 'checkbox')
+    for (const [lang, warning, ...reasons] of [
+      ['en', 'Skill selection could not be resolved.', 'Invalid or unsupported frontmatter', 'File missing or unreadable', 'Skill unavailable'],
+      ['zh', '无法确认技能选择。', '文件头格式无效或不支持', '文件缺失或无法读取', '技能不可用'],
+    ]) {
+      locale = lang
+      const tree = render()
+      const [valid, ...disabled] = boxes(tree)
+      expect(valid.checked).toBe(true)
+      expect(valid.disabled).toBe(false)
+      expect(disabled.map(box => box.disabled)).toEqual([true, true, true])
+      disabled.forEach((box, index) => {
+        expect(box.checked).toBe(false)
+        expect(box.onChange).toBe(undefined)
+        expect(box['aria-label']).toContain(reasons[index])
+        expect(findAll(tree, node => node.children === reasons[index])).toHaveLength(1)
+      })
+      expect(findAll(tree, node => node.__type === exports.ModePinButton)).toHaveLength(1)
+      expect(findAll(tree, node => node.role === 'alert' && node.children === warning)).toHaveLength(1)
+      expect(JSON.stringify(tree).includes('/private/error')).toBe(false)
+      expect(findAll(tree, node => node.children === 'Apply')[0].disabled).toBe(true)
+    }
+    locale = 'en'
+    let tree = render()
+    listing = { skills: [selected, { status: 'parsed', scope: 'project', identity: { name: 'fixed', scope: 'project', root: '/project' }, name: 'fixed', description: 'Repaired Skill' }] }
+    await tree.children[0].children[5].refreshCapabilities()
+    tree = render()
+    expect(boxes(tree)[1]['aria-label']).toBe('fixed — project')
+    expect(boxes(tree)[1].disabled).toBe(false)
+    expect(findAll(tree, node => node.children === 'Repaired Skill')).toHaveLength(1)
+    expect(findAll(tree, node => node.children === 'Invalid or unsupported frontmatter' || node.role === 'alert')).toHaveLength(0)
+    expect(findAll(tree, node => node.children === 'Apply')[0].disabled).toBe(true)
+    listing = { skills: [broken] }
+    await tree.children[0].children[5].refreshCapabilities()
+    render().children[0].children[2].onClick()
+    findAll(render(), node => node.stagePreset)[0].stagePreset({ selection: { skills: ['same'], mcpServers: [] } })
+    render().children[0].children[0].onClick()
+    tree = render()
+    expect(boxes(tree)[0].checked).toBe(false)
+    expect(findAll(tree, node => node.children === 'Remove legacy name same')).toHaveLength(1)
+  }
 })
 
 test('both manager shells block full-draft same-name conflicts despite search and preserve applied count', async () => {
