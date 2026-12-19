@@ -89,6 +89,16 @@ async function matrix({ cdp, root, report, check, until, visible, click }, langu
     throw Error(`Not reachable by ${reverse ? 'Shift+Tab' : 'Tab'}: ${selector}`)
   }
   const switchTab = label => click(`${PAGE} nav button`, label, { prefix: true })
+  const alignedReading = () => evaluate(({ PAGE }) => {
+    const reading = document.querySelector(`${PAGE} .weir-taste-reading[data-snapshot="false"]`)
+    if (!reading?.getClientRects().length) return false
+    const fields = [...reading.children]
+    const start = fields[0]?.getBoundingClientRect().left
+    return fields.slice(0, 4).map(field => field.dataset.readField).join() === 'when,over,prefer,because' && fields.every(field => {
+      const [label, body] = [...field.children].map(el => el.getBoundingClientRect())
+      return label && body && Math.abs(label.left - start) <= 1 && Math.abs(body.left - start) <= 1 && body.top >= label.bottom
+    })
+  })
   const geometry = () => evaluate(({ PAGE, ROWS, VIEW, SYNC }) => {
     const page = document.querySelector(PAGE)
     const list = page.querySelector('.weir-ui-record-list')
@@ -179,6 +189,7 @@ async function matrix({ cdp, root, report, check, until, visible, click }, langu
   check(`${trialCount} trials: first screen shows one list, search and ordinary preview`, first.visible && first.collapsed &&
     first.rows === numberOfRows && first.trials === trialCount && first.keeps === trialCount && first.counts[0] === numberOfRows && first.counts[1] === 3 &&
     await visible(trialSwitch, String(trialCount)) && await visible(`${PAGE} h3.weir-taste-prefer-heading`, target), first)
+  check(`${trialCount} trials: active reading labels and bodies share one left edge`, await alignedReading())
   if (trialCount === 4) return first
   check('4 → 40 trials: stable header height and first row', Math.abs(first.headerHeight - baseline.headerHeight) <= 1 &&
     Math.abs(first.rowTop - baseline.rowTop) <= 1, { baseline, first })
@@ -261,6 +272,7 @@ async function matrix({ cdp, root, report, check, until, visible, click }, langu
     }))
     await cdp.key('ArrowUp')
     await until('back to candidate', () => visible(source, 'Leave out implementation detail'))
+    check('candidate reading labels and bodies share one left edge', await alignedReading())
     await capture(`${language}-${scheme}-pending`, 'pending review')
     await switchTab(inactive)
     await until('disabled and suppression rows', async () => await visible(VIEW, 'An inactive preference') && await visible(VIEW, 'A suppressed signal'))
@@ -269,6 +281,18 @@ async function matrix({ cdp, root, report, check, until, visible, click }, langu
     const applied = language === 'zh' ? '已应用回答' : 'Applied answer'
     const proposed = language === 'zh' ? '拟定回答' : 'Proposed answer'
     await until('history statuses and answers', async () => await visible(`${VIEW} [data-history-state="applied"]`, applied) && await visible(`${VIEW} [data-history-state="cancelled"]`, proposed))
+    check('history cards enclose each case and leave a visible gap', await evaluate(({ PAGE }) => {
+      const page = document.querySelector(PAGE)
+      const cards = [...page.querySelectorAll('[data-taste-history] > article[data-history-state]')]
+      return cards.length >= 2 && cards.every((card, i) => {
+        const style = getComputedStyle(card)
+        const box = card.getBoundingClientRect()
+        return ['Top', 'Right', 'Bottom', 'Left'].every(edge => parseFloat(style[`border${edge}Width`]) > 0) &&
+          style.backgroundColor !== getComputedStyle(page).backgroundColor && style.backgroundColor !== getComputedStyle(card.parentElement).backgroundColor &&
+          (!i || box.top - cards[i - 1].getBoundingClientRect().bottom >= 13.5) &&
+          card.scrollWidth <= card.clientWidth + 1 && card.scrollHeight <= card.clientHeight + 1
+      })
+    }))
     await capture(`${language}-${scheme}-history`, 'auto-answer history')
     await switchTab(active)
   }
@@ -318,6 +342,7 @@ async function matrix({ cdp, root, report, check, until, visible, click }, langu
   await tabTo(ROWS)
   await cdp.key('Enter')
   await until('narrow detail focus', () => matches(`${PAGE} h2.weir-taste-context-heading`))
+  check('narrow reading labels and bodies share one left edge', await alignedReading())
   const narrow = await geometry()
   await capture(`${language}-light-360-detail`, 'narrow drill-in')
   check('narrow detail stacks, hides the record list and has no horizontal clipping', horizontalFits(narrow) && narrow.listCount === 0, narrow)
