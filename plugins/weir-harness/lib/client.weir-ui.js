@@ -265,7 +265,8 @@ window.__ModuleLoader__.load({
 .weir-taste-banner { min-width: 0; width: 100%; display: flex; flex-direction: column; gap: 8px; }
 .weir-taste-notice-list { display: flex; flex-direction: column; gap: 6px; max-height: 150px; overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 .weir-taste-notice-list > * { flex: 0 0 auto; }
-.weir-taste-notice-list .weir-taste-banner-row { align-items: center; }
+.weir-taste-notice-list > .weir-taste-banner-row { padding: 10px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); }
+.weir-taste-notice-list > li > span { min-width: 0; flex: 1 1 16em; color: var(--dsw-alias-label-secondary); font-size: var(--weir-font-caption-size, 13px); line-height: var(--weir-font-caption-line, 18px); }
 .weir-taste-banner-row { min-width: 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .weir-taste-canvas { flex: 1 1 0%; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: 12px; overflow: hidden; }
 .weir-taste-view-scroll { flex: 1 1 0%; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; }
@@ -427,10 +428,11 @@ window.__ModuleLoader__.load({
 .weir-taste-history-record .weir-taste-cited-chip { background: var(--dsw-alias-bg-layer-2); }
 .weir-taste-history-record > footer { padding-top: 12px; border-top: 0.5px solid var(--dsw-alias-border-l1); }
 .weir-taste-history-record textarea { resize: vertical; }
-.weir-taste-page :is(.weir-taste-history-record, .weir-taste-inactive-row, .weir-taste-decay-item) :is(button, .weir-ui-badge) { box-sizing: border-box; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.weir-taste-page :is(.weir-taste-history-record, .weir-taste-inactive-row, .weir-taste-decay-item, .weir-taste-notice-list) :is(button, .weir-ui-badge) { box-sizing: border-box; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .weir-taste-empty-box { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 16px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-card-fill); color: var(--dsw-alias-label-secondary); }
 .weir-taste-full-width { width: 100%; }
 .weir-taste-text-list { padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.weir-taste-text-list > li + li { border-top: 0.5px solid var(--dsw-alias-border-l2); padding-top: 6px; }
 .weir-taste-inactive-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .weir-taste-inactive-row:focus { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: -2px; }
 .weir-taste-inactive-actions { flex: 0 0 auto; max-width: 100%; margin-inline-start: auto; }

@@ -286,7 +286,7 @@ window.__ModuleLoader__.load({
         h("ol", { className: "weir-taste-revisions", children: revisions.map(({ revision, actor, snapshot }) => hs("li", { children: [
           h("strong", { children: t("tasteRevisionLabel", { revision }) }),
           ACTOR_KEYS[actor] ? h("span", { className: "weir-ui-caption", children: t(ACTOR_KEYS[actor]) }) : null,
-          snapshot ? hs("div", { children: [h("span", { className: "weir-ui-caption", children: scopeLabel(snapshot.ownerId) }), h(Reading, { ui, t, entry: snapshot, snapshot: true })] }) : null,
+          snapshot ? hs("div", { children: [h("span", { className: "weir-ui-caption", children: scopeLabel(snapshot.ownerId) }), h(Reading, { t, entry: snapshot, snapshot: true })] }) : null,
           h("div", { className: "weir-ui-actions", children: h(ui.Button, {
             disabled: busy, onClick: event => confirm(event, "tasteRestoreConfirmTitle", "tasteRestoreConfirmBody", "tasteRestoreConfirmAction",
               () => mutate("rollbackEntry", { entryId: entry.entryId, targetRevision: revision }, null, { target: entry }), { values: { revision }, target: entry }),
@@ -443,7 +443,7 @@ window.__ModuleLoader__.load({
       return hs("article", { className: "weir-taste-detail-card", "data-review": kind, children: [
         h("span", { className: "weir-ui-caption", children: [t(kindLabel[kind]), scopeLabel(item.ownerId),
           doc ? doc.targetDoc : kind === "candidate" ? t("tasteNotActive") : t("tasteNotMerged", { status: t(`tasteStatus${cap(entry.status)}`) })].join(" · ") }),
-        kind === "candidate" ? h(Reading, { ui, entry, titleRef, t }) : h("h2", { className: "weir-taste-prefer-heading", ref: titleRef, tabIndex: -1, children: item.title }),
+        kind === "candidate" ? h(Reading, { entry, titleRef, t }) : h("h2", { className: "weir-taste-prefer-heading", ref: titleRef, tabIndex: -1, children: item.title }),
         doc ? h(MarkdownSnippet, { ui, t, snippet: doc.content, copyLabel: "tasteDocCopy" }) : null,
         changes ? changes.length ? h("dl", { className: "weir-taste-tuple", children: changes.map(change => hs("div", { className: "weir-taste-tuple-row", children: [
           h("dt", { children: t(fieldLabel(change.field)) }),
@@ -650,15 +650,17 @@ window.__ModuleLoader__.load({
     function CaptureNotices({ ui, model, t, notifications, busy, mutate, locate, byId, updates }) {
       const items = notifications.filter(item => Object.hasOwn(model.NOTICE_KEYS, item.kind));
       if (!items.length) return null;
-      return h(ui.Notice, { children: hs("div", { className: "weir-taste-banner", children: [
+      return hs("div", { role: "status", className: "weir-taste-banner", children: [
         h("strong", { children: t("tasteNoticeTitle") }),
         h("ul", { className: "weir-taste-notice-list", children: items.map(item => hs("li", { className: "weir-taste-banner-row", children: [
           h("span", { children: t(model.NOTICE_KEYS[item.kind], { summary: item.summary }) }),
-          (item.kind === "locked_suggestion" ? updates.has(item.entryId) : byId.get(item.entryId)?.status === "trial") ?
-            h(ui.Button, { disabled: busy, onClick: () => locate(item), children: t("tasteLocate") }) : null,
-          h(ui.Button, { variant: "ghost", disabled: busy, onClick: () => mutate("ackNotification", { notificationId: item.notificationId }), children: t("tasteNoticeAck") }),
+          hs("div", { className: "weir-ui-actions", children: [
+            (item.kind === "locked_suggestion" ? updates.has(item.entryId) : byId.get(item.entryId)?.status === "trial") ?
+              h(ui.Button, { disabled: busy, onClick: () => locate(item), children: t("tasteLocate") }) : null,
+            h(ui.Button, { variant: "ghost", disabled: busy, onClick: () => mutate("ackNotification", { notificationId: item.notificationId }), children: t("tasteNoticeAck") }),
+          ] }),
         ] }, item.notificationId)) }),
-      ] }) });
+      ] });
     }
 
     function DecayHints({ ui, t, hints, entries, busy, edit, status, writeDisabled }) {

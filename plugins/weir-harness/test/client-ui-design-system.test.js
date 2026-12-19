@@ -263,6 +263,17 @@ test('Taste draws boundaries around complete records, not answers or nested revi
   assert.match(css, /\[data-applied="true"\] \.weir-taste-history-answer-label \{ color: var\(--dsw-alias-state-success-primary\)/)
   assert.match(css, /\.weir-taste-history-record :is\([^)]*\.weir-ui-feedback-editor[^)]*\) \{ grid-template-columns: minmax\(0, 1fr\)/)
 })
+
+test('Taste bounds each scrollable notice and separates only adjacent exceptions', () => {
+  const css = readFileSync(new URL('client.weir-ui.js', LIB), 'utf8')
+  assert.match(css, /\.weir-taste-notice-list \{[^}]*max-height: 150px; overflow-y: auto;[^}]*overflow-wrap: anywhere/)
+  assert.match(css, /\.weir-taste-notice-list > \* \{ flex: 0 0 auto;/)
+  assert.match(css, /\.weir-taste-notice-list > \.weir-taste-banner-row \{ padding: 10px; border: 0\.5px solid var\(--dsw-alias-border-l2\);[^}]*background: var\(--dsw-alias-bg-layer-1\)/)
+  assert.match(css, /\.weir-taste-notice-list\) :is\(button, [^)]+\) \{[^}]*min-width: 0; white-space: normal; overflow-wrap: anywhere/)
+  assert.match(css, /\[data-compact="true"\] :is\([^)]+\.weir-taste-notice-list\) \{[^}]*overflow: visible; max-height: none/)
+  assert.match(css, /\.weir-taste-text-list \{ padding: 0; list-style: none;/)
+  assert.match(css, /\.weir-taste-text-list > li \+ li \{ border-top: 0\.5px solid var\(--dsw-alias-border-l2\); padding-top: 6px;/)
+})
 test('Taste tuples share a label column only on the management page and stack in compact mode', () => {
   const css = readFileSync(new URL('client.weir-ui.js', LIB), 'utf8')
   // The conversation grace card uses a standalone tuple row for its rationale.
