@@ -2736,6 +2736,7 @@ describe('weir settings client half', () => {
     'tasteFilterCategory', 'tasteFilterCategoryAll', 'tasteFilterTier', 'tasteFilterTierAll',
     'tasteFilterSearch', 'tasteFilterSearchPlaceholder', 'tasteFilterMore', 'tasteSearchClear', 'tasteClearFilters', 'tasteBackToList', 'tasteEmptyActive',
     'tasteEmptyPending', 'tasteEmptyInactive', 'tasteEmptyNoEntries', 'tasteFieldWhen',
+    'tasteReadOver', 'tasteReadPrefer',
     'tasteFieldWhenHint', 'tasteFieldPrefer', 'tasteFieldPreferHint', 'tasteFieldOver',
     'tasteFieldOverHint', 'tasteFieldBecause', 'tasteFieldBecauseHint', 'tasteFieldExceptions',
     'tasteFieldExceptionsHint', 'tasteAddException', 'tasteRemoveException', 'tasteExceptionPlaceholder',

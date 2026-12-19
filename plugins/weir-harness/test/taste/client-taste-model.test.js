@@ -132,10 +132,16 @@ test('trial count respects other filters; long plain-text hits explain matches',
   assert.deepEqual(model.activeResults(entries, { ...filter, trialsOnly: true }), { rows: [a], trialCount: 1 })
   assert.deepEqual(model.activeResults(entries, { ...filter, category: 'coding' }), { rows: [], trialCount: 0 })
   assert.equal(model.hasActiveFilter({ trialsOnly: true }), true)
-  assert.deepEqual(model.entrySummary(a, filter.query), { title: a.prefer, text: '…xxxx<Test>', field: 'exceptions' })
+  assert.deepEqual(model.entrySummary(a, filter.query), { title: a.prefer, context: a.when, match: { text: '…xxxx<Test>', field: 'exceptions' } })
   for (const field of ['when', 'prefer', 'because', 'over']) {
     const summary = model.entrySummary({ ...a, [field]: 'x'.repeat(300) + 'End' }, 'end')
-    assert.equal(field === 'prefer' ? summary.title : summary.text, '…xxxxEnd')
+    if (field === 'when' || field === 'prefer') {
+      assert.equal(field === 'prefer' ? summary.title : summary.context, '…xxxxEnd')
+      assert.equal(summary.match, undefined)
+    } else {
+      assert.equal(summary.context, a.when)
+      assert.deepEqual(summary.match, { field, text: '…xxxxEnd' })
+    }
   }
 })
 

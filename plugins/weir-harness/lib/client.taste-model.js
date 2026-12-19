@@ -81,15 +81,15 @@ window.__ModuleLoader__.load({
     }
 
     function entrySummary(entry, query = "") {
-      const title = excerpt(entry.prefer, query);
+      const summary = { context: excerpt(entry.when, query), title: excerpt(entry.prefer, query) };
       if (!includesText(entry.prefer, query) && !includesText(entry.when, query)) {
         for (const field of ["over", "because", "exceptions"]) {
           const values = field === "exceptions" ? entry.exceptions ?? [] : [entry[field]];
           const hit = values.find(value => includesText(value, query));
-          if (hit) return { title, field, text: excerpt(hit, query) };
+          if (hit) return { ...summary, match: { field, text: excerpt(hit, query) } };
         }
       }
-      return { title, text: excerpt(entry.when, query) };
+      return summary;
     }
 
     function activeResults(entries, filter) {
@@ -457,6 +457,8 @@ window.__ModuleLoader__.load({
         tasteEmptyActive: "No active preferences match these filters yet.",
         tasteEmptyPending: "Nothing waiting for your review right now.",
         tasteEmptyInactive: "No disabled preferences or suppressed topics.",
+        tasteReadOver: "Compared with",
+        tasteReadPrefer: "Prefer",
         tasteFieldWhen: "When",
         tasteFieldWhenHint: "Describe the situation where this preference applies.",
         tasteFieldPrefer: "Prefer",
@@ -743,6 +745,8 @@ window.__ModuleLoader__.load({
         tasteEmptyActive: "当前筛选条件下暂无生效中的偏好。",
         tasteEmptyPending: "当前没有待确认的偏好或建议。",
         tasteEmptyInactive: "暂无已停用的偏好或抑制记录。",
+        tasteReadOver: "相较于",
+        tasteReadPrefer: "更偏好",
         tasteFieldWhen: "适用情境",
         tasteFieldWhenHint: "描述这条偏好在什么情况下适用。",
         tasteFieldPrefer: "偏好做法",

@@ -113,6 +113,7 @@ async function mount(t, { bound = true, registry = true, language = 'en', visual
       const target = dom.get(domKey) ?? {
         ownerDocument, style: {}, querySelectorAll: () => [], getBoundingClientRect: () => ({ left: 80, right: 120, top: 70, bottom: 110 }),
         focus() { focused = this }, getClientRects: () => [1],
+        scrollIntoView(options) { this.scrollOptions = options },
         ...(elementType === 'dialog' ? { showModal() { this.open = true }, close() { this.open = false } } : {}),
       }
       Object.assign(target, { isConnected: true, disabled: props.disabled })
@@ -172,7 +173,7 @@ async function mount(t, { bound = true, registry = true, language = 'en', visual
     assert.equal(modal.ref.current.open, true)
     return click(label, modal)
   }
-  const row = prefer => one(n => n.className === 'weir-taste-row' && textOf(n).startsWith(prefer), `row ${prefer}`)
+  const row = prefer => one(n => n.className === 'weir-taste-row' && textOf(one(child => child.type === 'strong', 'row title', n)) === prefer, `row ${prefer}`)
   const select = async prefer => { row(prefer).onClick({ currentTarget: row(prefer).target }); return settle() }
   const change = (control, value) => { control.onChange({ target: { value } }); return render() }
   const action = (name, root) => one(n => n['data-taste-action'] === name, name, root)
@@ -252,7 +253,7 @@ test('review surfaces show source excerpts and acknowledge notices without clear
   tree = await h.tab('待确认')
   assert.match(textOf(tree), new RegExp(`来源摘录${candidateText}`))
   assert.equal(textOf(h.one(n => n.type === 'blockquote', 'candidate quote')), candidateText)
-  assert.equal(textOf(h.one(n => n.className === 'weir-taste-lead', 'candidate reading')), `偏好做法${candidate.prefer}适用情境 ${candidate.when}`)
+  assertReading(h, candidate, true)
   assert.doesNotMatch(textOf(tree), new RegExp(trialText))
   assert.deepEqual(h.calls.filter(call => call.name === 'listEvidence').map(call => call.args), [{ entryId: trial.entryId }, { entryId: candidate.entryId }])
 })
@@ -337,6 +338,7 @@ test('create, edit, pin, disable, re-enable, roll back and permanently delete in
   assert.equal(h.calls.some(call => call.name === 'revisions'), false, 'history is lazy')
   await h.click('History (v4)')
   const revision = h.one(n => n.type === 'li' && textOf(n).startsWith('Revision 1'), 'original revision')
+  assertReading(h, { ...tuple, exceptions: ['To meet a release'] }, false, revision)
   await h.click('Restore this version', revision)
   await h.confirm('Restore')
   assert.equal(h.broker.getEntry(entry).prefer, tuple.prefer)
@@ -568,7 +570,7 @@ test('Auto-answer history tab lists records in reverse chronological order and s
   const chip = h.one(n => n.type === 'button' && textOf(n) === '直接硬替换', 'cited preference chip')
   chip.onClick()
   tree = await h.settle()
-  assert.equal(textOf(h.one(n => n.type === 'h2', 'selected preference heading')), '直接硬替换')
+  assert.equal(textOf(h.one(n => n.type === 'h3' && n.className === 'weir-taste-prefer-heading', 'selected preference heading')), '直接硬替换')
 })
 
 test('an applied History citation follows a preference into Disabled without changing the store', async t => {
@@ -587,7 +589,8 @@ test('an applied History citation follows a preference into Disabled without cha
   await h.settle()
   await h.tab('Auto-answer history')
   await h.click(preference)
-  assert.equal(h.focused(), h.one(n => n.type === 'h2' && textOf(n) === preference, 'active preference heading').target)
+  assert.equal(h.focused(), h.one(n => n.type === 'h2' && textOf(n) === `When${tuple.when}`, 'active context heading').target)
+  assert.equal(textOf(h.one(n => n.className === 'weir-taste-prefer-heading', 'cited preference')), preference)
   await h.click('More')
   await h.click('Disable')
   const before = h.broker.getEntry({ entryId: entry.entryId })
@@ -723,6 +726,23 @@ test('Data & Sync exports, previews, validates pasted input, then imports from a
 })
 
 
+for (const language of ['zh', 'en']) test(`compact core meter distinguishes loaded entries from the whole list (${language})`, async t => {
+  const h = await mount(t, { language, visualViewport: { scale: 2, width: 180, height: 385 }, config: () => ({ tasteHotMaxEntries: 20 }) })
+  for (const [i, tier] of ['hot', 'auto', 'auto', 'auto', 'warm'].entries()) await h.broker.createEntry({ ...tuple, tier, prefer: `Review ${i}` })
+  assert.equal((await h.settle())['data-compact'], true)
+  const label = language === 'zh' ? '核心品味卡' : 'Core card'
+  const meter = h.one(n => n.role === 'meter', 'core card')
+  const part = suffix => h.one(n => n.className === `weir-taste-capacity-${suffix}`, suffix, meter)
+  assert.equal(textOf(part('label')), label)
+  assert.equal(meter['aria-label'], label)
+  assert.equal(textOf(part('ratio')), '4/20')
+  assert.equal(meter['aria-valuenow'], 4)
+  assert.equal(meter['aria-valuemax'], 20)
+  assert.equal(part('pinned').style.width, '5%')
+  assert.equal(part('auto').style.width, '15%')
+  assert.equal(meter.title, meter['aria-valuetext'])
+  assert.ok(meter.title.includes(String((await h.broker.overview({ sessionId: 'fixture-session' })).hotCard.estimatedTokens)))
+})
 test('capacity shows authoritative pinned, automatic and token occupancy, including an empty disabled card', async t => {
   const config = { tasteHotMaxEntries: 4, tasteHotMaxTokens: 540 }
   let validBudget = true
@@ -787,6 +807,42 @@ test('advanced filter, tier radio arrows and clearing filters leave focus on a u
 })
 
 
+function assertReading(h, entry, zh, snapshot) {
+  const reading = h.one(n => n.className === 'weir-taste-reading', 'complete reading', snapshot)
+  const comparison = h.one(n => n.className === 'weir-taste-lead', 'comparison', reading)
+  const context = `${zh ? '适用情境' : 'When'}${entry.when}`
+  const choice = `${zh ? '相较于' : 'Compared with'}${entry.over}${zh ? '更偏好' : 'Prefer'}${entry.prefer}`
+  const reason = `${zh ? '背后理由' : 'Because'}${entry.because}`
+  const exceptions = `${zh ? '例外情形' : 'Exceptions'}${entry.exceptions.join('')}`
+  assert.equal(textOf(comparison), choice)
+  assert.equal(textOf(reading), context + choice + reason + exceptions)
+  if (!snapshot) {
+    assert.equal(textOf(h.one(n => n.type === 'h2', 'context heading', reading)), context)
+    assert.equal(textOf(h.one(n => n.type === 'h3', 'preferred action', comparison)), entry.prefer)
+  }
+}
+for (const language of ['zh', 'en']) test(`active and candidate summaries preserve context before action and separate hidden hits (${language})`, async t => {
+  const h = await mount(t, { language })
+  const zh = language === 'zh'
+  const when = zh ? '当提交前检查时' : 'Before committing'
+  const prefer = zh ? '先运行测试' : 'Run tests first'
+  const entry = { ...tuple, when, prefer, exceptions: ['Local only', 'Offline'] }
+  await h.broker.createEntry(entry)
+  await h.broker.entries.create({ ...entry, actor: 'auto_extract', status: 'candidate' })
+  await h.settle()
+  for (const pending of [false, true]) {
+    if (pending) await h.tab(zh ? '待确认' : 'Pending review')
+    const rowText = () => textOf(h.row(prefer))
+    assert.ok(rowText().startsWith(when + prefer))
+    assert.doesNotMatch(rowText(), /Batch|Focused|Offline/)
+    assertReading(h, entry, zh)
+    for (const [query, label, value] of [['Batch', zh ? '相较于' : 'Compared with', tuple.over], ['Focused', zh ? '背后理由' : 'Because', tuple.because], ['Offline', zh ? '例外情形' : 'Exceptions', 'Offline']]) {
+      h.change(h.search(), query)
+      assert.ok(rowText().includes(`${when}${prefer}${label}: ${value}`), rowText())
+      assert.equal(rowText().split(value).length, 2)
+    }
+  }
+})
 for (const language of ['zh', 'en']) test(`long trial cards keep direct actions separate from reading (${language})`, async t => {
   const h = await mount(t, { language })
   const zh = language === 'zh'
@@ -808,6 +864,7 @@ for (const language of ['zh', 'en']) test(`long trial cards keep direct actions 
     assert.ok(entries.some(entry => entry.prefer === title))
     assert.equal(h.all(n => n.type === 'button', row).length, 1)
     assert.equal(h.one(n => n.title === when, 'context', row).title, when)
+    assert.ok(textOf(row).startsWith(when + title))
     const meta = h.one(n => n.className === 'weir-taste-row-when', 'metadata', row)
     assert.equal(textOf(h.one(n => n.className === 'weir-taste-trial-mark', 'trial', meta)), zh ? '试运行' : 'Trial')
     for (const [action, icon, label, tooltip] of [['keep', 'check', keep, keep], ['edit-row', 'edit', `${edit}${zh ? '：' : ': '}${title}`, edit]]) {
@@ -819,15 +876,12 @@ for (const language of ['zh', 'en']) test(`long trial cards keep direct actions 
       h.one(n => n['data-weir-icon'] === icon, icon, button)
     }
   }
-  const lead = h.one(n => n.className === 'weir-taste-lead', 'reading')
-  const title = textOf(h.one(n => n.type === 'h2', 'full title', lead))
-  assert.ok(textOf(selected).startsWith(title))
-  assert.equal(textOf(lead), `${zh ? '偏好做法' : 'Prefer'}${title}${zh ? '适用情境' : 'When'} ${when}`)
-  assert.deepEqual(h.all(n => n.type === 'dt').map(textOf), zh ? ['相较于', '背后理由', '例外情形'] : ['Over', 'Because', 'Exceptions'])
+  const title = textOf(h.one(n => n.type === 'strong', 'selected title', selected))
+  assertReading(h, entries.find(entry => entry.prefer === title), zh)
   assert.equal(h.button(keep)['data-variant'], 'primary')
   await h.invoke(h.action('keep', selected))
   assert.equal(h.broker.getEntry(entries.find(entry => entry.prefer === title)).status, 'active')
-  const other = cards().find(card => !textOf(card).startsWith(title))
+  const other = cards().find(card => textOf(h.one(n => n.type === 'strong', 'row title', card)) !== title)
   await h.invoke(h.action('edit-row', other))
   assert.equal(h.fields()[0].value, textOf(h.one(n => n.type === 'strong', 'edited preference', other)))
 })
@@ -1014,9 +1068,9 @@ test('wide browsing is read-only, lazy and keyboard reachable; row edit cancels 
   for (let i = 0; i < 15; i++) await h.broker.createEntry({ ...tuple, prefer: `Short change ${i}` })
   await h.settle()
   const rows = () => h.all(n => n.className === 'weir-taste-row')
-  const title = () => h.one(n => n.type === 'h2', 'preview')
+  const title = () => h.one(n => n.className === 'weir-taste-prefer-heading', 'preview')
   assert.equal(rows().length, 15)
-  assert.ok(textOf(rows()[0]).startsWith(textOf(title())))
+  assert.equal(h.row(textOf(title())), rows()[0])
   assert.equal(h.focused(), undefined)
   assert.equal(h.calls.filter(c => ['listEvidence', 'revisions'].includes(c.name)).length, 0)
   assert.equal(rows().filter(row => row.tabIndex === 0).length, 1)
@@ -1027,10 +1081,10 @@ test('wide browsing is read-only, lazy and keyboard reachable; row edit cancels 
   await h.settle()
   assert.equal(h.focused(), rows()[1].target)
   assert.equal(rows()[1].tabIndex, 0)
-  assert.ok(textOf(rows()[1]).startsWith(textOf(title())))
+  assert.equal(h.row(textOf(title())), rows()[1])
   const origin = h.all(n => n['data-taste-action'] === 'edit-row')[7]
   await h.invoke(origin)
-  assert.ok(textOf(rows()[7]).startsWith(h.fields()[0].value))
+  assert.equal(h.row(h.fields()[0].value), rows()[7])
   h.change(h.fields()[0], 'new draft')
   assert.ok(rows().every(row => row.disabled))
   await h.click('Cancel')
@@ -1070,7 +1124,7 @@ test('editing outside results retains conditions and a committed write only retr
   assert.equal(h.search().value, 'changes small')
   assert.equal(h.focused(), h.search().target)
   await h.click('View')
-  assert.equal(textOf(h.one(n => n.type === 'h2', 'located preference')), 'Edited preference')
+  assert.equal(textOf(h.one(n => n.className === 'weir-taste-prefer-heading', 'located preference')), 'Edited preference')
   await h.click('Restore filters')
   assert.equal(h.search().value, 'changes small')
   assert.equal(h.all(n => n.className === 'weir-taste-row').length, 0)
@@ -1109,7 +1163,7 @@ test('pending mounts one source reader, cancels stale responses and keeps per-vi
   assert.equal(reads, 2)
   release()
   await h.settle()
-  const title = textOf(h.one(n => n.type === 'h2', 'selected candidate'))
+  const title = textOf(h.one(n => n.className === 'weir-taste-prefer-heading', 'selected candidate'))
   assert.match(textOf(h.one(n => n.className === 'weir-taste-sources-box', 'source')), new RegExp(`${title} excerpt`))
   h.change(h.search(), title)
   assert.equal(h.all(n => n.className === 'weir-taste-row').length, 1)
@@ -1125,7 +1179,7 @@ test('narrow keyboard review continues across candidate, two independent updates
   const h = await mount(t, { visualViewport: { scale: 2, width: 180, height: 385 }, beforeRpc(name) {
     if (name === 'acceptSuggestion' && fail) throw Error('offline')
   } })
-  const candidate = await h.broker.entries.create({ ...tuple, prefer: 'Candidate 1', status: 'candidate', actor: 'auto_extract' })
+  const candidate = await h.broker.entries.create({ ...tuple, when: tuple.when.repeat(15), over: tuple.over.repeat(14), prefer: 'Candidate 1', status: 'candidate', actor: 'auto_extract' })
   const locked = await h.broker.createEntry({ ...tuple, prefer: 'Locked' })
   for (const exception of ['Release', 'Preview']) await h.broker.entries.update(locked.entryId, { addExceptions: [exception] }, { actor: 'auto_refine' })
   await h.broker.entries.addDocSuggestion({ ownerId: locked.ownerId, title: 'Doc', content: 'Full note', targetDoc: 'AGENTS.md' })
@@ -1142,6 +1196,8 @@ test('narrow keyboard review continues across candidate, two independent updates
   assert.equal(h.all(n => n['data-review']).length, 0)
   await h.invoke(rows()[0])
   assert.equal(h.focused(), heading().target)
+  assert.equal(textOf(heading()), `When${candidate.when}`)
+  assert.equal(h.focused().scrollOptions.block, 'start')
   await h.click('Edit & adopt')
   h.change(h.fields()[0], 'Refined')
   await h.save()
@@ -1371,7 +1427,9 @@ test('short wide panels drill in instead of placing detail beside a long page', 
   assert.equal((await h.settle())['data-compact'], true)
   assert.equal(h.all(n => n.className === 'weir-taste-prefer-heading').length, 0)
   await h.select('Preference 29')
-  assert.equal(textOf(h.one(n => n.target === h.focused(), 'heading')), 'Preference 29')
+  assert.equal(textOf(h.one(n => n.type === 'h2' && n.target === h.focused(), 'context heading')), `When${tuple.when}`)
+  assert.equal(h.focused().scrollOptions.block, 'start')
+  assert.equal(textOf(h.one(n => n.className === 'weir-taste-prefer-heading', 'preference')), 'Preference 29')
   await h.click('Back to list')
   assert.equal(h.focused(), h.row('Preference 29').target)
 })
