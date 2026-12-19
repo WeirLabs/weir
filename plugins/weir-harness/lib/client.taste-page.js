@@ -19,13 +19,15 @@ window.__ModuleLoader__.load({
       tier: entry?.tier ?? "auto",
     });
 
+    const compactSize = (width, height) => width <= 760 || height <= 520;
+
     function visualPageOf(view) {
       const viewport = view?.visualViewport;
       if (!viewport || !Number.isFinite(viewport.scale) || viewport.scale <= 1) return null;
       const { width, height, offsetLeft, offsetTop } = viewport;
       if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
       return {
-        compact: width <= 760,
+        compact: compactSize(width, height),
         style: {
           position: "fixed", left: `${Number.isFinite(offsetLeft) ? offsetLeft : 0}px`, top: `${Number.isFinite(offsetTop) ? offsetTop : 0}px`,
           width, height, margin: 0, maxWidth: "none", maxHeight: "none", zIndex: 1000,
@@ -872,7 +874,7 @@ window.__ModuleLoader__.load({
       const [outside, setOutside] = react.useState(null);
       const [committed, setCommitted] = react.useState(null);
       const [jump, setJump] = react.useState(null);
-      const [narrow, setNarrow] = react.useState(() => globalThis.window?.ResizeObserver ? null : globalThis.window?.innerWidth <= 760);
+      const [narrow, setNarrow] = react.useState(() => globalThis.window?.ResizeObserver ? null : compactSize(globalThis.window?.innerWidth, globalThis.window?.innerHeight));
       const compact = narrow !== false || Boolean(visual?.compact);
       const pageRef = react.useRef(null);
       const rowRef = react.useRef(null);
@@ -884,7 +886,7 @@ window.__ModuleLoader__.load({
         const page = pageRef.current;
         const Observer = globalThis.window?.ResizeObserver;
         if (!page || !Observer) return;
-        const measure = () => { if (page.clientWidth) setNarrow(page.clientWidth <= 760); };
+        const measure = () => { if (page.clientWidth) setNarrow(compactSize(page.clientWidth, page.offsetHeight || globalThis.window.innerHeight)); };
         measure();
         const observer = new Observer(measure);
         observer.observe(page);
@@ -1008,7 +1010,11 @@ window.__ModuleLoader__.load({
       const opened = Boolean(current && (advancing || (current.key === position?.key && position.open)));
       const preview = current && (!jump || jump.id === current.entry?.entryId) && (!compact || opened) ? current : null;
       const place = (view, key, open = false) => setPositions(old => ({ ...old, [view]: { key, open } }));
-      const remember = () => { scroll.current[tab] = (compact ? pageRef : listRef).current?.scrollTop ?? 0; };
+      // Compact details share the page scrollport but Back still needs the list offset.
+      const scrollKey = compact && opened ? `${tab}:detail` : tab;
+      const remember = () => {
+        if (!editorIsCurrent) scroll.current[scrollKey] = (compact ? pageRef : listRef).current?.scrollTop ?? 0;
+      };
       const changeFilter = next => {
         if (JSON.stringify(next) === JSON.stringify(filter)) return;
         setFilters(old => ({ ...old, [tab]: next }));
@@ -1024,7 +1030,8 @@ window.__ModuleLoader__.load({
       const decay = new Set(list(data?.overview.decayHints).map(hint => hint.entryId));
       const editorIsCurrent = editor?.sessionId === sessionId && editor != null;
       react.useLayoutEffect(() => {
-        if (listRef.current && !compact) listRef.current.scrollTop = scroll.current[tab] ?? 0;
+        const port = (compact ? pageRef : listRef).current;
+        if (port && !focus) port.scrollTop = scroll.current[scrollKey] ?? 0;
       }, [tab, compact]);
       react.useLayoutEffect(() => {
         if (paneRef.current) paneRef.current.scrollTop = 0;
@@ -1070,7 +1077,7 @@ window.__ModuleLoader__.load({
       const chooseTab = (event, next) => {
         if (tab === next) return;
         switchTarget(event, () => {
-          if (!opened || !compact) remember();
+          remember();
           setEditor(null); setTab(next); setOutside(null); announce(""); setActionError(null);
         });
       };

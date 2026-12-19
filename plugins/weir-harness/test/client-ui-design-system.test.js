@@ -227,3 +227,11 @@ test('Taste separates current row from pin and hands short and compact scrolling
   assert.match(css, /@media \(max-height: 460px\) \{ \.weir-taste-save \{ position: static/)
   assert.match(css, /\.weir-taste-decay-strip > \* \{ flex: 0 0 auto/)
 })
+
+test('Taste compact shell clearance is reserved once outside the scrollport', () => {
+  const css = readFileSync(new URL('client.weir-ui.js', LIB), 'utf8')
+  const compact = css.split('.weir-taste-page[data-compact="true"] .weir-ui-page-inner {')[1].split('}')[0]
+  assert.doesNotMatch(compact, /padding[^:]*: 52px/)
+  assert.ok(css.includes('border-block-start: 52px solid var(--dsw-alias-bg-base)'))
+  assert.ok(css.includes('.weir-taste-page[data-compact="true"] .weir-taste-layout[data-drill-in="true"] .weir-ui-record-list,'))
+})

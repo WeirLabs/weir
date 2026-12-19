@@ -1294,3 +1294,37 @@ test('inventory removal closes delete confirmation without retargeting a namesak
   assert.equal(h.all(n => n.type === 'dialog').length, 0)
   assert.equal(h.calls.some(call => call.name === 'deleteEntry'), false)
 })
+
+test('compact tabs restore independent page positions and Back restores the list', async t => {
+  const h = await mount(t, { visualViewport: { width: 360, height: 700, scale: 1 } })
+  await h.broker.createEntry(tuple)
+  await h.broker.entries.create({ ...tuple, status: 'candidate', actor: 'auto_extract' })
+  const page = (await h.settle()).target
+  page.scrollTop = 340
+  await h.tab('Pending review')
+  assert.equal(page.scrollTop, 0)
+  page.scrollTop = 125
+  await h.tab('Active')
+  assert.equal(page.scrollTop, 340)
+  await h.select(tuple.prefer)
+  page.scrollTop = 75
+  await h.tab('Pending review')
+  assert.equal(page.scrollTop, 125)
+  await h.tab('Active')
+  assert.equal(page.scrollTop, 75)
+  await h.click('Back to list')
+  assert.equal(page.scrollTop, 340)
+  assert.equal(h.focused(), h.row(tuple.prefer).target)
+})
+
+test('short wide panels drill in instead of placing detail beside a long page', async t => {
+  const h = await mount(t)
+  globalThis.window.innerHeight = 520
+  for (let i = 0; i < 30; i++) await h.broker.createEntry({ ...tuple, prefer: `Preference ${i}` })
+  assert.equal((await h.settle())['data-compact'], true)
+  assert.equal(h.all(n => n.className === 'weir-taste-prefer-heading').length, 0)
+  await h.select('Preference 29')
+  assert.equal(textOf(h.one(n => n.target === h.focused(), 'heading')), 'Preference 29')
+  await h.click('Back to list')
+  assert.equal(h.focused(), h.row('Preference 29').target)
+})

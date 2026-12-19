@@ -409,24 +409,11 @@ window.__ModuleLoader__.load({
 @media (max-width: 680px) {
   .weir-taste-sync-cards, .weir-taste-metrics { grid-template-columns: minmax(0, 1fr); }
 }
-/* Under a narrow/short viewport, scroll the whole page rather than letting
-   fixed chrome or notices consume the records' entire scrollport. */
-@media (max-width: 760px), (max-height: 520px) {
-  .weir-taste-page { overflow-y: auto; }
-  .weir-taste-page .weir-ui-page-inner { height: auto; min-height: 100%; overflow: visible; padding: 14px 16px; gap: 12px; }
-  .weir-taste-canvas, .weir-taste-decay-strip, .weir-taste-view-scroll,
-  .weir-taste-layout, .weir-taste-layout .weir-ui-record-list, .weir-taste-layout .weir-ui-record-detail-pane { flex: 0 0 auto; overflow: visible; max-height: none; }
-  .weir-taste-notice-list { max-height: none; overflow: visible; }
-}
-/* Reserve clearance for the collapsed Desktop shell's top-left controls.
-   On narrow pages the clearance must sit outside the scrollport. */
+/* Keep Desktop shell clearance outside the compact page scrollport. */
 .weir-taste-page .weir-ui-page-inner { padding-top: 52px; }
-@media (max-width: 760px) {
-  .weir-taste-page:not([data-visual-viewport="compact"]) { border-block-start: 52px solid var(--dsw-alias-bg-base); }
-  .weir-taste-page:not([data-visual-viewport="compact"]) .weir-ui-page-inner { padding-top: 0; }
-}
+.weir-taste-page[data-compact="true"]:not([data-visual-viewport="compact"]) { border-block-start: 52px solid var(--dsw-alias-bg-base); }
 .weir-taste-page[data-compact="true"] { overflow-y: auto; }
-.weir-taste-page[data-compact="true"] .weir-ui-page-inner { height: auto; min-height: 100%; overflow: visible; padding: 52px 12px 12px; gap: 12px; }
+.weir-taste-page[data-compact="true"] .weir-ui-page-inner { height: auto; min-height: 100%; overflow: visible; padding: 0 12px 12px; gap: 12px; }
 .weir-taste-page[data-compact="true"] :is(.weir-taste-canvas, .weir-taste-decay-strip, .weir-taste-view-scroll, .weir-taste-layout, .weir-ui-record-list, .weir-ui-record-detail-pane, .weir-taste-notice-list) { flex: 0 0 auto; overflow: visible; max-height: none; }
 .weir-taste-page[data-compact="true"] .weir-taste-layout[data-drill-in="true"] .weir-ui-record-list,
 .weir-taste-page[data-compact="true"] .weir-taste-canvas[data-detail-open="true"] > :is(.weir-taste-decay-strip, .weir-taste-toolbar) { display: none; }
