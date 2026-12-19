@@ -172,8 +172,10 @@ test('design system: taste scrolling stacks obey S50 flex-column + non-shrinking
   const css = readFileSync(new URL('client.weir-ui.js', LIB), 'utf8')
   assert.match(css, /\.weir-ui-record-list, \.weir-ui-record-detail-pane \{[^}]*display: flex; flex-direction: column/)
   assert.match(css, /\.weir-ui-record-list > \*, \.weir-ui-record-detail-pane > \* \{ flex: 0 0 auto/)
-  assert.match(css, /\.weir-taste-view-scroll \{[^}]*display: flex; flex-direction: column/)
-  assert.match(css, /\.weir-taste-view-scroll > \* \{ flex: 0 0 auto/)
+  for (const name of ['view-scroll', 'notice-list', 'decay-strip']) {
+    assert.match(css, new RegExp(`\\.weir-taste-${name} \\{[^}]*display: flex; flex-direction: column[^}]*overflow-y: auto`))
+    assert.ok(css.includes(`.weir-taste-${name} > * { flex: 0 0 auto; }`))
+  }
   assert.match(css, /\.weir-ui-segmented \{[^}]*background: var\(--dsw-alias-bg-module-platform\)/)
   assert.match(css, /\.weir-ui-segmented-option\[aria-checked="true"\]/)
   assert.match(css, /\.weir-taste-sync-dialog \{/)
@@ -215,7 +217,42 @@ test('routing lets actions wrap and keeps long selections shrinkable with visibl
   assert.match(css, /\.weir-ui-picker-trigger[^{}]*\{[^}]*flex-wrap: wrap/)
 })
 
+test('Taste keeps rounded tabs selected on ghost hover and focused independently of selection', () => {
+  const css = readFileSync(new URL('client.weir-ui.js', LIB), 'utf8')
+  assert.match(css, /\.weir-ui-primary-nav \{[^}]*flex-wrap: wrap[^}]*padding: 4px[^}]*background: var\(--dsw-alias-bg-layer-1\)/)
+  assert.match(css, /\.weir-taste-nav-bar \.weir-ui-primary-nav \{[^}]*border-radius: var\(--dsw-radius-lg\)/)
+  assert.match(css, /\.weir-taste-nav-bar \.weir-ui-primary-nav \.weir-ui-button \{[^}]*border-radius: var\(--dsw-radius-md\)/)
+  const selected = css.match(/\.weir-taste-nav-bar \.weir-ui-primary-nav \.weir-ui-button\[aria-pressed="true"\] \{[^}]+/)
+  assert.match(selected[0], /background: color-mix\([^}]*state-business-primary[^}]*label-primary[^}]*font-weight: 600/)
+  assert.doesNotMatch(selected[0], /box-shadow|outline: none/)
+  // Equal specificity: the pressed rule must win by source order.
+  const hover = css.indexOf('.weir-ui-button[data-variant="ghost"]:hover:not(:disabled)')
+  assert.ok(hover >= 0 && selected.index > hover)
+  assert.match(css, /\.weir-ui-button:focus-visible,[^{]+\{ outline: 2px solid/)
+  assert.match(css, /\.weir-taste-nav-bar \.weir-ui-button:focus-visible \{ outline-offset: 1px;/)
+})
 
+test('Taste limits slim scrollbar paint to its scrollports outside forced colors', () => {
+  const css = readFileSync(new URL('client.weir-ui.js', LIB), 'utf8')
+  const block = css.match(/@media \(forced-colors: none\) \{\s*\.weir-taste-page,\s*\.weir-taste-page :is\([^)]+\) \{.*?\n\}/s)[0]
+  assert.match(block, /:is\(\.weir-ui-record-list, \.weir-ui-record-detail-pane, \.weir-taste-view-scroll, \.weir-taste-notice-list, \.weir-taste-decay-strip\)/)
+  assert.doesNotMatch(css.replace(block, ''), /::-webkit-scrollbar/)
+  assert.doesNotMatch(block, /overflow|scrollbar-(?:color|width)|display:/)
+  const bar = '&::-webkit-scrollbar { width: 12px; height: 12px; }'
+  assert.ok(block.includes(bar))
+  assert.doesNotMatch(block.replace(bar, ''), /(?:\s|\{)(?:width|height)\s*:/)
+  assert.match(block, /&::-webkit-scrollbar-track \{ background: transparent;/)
+  assert.match(block, /&:not\(\.weir-taste-notice-list\)::-webkit-scrollbar-track \{ margin-block: 2px;/)
+  assert.match(block, /&::-webkit-scrollbar-thumb \{[^}]*border: 4px solid transparent;[^}]*border-radius:[^}]*background-clip: padding-box;/)
+  const paint = [...block.matchAll(/&::-webkit-scrollbar-thumb(?: \{\s*border|:(?:hover|active) \{\s*border-width): (\d+)px/g)]
+    .map(match => 12 - 2 * Number(match[1]))
+  assert.ok(paint[0] < 5, 'idle thumb must be slimmer than the DSH default')
+  assert.deepEqual(paint, [4, 6, 6])
+  const tones = [...block.matchAll(/&::-webkit-scrollbar-thumb(:hover|:active)? \{[^}]*color-mix\(in srgb, var\(--dsw-alias-label-primary\) (\d+)%, transparent\)/g)]
+  assert.deepEqual(tones.map(match => match[1]), [undefined, ':hover', ':active'])
+  const [rest, hover, active] = tones.map(match => Number(match[2]))
+  assert.ok(rest > 0 && rest < hover && hover < active)
+})
 test('Taste meter keeps name and count intact and lets only the track shrink', () => {
   const css = readFileSync(new URL('client.weir-ui.js', LIB), 'utf8')
   assert.match(css, /\.weir-taste-capacity-label \{[^}]*white-space: nowrap/)
