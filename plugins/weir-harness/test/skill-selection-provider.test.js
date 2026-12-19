@@ -1,5 +1,9 @@
 import { test, expect } from './helpers.js'
 import { createHash } from 'node:crypto'
+import * as fs from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { discoverSkillInventory, resolveSkillRoots } from '../src/capabilities/skill-inventory.js'
 import { createSkillIdentity } from '../src/capabilities/skill-identity.js'
 import { createSkillSelectionProvider, validateSkillSelection } from '../src/capabilities/skill-selection-provider.js'
 import { createSkillSelectionPlugin, skillSelectionFor } from '../src/capabilities/skill-selection-plugin.js'
@@ -33,6 +37,55 @@ test('loads only the selected user identity despite a higher-ranked unselected p
   expect(listed.candidates[0].selected).toBe(true)
   expect((await provider.get(listed.candidates[0])).content).toBe('user')
   expect(await provider.get(project)).toBeUndefined()
+})
+
+test('nested user skills load only by selected identity with original credits, policy and digest', async t => {
+  const base = await fs.mkdtemp(join(tmpdir(), 'weir-credits-'))
+  t.after(() => fs.rm(base, { recursive: true, force: true }))
+  const roots = await resolveSkillRoots({ agentsHome: base, dshHome: join(base, 'dsh') })
+  await fs.mkdir(join(base, 'skills/pr'), { recursive: true })
+  const file = join(base, 'skills/pr/SKILL.md')
+  const raw = `---
+name: pr
+description: Review
+metadata:
+  credits:
+    skill: pr
+    author: Example
+    organisation: Org
+    url: https://example.org
+    name: other
+    disable-model-invocation: false
+disable-model-invocation: true
+---
+Review this change.`
+  await fs.writeFile(file, raw)
+  await fs.writeFile(join(base, 'skills/bad.md'), raw.replace('skill: pr', 'name: duplicate'))
+  const snapshot = await discoverSkillInventory({ roots, machineId: 'example' })
+  const [bad, pr] = snapshot.candidates
+  expect(bad.status).toBe('unparsed')
+  expect(bad.identity).toBeUndefined()
+  expect(pr.status).toBe('parsed')
+  expect(pr.identity.scope).toBe('user')
+  expect(pr.identity.name).toBe('pr')
+  expect(pr.identity.portable).toBe(false)
+  const provider = createSkillSelectionProvider({ control: { invalidate() {} }, readSelection: async () => [], inventory: async () => snapshot })
+  expect((await provider.list()).candidates).toEqual([])
+  expect(await provider.get(pr)).toBeUndefined()
+  expect(provider.acceptSelection([pr.identity]).accepted).toBe(true)
+  const [selected] = (await provider.list()).candidates
+  expect(selected.identity).toEqual(pr.identity)
+  const loaded = await provider.get(selected)
+  for (const skill of [pr, loaded]) {
+    expect(skill.name).toBe('pr')
+    expect(skill.description).toBe('Review')
+    expect(skill.metadata.credits).toEqual({ skill: 'pr', author: 'Example', organisation: 'Org', url: 'https://example.org', name: 'other', 'disable-model-invocation': false })
+    expect(skill.invocation).toEqual({ modelInvocable: false, userInvocable: true })
+  }
+  expect(loaded.content).toBe('Review this change.')
+  await fs.writeFile(file, raw.replace('author: Example', 'author: Changed'))
+  expect(await provider.get(selected)).toBeUndefined()
+  expect(provider.status().error).toContain('content changed')
 })
 
 test('conflicts are visible and Apply cannot choose an arbitrary winner', async () => {

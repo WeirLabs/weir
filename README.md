@@ -87,7 +87,7 @@ flowchart LR
 | `work-with-pr` | PR 全流程：独立 worktree、证据化验证、可读的 PR 描述 |
 | `remove-deadcode` | 验证后原子提交式删除死代码 |
 
-Weir 会话只显示**已启用**的技能与 MCP server，由右侧栏 **Capabilities 面板**统一管理；现成技能不够用时，可在 Skills 视图添加自己的技能扫描目录，新发现的技能仍需你勾选并应用后才会启用；能力集合可存为预设、日后改名或重新保存，也可导入导出。→ [会话能力管理器](docs/features/session-capability-manager.md)
+Weir 会话只使用**已启用**的技能与 MCP server。右侧栏 **Capabilities 面板**可添加技能扫描目录，按来源查找技能并勾选应用；不可用的技能也能按目录名或文件名搜索，查看原因。能力集合可存为预设、日后改名或重新保存，也可导入导出。→ [会话能力管理器](docs/features/session-capability-manager.md)
 
 **自定义模式**：在同一会话切换只读审查或调试，或从 `/` 菜单把常用技能固定到后续对话，不必每轮重新选择。→ [自定义模式](docs/features/custom-modes.md)
 

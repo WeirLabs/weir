@@ -38,7 +38,9 @@ function scalar(text) {
   return plain
 }
 
-/** Parse flat keys and a single metadata map; no aliases, sequences or multiline values. */
+const MAX_METADATA_DEPTH = 16
+
+/** Only metadata may contain indented maps; no aliases, sequences or multiline values. */
 export function parseFrontmatter(raw) {
   if (typeof raw !== 'string') throw new TypeError('Skill text must be a string')
   const lines = raw.split('\n')
@@ -46,8 +48,8 @@ export function parseFrontmatter(raw) {
   const end = lines.findIndex((line, i) => i > 0 && line.replace(/\r$/, '') === '---')
   if (end < 0) throw new FrontmatterError('Unclosed frontmatter')
   const data = Object.create(null)
-  let metadataIndent = null
-  let inMetadata = false
+  const stack = [{ indent: 0, map: data }]
+  let pendingKey = null
   for (const original of lines.slice(1, end)) {
     const line = original.replace(/\r$/, '')
     if (/^\s*(?:#.*)?$/.test(line)) continue
@@ -55,22 +57,24 @@ export function parseFrontmatter(raw) {
     const match = /^( *)([A-Za-z_][A-Za-z0-9_-]*):(?:\s+(.*)|$)/.exec(line)
     if (!match || match[0].length !== line.length) throw new FrontmatterError('Unsupported YAML mapping')
     const [, indent, key, text = ''] = match
-    let target = data
-    if (indent.length) {
-      if (!inMetadata || (metadataIndent !== null && metadataIndent !== indent.length)) throw new FrontmatterError('Unsupported nested mapping')
-      metadataIndent = indent.length
-      target = data.metadata
+    const width = indent.length
+    if (width > stack.at(-1).indent) {
+      if (pendingKey === null) throw new FrontmatterError('Unsupported nested mapping')
+      if (stack.length > MAX_METADATA_DEPTH) throw new FrontmatterError('Metadata nesting too deep')
+      const map = Object.create(null)
+      stack.at(-1).map[pendingKey] = map
+      stack.push({ indent: width, map })
     } else {
-      inMetadata = false
-      metadataIndent = null
+      while (width < stack.at(-1).indent) stack.pop()
+      if (width !== stack.at(-1).indent) throw new FrontmatterError('Inconsistent indentation')
     }
+    const target = stack.at(-1).map
     if (Object.hasOwn(target, key)) throw new FrontmatterError('Duplicate YAML key')
-    if (!indent.length && key === 'metadata' && /^\s*(?:#.*)?$/.test(text)) {
-      data.metadata = Object.create(null)
-      inMetadata = true
-    } else target[key] = scalar(text)
+    target[key] = scalar(text)
+    // An explicit null scalar is not a map opener. Ignore comments between entries.
+    pendingKey = (width > 0 || key === 'metadata') && /^\s*(?:#.*)?$/.test(text) ? key : null
   }
-  if (data.metadata && typeof data.metadata === 'object' && !Object.keys(data.metadata).length) throw new FrontmatterError('metadata requires a nested map')
+  if (data.metadata === null) throw new FrontmatterError('metadata requires a nested map')
   return { data, body: lines.slice(end + 1).join('\n').trim() }
 }
 
@@ -107,7 +111,7 @@ export function parseSkillText(raw) {
     ...(icon ? { icon } : {}),
     ...(color ? { color } : {}),
     invocation: { modelInvocable: frontmatterBoolean(data, 'disable-model-invocation') !== true, userInvocable: frontmatterBoolean(data, 'user-invocable') !== false },
-    ...(data.metadata ? { metadata: { ...data.metadata } } : {}),
+    ...(data.metadata ? { metadata: structuredClone(data.metadata) } : {}),
     content: body,
   }
 }

@@ -38,13 +38,13 @@ import { createSkillIdentity, skillIdentityKey } from './skill-identity.js'
  * whose identity scope is listed in `scopes`. The default keeps the
  * historical builtin-only baseline; the `weir-creative` preset row widens
  * it with 'custom' so its fused development skills are enabled from the
- * first session. Unparsed candidates never qualify.
+ * first session. Registry-only roots share that scope but grant discovery only.
  * @param {unknown[]} candidates @param {string[]} [scopes]
  */
 export function baselineSkillIdentities(candidates, scopes = ['weir-builtin']) {
   const admitted = new Set(scopes)
   return (Array.isArray(candidates) ? candidates : [])
-    .filter(candidate => candidate?.status === 'parsed' && admitted.has(/** @type {any} */ (candidate).identity?.scope))
+    .filter(candidate => candidate?.status === 'parsed' && !candidate.root?.registryOnly && admitted.has(candidate.identity?.scope))
     .map(candidate => /** @type {any} */ (candidate).identity)
 }
 

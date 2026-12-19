@@ -6,6 +6,7 @@
 // ctx, no singletons.
 import { createHash } from 'node:crypto'
 import { skillIdentityKey } from './skill-identity.js'
+import { classifySelectionFailure } from './selection-status.js'
 import { workspaceKeyOf } from './preset-library.js'
 import { createDefaultsTransaction } from './defaults-transaction.js'
 import { enumeratePresetUnits } from './store/enumerate.js'
@@ -58,6 +59,15 @@ export async function buildReceiptPayload(deps, options) {
   }
 }
 
+function publicSelectionError(status) {
+  // A writer-held failure may have been identified by code alone. Never
+  // forward the provider's diagnostic text, even for a recognized reason.
+  const { reason, hint } = classifySelectionFailure({ reason: status.reason, message: status.error })
+  const error = reason === 'inherited-snapshot-unavailable'
+    ? 'Inherited skill snapshot is absent or unreadable.' : 'Skill selection is unavailable.'
+  return { error, reason, hint }
+}
+
 /**
  * The listing payload: the FULL inventory joined with the session's EFFECTIVE
  * selection (provider.list stamps it — including the initial-selection
@@ -74,6 +84,7 @@ export async function buildListPayload(deps, options) {
   const inventoryResult = await deps.inventory(options)
   const candidates = Array.isArray(inventoryResult?.candidates) ? inventoryResult.candidates : []
   const effectiveResult = await deps.provider.list(options)
+  const status = deps.provider.status?.(options)
   const selectedKeys = new Set()
   for (const candidate of Array.isArray(effectiveResult?.candidates) ? effectiveResult.candidates : []) {
     if (!candidate.selected || !candidate.identity) continue
@@ -82,15 +93,24 @@ export async function buildListPayload(deps, options) {
   const listing = await (deps.mcpManager?.list?.() ?? Promise.resolve({ managed: [], unmanaged: [] }))
   return {
     skills: candidates.map(candidate => {
+      if (candidate.status === 'unparsed') {
+        const { entryName, reason } = candidate
+        return {
+          entryName,
+          reason: reason === 'unreadable' || reason === 'invalid-frontmatter' ? reason : 'unavailable',
+          scope: candidate.root?.scope ?? 'unknown',
+          status: 'unparsed', selected: false, identity: null,
+        }
+      }
       /** @type {string | null} */
       let key = null
       try { key = candidate.identity ? skillIdentityKey(candidate.identity) : null } catch { key = null }
       return {
         name: candidate.name,
         description: candidate.description ?? '',
-        scope: candidate.source?.scope ?? candidate.scope ?? candidate.identity?.scope ?? 'unknown',
+        scope: candidate.identity?.scope ?? candidate.root?.scope ?? candidate.source?.scope ?? candidate.scope ?? 'unknown',
         status: candidate.status ?? 'unknown',
-        selected: key !== null && selectedKeys.has(key),
+        selected: !status?.error && key !== null && selectedKeys.has(key),
         conflict: Boolean(candidate.conflict),
         identity: candidate.identity ?? null,
       }
@@ -109,6 +129,7 @@ export async function buildListPayload(deps, options) {
       mcpMode: listing.mcpMode ?? 'classic',
       mcpLegacyMigration: listing.legacyMigration ?? null,
     } : {}),
+    ...(status?.error ? { selectionError: publicSelectionError(status) } : {}),
   }
 }
 

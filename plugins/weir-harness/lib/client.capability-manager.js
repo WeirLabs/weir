@@ -1164,33 +1164,40 @@ window.__ModuleLoader__.load({
 				refreshCapabilities: refreshAll
 			}) : null;
 			const skillRow = (skill, index) => {
-				const selected = skillKeys.has(model.skillEntryKeyOf(skill.identity ?? skill.name));
+				const unparsed = skill.status === "unparsed";
+				const reason = !unparsed ? null
+					: skill.reason === "unreadable" ? t("capability.skills.unreadable", "File missing or unreadable")
+					: skill.reason === "invalid-frontmatter" ? t("capability.skills.invalidFrontmatter", "Invalid or unsupported frontmatter")
+					: t("capability.skills.unavailable", "Skill unavailable");
+				const entry = unparsed ? null : skill.identity ?? skill.name;
+				const selected = !unparsed && skillKeys.has(model.skillEntryKeyOf(entry));
 				const selectedConflict = selectedKeys.has(model.skillEntryKeyOf(skill.identity));
 				const source = skill.identity ? sourceOf(skill.identity) : skill.source;
 				const rest = selected ? tint(ACCENT, 8) : "transparent";
-				const eligible = pinCatalog?.listing === listing && pinCatalog?.enabled.has(skill.name);
+				const eligible = !unparsed && pinCatalog?.listing === listing && pinCatalog?.enabled.has(skill.name);
 				const action = eligible && pin?.model.skillPinOf(skill, appliedSkills, activeMode, model.skillEntryKeyOf);
 				return react_jsx_runtime.jsxs("div", { className: "weir-capability-skill-row", children: [react_jsx_runtime.jsxs("label", {
-					style: { ...S.row.base, background: rest },
+					style: { ...S.row.base, background: rest, ...(unparsed ? { cursor: "default" } : {}) },
 					...ring,
-					...hover(selected ? tint(ACCENT, 12) : HOVER_BG, rest),
+					...(!unparsed && hover(selected ? tint(ACCENT, 12) : HOVER_BG, rest)),
 					children: [
 						react_jsx_runtime.jsx("input", {
 							type: "checkbox",
-							style: S.row.checkbox,
+							style: unparsed ? { ...S.row.checkbox, cursor: "default" } : S.row.checkbox,
 							checked: selected,
-							disabled: selectionDisabled,
-							"aria-label": `${skill.name} — ${source}`,
+							disabled: unparsed || selectionDisabled,
+							"aria-label": `${skill.name} — ${source}${reason ? ` — ${reason}` : ""}`,
 							"aria-invalid": selectedConflict || undefined,
-							onChange: () => toggle("skills", skill.identity ?? skill.name)
+							onChange: unparsed ? undefined : () => toggle("skills", entry)
 						}),
 						react_jsx_runtime.jsxs("span", { style: S.row.text, children: [
 							react_jsx_runtime.jsxs("span", { style: S.row.nameLine, children: [
 								react_jsx_runtime.jsx("span", { style: S.row.name, title: skill.name, children: skill.name }),
 								react_jsx_runtime.jsx("span", { style: { ...S.tag.base, ...S.tag.scope(skill.scopeKey) }, children: source }),
 								selectedConflict || skill.conflict ? react_jsx_runtime.jsx("span", { style: { ...S.tag.base, ...S.tag.warn }, children: t("capability.conflict", "conflict") }) : null,
-								skill.missing ? react_jsx_runtime.jsx("span", { style: { ...S.tag.base, ...S.tag.danger }, title: skill.status, children: t("capability.missing", "missing") }) : null
+								!unparsed && skill.missing ? react_jsx_runtime.jsx("span", { style: { ...S.tag.base, ...S.tag.danger }, title: skill.status, children: t("capability.missing", "missing") }) : null
 							] }),
+							reason ? react_jsx_runtime.jsx("span", { style: { ...S.row.desc, whiteSpace: "normal", color: WARN_TEXT }, children: reason }) : null,
 							skill.description ? react_jsx_runtime.jsx("span", { style: S.row.desc, title: skill.description, children: skill.description }) : null
 						] })
 					]
@@ -1207,6 +1214,7 @@ window.__ModuleLoader__.load({
 			const body = tab === "skills"
 				? react_jsx_runtime.jsxs(react_jsx_runtime.Fragment, {
 						children: [pinError && pin ? react_jsx_runtime.jsx(pin.ui.Notice, { tone: "error", children: pin.t("switchFailed") }) : null,
+							listing.selectionError ? react_jsx_runtime.jsx("div", { role: "alert", style: { color: WARN_TEXT }, children: t("capability.skills.selectionError", "Skill selection could not be resolved.") }) : null,
 							...(skillRows.length === 0 ? [react_jsx_runtime.jsx(StatePanel, { icon: "search", title: t("capability.noSkills", "No skills match.") })] : skillRows.map((group) => react_jsx_runtime.jsxs("div", {
 							style: S.list.group,
 							children: [
@@ -1336,6 +1344,10 @@ window.__ModuleLoader__.load({
 		// established capability dictionary when either shared shell arrives.
 		const dictionaries = {
 			en: {
+				"capability.skills.selectionError": "Skill selection could not be resolved.",
+				"capability.skills.unreadable": "File missing or unreadable",
+				"capability.skills.invalidFrontmatter": "Invalid or unsupported frontmatter",
+				"capability.skills.unavailable": "Skill unavailable",
 				"capability.skills.paths.title": "Custom Skill scan paths",
 				"capability.skills.paths.manage": "Manage Skill scan paths",
 				"capability.skills.paths.description": "Profile-scoped directories shared by Weir sessions. Path changes never select Skills, Apply a draft, or rewrite defaults.",
@@ -1367,6 +1379,10 @@ window.__ModuleLoader__.load({
 				"capability.skills.paths.cancel": "Cancel"
 			},
 			zh: {
+				"capability.skills.selectionError": "无法确认技能选择。",
+				"capability.skills.unreadable": "文件缺失或无法读取",
+				"capability.skills.invalidFrontmatter": "文件头格式无效或不支持",
+				"capability.skills.unavailable": "技能不可用",
 				"capability.skills.paths.title": "自定义技能扫描路径",
 				"capability.skills.paths.manage": "管理技能扫描路径",
 				"capability.skills.paths.description": "由 Weir 会话共享的 Profile 级目录。路径变更不会选择技能、应用草稿或改写默认值。",

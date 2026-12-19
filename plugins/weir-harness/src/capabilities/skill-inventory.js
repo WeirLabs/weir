@@ -42,7 +42,7 @@ export async function resolveSkillRoots({ cwd, dshHome, agentsHome, customSkillD
   // Existing composition/default roots keep their source, scope and rank. User
   // registry roots append in registry order and never replace Creative's roots.
   if (skillScanPathRegistry) {
-    for (const path of await requireSkillScanPaths(skillScanPathRegistry)) add(path, 'custom', 'custom')
+    for (const path of await requireSkillScanPaths(skillScanPathRegistry)) add(path, 'custom', 'custom', { registryOnly: true })
   }
   // Canonical identity, not lexical spelling, controls enumeration. A root whose
   // canonical key cannot be proven stays independent so discovery's established
@@ -89,6 +89,7 @@ export async function discoverSkillInventory({ roots, machineId, previous, provi
       if (root.skipSystem && entry.name === '.system') continue
       const entryPath = join(root.path, entry.name)
       let locator
+      let reason = 'unreadable'
       try {
         const info = entry.isSymbolicLink() ? await fs.stat(entryPath) : entry
         locator = info.isDirectory() ? { path: join(entryPath, 'SKILL.md'), directory: entryPath }
@@ -96,7 +97,9 @@ export async function discoverSkillInventory({ roots, machineId, previous, provi
         if (!locator) continue
         const path = await fs.realpath(locator.path)
         const raw = await fs.readFile(path, 'utf8')
+        reason = 'invalid-frontmatter'
         const parsed = parseSkillText(raw)
+        reason = 'unavailable'
         const provenance = await provenanceFor({ root, locator, path, name: parsed.name })
         const opaqueId = createHash('sha256').update(JSON.stringify([machineId, root.scope, canonicalRoot, parsed.name, path])).digest('hex')
         const identity = createSkillIdentity({ scope: root.scope, root: canonicalRoot, name: parsed.name, provenance, opaqueId })
@@ -107,7 +110,7 @@ export async function discoverSkillInventory({ roots, machineId, previous, provi
         })
       } catch (error) {
         // Retain unreadable files, invalid metadata and broken symbolic links.
-        candidates.push({ status: 'unparsed', entryName: entry.name, provider, source: root.source, rank: root.rank,
+        candidates.push({ status: 'unparsed', entryName: entry.name, reason, provider, source: root.source, rank: root.rank,
           root: { ...root }, locator: locator ?? { path: entryPath, directory: root.path }, error: message(error) })
       }
     }

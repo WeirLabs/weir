@@ -48,6 +48,21 @@ test('12.2 the manager partitions skills with source labels and MCP into managed
   expect(partition.mcpUnmanaged.map((server) => server.identity)).toEqual(['gamma'])
 })
 
+test('unparsed basenames are searchable in their own scopes, not legacy candidates', () => {
+  const listing = { skills: [
+    { entryName: 'broken-example', scope: 'user', reason: 'invalid-frontmatter' },
+    { entryName: 'empty.md', scope: 'project', reason: 'invalid-frontmatter' },
+    { entryName: 'missing', scope: 'custom', reason: 'unreadable' },
+  ].map(row => ({ ...row, status: 'unparsed', identity: null, selected: false })) }
+  const rows = model.partitionManagerListing(listing).skills
+  expect(model.groupSkillRows(rows).map(group => [group.key, group.rows[0].name])).toEqual([
+    ['user', 'broken-example'], ['project', 'empty.md'], ['custom', 'missing'],
+  ])
+  expect(model.filterSkillRows(rows, 'EMPTY.MD')).toEqual([rows[1]])
+  expect(rows[2].reason).toBe('unreadable')
+  expect(model.skillDraftConflicts({ skills: ['missing'] }, listing).unresolved[0].state).toBe('unknown')
+})
+
 test('12.2 unsupported conditions stay explicit, loading and unknown stay distinct', () => {
   expect(model.managerConditionState([])).toBe('supported')
   expect(model.managerConditionState(['exec.signal unavailable'])).toBe('unsupported')

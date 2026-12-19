@@ -13,6 +13,7 @@
 - **可见性变化（自选择 provider 落地起）**：Weir 会话只看到**已选** Skill；未选中的第三方 Skill 不再自动出现在模型目录、`skill` 加载与 slash 列表中。选择记录尚不存在的会话看到空目录与可见的状态提示（fail closed，绝不回退为全量发现）；工作区默认值、管理器界面与 Apply 流程交付后，选择集合由用户显式编辑产生。
 - **管理器入口与页签图标**：Capabilities 面板经右侧栏页签 `weir-capabilities` 打开（点击输入框 Badge 直达，或从向导页胶囊进入）；页签在向导胶囊与标签 chip 两层都显示专属滑块图标（16×16 stroke glyph，`currentColor`），chip 为「图标 + 标题」。
 - **自定义 Skill 扫描目录**：Skills 视图工具栏的 folder 按钮按需打开路径管理浮层，在其中增删**本 Profile 共享**的扫描目录（绝对路径或 `~/…`）；Skill 列表本身不再被路径管理卡片占据。按钮上的小计数只在注册表读成功时显示已登记条数——读取中或不可读都不显示伪造的 0，且按钮仍可打开以呈现加载/错误状态并重试。新目录里的 Skill 只作为**未选中**候选进入列表，勾选并 Apply 之前模型与你都无法调用。浮层只呈现注册表登记的路径——Weir 内置、Creative 的 cordis 开发技能、project/user 标准根与 host bundled 根不在其中，也不能从此界面移除。路径增删本身不产生 Apply 差异，也不改写选择草稿、已应用集合、工作区默认值与预设。
+- **不可用的技能**：侧栏和输入框弹层的 Skills 页都按实际来源列出，可按目录名或文件名搜索。行内会说明文件缺失或无法读取、文件头格式无效或不支持，或技能暂不可用。该行不能勾选或固定为模式，也不会替代同名技能或解析旧名称。会话选择失败会单独提示。修复文件并刷新清单后，行内恢复显示声明的名称和描述；刷新不会改写选择或默认值。
 - **焦点呈现按输入方式区分**：用鼠标或触控点击 Skills／MCP／Presets 页签、folder 按钮以及面板内其它控件时，点击结束后不留下焦点外框，选中与 hover 样式照常；若该控件此前已显示键盘焦点外框，pointer-down 会先把它清除。键盘导航（Tab／Shift+Tab 到达、Space/Enter 激活）保留既有的可见焦点环，当前控件仍可辨认。该行为纯属呈现：页签切换、搜索、路径浮层、勾选、草稿状态、底栏 +n/−m 与 Apply 语义以及任何服务端行为都不变。
 
 ## 配置
@@ -24,7 +25,7 @@
 | `readPresetId` | 该挂载归属的预设 id | `weir` / `weir-creative` |
 | `customSkillDirs` | 组合附带的 custom 扫描根（scope `custom`、rank 300） | 仅 `weir-creative`：`@deepseek-ai/dsh-agent-preset` 的 cordis 开发技能目录 |
 | `supplementalSkillDirs` | 把 Apply 缺失名称分类为「已知但不适用于本预设」；同时作为宿主退役技能（宿主升级已移除）的判定根；不参与枚举 | 两预设行注入同一根 |
-| `baselineScopes` | 新根会话初始基线可纳入的 scope | `weir`：默认仅 `weir-builtin`；`weir-creative`：`weir-builtin` + `custom` |
+| `baselineScopes` | 新根会话初始基线可纳入的 scope | `weir`：默认仅 `weir-builtin`；`weir-creative`：`weir-builtin` + 预设提供的 `custom`。仅由用户注册的扫描根只供发现，不自动启用，也不会因同名阻断预设技能。 |
 | `weirBuiltinDir` / `bundledSkillDir` | Weir 内置技能根 / 宿主 bundled 根 | bundle 自身 `skills/`；`DSH_BUNDLED_SKILL_DIR` |
 | `machineId` | identity 的安装级 opaque 命名空间 | 缺省由 `profileContext` 的 home + name 派生 |
 | `dshHome` / `agentsHome` | 标准 user 根的家目录 | `profileContext.home` / `DSH_AGENTS_HOME` |
@@ -67,6 +68,8 @@ Skill 侧保持**官方形状**：`skills` 注册表留在宿主层，Weir 在�
 
 - **身份模型**（[skill-identity.js](<../../plugins/weir-harness/src/capabilities/skill-identity.js>)）：scope（project／user／custom／Weir 内置）× 根路径 × 名称 × provenance。无 provenance 的本地项用本机 opaque identity 并标记**不可自动移植**；content digest 标识版本、不构成名称授权；发现顺序（rank）不构成授权。
 - **自有原始枚举**（[skill-inventory.js](<../../plugins/weir-harness/src/capabilities/skill-inventory.js>)）：provider 显式重复实现宿主目录解析（已接受的代价），project／user／custom／bundled 各根独立枚举，rank 与 source 标签与宿主 `dsh-skill-filesystem` 语义一致；被遮蔽的同名候选**并列保留**（不丢弃），frontmatter 不可解析的条目保留为 unparsed，根不可读时保留 last-good 并以 `complete: false` 标注为部分结果，绝不伪造完整。frontmatter 解析器是手写严格子集 YAML（[frontmatter.js](<../../plugins/weir-harness/src/capabilities/frontmatter.js>)，零新增依赖），超子集语法一律报解析错误而不是猜。
+- **嵌套元数据**：目录型 `SKILL.md` 和扁平 `.md` 在发现与按摘要复读时使用同一解析器。只有顶层 `metadata` 下允许缩进映射（如 `metadata.credits.author`），从 `metadata` 的直接子键算起最多 16 层。空值键后才能增加缩进，退格要对齐已有层级，同层重复键、非法调用开关、序列、块标量、标签和锚点均拒绝。嵌套字段作为数据保留，不覆盖顶层名称、描述或调用限制，也不证明来源或授予调用权限。
+- **不可用条目**：`/capabilities list` 与面板静默读取共用清单。`unparsed` 行只返回目录名或扁平文件名 `entryName`、扫描根的 `scope`、失败分类 `reason`、`status: 'unparsed'`、`identity: null` 和 `selected: false`。文件缺失、断链或不可读为 `unreadable`，头部格式或字段无效为 `invalid-frontmatter`，其余失败为 `unavailable`。不从文件名推断调用名，不传原始异常、路径或正文。若会话选择本身失败，清单另带 `selectionError`，只返回固定错误说明、分类和恢复提示，不转发可能含路径的异常原文。所有选择标记为假，仍可从已解析项重新选择并 Apply。
 - **按身份精确加载**：只在 Weir 自有清单内按候选身份加载，同名未选项不替代、不按显示名猜测；**软化范围**：宿主 `ctx.skills.get` 仍只按名称解析，精确性只在 Weir 清单内成立。多个选中身份同名时呈现冲突、须用户显式解冲突，Apply 不任意取胜者。
 - **挂载不抛出**：挂载路径只做同步、不会失败的登记（挂载抛错会让整个预设 broken、所有会话无法创建）；读取／解析失败 fail closed 为「空选择 + 可见错误状态」（`skillSelectionFor(ctx)` 可读出状态供管理器与 Badge 显示原因）。Apply 被接受后调用 `control.invalidate()`（带重入闸门：N 次连续失效与同步 raw→selected 回波只进入一次重枚举，在途枚举不得重发已被撤销的选择）。
 - **组合要求与宿主内置 Office 门控（DSH 0.3）**：宿主层 `skill-filesystem` 与 `tool-skill` 由 Weir patch 行显式 `disabled: true`（宿主行不禁用时，宿主 fs 会把工作区 Skill 注入全局层、宿主 tool-skill 会删除预设模型目录）；预设自有的 `skill-filesystem` 行及其 `customSkillDirs` 已移除（其候选会漏进同一预设层）。DSH 0.3 将此前拆分的三个宿主 Office 技能合并为单一内置 `office` 技能（provider `dsh-office`），并配套 `@deepseek-ai/dsh-tool-document`（`document_render`、`document_convert`、`document_recalculate`）：[skill-office-adapter.js](<../../plugins/weir-harness/src/capabilities/skill-office-adapter.js>) 通过全局 `dsh-office` provider 或无作用域 `skills.snapshot()` 将官方 `office` 纳入 Weir 枚举与选择（旧 `office-docx`／`office-pptx`／`office-xlsx` 归入退役列表 `RETIRED_OFFICE_NAMES`），未选时以同名阴影条目遮蔽为不可模型调用、不可用户调用（`!m!u`）且加载返回显式不可用错误；同时 [skill-selection-plugin.js](<../../plugins/weir-harness/src/capabilities/skill-selection-plugin.js>) 按会话对三个 `document_*` 工具同步施加 `agent.ctx.tools.restrict({ deny })` 与 `tools.guard` 双重门控——仅当当前会话显式启用了官方 bundled `office` 技能（`scope: 'custom'`，排除同名第三方 `office`）时才暴露并允许执行文档工具，`agent/created` 与 `skills/change` 实时同步撤销或恢复。

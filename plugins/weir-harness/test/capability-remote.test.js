@@ -5,11 +5,11 @@
 // contribution with the frozen validateBinding shape (S27), and stay inert —
 // never break the host composition — when typert is unavailable or throws.
 import { test, expect, storePlatformSkip, pinHermeticHostRoots } from './helpers.js'
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import zlib from 'node:zlib'
-import { createSkillSelectionPlugin, resolveSessionCwd, persistedSessionCwd } from '../src/capabilities/skill-selection-plugin.js'
+import { createSkillSelectionPlugin, resolveSessionCwd, persistedSessionCwd, skillSelectionFor } from '../src/capabilities/skill-selection-plugin.js'
 import {
   CAPABILITY_READ_METHODS,
   CAPABILITY_MUTATION_METHODS,
@@ -26,6 +26,7 @@ import {
   feedCapabilityReadBridge,
 } from '../src/capabilities/capability-remote.js'
 import { buildReceiptPayload, buildListPayload, buildConditionsPayload, buildPresetsPayload, buildDefaultGetPayload } from '../src/capabilities/read-payloads.js'
+import { discoverSkillInventory, resolveSkillRoots } from '../src/capabilities/skill-inventory.js'
 
 /** Mock ctx mounting the real skill-selection plugin and a read-only sessionQuery observation. */
 function makePluginCtx(root) {
@@ -69,6 +70,86 @@ function makePluginCtx(root) {
   }
 }
 
+for (const name of ['new-nested', 'dev-fixture']) {
+  test(`Creative discovers registered ${name} without changing its initial baseline`, { skip: storePlatformSkip }, async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'weir-creative-baseline-')))
+    const harness = makePluginCtx(root)
+    try {
+      const preset = join(root, 'development')
+      const registered = join(root, 'registered')
+      mkdirSync(preset)
+      mkdirSync(registered)
+      writeFileSync(join(preset, 'dev.md'), '---\nname: dev-fixture\ndescription: Development\n---\nTrusted')
+      writeFileSync(join(registered, 'nested.md'), `---\nname: ${name}\ndescription: External\nmetadata:\n  credits:\n    author: Example\n---\nRegistered`)
+      createSkillSelectionPlugin({
+        skillScanPathRegistry: { read: async () => ({ status: 'ok', revision: 1, paths: [registered, preset] }) },
+      })(harness.ctx, {
+        readPresetId: 'weir-creative', machineId: 'test', agentsHome: root, dshHome: root, bundledSkillDir: join(root, 'bundled'),
+        customSkillDirs: [preset], baselineScopes: ['weir-builtin', 'custom'],
+      })
+      const agent = { id: name, session: { id: name, header: { cwd: root, agentPreset: 'weir-creative' } } }
+      harness.fireCreated({ agent })
+      const service = createCapabilityReadService({ sessionQuery: () => harness.ctx.get('sessionQuery') })
+      const { skills } = await service.list(name)
+      expect(skills.filter(row => row.scope === 'custom').map(row => [row.identity.root, row.name, row.selected])).toEqual([
+        [preset, 'dev-fixture', true], [registered, name, false],
+      ])
+      expect((await service.receipt(name)).warnings).toEqual([])
+      const options = { cwd: root, scope: agent }
+      const { provider } = skillSelectionFor(harness.ctx)
+      const { candidates } = await provider.list(options)
+      const custom = candidates.filter(candidate => candidate.identity?.scope === 'custom')
+      expect(await Promise.all(custom.map(async candidate => (await provider.get(candidate, options)).content))).toEqual(['Trusted'])
+    } finally {
+      for (const dispose of harness.effects.reverse()) dispose()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+}
+test('blocked remote and command list share sanitized diagnostics without a second inventory read', { skip: storePlatformSkip }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'weir-remote-blocked-'))
+  const harness = makePluginCtx(root)
+  try {
+    const roots = await resolveSkillRoots({ agentsHome: root, dshHome: join(root, 'dsh'), cwd: root })
+    mkdirSync(join(root, 'skills/debugging'), { recursive: true })
+    writeFileSync(join(root, 'skills/debugging/SKILL.md'), 'private body')
+    mkdirSync(join(root, '.agents/skills'), { recursive: true })
+    writeFileSync(join(root, '.agents/skills/empty.md'), '')
+    writeFileSync(join(root, 'skills/private.md'), '---\nname: secret\ndescription: sensitive\n---')
+    let scans = 0
+    createSkillSelectionPlugin({
+      readSelection: async () => { throw new Error(`Inherited skill snapshot is absent: PRIVATE_MARKER ${root}/private.txt`) },
+      inventory: async () => {
+        scans++
+        return discoverSkillInventory({ roots, machineId: 'test', provenanceFor() { throw new Error(`private failure: ${root}`) } })
+      },
+    })(harness.ctx, { readPresetId: 'weir', machineId: 'test' })
+    const agent = { id: 'blocked', session: { id: 'blocked', header: { cwd: root } } }
+    harness.fireCreated({ agent })
+    const service = createCapabilityReadService({ sessionQuery: () => harness.ctx.get('sessionQuery') })
+    const remote = JSON.parse(JSON.stringify(await service.list(agent.id)))
+    expect(remote.skills).toEqual([
+      { entryName: 'empty.md', reason: 'invalid-frontmatter', scope: 'project', status: 'unparsed', selected: false, identity: null },
+      { entryName: 'debugging', reason: 'invalid-frontmatter', scope: 'user', status: 'unparsed', selected: false, identity: null },
+      { entryName: 'private.md', reason: 'unavailable', scope: 'user', status: 'unparsed', selected: false, identity: null },
+    ])
+    expect(remote.selectionError?.reason).toBe('inherited-snapshot-unavailable')
+    const before = scans
+    const command = await harness.command().handler({ agent, rawInput: 'list' })
+    expect(JSON.parse(command.text)).toEqual(remote)
+    expect(remote.selectionError.hint).toContain('Apply')
+    for (const reply of [remote, command]) {
+      const wire = JSON.stringify(reply)
+      expect(wire.includes('PRIVATE_MARKER')).toBe(false)
+      expect(wire.includes('private.txt')).toBe(false)
+      expect(wire.includes('weir-remote-blocked-')).toBe(false)
+    }
+    expect(scans - before).toBe(1)
+  } finally {
+    for (const dispose of harness.effects.reverse()) dispose()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 test('remote receipt/list/conditions are byte-identical to the /capabilities verbs', { skip: storePlatformSkip }, async () => {
   // Hermetic roots: the mounted plugin resolves agentsHome/dshHome — pin the
   // host-dependent env so a runner with user-global skills never leaks in.
@@ -76,6 +157,8 @@ test('remote receipt/list/conditions are byte-identical to the /capabilities ver
   const root = mkdtempSync(join(tmpdir(), 'weir-remote-'))
   const harness = makePluginCtx(root)
   try {
+    mkdirSync(join(host.agentsHome, 'skills/debugging'), { recursive: true })
+    writeFileSync(join(host.agentsHome, 'skills/debugging/SKILL.md'), 'private body')
     createSkillSelectionPlugin()(harness.ctx, { readPresetId: 'weir', machineId: 'weir-it-machine', includeDefaultRoots: false, customSkillDirs: [], agentsHome: host.agentsHome, dshHome: root })
     const command = harness.command()
     expect(typeof command?.handler).toBe('function')
@@ -103,6 +186,10 @@ test('remote receipt/list/conditions are byte-identical to the /capabilities ver
     expect(JSON.stringify(remoteList)).toBe(commandList.text)
     expect(Array.isArray(remoteList.skills)).toBe(true)
     expect(remoteList.skills.every(row => Object.keys(row).at(-1) === 'identity')).toBe(true)
+    expect(remoteList.skills.filter(row => row.status === 'unparsed')).toEqual([
+      { entryName: 'debugging', reason: 'invalid-frontmatter', scope: 'user', status: 'unparsed', selected: false, identity: null },
+    ])
+    expect(remoteList.skills.find(row => row.name === 'debugging').selected).toBe(true)
     expect(remoteList.skills.filter(row => row.selected).map(row => row.identity)).toEqual(remoteReceipt.effective.skillIdentities)
     expect(Array.isArray(remoteList.mcpServers)).toBe(true)
 
