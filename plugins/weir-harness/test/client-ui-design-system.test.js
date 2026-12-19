@@ -276,6 +276,8 @@ test('Taste cards reserve the footer, not the title, for actions and separate re
   assert.match(css, /@container \(max-width: 240px\) \{\s*\.weir-taste-result > \.weir-ui-actions \{ position: static;[^@]*\.weir-taste-row-when \{ padding-inline-end: 0/)
   assert.doesNotMatch(css, /\.weir-taste-lead/)
   assert.match(css, /\.weir-taste-context-heading \{[^}]*--weir-font-body-size[^}]*--weir-font-body-line[^}]*scroll-margin-top:/)
+  assert.match(css, /\.weir-taste-reading \{ gap: var\(--weir-gap-sm\); \}/)
+  assert.match(css, /\.weir-taste-reading > \.weir-taste-read-field \+ \.weir-taste-read-field \{\s*border-block-start: 0\.5px solid var\(--dsw-alias-border-l2\);\s*padding-block-start: var\(--weir-gap-sm\);\s*\}/)
   assert.match(css, /\.weir-taste-read-field \{ display: flex; flex-direction: column; gap: 4px;[^}]*margin: 0/)
   assert.match(css, /\.weir-taste-read-field > :last-child \{ margin: 0; white-space: pre-wrap/)
   assert.match(css, /\.weir-taste-read-label \{[^}]*--weir-font-small-size[^}]*--weir-font-small-line/)
