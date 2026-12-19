@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { runIsolatedDesktop } from './phase2-gui.mjs'
@@ -14,25 +15,25 @@ const ROWS = `${PAGE} .weir-taste-row`
 const VIEW = `${PAGE} .weir-taste-view-scroll`
 const SEARCH = `${PAGE} input[type="search"]`
 const TIER = `${PAGE} .weir-taste-detail-tier-bar [role="radio"]`
-const SYNC_BUTTON = `${PAGE} header button[aria-haspopup="dialog"]`
+const SYNC_BUTTON = `${PAGE} [data-taste-action="sync"]`
 const SYNC = `${PAGE} dialog.weir-taste-sync-dialog[open]`
 const KEYWORDS = { en: ['Active', 'Pending review', 'Disabled & suppressed', 'Auto-answer history'], zh: ['生效中', '待确认', '已停用与抑制', '代答记录'] }
 const widths = [360, 768, 1440]
 const height = 900
-const numberOfRows = 48
+const numberOfRows = 200
 const target = '01 Visual fixture — keep this review focused'
 const nameOf = index => `${String(index).padStart(2, '0')} Visual fixture — ${index === 1 ? 'keep this review focused' : 'review a narrow change with a long, readable title'}`
 
-async function seed({ broker, workspaceId }) {
+async function seed({ broker, workspaceId, visualTrials = 40 }) {
   const tuple = {
     when: 'During a patch review with a long title and a compact window',
     over: 'Batching unrelated changes into a single review request',
     because: 'Focused reviews are easier to verify independently.',
     categories: ['coding'], exceptions: ['Keep generated updates together if necessary.'],
   }
-  // All are real store rows. Reverse creation order gives deterministic first/last entries.
-  for (let index = numberOfRows; index >= 1; index--) {
-    const entry = await broker.createEntry({ entry: { ...tuple, prefer: nameOf(index), tier: index <= 2 ? 'auto' : index % 5 === 0 ? 'hot' : 'warm' },
+  // Leave room in the core card token budget for both pinned and automatic entries.
+  for (let index = numberOfRows - visualTrials; index >= 1; index--) {
+    const entry = await broker.createEntry({ entry: { ...tuple, prefer: nameOf(index) + (index === 3 ? ' · 验收说明与长标题'.repeat(28) : ''), tier: index <= 2 ? 'auto' : index === 5 ? 'hot' : 'warm' },
       target: index % 3 === 0 ? { scope: 'workspace', workspaceId } : { scope: 'global' } })
     if (index === 1) {
       await broker.entries.addEvidence({ entryId: entry.entryId, excerpt: 'Make the smallest change we can review by itself.', triggerKind: 'explicit_preference' })
@@ -41,14 +42,18 @@ async function seed({ broker, workspaceId }) {
       }
     }
   }
-  for (let index = 0; index < 4; index++) {
+  for (let index = 0; index < visualTrials; index++) {
     await broker.entries.create({ ...tuple, prefer: `Trial ${index + 1}: put the review findings first`, status: 'trial', actor: 'auto_extract' })
   }
   const candidate = await broker.entries.create({ ...tuple, prefer: 'A candidate for shorter release notes', status: 'candidate', actor: 'auto_extract' })
   await broker.entries.addEvidence({ entryId: candidate.entryId, excerpt: 'Leave out implementation detail in product announcements.', triggerKind: 'explicit_preference' })
   const locked = broker.entries.list().find(entry => entry.prefer === target)
   assert(locked)
+  // The list sorts millisecond ties by random ID. Keep the ordinary preview newer than all trials.
+  await delay(2)
   await broker.entries.update(locked.entryId, { addExceptions: ['Use the full summary for a release handoff.'] }, { actor: 'auto_refine' })
+  await broker.entries.update(locked.entryId, { addExceptions: ['Attach the compatibility checklist for migrations.'] }, { actor: 'auto_refine' })
+  assert.equal(broker.getEntry({ entryId: locked.entryId }).pendingSuggestions.length, 2)
   const disabled = await broker.createEntry({ ...tuple, prefer: 'An inactive preference for writing notes' })
   await broker.setStatus({ entryId: disabled.entryId, status: 'disabled' })
   const rejected = await broker.entries.create({ ...tuple, prefer: 'A suppressed signal for large patches', status: 'candidate', actor: 'auto_extract' })
@@ -62,7 +67,7 @@ async function seed({ broker, workspaceId }) {
   }
 }
 
-async function matrix({ cdp, root, report, check, until, visible, click }, language) {
+async function matrix({ cdp, root, report, check, until, visible, click }, language, trialCount, baseline) {
   const heading = language === 'zh' ? '偏好与品味' : 'Preferences & Taste'
   const [active, pending, inactive, history] = KEYWORDS[language]
   const snapshots = []
@@ -97,7 +102,7 @@ async function matrix({ cdp, root, report, check, until, visible, click }, langu
     const overflow = el => visible(el) ? { x: el.scrollWidth - el.clientWidth, y: el.scrollHeight - el.clientHeight,
       overflowY: getComputedStyle(el).overflowY, display: getComputedStyle(el).display } : null
     const rows = [...page.querySelectorAll(ROWS)].filter(visible)
-    const boxes = rows.map(rect)
+    const boxes = rows.map(row => rect(row.closest('.weir-taste-result')))
     const viewport = visualViewport
     const css = getComputedStyle(page)
     const { width, height, scale, offsetLeft, offsetTop } = viewport
@@ -140,6 +145,47 @@ async function matrix({ cdp, root, report, check, until, visible, click }, langu
       meter.querySelector('.weir-taste-capacity-pinned')?.getBoundingClientRect().width > 0 && meter.querySelector('.weir-taste-capacity-auto')?.getBoundingClientRect().width > 0
   }))
 
+  const notices = `${PAGE} [data-taste-action="notifications"]`
+  const trialSwitch = `${PAGE} [data-taste-action="trials"]`
+  const noticeLabel = count => language === 'zh' ? `通知 ${count}` : `Notifications · ${count}`
+  await setView(1440, 1)
+  await until('collapsed sidebar and live unread feed', async () => (await geometry()).page.width >= 1376 && await visible(notices, noticeLabel(3)))
+  const first = await evaluate(({ PAGE, SEARCH }) => {
+    const page = document.querySelector(PAGE)
+    const top = selector => page.querySelector(selector)?.getBoundingClientRect().top
+    const fits = selector => {
+      const box = page.querySelector(selector)?.getBoundingClientRect()
+      return box?.height > 0 && box.top >= 0 && box.bottom <= innerHeight
+    }
+    return {
+      headerHeight: page.querySelector('header').getBoundingClientRect().height,
+      rowTop: top('.weir-taste-result'),
+      visible: [SEARCH, '[data-taste-action="trials"]', '.weir-taste-result', '.weir-taste-prefer-heading'].every(fits),
+      rows: page.querySelectorAll('.weir-taste-result').length,
+      trials: page.querySelectorAll('.weir-taste-result .weir-taste-trial-mark').length,
+      keeps: page.querySelectorAll('[data-taste-action="keep"]').length,
+      collapsed: !page.querySelector('.weir-taste-notice-list, .weir-taste-drawer-panel, .weir-taste-sources-box'),
+      counts: [...page.querySelectorAll('nav .weir-taste-count-pill')].map(el => Number(el.innerText)),
+    }
+  })
+  await capture(`${language}-${trialCount}-trials`, 'first screen before any navigation')
+  check(`${trialCount} trials: first screen shows one list, search and ordinary preview`, first.visible && first.collapsed &&
+    first.rows === numberOfRows && first.trials === trialCount && first.keeps === trialCount && first.counts[0] === numberOfRows && first.counts[1] === 3 &&
+    await visible(trialSwitch, String(trialCount)) && await visible(`${PAGE} h2`, target), first)
+  if (trialCount === 4) return first
+  check('4 → 40 trials: stable header height and first row', Math.abs(first.headerHeight - baseline.headerHeight) <= 1 &&
+    Math.abs(first.rowTop - baseline.rowTop) <= 1, { baseline, first })
+  await click(notices, noticeLabel(3))
+  const noticeList = `${PAGE} .weir-taste-notice-list`
+  await until('three live trial notices', () => cdp.evaluate(`document.querySelectorAll('${noticeList} li').length === 3`))
+  await capture(`${language}-notices`, 'expanded notifications')
+  await click(`${noticeList} li:first-child button`, language === 'zh' ? '关闭通知' : 'Dismiss notification')
+  await until('two notices remain', () => visible(notices, noticeLabel(2)))
+  check('dismiss one notice without reviewing a preference', await visible(trialSwitch, String(trialCount)) &&
+    await evaluate(({ PAGE }) => document.querySelectorAll(`${PAGE} .weir-taste-notice-list li`).length === 2 &&
+      document.querySelector(`${PAGE} nav [data-tone="warn"]`).innerText === '3'))
+  await click(notices, noticeLabel(2))
+
   const themes = {}
   for (const scheme of ['light', 'dark']) {
     await cdp.setColorScheme(scheme)
@@ -159,7 +205,7 @@ async function matrix({ cdp, root, report, check, until, visible, click }, langu
         })
         const m = await geometry()
         await capture(`${id}-active`, 'active list')
-        check(`${id}: list fits, all rows keep their own height and can scroll`, horizontalFits(m) && m.listCount >= numberOfRows &&
+        check(`${id}: list fits, all rows keep their own height and can scroll`, horizontalFits(m) && m.listCount === numberOfRows &&
           (scale > 1 || m.heading.top >= m.page.top + 48) &&
           m.overlap === 0 && [m.pageOverflow, m.list].some(area => area?.y > 0 && area.overflowY === 'auto'), m)
         // Keyboard focus uses the browser's real tab order for the dialog case.
@@ -192,7 +238,19 @@ async function matrix({ cdp, root, report, check, until, visible, click }, langu
     }
     await setView(1440, 1)
     await switchTab(pending)
-    await until('locked and candidate evidence', async () => await visible(VIEW, 'Make the smallest change') && await visible(VIEW, 'Leave out implementation detail'))
+    const source = `${PAGE} [data-review] .weir-taste-sources-box`
+    await until('candidate alone', () => visible(source, 'Leave out implementation detail'))
+    await tabTo(`${PAGE} [data-review-kind="candidate"] button`)
+    await cdp.key('ArrowDown')
+    await until('wide preview follows the focused update', async () => await matches(`${PAGE} [data-review-kind="update"] button`) &&
+      await visible(source, 'Make the smallest change') && await visible(`${PAGE} [data-review] ins`, 'full summary'))
+    check('one detail and source for two distinct updates', await evaluate(({ PAGE }) => {
+      const page = document.querySelector(PAGE)
+      return page.querySelectorAll('[data-review-kind="update"]').length === 2 && page.querySelectorAll('[data-review]').length === 1 &&
+        page.querySelectorAll('.weir-taste-sources-box').length === 1 && !page.querySelector('[data-review]').innerText.includes('Leave out implementation detail')
+    }))
+    await cdp.key('ArrowUp')
+    await until('back to candidate', () => visible(source, 'Leave out implementation detail'))
     await capture(`${language}-${scheme}-pending`, 'pending review')
     await switchTab(inactive)
     await until('disabled and suppression rows', async () => await visible(VIEW, 'An inactive preference') && await visible(VIEW, 'A suppressed signal'))
@@ -211,6 +269,22 @@ async function matrix({ cdp, root, report, check, until, visible, click }, langu
   await setView(360, 1)
   const more = language === 'zh' ? '筛选' : 'More filters'
   const tierFilter = `${PAGE} .weir-taste-filter-options select:last-child`
+  await until('narrow list mode', () => visible(`${PAGE}[data-compact="true"]`))
+  await switchTab(pending)
+  await tabTo(`${PAGE} [data-review-kind="candidate"] button`)
+  await cdp.key('ArrowDown')
+  await until('narrow arrows move focus without opening', async () => await matches(`${PAGE} [data-review-kind="update"] button`) && !(await visible(`${PAGE} [data-review]`)))
+  await cdp.key('Enter')
+  const update = `${PAGE} [data-review="update"]`
+  await until('first update focused', async () => await matches(`${update} h2`) && await visible(`${update} ins`, 'full summary'))
+  await tabTo(`${update} button[data-variant="primary"]`)
+  await cdp.key('Enter')
+  await until('next update receives reading focus', async () => await matches(`${update} h2`) && await visible(`${update} ins`, 'compatibility checklist'))
+  await capture(`${language}-next-update`, 'narrow continuous review')
+  await tabTo(`${PAGE} .weir-ui-record-back`, true)
+  await cdp.key('Enter')
+  await until('return to surviving update', () => visible(`${ROWS}:focus`, 'compatibility checklist'))
+  await switchTab(active)
   await tabTo(SYNC_BUTTON)
   const keyStart = cdp.inputPackets.length
   await tabTo(SEARCH)
@@ -228,6 +302,9 @@ async function matrix({ cdp, root, report, check, until, visible, click }, langu
     return true;
   })()`))
   await until('auto filter fixture', () => cdp.evaluate(`document.querySelector(${JSON.stringify(tierFilter)}).value === 'auto'`))
+  await tabTo(`${PAGE} .weir-taste-toolbar button[aria-expanded="true"]`, true)
+  await cdp.key('Enter')
+  await until('collapsed auto filter remains removable', () => visible(`${PAGE} .weir-taste-toolbar button[aria-label]`, language === 'zh' ? '自动' : 'Auto'))
   await tabTo(ROWS)
   await cdp.key('Enter')
   await until('narrow detail focus', () => matches(`${PAGE} .weir-taste-prefer-heading`))
@@ -240,8 +317,8 @@ async function matrix({ cdp, root, report, check, until, visible, click }, langu
   check('keyboard Back returns to the originating row in the filtered list', await cdp.evaluate(`document.activeElement.innerText.includes(${JSON.stringify(target)})`))
   await cdp.key('Enter')
   await until('reopened narrow detail focus', () => matches(`${PAGE} .weir-taste-prefer-heading`))
-  await tabTo(`${TIER}[aria-checked="true"]`, true)
-  await cdp.key('ArrowLeft')
+  await tabTo(`${TIER}[aria-checked="true"]`)
+  await cdp.key('ArrowUp')
   const status = `${PAGE} [role="status"][aria-live="polite"]`
   await until('live announcement and filter focus after keyboard pin', async () => await matches(SEARCH) &&
     await cdp.evaluate(`document.querySelector(${JSON.stringify(status)})?.textContent.trim().length > 0`))
@@ -288,12 +365,31 @@ async function verifyNarrowCorrections({ cdp, root, report, check, until, visibl
   await click('button', zh ? '收起侧边栏' : 'Collapse sidebar')
   await click('button,[role="button"]', zh ? '偏好与品味' : 'Preferences & Taste')
   await until('scoped panel loaded', () => visible(ROWS, target))
+  await tabTo(SEARCH)
+  await cdp.request('Input.insertText', { text: 'Trial' })
+  await until('filter excludes cited target', async () => !(await visible(ROWS, target)) && await visible(ROWS, 'Trial'))
   await switchTab(history)
   await until('applied record with active citation', () => visible(cite, target))
+  const applied = `${VIEW} [data-history-state="applied"]`
+  await click(`${applied} button`, zh ? '事后纠正' : 'Correct this')
+  await tabTo(`${applied} textarea`)
+  await cdp.request('Input.insertText', { text: 'Keep this draft' })
+  await tabTo(SEARCH)
+  await cdp.request('Input.insertText', { text: 'Split the release' })
+  await until('correction filtered out', async () => !(await visible(applied)))
+  await click(`${PAGE} .weir-taste-search-clear`, zh ? '清空搜索' : 'Clear search')
+  check('correction survives filtering as the only primary action', await until('restored draft', () => cdp.evaluate(`
+    document.querySelector('${applied} textarea')?.value === 'Keep this draft' && document.querySelectorAll('${PAGE} button[data-variant="primary"]').length === 1`)))
+  await click(`${applied} button`, zh ? '事后纠正' : 'Correct this')
   await activate(cite)
   await until('active citation jump focuses the detail', async () => await focused(detail) && await visible(detail, target))
   check('active citation still selects the Active tab', await visible(`${PAGE} nav button[aria-pressed="true"]`, active))
 
+  await click(`${PAGE} button`, zh ? '恢复筛选' : 'Restore filters')
+  await until('prior active query restored', async () => await focused(SEARCH) && await visible(ROWS, 'Trial') && !(await visible(ROWS, target)))
+  await switchTab(history)
+  await activate(cite)
+  await until('reopened cited target', async () => await focused(detail) && await visible(detail, target))
   await cdp.setViewport(360, height)
   await until('collapsed, 360px panel', () => cdp.evaluate(`innerWidth === 360 && document.querySelector('${PAGE}').clientWidth >= 340`))
   for (const theme of ['light', 'dark']) {
@@ -325,8 +421,9 @@ async function verifyNarrowCorrections({ cdp, root, report, check, until, visibl
       layout.touches === 0 && layout.top > layout.clearance, layout)
   }
 
-  const status = `${PAGE} .weir-taste-detail-head .weir-ui-actions button:nth-child(2)`
-  await activate(status)
+  await activate(`${PAGE} [data-taste-action="more"]`)
+  await until('More focuses Disable', () => focused('[role="menuitem"][data-menu-value="disable"]'))
+  await cdp.key('Enter')
   const before = await until('user disable persisted in isolated SQLite', async () => {
     const stored = snapshot()
     return stored.entry?.status === 'disabled' && !(await visible(detail, target)) && stored
@@ -408,6 +505,12 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const locales = localeArg ? [localeArg] : ['zh-CN', 'en-US']
   for (const locale of locales) {
     assert(['zh-CN', 'en-US'].includes(locale), 'WEIR_TASTE_VISUAL_LOCALE must be zh-CN or en-US')
-    await runIsolatedDesktop({ locale, seed, exercise: context => matrix(context, locale === 'zh-CN' ? 'zh' : 'en') })
+    let baseline
+    for (const visualTrials of [4, 40]) {
+      await runIsolatedDesktop({ locale, visualTrials, seed, exercise: async context => {
+        const first = await matrix(context, locale === 'zh-CN' ? 'zh' : 'en', visualTrials, baseline)
+        if (visualTrials === 4) baseline = { ...first, root: context.root }
+      } })
+    }
   }
 }

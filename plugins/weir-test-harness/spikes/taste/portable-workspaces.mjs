@@ -147,6 +147,11 @@ async function createPreference(ui, fixture, tuple, workspace, productTitle) {
   const selection = productTitle ? await chooseOption(ui, `${form} select.weir-taste-scope-field`, productTitle) : null
   if (workspace && !productTitle) await click(`${form} button[role="radio"][data-value="workspace"]`, 'Current workspace')
   if (selection) { ui.report('cross-workspace-select.json', selection); await ui.screenshot('cross-workspace-editor') }
+  // Only the current product folds placement; the archived v3 editor exposes it directly.
+  if (productTitle) {
+    assert.equal(selection.from, fixture.workspaces[0].title)
+    await click(`${form} [data-taste-action="settings"][aria-expanded="false"]`)
+  }
   await click(`${form} [role="radio"][data-value="hot"]`, 'Pinned')
   await click(`${form} button[type="submit"]`, 'Save')
   await until(`saved ${tuple.prefer}`, () => visible(rows, tuple.prefer))
@@ -259,7 +264,16 @@ async function crossWorkspaceAndCancel(ui, fixture) {
   await openPanel(ui)
   const meterTitle = () => cdp.evaluate(`document.querySelector(${JSON.stringify(`${page} [role="meter"]`)})?.title`)
   const originalMeter = await until('A’s scoped core card loaded', meterTitle)
-  const card = await createPreference(ui, fixture, crossPref, true, unrelated)
+  const created = await createPreference(ui, fixture, crossPref, true, unrelated)
+  await ui.click(`${page} [data-taste-action="edit-row"]`, `Edit: ${crossPref.prefer}`)
+  await ui.click(`${form} textarea[id$="-because"]`)
+  await cdp.key('a', 4)
+  const reason = 'Independent replication comes first'
+  await cdp.request('Input.insertText', { text: reason })
+  await ui.click(`${form} button[type="submit"]`, 'Save')
+  await until('body-only edit saved', () => visible(`${page} .weir-taste-detail-card`, reason))
+  const card = readStore(fixture).entries.find(row => row.entry_id === created.entry_id)
+  assert(created.owner_id && card.owner_id === created.owner_id && card.revision === created.revision + 1, 'Editing B from A must not transfer ownership')
   await chooseOption(ui, `${page} select[aria-label="Scope"]`, unrelated)
   const newMeter = await cdp.evaluate(`document.querySelector(${JSON.stringify(`${page} [role="meter"]`)}).title`)
   assert.equal(newMeter, originalMeter, 'Managing B must not change A’s runtime core card')
