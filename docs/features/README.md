@@ -11,9 +11,8 @@
 | 特性 | 文档 | 对应模块 |
 |---|---|---|
 | 预设打包 | [preset-packaging.md](preset-packaging.md) | `cordis.patch.yml`（bundle 清单） |
-| Weir 设置页 | [settings-page.md](settings-page.md) | 四个 `settings.section`：`weir-settings` / `weir-model-routing` / `weir-taste` / `weir-modes` |
+| Weir 设置页 | [settings-page.md](settings-page.md) | 三个 `settings.section`：`weir-settings` / `weir-model-routing` / `weir-taste` |
 | 偏好与品味（Preferences & Taste） | [preferences-and-taste.md](preferences-and-taste.md) | `weir-harness/taste` + `taste-broker` + `taste-remote` + 浏览器 Taste chunks |
-| 自定义模式（Custom Modes） | [custom-modes.md](custom-modes.md) | `weir-harness/modes` + `modes-remote` + composer / Capabilities / Mode Studio |
 | Orchestrator 总指挥 | [orchestrator-persona.md](orchestrator-persona.md) | `weir-harness/core` |
 | 意图门 | [intent-gate.md](intent-gate.md) | `weir-harness/intent-gate` |
 | 分类委派 | [category-delegation.md](category-delegation.md) | `weir-harness/delegate` |

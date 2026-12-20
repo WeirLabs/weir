@@ -89,8 +89,6 @@ flowchart LR
 
 Weir 会话只使用**已启用**的技能与 MCP server。右侧栏 **Capabilities 面板**可添加技能扫描目录，按来源查找技能并勾选应用；不可用的技能也能按目录名或文件名搜索，查看原因。能力集合可存为预设、日后改名或重新保存，也可导入导出。→ [会话能力管理器](docs/features/session-capability-manager.md)
 
-**自定义模式**：在同一会话切换只读审查或调试，或从 `/` 菜单把常用技能固定到后续对话，不必每轮重新选择。→ [自定义模式](docs/features/custom-modes.md)
-
 **MCP server 管理（双模适配 DSH 0.3 连接器）**：未启用官方「连接器（Connectors）」插件时，完整保留 Weir 自管能力（在 Capabilities 面板添加、编辑、测试、重启或删除 `stdio` / `streamable-http` server，支持粘贴 JSON、凭据引用、批量预览、**Defer tool definitions** 与主 Orchestrator `mcp_install`），并提示可启用官方连接器迁移；启用官方连接器插件后自动切至官方单源模式，Weir 专注按会话勾选与应用（新会话默认不勾选，含按需加载工具与系统提示词/资源隔离），支持通过 `/mcp-server-setup` + `mcp_install` 直接将自定义 MCP 凭据安全安装为官方连接器行（探测失败自动回滚），并提供**保留本地原配置不删的一键迁移工具**（关闭连接器即可随时无损回退）。→ [MCP server 管理](docs/features/mcp-server-management.md)
 
 ## 安装与更新
