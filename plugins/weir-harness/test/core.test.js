@@ -1,6 +1,7 @@
 import { describe, expect, it } from '../test/helpers.js'
 import { apply, inject, name } from '../src/core/index.js'
 import { DOCTRINE, DOCTRINE_SECTION_NAME, DOCTRINE_SECTION_ORDER, DOCTRINE_VARIABLE_NAME } from '../src/core/doctrine.js'
+import { harness, active } from './helpers/task-execution.js'
 import { readFileSync } from 'node:fs'
 
 function fakeCtx() {
@@ -37,8 +38,10 @@ describe('weir-core', () => {
   it('registers the doctrine section with its canonical placement', () => {
     const ctx = fakeCtx()
     const dispose = apply(ctx)
-    expect(ctx.registrations).toHaveLength(2)
-    const [section] = ctx.registrations
+    expect(ctx.registrations).toHaveLength(3)
+    const [section, guidance] = ctx.registrations
+    expect(guidance.name).toBe('orchestrator:task-guidance')
+    expect(guidance.order).toBe(601)
     expect(section.name).toBe(DOCTRINE_SECTION_NAME)
     expect(section.name).toBe('orchestrator:doctrine')
     expect(section.order).toBe(DOCTRINE_SECTION_ORDER)
@@ -135,7 +138,7 @@ describe('weir-core', () => {
     open({ header: { origin: 'rewind' } })
     expect(scoped.size).toBe(2)
     expect([...scoped][0]).toEqual({ name: 'weir:custom-mode', order: 640, text: '' })
-    expect(ctx.registrations.map(row => row.name)).toEqual([DOCTRINE_SECTION_NAME, 'orchestrator:custom-instructions'])
+    expect(ctx.registrations.map(row => row.name)).toEqual([DOCTRINE_SECTION_NAME, 'orchestrator:task-guidance', 'orchestrator:custom-instructions'])
     dispose()
     expect(scoped.size).toBe(0)
     expect(ctx.listeners.size).toBe(0)
@@ -225,11 +228,47 @@ describe('weir-core', () => {
   })
 })
 
-it('keeps doctrine stable across progress and changes only the current plan guidance', async t => {
-  const { harness, active } = await import('./helpers/task-execution.js')
-  const h = harness(t, { list: true }), ctx = fakeCtx()
+const guidance = 'orchestrator:task-guidance'
+const question = id => ({ id, source: { kind: 'user' } })
+
+function taskPrompt(t, h, doctrine = DOCTRINE) {
+  const ctx = fakeCtx()
   t.after(apply(ctx))
-  const prompt = () => ctx.variables.get(DOCTRINE_VARIABLE_NAME)({ agent: h.agent })
+  return (overrides = {}) => {
+    const declarations = [...h.tools.values()]
+    const toolStep = { agent: h.agent, declarations, declares: def => declarations.includes(def) }
+    const context = { agent: h.agent, session: h.session, toolStep, ...overrides }
+    const sections = Object.fromEntries(ctx.registrations.map(({ name, text }) =>
+      [name, ctx.variables.get(text.slice(2, -2))(context)]))
+    h.handlers['system-prompt/assemble']?.({}, context, () => {})
+    expect(sections[DOCTRINE_SECTION_NAME]).toBe(doctrine)
+    return sections
+  }
+}
+
+for (const owner of ['Timeline', 'Todo', 'none']) it(`keeps guidance across input admission (owner: ${owner})`, async t => {
+  const list = owner === 'Todo'
+  const h = harness(t, { timeline: !list, list }), render = taskPrompt(t, h)
+  if (list) h.write([{ content: 'verified', status: 'completed' }])
+  if (owner === 'Timeline') {
+    h.tree(); h.patch([active('T')]); h.patch([{ id: 'T', status: 'done' }])
+  }
+  const first = render()
+  expect(first[guidance]).toContain(list ? 'todo_write' : 'timeline_tasks')
+  h.end({ kind: 'completed' })
+  const message = question('followup')
+  h.insert(message); h.start(null)
+  const admitted = render()
+  h.event('step/start', {}); h.event('user/message', message)
+  const next = render()
+  t.diagnostic([first, admitted, next].map(parts => Object.values(parts).map(text => text.length).join('/')).join(' → '))
+  expect(admitted).toEqual(first)
+  expect(next).toEqual(first)
+})
+
+it('keeps doctrine stable across progress and changes only the current plan guidance', async t => {
+  const h = harness(t, { list: true }), render = taskPrompt(t, h)
+  const prompt = () => render()[guidance]
   const original = prompt()
   expect(original).toContain('timeline_tasks')
   expect(original).toContain('status:active')
@@ -243,19 +282,15 @@ it('keeps doctrine stable across progress and changes only the current plan guid
   h.patch([{ id: 'code', status: 'done' }])
   expect(prompt()).toBe(original)
   h.values.plan.pending = true; h.publish('plan')
-  expect(prompt()).not.toContain('timeline_tasks')
-  expect(prompt()).not.toContain('todo_write')
-  expect(prompt()).toContain('approval')
-  expect(original.startsWith(DOCTRINE)).toBe(true)
+  expect(prompt()).toBe('')
+  expect(render()[DOCTRINE_SECTION_NAME]).toContain('approval')
   const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
   expect(patch.match(/Do not mirror an unapproved plan/g)).toHaveLength(2)
 })
 
 it('withdrawn Timeline does not redirect guidance to residual Todo', async t => {
-  const { harness, active } = await import('./helpers/task-execution.js')
-  const h = harness(t, { list: true }), ctx = fakeCtx()
-  t.after(apply(ctx))
-  const prompt = () => ctx.variables.get(DOCTRINE_VARIABLE_NAME)({ agent: h.agent })
+  const h = harness(t, { list: true }), render = taskPrompt(t, h)
+  const prompt = () => render()[guidance]
   h.write(); h.tree(); h.patch([active('T')])
   for (const name of ['timeline_tree', 'timeline_tasks', 'timeline_read', 'timeline_pull']) h.tools.delete(name)
   h.handlers['tools/change']()
@@ -269,9 +304,7 @@ it('withdrawn Timeline does not redirect guidance to residual Todo', async t => 
 })
 
 for (const state of ['stalled', 'blocked', 'failed']) it(`keeps ${state} attribution out of model guidance and handoff`, async t => {
-  const { harness, active } = await import('./helpers/task-execution.js')
-  const h = harness(t, { list: true, config: { maxConsecutive: 1, errorRetryMax: 0 } }), ctx = fakeCtx()
-  t.after(apply(ctx))
+  const h = harness(t, { list: true, config: { maxConsecutive: 1, errorRetryMax: 0 } }), render = taskPrompt(t, h)
   h.write(); h.tree(); h.patch([active('T')])
   if (state === 'failed') h.end()
   else {
@@ -284,13 +317,162 @@ for (const state of ['stalled', 'blocked', 'failed']) it(`keeps ${state} attribu
   expect(h.status().todos).toBe(null)
   expect(h.scope().revoked).toBe(true)
   expect(h.handoff().valid).toBe(false)
-  const prompt = ctx.variables.get(DOCTRINE_VARIABLE_NAME)({ agent: h.agent })
-  expect(prompt).not.toContain('timeline_tasks')
-  expect(prompt).not.toContain('todo_write')
+  expect(render()[guidance]).toBe('')
   if (state === 'blocked') h.tree('B')
   else {
     h.tools.delete('timeline_tasks'); h.handlers['tools/change']()
     h.tools.set('timeline_tasks', { name: 'timeline_tasks' }); h.handlers['tools/change']()
   }
   expect(h.status().source).toBe(null)
+})
+
+it('switches Todo directly to the Timeline default on steer and rejects the old receipt', async t => {
+  const h = harness(t, { list: true }), render = taskPrompt(t, h)
+  const initial = render()
+  expect(initial[guidance]).toContain('timeline_tasks')
+  h.write()
+  expect(render()[guidance]).toContain('todo_write')
+  h.tree()
+  h.patch([active('T')], { beforeResult() {
+    h.insert(question('a'), 'nextStep')
+    expect(render()).toEqual(initial)
+    h.insert(question('b'), 'nextStep')
+  } })
+  expect(h.scope().revoked).toBe(true)
+  expect(h.handoff().valid).toBe(false)
+  expect(render()).toEqual(initial)
+  h.event('step/start', {})
+  for (const message of h.agent.inbox.nextStep.splice(0)) h.event('user/message', message)
+  expect(render()).toEqual(initial)
+  expect(h.scope().tree).toBe(null)
+  await h.boundary()
+  expect(h.steers).toHaveLength(0)
+})
+
+it('keeps guidance without retaining a retry, grant or handoff', async t => {
+  const h = harness(t), render = taskPrompt(t, h)
+  h.tree(); h.patch([active('T')]); h.end()
+  const initial = render()
+  expect(h.status().retrying).toBe(true)
+  h.insert(question('a')); h.insert(question('b'))
+  expect(h.timers[0].cancelled).toBe(true)
+  expect(h.status().source).toBe(null)
+  expect(render()).toEqual(initial)
+  h.timers[0].fire()
+  expect(h.followups).toHaveLength(0)
+  expect(h.scope().revoked).toBe(true)
+  expect(h.handoff().valid).toBe(false)
+})
+
+for (const loss of ['before', 'during', 'definition', 'projection', 'active', 'pending']) {
+  it(`withdraws guidance on real loss without promoting residual Todo: ${loss}`, async t => {
+    const h = harness(t, { list: true }), render = taskPrompt(t, h)
+    h.write(); h.tree(); h.patch([active('T')])
+    expect(render()[guidance]).toContain('timeline_tasks')
+    if (loss !== 'before') h.insert(question('first'))
+    if (loss === 'projection') {
+      h.overrides.timeline = { seq: -1 }; h.publish()
+    } else if (loss === 'active' || loss === 'pending') {
+      h.values.plan[loss] = true; h.publish('plan')
+    } else {
+      if (loss === 'definition') h.tools.set('timeline_tasks', { name: 'timeline_tasks' })
+      else for (const key of h.tools.keys()) if (key.startsWith('timeline_')) h.tools.delete(key)
+      h.handlers['tools/change']()
+    }
+    h.insert(question('again')); h.start(null)
+    expect(render()[guidance]).toBe('')
+    expect(h.handoff().valid).toBe(false)
+    expect(h.scope().revoked).toBe(true)
+  })
+}
+
+it('does not downgrade a queued Timeline default to a residual checklist', async t => {
+  const h = harness(t, { list: true }), render = taskPrompt(t, h)
+  expect(render()[guidance]).toContain('timeline_tasks')
+  h.insert(question('one'))
+  for (const key of h.tools.keys()) if (key.startsWith('timeline_')) h.tools.delete(key)
+  h.handlers['tools/change']()
+  expect(render()[guidance]).toBe('')
+})
+
+for (const late of [false, true]) for (const change of ['removed', 'replaced', 'unchanged']) {
+  it(`checks Timeline across the first queued input before admission: ${late ? 'late mount' : 'present'} then ${change}`, async t => {
+    const h = harness(t, { header: { agentPreset: 'standard' }, list: true }), render = taskPrompt(t, h)
+    const tools = new Map(h.tools)
+    if (late) h.tools.clear()
+    const registry = h.services.agentPresets
+    registry.composedPreset = () => 'weir'
+    registry.serviceFor = () => h.api
+    h.handlers['agent-preset/selected'](h.agent.id, 'weir')
+    if (late) expect(render()[guidance]).toBe('')
+    else expect(render()[guidance]).toContain('timeline_tasks')
+    h.insert(question('first'))
+    if (late) {
+      for (const [key, def] of tools) h.tools.set(key, def)
+      h.handlers['tools/change']()
+      expect(render()[guidance]).toContain('timeline_tasks')
+    }
+    if (change === 'removed') {
+      for (const key of h.tools.keys()) if (key.startsWith('timeline_')) h.tools.delete(key)
+    } else if (change === 'replaced') h.tools.set('timeline_tasks', { name: 'timeline_tasks' })
+    h.handlers['tools/change']()
+    const expected = render()[guidance]
+    if (change === 'unchanged') expect(expected).toContain('timeline_tasks')
+    else expect(expected).toBe('')
+    h.insert(question('again')); h.start(null)
+    expect(render()[guidance]).toBe(expected)
+    expect(h.handoff().valid).toBe(false)
+  })
+}
+it('checks current step identity and definitions without mutating live authorization', async t => {
+  const h = harness(t, { list: true }), render = taskPrompt(t, h)
+  h.tree(); h.patch([active('T')])
+  const before = h.handoff(), initial = render()
+  let changes = 0
+  t.after(h.api.onScopeChange(() => changes++))
+  const declarations = [...h.tools.values()].map(def => def.name === 'timeline_tasks' ? { ...def } : def)
+  expect(render({ toolStep: { agent: h.agent, declarations, declares: def => declarations.includes(def) } })[guidance]).toBe('')
+  expect(render({ toolStep: undefined })[guidance]).toBe('')
+  expect(render({ toolStep: { agent: {}, declarations, declares: () => true } })[guidance]).toBe('')
+  expect(render({ session: { ...h.session } })[guidance]).toBe('')
+  expect(render()).toEqual(initial)
+  expect(h.handoff()).toEqual(before)
+  expect(changes).toBe(0)
+  h.tools.delete('timeline_pull')
+  expect(render()[guidance]).toBe('')
+  expect(changes).toBe(0)
+})
+
+it('isolates mounts even for equal session IDs and honors stop until commit', async t => {
+  const h = harness(t), render = taskPrompt(t, h)
+  const other = harness(t, { timeline: false, list: true }), list = taskPrompt(t, other)
+  const child = harness(t, { header: { delegationDepth: 1 } })
+  expect(taskPrompt(t, child, '')()[guidance]).toBe('')
+  expect(render()[guidance]).toContain('timeline_tasks')
+  const original = list()
+  expect(original[guidance]).toContain('todo_write')
+  other.write(); await other.stop('Need approval')
+  other.insert(question('resume'))
+  expect(list()[guidance]).toBe('')
+  other.start()
+  expect(list()).toEqual(original)
+  expect(other.handoff().task).toBe(null)
+  other.dispose()
+  expect(list()[guidance]).toBe('')
+  expect(render()[guidance]).toContain('timeline_tasks')
+})
+
+for (const list of [false, true]) it(`preserves same-source steering without old work (Todo: ${list})`, t => {
+  const h = harness(t, { timeline: !list, list }), render = taskPrompt(t, h)
+  if (list) h.write()
+  else { h.tree(); h.patch([active('T')]) }
+  const initial = render()
+  expect(initial[guidance]).toContain(list ? 'todo_write' : 'timeline_tasks')
+  h.insert(question('steer'), 'nextStep')
+  const [message] = h.agent.inbox.nextStep.splice(0)
+  expect(render()).toEqual(initial)
+  expect(h.handoff().valid).toBe(false)
+  h.event('step/start', {}); h.event('user/message', message)
+  expect(render()).toEqual(initial)
+  expect(h.handoff().task).toBe(null)
 })
