@@ -12,7 +12,7 @@
 //     `exports` entry, and its target must be inside the `files` whitelist;
 //   - anything else — a bare specifier consumers cannot resolve: fail.
 import { test, expect } from './helpers.js'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 
@@ -129,4 +129,11 @@ test('the guard rejects an unexported or unshipped subpath of this package', () 
   const unshipped = unresolvableRows([{ line: 1, specifier: 'weir-harness/lsp' }], { ...manifest, files: ['lib'] })
   expect(unshipped).toHaveLength(1)
   expect(unshipped[0]).toContain('files whitelist does not ship')
+})
+
+test('the bundle omits retired mode exports, definitions and runtime', () => {
+  expect(Object.keys(manifest.exports).filter(key => key.startsWith('./modes'))).toEqual([])
+  expect(manifest.files.includes('modes')).toBe(false)
+  for (const dir of ['modes', 'src/modes']) expect(existsSync(join(packageRoot, dir))).toBe(false)
+  for (const target of Object.values(manifest.exports)) expect(existsSync(join(packageRoot, target))).toBe(true)
 })

@@ -110,8 +110,7 @@ export function decide(ctx, row, read, opts, phase) {
     return verdict('paused', 'pause')
   }
   const closing = scope.done.length && !scope.eligible.length && !scope.blocked.length && !scope.paused.length
-  const disabled = cut.disabled ? 'mode' : !opts.enabled ? 'disabled' : null
-  if (disabled && !closing) return verdict('disabled', disabled)
+  if (!opts.enabled && !closing) return verdict('disabled', 'disabled')
   if (!scope.tree && !todos?.length) return verdict('idle')
   if (cut.interaction === null) return unknown('interaction')
   if (cut.interaction || row.interactions.size) return wait('interaction')
@@ -132,7 +131,7 @@ export function decide(ctx, row, read, opts, phase) {
   // A shell can compete with a review, but cannot own an accepted result.
   const jobs = runningJobs(ctx, row, true, closing && !facts.review?.length)
   if (facts.unknown || jobs === null) return unknown('evidence')
-  if (disabled && facts.review.length) return verdict('disabled', disabled)
+  if (!opts.enabled && facts.review.length) return verdict('disabled', 'disabled')
   if (phase !== 'status') progress.observe(read, facts)
   const review = [...scope.done, ...scope.eligible].filter(id => facts.review.includes(id))
   const recheck = scope.blocked.filter(id => progress.dependencies.has(id) && facts.recheck.includes(id))

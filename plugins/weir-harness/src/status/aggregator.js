@@ -130,12 +130,7 @@ function readLive(ctx, session, sessionId, options, agents) {
   const context = isWeir ? readStatusProbe('contextGuard', target) : null
   const retrying = todoDriver?.state === 'retrying' || children.some(child => child.status === 'retrying')
   const phase = phaseOf(rootStatus, activeChildrenCount, blockedChildrenCount, state, todoDriver?.state, context?.compactionState)
-  return { presetId, isWeir, target, state, rootStatus, children, activeChildrenCount, blockedChildrenCount, todoDriver, context, retrying: retrying && phase !== 'error_stopped', phase }
-}
-
-/** @param {any} badge */
-function modeBadge(badge) {
-  return typeof badge?.id === 'string' ? { id: badge.id, label: badge.name ?? badge.id } : null
+  return { presetId, isWeir, state, rootStatus, children, activeChildrenCount, blockedChildrenCount, todoDriver, context, retrying: retrying && phase !== 'error_stopped', phase }
 }
 
 /** @param {NotifyState | null} state @param {number} at */
@@ -154,20 +149,17 @@ export async function snapshotSession(ctx, sessionId, options = {}) {
     const [worktree, blackboard] = isWeirPreset(presetOf(ctx, session))
       ? await Promise.all([readStatusDetail('worktree', details), readStatusDetail('blackboard', details)]) : [null, null]
     // Read the current task *after* asynchronous probes: a pause can land during I/O.
-    const { isWeir, presetId, phase, rootStatus, activeChildrenCount, blockedChildrenCount, children, target, state, todoDriver, context } = readLive(ctx, session, sessionId, options)
-    const mode = isWeir ? readStatusProbe('modes', target) : null
+    const { isWeir, presetId, phase, rootStatus, activeChildrenCount, blockedChildrenCount, children, state, todoDriver, context } = readLive(ctx, session, sessionId, options)
     const todos = todoDriver?.source === 'todo' && todoDriver.todos?.total ? { ...todoDriver.todos } : null
     return { sessionId, isWeir, presetId, live: true, phase, rootStatus, activeChildrenCount, blockedChildrenCount, children,
       episode: episodeOf(state, updatedAt), notifyGate: { awaitingChildren: state?.awaitingChildren ?? false, settling: state?.settling ?? false, waitingUser: state?.waitingUser ?? false },
-      telemetry: { mode, todos, todoDriver, context, worktree, blackboard }, updatedAt }
+      telemetry: { todos, todoDriver, context, worktree, blackboard }, updatedAt }
   }
 
   /** @type {any} */
   let observation
   /** @type {string | null} */
   let presetId = null
-  /** @type {ReturnType<typeof modeBadge>} */
-  let mode = null
   /** @type {{ ratio: null, level: 'unknown', compactionState: 'idle', masking: { enabled: false, batchCount: number, maskedCount: number, activeMaskedCount: number, totalShadowedTokens: number, totalReclaimedTokens: number } } | null} */
   let context = null
   try {
@@ -176,7 +168,6 @@ export async function snapshotSession(ctx, sessionId, options = {}) {
     const preset = values?.agentPreset ?? observation?.header?.agentPreset
     presetId = typeof preset === 'string' ? preset : null
     if (isWeirPreset(presetId)) {
-      mode = modeBadge(values?.['weirMode']?.active)
       const summary = values?.[CONTEXT_TRACKER_KEY]?.summary
       if (summary?.maskedCount > 0) context = { ratio: null, level: 'unknown', compactionState: 'idle', masking: { enabled: false, ...summary } }
     }
@@ -185,7 +176,7 @@ export async function snapshotSession(ctx, sessionId, options = {}) {
   return { sessionId, isWeir: isWeirPreset(presetId), presetId, live: false, phase: 'idle', rootStatus: 'cold',
     activeChildrenCount: 0, blockedChildrenCount: 0, children: [], episode: null,
     notifyGate: { awaitingChildren: false, settling: false, waitingUser: false },
-    telemetry: { mode, todos: null, todoDriver: null, context, worktree: null, blackboard: null }, updatedAt }
+    telemetry: { todos: null, todoDriver: null, context, worktree: null, blackboard: null }, updatedAt }
 }
 
 /** @param {Host} ctx @param {readonly string[]} sessionIds @param {Pick<SnapshotOptions, 'notifyState'>} [options] */

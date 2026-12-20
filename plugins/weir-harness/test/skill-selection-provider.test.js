@@ -1,4 +1,6 @@
 import { test, expect } from './helpers.js'
+import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import { join } from 'node:path'
@@ -409,4 +411,29 @@ test('an unreadable policy fails closed on reads; an explicit empty selection is
   expect(result.candidates).toEqual([])
   expect(emptied.provider.status().error).toBe(null)
   expect(await emptied.provider.get(user)).toBeUndefined()
+})
+
+test('selected bundle skills preserve conditional tracking and verification rules', async () => {
+  const root = fileURLToPath(new URL('../skills/', import.meta.url))
+  const roots = await resolveSkillRoots({ includeDefaultRoots: false, customSkillDirs: [root] })
+  const inventory = (_options, previous) => discoverSkillInventory({ roots, previous, machineId: 'local' })
+  const { candidates } = await inventory()
+  const provider = createSkillSelectionProvider({ control: { invalidate() {} }, inventory, readSelection: async () => candidates.map(row => row.identity) })
+  const options = { cwd: root }
+  const selected = await provider.list(options)
+  assert.equal(selected.complete, true)
+  for (const [name, evidence] of [
+    ['deep-work', 'TESTS ALONE NEVER PROVE DONE'],
+    ['refactor', 'Post-step verification (MANDATORY)'],
+    ['remove-ai-slops', 'Lock behavior with regression tests (non-negotiable)'],
+  ]) {
+    const candidate = selected.candidates.find(row => row.name === name && row.selected)
+    const { content } = await provider.get(candidate, options)
+    const text = content.replace(/\s+/g, ' ')
+    assert.ok(text.includes(evidence))
+    assert.match(text, /one tracker.*current owner.*prefer Timeline if writable, otherwise Todo if writable/)
+    assert.match(text, /Never mirror between them.*neither writable/)
+    assert.match(text, /Plan mode wait for approval.*Workers report evidence to the parent/)
+    assert.doesNotMatch(text, /todo_write|timeline_(tree|tasks)/)
+  }
 })

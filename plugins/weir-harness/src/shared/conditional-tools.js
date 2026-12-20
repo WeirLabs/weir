@@ -3,23 +3,17 @@
 // An inclusion callback must never call ctx.tools (RC1 rejects recursive root reads);
 // execution-time checks run outside composition and verify current permission + guards.
 
-export function modeAllows(ctx, agent, name) {
-  const presets = ctx.get?.('agentPresets')
-  const modes = presets?.serviceFor?.(agent, 'weirModes') ?? ctx.get?.('weirModes')
-  return typeof modes?.toolAllowedFor === 'function' ? modes.toolAllowedFor(agent, name) !== false : true
-}
-
 /**
  * Include a set of conditionally visible tools on `tools` (defaults to `ctx.tools`).
- * Each definition is evaluated per-agent by `allowed(agent, name)` AND mode policy;
+ * Each definition is evaluated per-agent by `allowed(agent, name)`;
  * execution re-checks the same predicate before invoking the underlying tool.
  *
  * @param {any} ctx
  * @param {Array<any>} definitions
  * @param {(agent: any, name: string) => boolean} allowed
- * @param {{ tools?: any, checkMode?: boolean }} [options]
+ * @param {{ tools?: any }} [options]
  */
-export function includeConditionalTools(ctx, definitions, allowed, { tools = ctx.tools, checkMode = true } = {}) {
+export function includeConditionalTools(ctx, definitions, allowed, { tools = ctx.tools } = {}) {
   let closed = false
   const entries = new Map()
   for (const tool of definitions) {
@@ -27,7 +21,7 @@ export function includeConditionalTools(ctx, definitions, allowed, { tools = ctx
       ...tool,
       async execute(args, exec) {
         const agent = exec?.agent
-        if (closed || !agent?.session || !isAdmitted(agent, tool.name)) {
+        if (!isAdmitted(agent, tool.name)) {
           throw new Error(`Tool "${tool.name}" is not available for this session.`)
         }
         return tool.execute(args, exec)
@@ -39,9 +33,7 @@ export function includeConditionalTools(ctx, definitions, allowed, { tools = ctx
   function isAdmitted(agent, name) {
     if (closed || !agent?.session) return false
     try {
-      if (allowed(agent, name) !== true) return false
-      if (checkMode && !modeAllows(ctx, agent, name)) return false
-      return true
+      return allowed(agent, name) === true
     } catch {
       return false
     }

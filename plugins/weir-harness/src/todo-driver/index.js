@@ -148,7 +148,7 @@ export function apply(ctx, config = {}) {
     try { row.scope.finish(exec, result) } catch { row.scope.interrupt() }
   })
   disposers.push(ctx.sessionProjections.onChanged?.((session, key) => {
-    if (!['timeline', 'plan', 'weirMode', 'todos', 'userQuestions'].includes(key)) return
+    if (!['timeline', 'plan', 'todos', 'userQuestions'].includes(key)) return
     const row = bySession(session)
     if (!row) return
     const cut = row.scope.sample()
@@ -352,7 +352,7 @@ export function apply(ctx, config = {}) {
     if (!row || row.session !== session || session.id !== sessionId) return null
     const read = row.scope.inspect()
     const { source, todos, scope } = read
-    const retrying = !!row.ticket && !read.problem && !read.cut.disabled && read.cut.planning === false
+    const retrying = !!row.ticket && !read.problem && read.cut.planning === false
     const { state, reason } = retrying ? { state: 'retrying', reason: 'provider' } : decision(row, read, 'status')
     const { armed, consecutive, stopReason, errorStreak } = row.budget
     return { enabled: opts.enabled, armed, consecutive, maxConsecutive: opts.maxConsecutive,

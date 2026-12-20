@@ -159,7 +159,7 @@ export function createScope(ctx, agent, invalidate) {
     previous = cut
     if (prior) {
       const changed = !same(prior.definitions, cut.definitions) || prior.todo !== cut.todo
-      const policy = cut.planning !== prior.planning || cut.disabled !== prior.disabled
+      const policy = cut.planning !== prior.planning
       if (changed || policy) staleStep = true
       if (policy || changed || prior.view && !cut.view || targetChanged(interruptedTree, tree)) escalationEpoch = token()
       if (lost || cut.planning !== false && owner) revoke(cut.planning ? 'plan' : 'source')

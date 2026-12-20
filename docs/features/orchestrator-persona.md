@@ -22,7 +22,7 @@ Weir 会话的主 agent 不是泛泛的聊天助手，而是用户的单一协�
 
 - 模块：`weir-harness/core` + 预设 persona 行。
 - 系统提示词三段：persona 前缀（Orchestrator 身份，英文模板）+ 专属 section `orchestrator:doctrine`（order 600，位于 persona 之后、工具清单之前）+ 委托目标指引 section `orchestrator:delegate-targets`（order = doctrine + 10，紧随 doctrine）。两种 Weir 预设都有这三段。
-- 两种主预设按[当前来源](todo-continuation.md)提供简短指引，不把动态进度写进常驻协作纪律。宿主把变动的系统段追加到历史，切换后以最新的协作段为准，不抹除历史消息。`deep-work`、`refactor` 和 `remove-ai-slops` 直接加载或固定为模式时同样不双写。原生 Plan 只通过 `exit_plan_mode` 送审，未批准的计划不转成实施任务。
+- 两种主预设按[当前来源](todo-continuation.md)提供简短指引，不把动态进度写进常驻协作纪律。宿主把变动的系统段追加到历史，切换后以最新的协作段为准，不抹除历史消息。`deep-work`、`refactor` 和 `remove-ai-slops` 加载时同样不双写。原生 Plan 只通过 `exit_plan_mode` 送审，未批准的计划不转成实施任务。
 - doctrine 的路由判据：`Start with DIRECT`；DIRECT 覆盖任意规模的紧耦合工作，SINGLE 只承接已有具体委派收益的单一有界任务，FAN-OUT 只承接并行执行本身有收益且子代上下文可丢弃的独立部分，PIPELINE 仍要求读取并验证每个前置结果后再派发后继。`disjoint write scopes` 在委派收益成立之后作为并发写入安全检查，不能反向证明应该委派。
 - 协作纪律包括：普通前台批量并发、按输入顺序报告结果、单项失败不取消兄弟项；等待结算时结束回合；核验证据后更新任务；提示词契约（TASK/DELIVERABLE/SCOPE/VERIFY/STOP WHEN）；按需拉取后台报告；区分可续聊和一次性委派；管理上下文压力；遵守核心品味卡，重大权衡前按需 `taste_recall`，低风险可逆选择沿用偏好并一句话说明，显式记住走 `taste_remember`；优先使用 `hash_edit`；理解监督报告、组结算及 `resume_agent` / `terminate_agent` 裁决。
 - 委托目标指引由 **delegate 插件**注册（类别注册表与设置覆盖层都在它手里，core 无需新增跨插件服务）：section 文本是静态英文模板，内嵌变量 `{{weir_delegate_targets}}`，由 DSH 在**每次提示词装配**时调用 provider 求值——因此设置提交在同一进程内即刻改变模型看到的目标集合，无需重启或重建会话。清单渲染下沉到纯模块 `src/delegate/targets.js`（启用过滤、注册表顺序、空集合兜底）。主 agent 渲染原文；delegated child 的 provider 返回空串，目标指引与 doctrine 都不进入子代系统提示词。

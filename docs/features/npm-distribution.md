@@ -25,7 +25,7 @@ Weir 以 `weir-harness` 包发布到公共 npm registry。DSH 的插件管理原
 
 - `dsh.bundle.patch` 指向 `cordis.patch.yml`——DSH 认定 bundle 的唯一必需字段。
 - `engines.dsh` 与 `peerDependencies["@deepseek-ai/dsh"]` 声明相同的兼容区间。范围取显式上下界，包含支持的 rc 下限；实测版本见[兼容性矩阵](../compatibility.md)。
-- `files` 白名单包括 `src/`、`lib/`、`skills/`、`modes/`、`cordis.patch.yml`、`whitelist-defaults.json` 与 `icon.svg`；包内 README 由 npm 自动附带，第三方声明随 `src/` 入包。
+- `files` 白名单包括 `src/`、`lib/`、`skills/`、`cordis.patch.yml`、`whitelist-defaults.json` 与 `icon.svg`；包内 README 由 npm 自动附带，第三方声明随 `src/` 入包。
 - `prepack` 钩子串联 `check && test && build`，保证 GitHub 发布工作流的 `npm publish` 与发布前 `npm/pnpm pack` 验证都产出含新鲜构建 client 的 tarball。
 - 禁止 `dependencies`/`devDependencies` 引入 `@deepseek-ai/*`（AGENTS.md §3.8）：DSH profile 的 pnpm 配置 `autoInstallPeers: false`，peer 只作闸门不作拉取。
 

@@ -11,7 +11,7 @@ function host(t) {
   const mounts = [], agents = new Map()
   const broadcast = (...args) => mounts.forEach(m => m.events.emit(...args))
   const registry = { composedPreset: ctx => ctx.presetId, serviceFor: (agent, key) => agent.owner?.[key] }
-  async function mount(presetId) {
+  function mount(presetId, enabled = true) {
     const events = new EventEmitter(), owner = { events, presetId }
     mounts.push(owner)
     owner.dispose = apply({
@@ -20,7 +20,7 @@ function host(t) {
       tools: { register() {}, get: (name, agent) => agent.ctx.tools.get(name, agent) },
       sessionProjections: {},
       on(event, fn) { events.on(event, fn); return () => events.off(event, fn) },
-    }, { enabled: false })
+    }, { enabled })
     t.after(owner.dispose)
     return owner
   }
@@ -30,7 +30,6 @@ function host(t) {
     const visible = () => defs.filter(({ name }) => !hidden.has(name))
     const change = () => broadcast('tools/change')
     const tools = {
-      getAll: scope => scope ? visible() : defs,
       get: name => visible().find(def => def.name === name),
       guard(fn) { guards.add(fn); return () => guards.delete(fn) },
     }
@@ -65,7 +64,7 @@ function host(t) {
 for (const from of ['weir', 'weir-creative']) {
   test(`blank session switching from ${from} can call the newly advertised task tools`, async t => {
     const h = host(t)
-    const weir = await h.mount('weir'), creative = await h.mount('weir-creative')
+    const weir = h.mount('weir'), creative = h.mount('weir-creative')
     const a = h.create('main', from === 'weir' ? weir : creative)
     a.select(from === 'weir' ? creative : weir)
     assert.deepEqual(a.names(), [...tasks, 'write'])
@@ -77,7 +76,7 @@ for (const from of ['weir', 'weir-creative']) {
 
 test('refresh preserves current grants and revocations; same-name revision replaces them only for its session', async t => {
   const h = host(t)
-  const original = await h.mount('weir'), replacement = await h.mount('weir')
+  const original = h.mount('weir'), replacement = h.mount('weir')
   const a = h.create('main', original), b = h.create('other', original)
   const old = await a.step(), other = await b.step()
   a.hidden.add('timeline_pull'); a.change()
@@ -99,7 +98,7 @@ test('refresh preserves current grants and revocations; same-name revision repla
 
 for (const name of tasks) {
   test(`${name} loses its grant across hide/restore, even with continuation disabled`, async t => {
-    const h = host(t), owner = await h.mount('weir')
+    const h = host(t), owner = h.mount('weir', false)
     const a = h.create('main', owner)
     const old = await a.step()
     assert.equal(old(name), `ran ${name}`)
@@ -114,7 +113,7 @@ for (const name of tasks) {
 }
 
 test('same-name replacement revokes a grant even when the original returns', async t => {
-  const h = host(t), a = h.create('main', await h.mount('weir'))
+  const h = host(t), a = h.create('main', h.mount('weir'))
   const old = await a.step(), original = a.defs[0]
   a.defs[0] = { ...original }; a.change()
   a.defs[0] = original; a.change()
@@ -122,7 +121,7 @@ test('same-name replacement revokes a grant even when the original returns', asy
 })
 
 test('selection, departure and disposal leave no inherited task guard', async t => {
-  const h = host(t), owner = await h.mount('weir'), a = h.create('main')
+  const h = host(t), owner = h.mount('weir'), a = h.create('main')
   assert.equal(a.guards.size, 0)
   a.select(owner)
   const old = await a.step()
@@ -136,10 +135,22 @@ test('selection, departure and disposal leave no inherited task guard', async t 
 })
 
 test('unmount releases the guard and the selection listener', async t => {
-  const h = host(t), owner = await h.mount('weir'), a = h.create('main', owner)
+  const h = host(t), owner = h.mount('weir'), a = h.create('main', owner)
   assert.equal(a.guards.size, 1)
   owner.dispose()
   a.select(owner)
   assert.equal(a.guards.size, 0)
   assert.equal(owner.events.listenerCount('agent-preset/selected'), 0)
+})
+
+test('dispatch requires the declared definition and never adds a late tool', async t => {
+  const h = host(t), a = h.create('main', h.mount('weir'))
+  a.hidden.add('todo_write')
+  const execute = await a.step()
+  a.hidden.clear(); a.change()
+  assert.match(execute('todo_write'), /expired/)
+  a.defs[0] = { ...a.defs[0] }
+  assert.match(execute(a.defs[0].name), /expired/)
+  assert.equal(execute('write'), 'ran write')
+  assert.equal((await a.step())('todo_write'), 'ran todo_write')
 })

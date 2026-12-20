@@ -205,10 +205,6 @@
     # reads). Headless has no typert gateway, so the row proves the designed
     # inert path (warn + never break the composition); the direct-call probe
     # below mirrors the service for the capability-remote scenario only.
-    - id: weir-modes-remote
-      name: 'weir-harness/modes-remote'
-      inject: [typert, sessionQuery]
-      disabled: !!js process.env.WEIR_IT_MODES !== '1'
     - id: weir-it-capability-remote
       name: 'weir-harness/capability-remote'
       disabled: !!js "!(process.env.WEIR_IT_CAPABILITY_REMOTE === '1' || process.env.WEIR_IT_CAPABILITY_DUAL === '1' || process.env.WEIR_IT_CUSTOM_SKILL_PATHS === '1')"
@@ -256,7 +252,6 @@
         weirTaskExecution: true
         weirWorktreeLanes: true
         weirBlackboard: true
-        weirModes: true
       config:
         - id: weir-it-compaction
           name: cordis:group
@@ -266,10 +261,6 @@
               name: '@deepseek-ai/dsh-compaction-basic'
             - id: weir-it-context-guard
               name: 'weir-harness/context-guard'
-        - id: modes
-          name: 'weir-harness/modes'
-          config:
-            presetId: weir
         - id: weir-it-worktree
           name: 'weir-harness/worktree'
         - id: weir-it-delegate

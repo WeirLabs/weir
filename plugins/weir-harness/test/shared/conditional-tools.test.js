@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { includeConditionalTools } from '../../src/shared/conditional-tools.js'
 
-function mount(allowed, services = {}, options) {
+function mount(allowed) {
   let registry
   let removals = 0
   const tools = {
@@ -11,7 +11,7 @@ function mount(allowed, services = {}, options) {
       return () => { removals++ }
     },
   }
-  const ctx = { tools, get: key => services[key] }
+  const ctx = { tools }
   const calls = []
   const definitions = ['read', 'write'].map(name => ({
     name,
@@ -20,7 +20,7 @@ function mount(allowed, services = {}, options) {
       return 'done'
     },
   }))
-  const { dispose } = includeConditionalTools(ctx, definitions, allowed, options)
+  const { dispose } = includeConditionalTools(ctx, definitions, allowed)
   return { registry, calls, dispose, removals: () => removals }
 }
 
@@ -48,35 +48,9 @@ test('a throwing predicate hides just that tool, not its siblings', () => {
   assert.deepEqual(registry.getAll(agent).map(tool => tool.name), ['write'])
 })
 
-test('preset modes override host modes only for the scoped agent', () => {
-  const scoped = { session: {} }
-  const other = { session: {} }
-  const preset = { toolAllowedFor: (agent, name) => agent === scoped && name === 'read' }
-  const { registry } = mount(() => true, {
-    agentPresets: { serviceFor: (agent, key) => agent === scoped && key === 'weirModes' ? preset : undefined },
-    weirModes: { toolAllowedFor: (_agent, name) => name === 'write' },
-  })
-  assert.equal(registry.get('read', scoped).name, 'read')
-  assert.equal(registry.get('write', scoped), undefined)
-  assert.deepEqual(registry.getAll(scoped).map(tool => tool.name), ['read'])
-  assert.equal(registry.get('read', other), undefined)
-  assert.deepEqual(registry.getAll(other).map(tool => tool.name), ['write'])
-})
-
-test('checkMode: false bypasses mode denial but not the predicate', async () => {
-  const { registry } = mount((_agent, name) => name === 'read', {
-    weirModes: { toolAllowedFor: () => false },
-  }, { checkMode: false })
-  const agent = { session: {} }
-  assert.deepEqual(registry.getAll(agent).map(tool => tool.name), ['read'])
-  assert.equal(await registry.get('read', agent).execute({}, { agent }), 'done')
-})
-
-test('cached tools recheck permission, mode and session before forwarding a call', async () => {
-  const agent = { session: {}, permitted: true, modeAllowed: true }
-  const { registry, calls } = mount(a => a.permitted, {
-    weirModes: { toolAllowedFor: a => a.modeAllowed },
-  })
+test('cached tools recheck permission and session before forwarding a call', async () => {
+  const agent = { session: {}, permitted: true }
+  const { registry, calls } = mount(a => a.permitted)
   const tool = registry.get('write', agent)
   const args = { text: 'hello' }
   const exec = { agent }
@@ -84,9 +58,6 @@ test('cached tools recheck permission, mode and session before forwarding a call
   agent.permitted = false
   await assert.rejects(tool.execute(args, exec), /not available/)
   agent.permitted = true
-  agent.modeAllowed = false
-  await assert.rejects(tool.execute(args, exec), /not available/)
-  agent.modeAllowed = true
   await assert.rejects(tool.execute(args, { agent: { ...agent, session: undefined } }), /not available/)
   assert.deepEqual(calls, [{ name: 'write', args, exec }])
 })
