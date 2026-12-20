@@ -395,9 +395,8 @@ it('does not downgrade a queued Timeline default to a residual checklist', async
   expect(render()[guidance]).toBe('')
 })
 
-for (const change of ['removed', 'replaced', 'unchanged', 'late mount']) {
-  it(`checks Timeline across the first queued input before admission: ${change}`, async t => {
-    const late = change === 'late mount'
+for (const late of [false, true]) for (const change of ['removed', 'replaced', 'unchanged']) {
+  it(`checks Timeline across the first queued input before admission: ${late ? 'late mount' : 'present'} then ${change}`, async t => {
     const h = harness(t, { header: { agentPreset: 'standard' }, list: true }), render = taskPrompt(t, h)
     const tools = new Map(h.tools)
     if (late) h.tools.clear()
@@ -408,14 +407,20 @@ for (const change of ['removed', 'replaced', 'unchanged', 'late mount']) {
     if (late) expect(render()[guidance]).toBe('')
     else expect(render()[guidance]).toContain('timeline_tasks')
     h.insert(question('first'))
+    if (late) {
+      for (const [key, def] of tools) h.tools.set(key, def)
+      h.handlers['tools/change']()
+      expect(render()[guidance]).toContain('timeline_tasks')
+    }
     if (change === 'removed') {
       for (const key of h.tools.keys()) if (key.startsWith('timeline_')) h.tools.delete(key)
     } else if (change === 'replaced') h.tools.set('timeline_tasks', { name: 'timeline_tasks' })
-    else if (late) for (const [key, def] of tools) h.tools.set(key, def)
     h.handlers['tools/change']()
+    const expected = render()[guidance]
+    if (change === 'unchanged') expect(expected).toContain('timeline_tasks')
+    else expect(expected).toBe('')
     h.insert(question('again')); h.start(null)
-    if (late || change === 'unchanged') expect(render()[guidance]).toContain('timeline_tasks')
-    else expect(render()[guidance]).toBe('')
+    expect(render()[guidance]).toBe(expected)
     expect(h.handoff().valid).toBe(false)
   })
 }

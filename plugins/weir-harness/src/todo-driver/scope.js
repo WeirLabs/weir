@@ -60,7 +60,7 @@ export function createScope(ctx, agent, invalidate) {
   let terminal = null
   // A queued input retires execution immediately. Remember only which source
   // must remain valid until admission, never the grant or its prompt text.
-  // undefined until captured (tools may mount late); null after a veto, until reset.
+  // undefined outside the queue, false awaiting late tools, a source once captured, null after veto.
   let queuedSource
   function sourceLost(source, cut) {
     if (source === 'timeline') return !cut.view || !same(previous.definitions, cut.definitions)
@@ -118,7 +118,7 @@ export function createScope(ctx, agent, invalidate) {
     // The first insertion can precede any committed input or tool registration.
     if (queued && queuedSource === undefined) {
       if (currentSource(previous) && previous.planning === false) queuedSource = preferred(previous)
-      else if (input) queuedSource = null
+      else queuedSource = input ? null : false
     }
     input = false
     terminal = kind === 'terminal' && owner ? { source: owner, id: grant?.id, createdAt: grant?.createdAt } : null
@@ -165,7 +165,10 @@ export function createScope(ctx, agent, invalidate) {
       }
       knownControls = ids
     }
-    if (queuedSource && (cut.planning !== false || sourceLost(queuedSource, cut) || targetChanged(interruptedTree, tree))) {
+    // Compare a captured source before advancing previous, including same-name replacements.
+    if (queuedSource === false) {
+      if (cut.planning === false && currentSource(cut)) queuedSource = preferred(cut)
+    } else if (queuedSource && (cut.planning !== false || sourceLost(queuedSource, cut) || targetChanged(interruptedTree, tree))) {
       queuedSource = null
     }
     const lost = sourceLost(owner, cut)
