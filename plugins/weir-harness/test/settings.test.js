@@ -25,6 +25,12 @@ describe('settings Config schema', () => {
     expect(typeof result.value).toBe('object')
   })
 
+  it('rejects non-string Orchestrator instructions instead of coercing them', () => {
+    for (const orchestratorInstructions of [true, 42, {}, ['text'], null]) {
+      expect(validate({ orchestratorInstructions }).issues?.[0].path).toEqual(['orchestratorInstructions'])
+    }
+  })
+
   it('accepts a fully-populated config', () => {
     const result = validate({
       intentGateClassifier: 'llm',
@@ -159,6 +165,18 @@ describe('settings plugin apply', () => {
     expect(provided[0].name).toBe('weirSettings')
     expect(service.get('todoDriver')).toEqual({ maxConsecutive: 3 })
     expect(service.get('intentGate')).toBe(undefined)
+  })
+
+  it('reads the current literal Orchestrator instructions after volatile edits and reset', () => {
+    const validate = raw => Config['~standard'].validate(raw).value
+    const config = validate({})
+    const { service } = harness(config)
+    expect(service.get('core')).toBeUndefined()
+    for (const instructions of ['  先说结论\n\n  `{{model}}`  ', 'B', ' \n', '', undefined]) {
+      const next = validate(instructions === undefined ? {} : { orchestratorInstructions: instructions })
+      updateVolatile(config.orchestratorInstructions, next.orchestratorInstructions)
+      expect(service.get('core')).toEqual(instructions === undefined ? undefined : { instructions })
+    }
   })
 
   it('publishes live observation masking settings without filling in unset keys', () => {

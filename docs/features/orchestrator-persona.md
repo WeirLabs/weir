@@ -16,12 +16,17 @@ Weir 会话的主 agent 不是泛泛的聊天助手，而是用户的单一协�
 
 ## 配置
 
-本特性无配置项。
+在[设置 → Weir](settings-page.md)主页面填写「主代理自定义指令」，例如「比较方案时，先列出已验证的证据，再说明最大的未知项」。同一 profile 的 `weir` 与 `weir-creative` 主会话跨工作区共享此设置。子代理、侧会话和非 Weir 预设不自动继承。它不替代项目指令或技能，不占品味卡预算，关闭偏好学习后仍生效。
+
+`orchestratorInstructions` 是可选的多行字符串，无默认正文。Markdown 缩进、空行和 `{{model}}` 等字面文本都会保留。**正文会发送给模型，可能留在会话历史中，请勿填写密钥或其他秘密。**
+
+已加载支持此功能的预设后，保存成功即从下一次提示词装配生效，无需重启。恢复、主会话分叉和压缩重建也以新装配读取的值为准。清空、只留空白或恢复默认并保存，会撤回当前指令，不会清除历史、唤醒会话或改变已装配的请求及其重试。
 
 ## 设计细节
 
 - 模块：`weir-harness/core` + 预设 persona 行。
-- 系统提示词三段：persona 前缀（Orchestrator 身份，英文模板）+ 专属 section `orchestrator:doctrine`（order 600，位于 persona 之后、工具清单之前）+ 委托目标指引 section `orchestrator:delegate-targets`（order = doctrine + 10，紧随 doctrine）。两种 Weir 预设都有这三段。
+- 两种 Weir 预设都有 persona 前缀（Orchestrator 身份，英文模板）、`orchestrator:doctrine`（order 600）和委托目标指引 `orchestrator:delegate-targets`（order 610）。
+- `orchestrator:custom-instructions`（order 650）单独读取 `weirSettings.get('core')` 的 `instructions`，用英文标明补充内容的起止。无主会话身份、服务缺席或未配置有效正文时，同一来源返回空串。宿主比较已提交内容，按需更新或撤回；未提交的装配不消耗变更。此段不读取旧模式文件，与旧模式的撤回相互独立。
 - 两种主预设按[当前来源](todo-continuation.md)提供简短指引，不把动态进度写进常驻协作纪律。宿主把变动的系统段追加到历史，切换后以最新的协作段为准，不抹除历史消息。`deep-work`、`refactor` 和 `remove-ai-slops` 加载时同样不双写。原生 Plan 只通过 `exit_plan_mode` 送审，未批准的计划不转成实施任务。
 - doctrine 的路由判据：`Start with DIRECT`；DIRECT 覆盖任意规模的紧耦合工作，SINGLE 只承接已有具体委派收益的单一有界任务，FAN-OUT 只承接并行执行本身有收益且子代上下文可丢弃的独立部分，PIPELINE 仍要求读取并验证每个前置结果后再派发后继。`disjoint write scopes` 在委派收益成立之后作为并发写入安全检查，不能反向证明应该委派。
 - 协作纪律包括：普通前台批量并发、按输入顺序报告结果、单项失败不取消兄弟项；等待结算时结束回合；核验证据后更新任务；提示词契约（TASK/DELIVERABLE/SCOPE/VERIFY/STOP WHEN）；按需拉取后台报告；区分可续聊和一次性委派；管理上下文压力；遵守核心品味卡，重大权衡前按需 `taste_recall`，低风险可逆选择沿用偏好并一句话说明，显式记住走 `taste_remember`；优先使用 `hash_edit`；理解监督报告、组结算及 `resume_agent` / `terminate_agent` 裁决。
@@ -30,6 +35,7 @@ Weir 会话的主 agent 不是泛泛的聊天助手，而是用户的单一协�
 
 ## 边界与失败语义
 
+- 补充文字只影响模型判断，不会执行其中的命令，也不配置原生 Plan、权限、工具、模型路由、委派、Worktree 或任务续推。执行限制仍由各自的模块强制实施。
 - doctrine 是英文提示词行为指导，不是运行时“是否允许委派”的硬门；硬保证由对应模块提供（如只读代理的写拒绝由 delegate 模块强制）。mock 集成场景只证明提示词内容、真实装配与子代抑制，不构成真实模型质量或成本改善的 benchmark。
 - 非 Weir 预设的会话**保证**不含 doctrine section。
 - 指引小节只列**启用**目标；某个集合全停用时输出兜底文案（provider 恒返回字符串——DSH 对未注册变量与未定义引用在装配期是响亮失败）。
@@ -37,6 +43,7 @@ Weir 会话的主 agent 不是泛泛的聊天助手，而是用户的单一协�
 ## 测试
 
 - 单元测试：`test/core.test.js` 经公共 `DOCTRINE` seam 钉住主循环优先、四类具体收益、FAN-OUT 的独立并行收益、PIPELINE 前置验证和 disjoint-scope 安全定位，同时证明旧的 trivial-only DIRECT 与默认 fan-out 文案消失；section 注册、排序和 delegated-child 空渲染断言保持不变。
+- `test/settings-fields.test.js`、`test/settings.test.js` 和 `test/core.test.js` 覆盖字段与校验、即时更新、原文保留、主会话隔离、撤回与卸载。
 - 单元测试补充：`test/targets.test.js` 覆盖启用过滤、注册表顺序、空集合与全停用兜底、模板只引用已注册变量，并经真实 `DEFAULT_CATEGORIES.quick` 验证目标清单不再推销“每个可拆片都 fan out”。
 - 集成测试：`child-prompt` 断言父请求仍可见 doctrine 与目标指引，子代首请求仍无 `Orchestration Doctrine`/`Delegation targets`/`Worktree lanes`；`delegate` 断言 quick 只在委派收益成立之后适用。
 - 生产预设与并发联合回归：`preset-delegation-surface` 在 `weir`/`weir-creative` 的真实请求中检查新判据及既有并发/部分失败提示；`delegate-parallel` 用两个真实子会话的因果握手证明已选择的普通前台 fan-out 确实并发。

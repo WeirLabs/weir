@@ -18,11 +18,11 @@ function fakeCtx() {
     systemPrompt: {
       section(section) {
         registrations.push(section)
-        return () => {}
+        return () => registrations.splice(registrations.indexOf(section), 1)
       },
       variable(name, provider) {
         variables.set(name, provider)
-        return () => {}
+        return () => variables.delete(name)
       },
     },
   }
@@ -37,7 +37,7 @@ describe('weir-core', () => {
   it('registers the doctrine section with its canonical placement', () => {
     const ctx = fakeCtx()
     const dispose = apply(ctx)
-    expect(ctx.registrations).toHaveLength(1)
+    expect(ctx.registrations).toHaveLength(2)
     const [section] = ctx.registrations
     expect(section.name).toBe(DOCTRINE_SECTION_NAME)
     expect(section.name).toBe('orchestrator:doctrine')
@@ -54,6 +54,56 @@ describe('weir-core', () => {
     expect(doctrine({ agent: { session: { header: { delegationDepth: 1 } } } })).toBe('')
     expect(doctrine({ agent: { session: { header: { delegationDepth: 2 } } } })).toBe('')
     expect(typeof dispose).toBe('function')
+  })
+
+  it('updates and withdraws one literal supplemental section per main session assembly', () => {
+    const ctx = fakeCtx()
+    let instructions
+    ctx.get = name => name === 'weirSettings' ? { get: key => key === 'core' ? { instructions } : undefined } : undefined
+    const dispose = apply(ctx)
+    const main = { session: { header: { id: 'main' } } }
+    const section = ctx.registrations.find(row => row.name === 'orchestrator:custom-instructions')
+    expect(section).toEqual({ name: 'orchestrator:custom-instructions', order: 650, text: '{{weir_orchestrator_instructions}}' })
+    const render = ctx.variables.get('weir_orchestrator_instructions')
+    expect(render(main)).toBe('')
+    instructions = '    先写 `{{model}}`\n\n  - {{unknown_variable}}  \n'
+    const first = render(main)
+    expect(first).toContain(`\n${instructions}\n`)
+    expect(first).toContain('Supplemental instructions from the user')
+    expect(render(main)).toBe(first)
+    expect(render({ agent: { session: { header: { id: 'fork', origin: 'rewind' } } } })).toBe(first)
+    instructions = 'Only current guidance'
+    expect(render(main)).toContain(instructions)
+    expect(render(main)).not.toContain('{{model}}')
+    expect(ctx.variables.get(DOCTRINE_VARIABLE_NAME)(main)).toBe(DOCTRINE)
+    for (instructions of ['', ' \t\n', undefined, 123]) expect(render(main)).toBe('')
+    dispose()
+    expect(ctx.registrations).toHaveLength(0)
+    expect(ctx.variables.size).toBe(0)
+  })
+
+  it('does not read instructions outside a main session or share them between profiles', t => {
+    const ctx = fakeCtx(), other = fakeCtx()
+    let reads = 0
+    ctx.get = () => { reads++; return { get: () => ({ instructions: 'Profile A' }) } }
+    t.after(apply(ctx))
+    t.after(apply(other))
+    const render = ctx.variables.get('weir_orchestrator_instructions')
+    for (const context of [undefined, {}, { session: {} }, { agent: {} }]) expect(render(context)).toBe('')
+    expect(render({ session: { header: {} } })).toBe('')
+    for (const flags of [{ delegationDepth: 1 }, { delegationDepth: 2 }, { origin: 'subagent' }, { origin: 'side' }]) {
+      const session = { header: { id: 'child', ...flags } }
+      expect(render({ session })).toBe('')
+      expect(render({ agent: { session } })).toBe('')
+    }
+    expect(reads).toBe(0)
+    const main = { session: { header: { id: 'main', delegationDepth: 0 } } }
+    expect(render(main)).toContain('Profile A')
+    const renderOther = other.variables.get('weir_orchestrator_instructions')
+    expect(renderOther(main)).toBe('')
+    other.get = () => ({ get: () => ({ instructions: 'Profile B' }) })
+    expect(renderOther(main)).toContain('Profile B')
+    expect(renderOther(main)).not.toContain('Profile A')
   })
 
   it('retracts only committed nonempty instructions on the affected main Agent', () => {
@@ -75,6 +125,7 @@ describe('weir-core', () => {
     open({ nodes: [] })
     open({ text: '' })
     open({ name: 'unrelated', text: 'weir:custom-mode' })
+    open({ name: 'orchestrator:custom-instructions' })
     open({ needsRebuild: true })
     open({ header: { origin: 'subagent' } })
     open({ header: { delegationDepth: 1 } })
@@ -84,7 +135,7 @@ describe('weir-core', () => {
     open({ header: { origin: 'rewind' } })
     expect(scoped.size).toBe(2)
     expect([...scoped][0]).toEqual({ name: 'weir:custom-mode', order: 640, text: '' })
-    expect(ctx.registrations).toHaveLength(1)
+    expect(ctx.registrations.map(row => row.name)).toEqual([DOCTRINE_SECTION_NAME, 'orchestrator:custom-instructions'])
     dispose()
     expect(scoped.size).toBe(0)
     expect(ctx.listeners.size).toBe(0)
