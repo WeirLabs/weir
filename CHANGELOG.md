@@ -7,17 +7,18 @@
 
 ## [Unreleased]
 
+### Removed
+
+- **破坏性变更：旧会话不再受 Ask、Review 或 Architect 的只读限制。** 升级后请完全退出并重启 DSH，继续旧会话前检查会话权限；如需只读，请在权限选择器中选择 **Read Only**。
+- 移除[自定义模式](https://github.com/WeirLabs/weir/blob/v3.2.0/docs/features/custom-modes.md)、`/mode`、模式编辑器和将技能固定为模式的功能。个人和项目模式文件保留在原处，不再加载。已生效的模型、权限和能力选择不会自动回滚。
+
 ### Added
 
-- 「设置 → Weir」新增[主代理自定义指令](docs/features/settings-page.md)。可用自然语言或 Markdown 补充协作要求，保存后从主代理下一步开始生效，无需重启。Weir 和 Weir 创造模式共用这份指令，子代理不会自动继承。清空并保存可撤回，历史记录不变。
+- 「设置 → Weir」页面底部新增[主代理自定义指令](https://github.com/WeirLabs/weir/blob/v3.2.0/docs/features/settings-page.md)，默认收起。点击「编辑」即可用自然语言或 Markdown 补充协作要求，保存后从主代理下一步开始生效，无需重启。Weir 和 Weir 创造模式共用这份指令，子代理不会自动继承。清空并保存可撤回，历史记录不变。
 
 ### Fixed
 
-- 修复使用时间线或待办后，普通追问可能连续两次追加整段[总指挥协作规则](docs/features/orchestrator-persona.md)的问题。切换任务来源时只更新对应的简短指引；计划和子任务交付状态有变化时仍会刷新上下文。
-
-### Removed
-
-- **破坏性变更**：移除[自定义模式](docs/features/custom-modes.md)、`/mode`、模式编辑器和将技能固定为模式的功能。**旧会话不再受 Ask、Review 或 Architect 的只读限制**，继续前请在 DSH 的会话权限选择器中检查权限。个人和项目模式文件保留在原处，不再加载。已生效的模型、权限和能力选择不会自动回滚。
+- 修复使用时间线或待办后，普通追问可能连续两次追加整段[总指挥协作规则](https://github.com/WeirLabs/weir/blob/v3.2.0/docs/features/orchestrator-persona.md)的问题。切换任务来源时只更新对应的简短指引；计划和子任务交付状态有变化时仍会刷新上下文。
 
 ## [3.1.2] - 2026-12-20
 
