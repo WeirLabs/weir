@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- 「设置 → Weir」新增[主代理自定义指令](docs/features/settings-page.md)。可用自然语言或 Markdown 补充协作要求，保存后从主代理下一步开始生效，无需重启。Weir 和 Weir 创造模式共用这份指令，子代理不会自动继承。清空并保存可撤回，历史记录不变。
+
 ### Removed
 
 - **破坏性变更**：移除[自定义模式](docs/features/custom-modes.md)、`/mode`、模式编辑器和将技能固定为模式的功能。**旧会话不再受 Ask、Review 或 Architect 的只读限制**，继续前请在 DSH 的会话权限选择器中检查权限。个人和项目模式文件保留在原处，不再加载。已生效的模型、权限和能力选择不会自动回滚。
