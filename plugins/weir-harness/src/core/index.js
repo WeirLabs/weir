@@ -7,6 +7,7 @@ import { isDelegatedChild } from '../shared/child-scope.js'
 
 const name = 'weir-core'
 const inject = ['systemPrompt']
+const instructionsVariable = 'weir_orchestrator_instructions'
 
 // Keep the standing prefix byte-identical across task progress and source changes.
 function taskGuidance(source) {
@@ -59,6 +60,22 @@ const apply = (ctx) => {
     const task = session && readStatusProbe('todoDriver', { agent, session, sessionId: session.id })
     return DOCTRINE + taskGuidance(task?.armed && task.reason !== 'plan' ? task.source : null)
   })
+  // One substitution keeps {{...}} in the user's text literal. Return empty
+  // text on the same source to withdraw even after a cold resume.
+  const disposeInstructions = ctx.systemPrompt.section({
+    name: 'orchestrator:custom-instructions',
+    order: DOCTRINE_SECTION_ORDER + 50,
+    text: `{{${instructionsVariable}}}`,
+  })
+  const disposeInstructionsVariable = ctx.systemPrompt.variable(instructionsVariable, context => {
+    const session = context?.session ?? context?.agent?.session
+    const header = session?.header
+    if (!header?.id || isDelegatedChild({ agent: { session } })) return ''
+    if (header.origin === 'subagent' || header.origin === 'side') return ''
+    const instructions = ctx.get?.('weirSettings')?.get('core')?.instructions
+    if (typeof instructions !== 'string' || !instructions.trim()) return ''
+    return `Supplemental instructions from the user for the Orchestrator:\n${instructions}\nEnd of supplemental instructions.`
+  })
   return () => {
     offCreate()
     offDispose()
@@ -66,6 +83,8 @@ const apply = (ctx) => {
     replacements.clear()
     disposeSection()
     disposeVariable()
+    disposeInstructions()
+    disposeInstructionsVariable()
   }
 }
 

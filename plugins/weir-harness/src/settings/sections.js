@@ -20,6 +20,7 @@ import { guardOptions } from '../context-guard/pressure.js'
  * CONFIG_FACE_ONLY_KEYS below).
  */
 const FIELDS = [
+  { key: 'orchestratorInstructions', section: 'core', field: 'instructions', type: 'strictString', description: 'Supplemental instructions sent to the model for the main Weir Orchestrator only. Leave blank to withdraw. Do not include secrets.' },
   { key: 'intentGateClassifier', section: 'intentGate', field: 'classifier', type: { union: ['regex', 'llm', 'jev'] }, description: 'Intent detection front-end: regex rules (default), llm semantic classification, or experimental jev', restart: true },
   { key: 'intentGateProvider', section: 'intentGate', field: 'classifierProvider', type: 'string', description: 'Sidecar route override for llm classifier mode; blank follows the session route', restart: true },
   { key: 'intentGateModel', section: 'intentGate', field: 'classifierModel', type: 'string', description: 'Sidecar model override (llm mode)', restart: true },
@@ -108,8 +109,8 @@ export { FIELDS }
  * weir-settings row carries the same values so saved profiles resolve
  * them, and the settings page mirrors this table client-side to SHOW the
  * effective default of an unset field (both directions pinned by test).
- * Keys where unset is meaningful (route overrides, chains, the five robash
- * whitelist tables, robashDefaultsPath/Reload, lspServers) have NO entry. */
+ * Keys where unset is meaningful (Orchestrator instructions, route overrides,
+ * chains, robash tables, robashDefaultsPath/Reload, lspServers) have NO entry. */
 export const FIELD_DEFAULTS = Object.freeze({
   intentGateClassifier: 'regex',
   intentGateTimeoutMs: 1500,
@@ -162,6 +163,7 @@ export const FIELD_DEFAULTS = Object.freeze({
 })
 
 const FIELD_REFINEMENTS = {
+  strictString: { base: 'string', accepts: (value) => typeof value === 'string', expected: 'a string' },
   strictBoolean: { base: 'boolean', accepts: (value) => typeof value === 'boolean', expected: 'a boolean' },
   positiveInteger: { base: 'number', accepts: (value) => Number.isInteger(value) && value > 0, expected: 'a positive integer' },
   positiveSafeInteger: { base: 'number', accepts: (value) => Number.isSafeInteger(value) && value > 0, expected: 'a positive safe integer' },

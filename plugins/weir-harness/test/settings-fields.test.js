@@ -95,12 +95,23 @@ describe('CONFIG_FACE_ONLY_KEYS (config-face-only settings declaration)', () => 
 // weir-settings 行（raw 文本提取，不引入 yaml 依赖）。
 // unset 有语义、刻意无默认条目的键：
 const NO_DEFAULT_KEYS = [
+  'orchestratorInstructions',
   'intentGateProvider', 'intentGateModel', 'intentGateReasoningEffort',
   'jevEndpoint', 'jevApiKeyEnv',
   'delegateCategoryChains', 'delegateAgentChains', 'delegateDisabledCategories',
   'robashAllow', 'robashGitAllow', 'robashDeny', 'robashPwshAllow', 'robashPwshDeny',
   'robashDefaultsPath', 'robashDefaultsReload', 'lspServers', 'tasteSidecarChain',
 ]
+
+it('projects literal Orchestrator instructions from one live page field with no patch default', () => {
+  const key = 'orchestratorInstructions'
+  const text = '    汇报 `{{model}}`\n\n  - {{unknown_variable}}  \n'
+  expect(computeSections({ [key]: text }).core).toEqual({ instructions: text })
+  expect(FIELDS.filter(row => row.key === key)).toHaveLength(1)
+  expect(RESTART_KEYS.includes(key)).toBe(false)
+  expect(CONFIG_FACE_ONLY.has(key)).toBe(false)
+  expect(patchRowKeys().has(key)).toBe(false)
+})
 
 function coerceRowValue(raw) {
   if (raw === 'true') return true
