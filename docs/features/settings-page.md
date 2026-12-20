@@ -1,12 +1,10 @@
 # Weir 设置页
 
-> 设置入口只在全局设置面板：前三页编辑 Weir 预设配置，第四页「自定义模式」管理独立的 Markdown 模式文件。预设配置中的高级参数按条件显隐或默认折叠；重启生效选项有行内标记和保存后提醒。
+> 设置入口只在全局设置面板：三个页面分别编辑 Weir 预设配置的不同部分。预设配置中的高级参数按条件显隐或默认折叠；重启生效选项有行内标记和保存后提醒。
 
 ## 概述
 
 前三个设置分区共享 `weir-settings` 命名空间，每页只保存本页的草稿：「Weir」主页面有 8 个分组；「Weir 模型路由」有 3 个分组；「偏好与品味」分为基本设置和默认折叠的高级设置。`src/settings/sections.js` 的 `FIELDS` 声明了全部 65 个键，其中 51 个属于设置页，14 个仅在配置文件中提供。服务端 schema 与 section 映射由 `FIELDS` 派生；客户端 `GROUPS` 定义页面、分组、显隐和层级，不改变设置的生效语义。
-
-第四个分区是「自定义模式」／`Weir Modes`（`weir-modes`，order `43`），不计入上述键和分组。Mode Studio 按层显示模式、编辑个人（Profile）及项目（Project）定义，保存、复制和删除均经 `weirModes` 通道直接落到 `.md` 文件。详情见 [自定义模式](custom-modes.md)。
 
 **配置文件面键**在 `FIELDS` 中标为 `page: false`，由服务端导出为 `CONFIG_FACE_ONLY_KEYS`；这些键不渲染在页面上。要修改它们，编辑 profile 的 `cordis.patch.yml` 中 `weir-settings` 行的 `config`。其类型校验、默认值和生效时机与页面可见性无关。
 
@@ -14,7 +12,7 @@
 
 ## 用户可见行为
 
-- **四个分区，两个独立存储面**：「Weir」「Weir 模型路由」「偏好与品味」共用 `weir-settings` 配置命名空间，各自只保存本页字段。「自定义模式」只管理模式文件，保存或删除不影响前三页的草稿与已保存配置。插件面板没有 Weir 设置项；会话菜单「管理模式…」跳转到同一个全局设置分区。
+- **三个分区**：「Weir」「Weir 模型路由」「偏好与品味」共用 `weir-settings` 配置命名空间，各自只保存本页字段。插件面板没有 Weir 设置项。
 - **模型路由**：任务类别和精选代理的模型列表收起时显示已配置行数。点「编辑」展开后，空行分别表示跟随会话模型、继承调用方路由。先选择首选模型，再按需添加备选；按显示顺序取首个可解析的模型。移除首选后下一项成为首选，清空该行恢复继承。供应商或模型未填完整时，先补全或移除该项。
 - **分两步保存模型链**：「取消」只放弃本次列表编辑，不影响页面其他草稿。「应用到草稿」把这组改动放进页面草稿，最后点底部保存栏的「保存」才写入设置。配置键 `delegateCategoryChains` 和 `delegateAgentChains` 及其内容格式不变，无需迁移。
 - **偏好与品味页只留清晰策略**：页面的「基本设置」（`tasteBasics`）只有两个相互独立、默认均开启的布尔开关——`tasteLearningEnabled`（偏好学习、核心品味卡注入与召回）与 `tasteAutoAnswerDefault`（新根会话默认开启自动代答）；「高级设置」（`tasteAdvanced`，默认折叠）收纳可视化 sidecar 模型链编辑器（`TasteChainEditorField` 绑定 `tasteSidecarChain`）、热卡预算（`tasteHotMaxEntries` / `tasteHotMaxTokens`）、宽限期上下限（`tasteGraceMinMs` / `tasteGraceMaxMs`，宿主校验 `min <= max`）与 sidecar 超时（`tasteTimeoutMs`）。折叠只是视觉层：折叠状态下行不挂载，但暂存草稿、待保存项数与保存计划都照常工作，保存条仍会显示并保存折叠区内暂存的项。
@@ -61,7 +59,7 @@
 - **分区视觉（扁平，不再套卡片）**：每个分组是扁平分区——组标题（`--dsw-font-base-16-*`，600）+ 组内条目间的 `0.5px` 发丝线；行是两列栅格（弹性说明列 + 固定控件列，间距 24px），多选分段控件独占一行放在标签下方，文本/数字字段是 320px 紧凑块。子项 `padding-left` 按 `depth` 递增 + 发丝线引导线，标签字号随层级略降。之所以不用卡片：设置本身已在宿主任弹窗表面上，再套卡片会在每组外多重一道轮廓（截图证据见 `.weir/uiux-visual-before/07-weir-settings.png`）。字号/行高走 `--dsw-font-*` 角色，颜色只用主题 token，深浅主题由宿主双值保证。三页共用这一套渲染：`WeirCard` 按 `props.page` 只取 `LAYOUT` 中该页的组，行、缩进、折叠与重启标记代码同一份。
 - **重启标记同源**：行内常驻 `primitives.Tag`（字典键 `restartRequired`，en 英文/zh 中文）与保存后弹窗共用客户端 `RESTART_FIELDS` 常量；该常量由测试与宿主 `RESTART_KEYS` 逐项对拍，任一侧漂移即红。配置文件面键没有行，因此也没有标记。
 - **保存流程**（`WeirCardController.inject()` + 本地表单壳 `WeirSettingsForm`）：表单壳替换宿主 `primitives.SettingsForm`（其页脚保存区位于长页底部、无法从外部重设样式），宿主契约原样保留——卸载即丢弃暂存草稿（ref 跟随最新 `onDiscard`，hooks 先于提前返回注册）、命名空间不可用时渲染提示行替代表单、只读部署在控件上方显示只读提示；保存入口收进表单末尾的吸底保存栏（`position: sticky` 于正常流末尾，仅 `dirty` 时渲染，分区卡片同款外观 + 柔和投影，`invalid || saving` 禁用保存）。控制器以 `page` 为构造参数（`main` / `routing` / `taste`），只持有本页字段——先读 `form.plan()` 记下触达字段；`await form.save()` 结算后 `settingsBus.notify()` 恰好一次；落地且触达 ∩ `RESTART_FIELDS` 非空时按注册表顺序写入 `restartReminder`；最后 `form.publish()` 重投影。投影为每个字段附带 `saved`（`form.sectionValue`），供不可解析草稿回退；另带 `pendingCount`（`form.plan().length`，纯读取）供保存栏显示待保存项数。三页共用这段流程：路由页与偏好与品味页的可见字段全为即时生效键，因此 `restartReminder` 恒不写入（测试钉住）。
-- **四个分区（组合根）**：`lib/client.js` 注册 `weir-settings`（order `40`）、`weir-model-routing`（`41`）、`weir-taste`（`42`）及 `weir-modes`（`43`）。前三个分区共享 `WeirSection`／`WeirCard` 和 `configForms`，分别消费 `settings.weir.item`、`settings.weir-routing.item` 和 `settings.weir-taste.item`；`weir-modes` 直接渲染独立的 Mode Studio。
+- **三个分区（组合根）**：`lib/client.js` 注册 `weir-settings`（order `40`）、`weir-model-routing`（`41`）和 `weir-taste`（`42`）。三个分区共享 `WeirSection`／`WeirCard` 和 `configForms`，分别消费 `settings.weir.item`、`settings.weir-routing.item` 和 `settings.weir-taste.item`。
 
 ## 边界与失败语义
 
@@ -81,6 +79,6 @@
 
 - `client-model-picker.test.js`、`client-chain-editor.test.js` 和 `client.test.js`：验证目录接入、读取失败恢复、任务类别与精选代理编辑、单档降级、草稿及路由顺序。
 - 单元测试 `plugins/weir-harness/test/client-settings-page.test.js`：覆盖条件 DSL、布局校验、三页字段划分（主页面 8 组、路由页 3 组、偏好与品味页 2 组）、分组级折叠（默认折叠、展开挂载、折叠状态下的暂存项仍可保存、折叠标题的无障碍属性）、开关显隐、层级缩进、特殊编辑器（含 `tasteChainEditor`）、重启标记、产品默认值与草稿优先级、`SettingsValueField.onEdit`、本地表单壳与吸底保存栏、失败/只读/卸载语义、保存流程与 locale 完整性。`FIELD_DEFAULTS` 与服务端逐值一致；`RESTART_FIELDS` ↔ `RESTART_KEYS`，组标题恰 13 条且 zh/en 键集恒等，无配置面孤儿文案。
-- 单元测试 `plugins/weir-harness/test/client.test.js`：组合断言覆盖四个设置分区的顺序；前三页仍使用独立表单控制器和嵌套 item 槽，不再注册 `plugins.item`。`test/client-mode-studio.test.js` 覆盖独立的模式编辑器及其文件操作。
+- 单元测试 `plugins/weir-harness/test/client.test.js`：组合断言覆盖三个设置分区的顺序；各页使用独立表单控制器和嵌套 item 槽，不再注册 `plugins.item`。
 - 单元测试 `plugins/weir-harness/test/settings-env-admin.test.js`：env 端点契约（注入 platform 的应答形状、无 connection 时警告且不注册、`wireEnvAdmin` 接线与幂等 dispose）。
 - `settings-fields.test.js` 核对 `RESTART_KEYS`、`CONFIG_FACE_ONLY_KEYS`、页面字段及 `FIELD_DEFAULTS`，并逐值比对各模块、客户端与预设配置。`settings.test.js` 验证阈值与 `tasteGraceMinMs <= tasteGraceMaxMs` / `tasteSidecarChain` 交叉约束；`context-guard.test.js` 验证同进程修改和旧测量失效；客户端保存用例覆盖仅改即时键无提醒、混合保存仅列重启键。

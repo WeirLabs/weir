@@ -152,7 +152,6 @@ describe('weir settings client half', () => {
     }
     const entryWindow = globalThis.window
     const { exports: tasteModelChunk } = await loadClientChunk('lib/client.taste-model.js')
-    const { exports: modeModelChunk } = await loadClientChunk('lib/client.mode-model.js')
     const { exports: maskingModelChunk } = await loadClientChunk('lib/client.masking-model.js')
     const maskingViewChunk = {
       WeirMaskingTimelineRow: () => null,
@@ -195,9 +194,6 @@ describe('weir settings client half', () => {
       './client.weir-ui.js': weirUiChunk,
       './client.taste-model.js': tasteModelChunk,
       './client.taste-page.js': tastePageChunk,
-      './client.mode-model.js': modeModelChunk,
-      './client.mode-switcher.js': { ModeSwitcher: () => null },
-      './client.mode-studio.js': { ModeStudio: () => null, dictionaries: markerDict('modeStudio') },
     }
     if (realPicker) {
       const { exports: ui } = await loadClientChunk('lib/client.weir-ui.js', requireStub)
@@ -225,6 +221,7 @@ describe('weir settings client half', () => {
       notifyWebStops,
       controllerConstructed,
       sentinelSnapshot,
+      windowListeners,
       dispatchWindowEvent: (event) => { for (const listener of [...(windowListeners.get(event) ?? [])]) listener() },
       settingsPageChunk,
       modelPickerChunk,
@@ -434,7 +431,6 @@ describe('weir settings client half', () => {
       // the seven read-only edit-lock conversation cards (edit-lock-tool-cards D2)
       'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview', 'tool.call.toolview',
       'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main',
-      'conversation.input.left', 'settings.section',
       'conversation.chat.node', 'tool.call.toolview',
       'conversation.session.panel.section',
       'conversation.composer.dock', 'conversation.session.header.utilities', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
@@ -497,27 +493,7 @@ describe('weir settings client half', () => {
     // the model-routing page (order 41) and the Taste page (order 42)
     slotInjects.filter(inject => inject.name === 'settings.section').forEach(inject => inject.fn())
     const sectionEntries = slotRegistrations.filter((registration) => registration.definition.name === 'settings.section')
-    expect(sectionEntries).toHaveLength(4)
-    const modes = sectionEntries.find(registration => registration.definition.id === 'weir-modes')
-    expect(modes.definition.order).toBe(43)
-    expect(modes.definition.label()).toBe('modesTitle')
-    expect(modes.definition.children).toBeUndefined()
-    slotInjects.find(inject => inject.name === 'conversation.input.left').fn()
-    const modeSwitcher = slotRegistrations.find(registration => registration.definition.id === 'weir-mode-switcher')
-    expect(modeSwitcher.definition.order).toBe(10)
-    expect(modeSwitcher.definition.inject('s1')).toEqual({ sessionId: 's1' })
-    const openedSections = []
-    ctx.slots.entriesOfSlot = name => {
-      expect(name).toBe('sidebar.settings')
-      return [{ options: {}, store: { create: () => ({ actions: { openSection: id => openedSections.push(id) } }) } }]
-    }
-    reactStub.begin()
-    modeSwitcher.component({ sessionId: 's1' })
-    await flush()
-    reactStub.begin()
-    modeSwitcher.component({ sessionId: 's1' }).manage()
-    expect(openedSections).toEqual(['weir-modes'])
-    reactStub.reset()
+    expect(sectionEntries).toHaveLength(3)
     const { definition: sectionDef, component: sectionComponent } = sectionEntries.find((registration) => registration.definition.id === 'weir-settings')
     const routingSectionEntry = sectionEntries.find((registration) => registration.definition.id === 'weir-model-routing')
     expect(routingSectionEntry).toBeTruthy()
@@ -585,64 +561,16 @@ describe('weir settings client half', () => {
     expect(sessionAccesses()).toBe(0)
   })
 
-  it('wires the composer slash Skill to the retained session and the host draft revision guard', async () => {
-    const { surface, reactStub } = await loadEntry()
-    const { ctx, slotInjects, slotRegistrations, executed } = makeCtx()
+  it('leaves composer shortcuts and slash-menu tokens to the host', async () => {
+    const { surface, windowListeners } = await loadEntry()
+    const { ctx, slotInjects } = makeCtx()
     surface.apply(ctx)
-    slotInjects.find(inject => inject.name === 'conversation.input.left').fn()
-    const { component } = slotRegistrations.find(row => row.definition.id === 'weir-mode-switcher')
-    const render = () => { reactStub.begin(); return component({ sessionId: 's1' }) }
-    render(); await flush()
-    const { slashSkillPin, execute } = render()
-    expect(slashSkillPin('s1')).toBeUndefined()
-
-    const original = 'before /td after'
-    let draft = original, rev = 17, dismissals = 0
-    const span = { start: 7, end: 10, draftRev: 17 }
-    const guards = []
-    const actx = { bail(scope, event, { guard }) {
-      expect(scope).toBe(actx)
-      expect(event).toBe('slash/input-consume-token')
-      guards.push(guard)
-      if (guard.kind !== 'span' || guard.span.draftRev !== rev) return undefined
-      draft = draft.slice(0, guard.span.start) + draft.slice(guard.span.end)
-      rev++
-      return true
-    } }
-    const skill = { source: 'skill', status: 'ready', items: [{ name: 'not-picked' }, { name: 'tdd', label: 'Test-driven development' }] }
-    const menu = { open: true, hit: { trigger: '/', span }, highlight: { source: 'skill', index: 1 }, groups: [skill] }
-    let snap = menu
-    const controller = { menu: { getSnapshot: () => snap }, dismiss: () => { dismissals++ } }
-    const sessions = { scope: id => id === 's1' ? actx : undefined, subagentAddress: id => id === 'child' ? { mode: 'continuable' } : undefined }
-    const get = ctx.get
-    const inputTriggers = { sessionOf(scope) { expect(scope).toBe(actx); return controller } }
-    ctx.get = name => ({ sessions, inputTriggers }[name] ?? get(name))
-    expect(slashSkillPin('other')).toBeUndefined()
-    expect(slashSkillPin('child')).toBeUndefined()
-    for (const invalid of [
-      { open: false }, { highlight: { source: 'command', index: 1 } }, { highlight: { source: 'skill', index: 9 } },
-      { hit: { trigger: '@', span } }, { hit: { trigger: '/', span: { start: 7, end: 10 } } },
-      { groups: [{ ...skill, status: 'pending' }] }, { groups: [{ ...skill, items: [null, { name: 'folder', drill: true }] }] },
-    ]) {
-      snap = { ...menu, ...invalid }
-      expect(slashSkillPin('s1')).toBeUndefined()
+    expect(slotInjects.map(slot => slot.name)).not.toContain('conversation.input.left')
+    expect(windowListeners.has('keydown')).toBe(false)
+    const entry = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+    for (const retired of ['client.mode-', 'inputTriggers', 'slash/input-consume-token', 'weirModes', 'loadModePin']) {
+      expect(entry).not.toContain(retired)
     }
-    expect(guards).toEqual([])
-    snap = menu
-    const pick = slashSkillPin('s1')
-    expect(pick.name).toBe('tdd')
-    expect(pick.consume()).toBe(true)
-    expect(draft).toBe('before  after')
-    expect(guards).toEqual([{ kind: 'span', span }])
-    expect(dismissals).toBe(1)
-    expect(pick.consume()).toBe(false)
-    expect(draft).toBe('before  after')
-    expect(dismissals).toBe(1)
-    inputTriggers.sessionOf = () => { throw new Error('retention ended') }
-    expect(slashSkillPin('s1')).toBeUndefined()
-    ctx.remote.commands.execute = async (...args) => { executed.push(args); return { ok: true, value: { result: { kind: 'success' } } } }
-    await execute('s1', { kind: 'skill', id: pick.name })
-    expect(executed).toEqual([['s1', '/mode pin tdd', []]])
   })
 
   it('fans out the settings chunks plus the picker, constructs all three page controllers on arrival, and renders loading/arrived states', async () => {
@@ -1035,7 +963,7 @@ describe('weir settings client half', () => {
       'conversation.input.right', 'tool.call.toolview', 'sidebar.session.row.leading',
       ...Array(7).fill('tool.call.toolview'), 'conversation.input.right',
       ...Array(7).fill('tool.call.toolview'), 'conversation.composer.dock', 'conversation.chat.node', 'sidebar.panellist', 'main',
-      'conversation.input.left', 'settings.section', 'conversation.chat.node', 'tool.call.toolview',
+      'conversation.chat.node', 'tool.call.toolview',
       'conversation.session.panel.section',
       'conversation.composer.dock', 'conversation.session.header.utilities', 'sidebar.session.row.trailing', 'sidebar.session.row.hover',
     ])
@@ -1792,6 +1720,7 @@ describe('weir settings client half', () => {
     const libDir = new URL('../lib/', import.meta.url)
     const chunks = readdirSync(libDir).filter((name) => /^client\..+\.js$/.test(name))
     expect(chunks.length).toBeGreaterThan(0)
+    expect(chunks.filter(name => name.startsWith('client.mode-'))).toEqual([])
     const firstLine = readFileSync(new URL('client.js', libDir), 'utf8').split('\n')[0]
     const manifest = JSON.parse(firstLine.replace('// Weir client chunks: ', ''))
     expect(Object.keys(manifest).sort()).toEqual([...chunks].sort())
@@ -2703,7 +2632,6 @@ describe('weir settings client half', () => {
     'tasteGraceMaxMs', 'tasteGraceMaxMsHint', 'tasteTimeoutMs', 'tasteTimeoutMsHint',
     // Taste shell, visual sidecar editor, and management page.
     'tasteTitle', 'tastePanelLabel', 'tasteLoading', 'tasteReadFailed',
-    'modesTitle', 'modesLoading', 'modesLoadFailed',
     'tastePendingBubbleTitle', 'tastePendingAnnounce', 'tasteChainProvider', 'tasteChainModel',
     'tasteChainEffort', 'tasteChainIncomplete', 'tastePageTitle', 'tastePageSummaryGlobal',
     'tastePageSummaryWorkspace', 'tastePageSummaryAll', 'tasteNewPreference', 'tasteLoadFailed',

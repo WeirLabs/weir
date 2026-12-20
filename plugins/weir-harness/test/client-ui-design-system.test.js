@@ -8,6 +8,11 @@ import { readdirSync, readFileSync } from 'node:fs'
 const LIB = new URL('../lib/', import.meta.url)
 const files = readdirSync(LIB).filter(name => /^client.*\.js$/.test(name)).sort()
 
+test('shared styles no longer reserve space for custom modes', () => {
+  const source = readFileSync(new URL('client.weir-ui.js', LIB), 'utf8')
+  assert.doesNotMatch(source, /weir-mode-|weir-capability-skill-row/)
+})
+
 // Every name below exists in the installed app's token set (476 names extracted
 // from app.asar). A new surface must add its token here and prove it exists.
 const ALLOWED_TOKENS = new Set([

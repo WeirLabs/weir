@@ -162,9 +162,11 @@ test('Timeline details never borrow Todo counts or stale retry times', () => {
     const render = (state, reason, stale = false) => {
       hooks = [true]
       const todoDriver = { enabled: true, source: 'timeline', state, reason, retryAt: 2100000000000, retryCount: 1 }
-      const snapshot = { phase: 'needs_adjudication', telemetry: { todoDriver, todos: { completed: 1, total: 5 } } }
+      const snapshot = { phase: 'needs_adjudication', telemetry: { mode: { label: 'obsolete' }, todoDriver, todos: { completed: 1, total: 5 } } }
       return JSON.stringify(view.Orchestration({ snapshot, ui, model, t, stale }))
     }
+    assert.doesNotMatch(render('waiting', 'mode'), /obsolete|Mode restriction|模式限制/)
+    assert.match(render('waiting', 'plan'), /Plan mode|计划模式/)
     const retry = render('retrying', 'provider')
     assert.match(retry, /Timeline.*(Retries sent: 1|已投递重试 1 次).*(Next retry|下次重试)/)
     assert.doesNotMatch(retry, /1\/5|progressbar/)
