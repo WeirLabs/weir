@@ -4,13 +4,16 @@
 
 ## 概述
 
-前三个设置分区共享 `weir-settings` 命名空间，每页只保存本页的草稿：「Weir」主页面有 8 个分组；「Weir 模型路由」有 3 个分组；「偏好与品味」分为基本设置和默认折叠的高级设置。`src/settings/sections.js` 的 `FIELDS` 声明了全部 65 个键，其中 51 个属于设置页，14 个仅在配置文件中提供。服务端 schema 与 section 映射由 `FIELDS` 派生；客户端 `GROUPS` 定义页面、分组、显隐和层级，不改变设置的生效语义。
+前三个设置分区共享 `weir-settings` 命名空间，每页只保存本页的草稿：「Weir」主页面有 9 个分组；「Weir 模型路由」有 3 个分组；「偏好与品味」分为基本设置和默认折叠的高级设置。`src/settings/sections.js` 的 `FIELDS` 声明了全部 66 个键，其中 52 个属于设置页，14 个仅在配置文件中提供。服务端 schema 与 section 映射由 `FIELDS` 派生；客户端 `GROUPS` 定义页面、分组、显隐和层级，不改变设置的生效语义。
 
 **配置文件面键**在 `FIELDS` 中标为 `page: false`，由服务端导出为 `CONFIG_FACE_ONLY_KEYS`；这些键不渲染在页面上。要修改它们，编辑 profile 的 `cordis.patch.yml` 中 `weir-settings` 行的 `config`。其类型校验、默认值和生效时机与页面可见性无关。
 
 设置键另分两类生效语义：**即时生效**（每次消费时重读，或经 `settings.onChange` 推送）与**重启生效**（消费插件在 `apply` 期一次性快照，volatile 提交不会重读）。后者由两层反馈覆盖：行内常驻「需重启」标记 + 保存后的重启提醒弹窗。
 
 ## 用户可见行为
+
+- **主代理自定义指令**：在「设置 → Weir」首组输入自然语言或 Markdown，例如「比较方案时先列证据，再给建议」，用本页保存栏提交。同一 profile 下的「Weir」和「Weir 创造模式」主代理跨工作区共享这段补充要求；子代理不自动继承。它独立于品味学习和项目指令，不改变工具权限。**正文会发送给模型，请勿填写密钥等秘密信息。**
+- **修改与撤回**：支持此功能的主会话在保存成功后的下一次提示词装配时采用新值，无需重启。清空或恢复默认后保存即可撤回；不回改已装配的请求，也不抹除历史记录。
 
 - **三个分区**：「Weir」「Weir 模型路由」「偏好与品味」共用 `weir-settings` 配置命名空间，各自只保存本页字段。插件面板没有 Weir 设置项。
 - **模型路由**：任务类别和精选代理的模型列表收起时显示已配置行数。点「编辑」展开后，空行分别表示跟随会话模型、继承调用方路由。先选择首选模型，再按需添加备选；按显示顺序取首个可解析的模型。移除首选后下一项成为首选，清空该行恢复继承。供应商或模型未填完整时，先补全或移除该项。
@@ -27,6 +30,8 @@
 - **编辑锁连接恢复（稳定、默认开启）与显式停用**：未显式设置的新旧 profile 在更新并重启后显示为开启，但仍是「未覆盖」，不会因展示默认值而写入设置；已保存 `false` 优先。维护面板保留当前挂载的注册失败原因；成功重试只清除本挂载代次的旧诊断。恢复动作位于原会话编辑锁面板「重试连接」（`/edit-lock retry`），不修改全局开关、不代替「继续编辑」，也不等同管理员恢复。活持有者、无法核实的持有者与持久撤权失败仍保守拒绝；应等待原连接断开或确认其进程已退出，切勿删除存活 publisher 的预约。只读 `edit_lock_status` 在绑定失败时仍提供本会话诊断，不声称零锁或编辑权。关闭开关只保存意图，现有挂载到重启前仍保护编辑；真正关闭后普通编辑不再受锁保护，可能覆盖他人工作，旧权威历史／围栏仍在，重新开启可能再次阻塞。主页面「文件编辑」卡片在显式保存关或暂存关状态将重启与覆盖风险以中英双语显示在开关旁；「编辑锁维护」行无论开关是否开启都可见，以便停用后查看只读状态。此前独立 macOS 安装版双 Web 进程实测保存关闭→真正重启→旧锁/未知发布仍在时普通编辑→重开的流程（20 PASS/0 FAIL/1 SKIP，深/浅主题四张中文界面截图在 `.weir/stable-gate/optout-gui-mac-20261011/`）；英文警示内容由组件测试验证，该历史实况不能冒充本轮默认开启或 Linux/Win32 停用 GUI 验收。
 
 ## 配置
+
+`orchestratorInstructions` 是可选的即时生效字符串，映射到 `core.instructions`，无默认正文。未配置时输入框为空。编辑时逐字暂存；提交时空串或全空白表示清除，其他文本保留首尾空格、缩进、换行与空行，`{{model}}` 等模板样式文本不展开。
 
 偏好与品味（Preferences & Taste）现有 9 个配置键，默认全部沿产品声明；「偏好与品味」页把它们分成三块：基本设置（`tasteBasics`）里的两个独立默认开启开关 `tasteLearningEnabled`、`tasteAutoAnswerDefault`，高级设置（`tasteAdvanced`，默认折叠）里的 `tasteSidecarChain`（可视化 `TasteChainEditorField`）、`tasteHotMaxEntries`、`tasteHotMaxTokens`、`tasteGraceMinMs`、`tasteGraceMaxMs`（须满足 `tasteGraceMinMs <= tasteGraceMaxMs`）、`tasteTimeoutMs`，以及只在配置文件面出现的 `tasteStorePath`（需重启，详见 [偏好与品味](preferences-and-taste.md)）。重启生效键共 15 个（`FIELDS` 中以 `restart: true` 标记）：
 
@@ -56,7 +61,7 @@
 - **分组级折叠（`advanced`）**：带 `advanced: true` 的组渲染为「折叠标题 + 折叠体」——标题是一个透明按钮（`data-advanced-toggle`、`aria-expanded`、`aria-controls`，组标题沿用 `group<Id>` 词典键、副标题用 `<id>Hint`），折叠体（`data-advanced-body`，id 为 `weir-settings-group-<id>`）只在展开时挂载；每次进入页面都从折叠态开始（卡片本地 hook，静态组 id 保证 hook 顺序稳定）。渲染前先裁剪可见行：一行都不可见时整组（含折叠标题）不渲染。折叠只是视觉层：同一套表单模型的暂存、保存、重启标记不变，折叠状态下暂存的项仍出现在待保存计数里并能保存。
 - **特殊编辑器归一**：链式编辑器 ×2、停用类别编辑器、Taste sidecar 链编辑器（`tasteChainEditor`）、robash 列表 ×5、模型选择器行、LSP 管理器、Edit Lock 维护面板、notify 权限入口统一为 `kind: 'custom'` 节点（携带渲染槽标识），按需带 `parent`/`when`；其中 Edit Lock 维护面板为**独立无条件节点**，不同于随总开关折叠的细调参数。归属页面跟随所在组：任务类别链编辑器（`chainEditor`）、停用类别编辑器（`disabledCategoriesEditor`）与精选代理链编辑器（`agentChainEditor`）在模型路由页；`tasteChainEditor`（`TasteChainEditorField`）在偏好与品味页的 `tasteAdvanced`；robash 列表、模型选择器行、LSP 管理器、Edit Lock 维护面板与 notify 权限入口在主页面。LSP 管理器行已并入原 `lspServers` 原始 JSON 行：单一 custom 节点携带 `lspServers` 字段（robash 列表同款形态，表单层 text-backed），覆盖标记/恢复默认与坏 JSON 报错提示（`lspManagerInvalidJson`，danger token 文案）都收在管理器行的折叠控制区；坏 JSON 时面板仍以空自定义列表打开，增删服务器后保存即覆盖坏值——任何存储态都不会把字段卡死（robash 同款语义）。模型选择器行保持合并语义：节点挂在 `intentGateProvider` 上，两个 folded 字段不独立渲染、`when` 与承载行一致声明；错误边界降级为三个纯文本字段的契约不变；picker 已并入本包成为独立到达的 chunk（[client-module-chunking.md](client-module-chunking.md)），chunk 未到达或加载失败时设置页直接渲染同一组三个纯文本字段。
 - **环境事实端点**：宿主新增 `POST /api/weir-settings/env`（`src/settings/env-admin.js`，注入 platform 便于测试），返回 `{ ok: true, value: { platform } }`；只读、无秘密、不轮询。接线在 `src/settings/index.js` 经 `ctx.inject(['connection'])`（与 `wireLspAdmin` 同款，S19 不新增 package subpath）；模块本体按 `src/lsp/admin.d.ts` 同款 `.d.ts` 影子声明留在 checkJs 检查图之外。客户端在页面到达时取一次，三态 pending/ready/failed：依赖 env 的条目 pending/failed 均不渲染（`conditionUsesEnv` 判定，`not` 也不例外），failed 控制台警告一次。
-- **分区视觉（扁平，不再套卡片）**：每个分组是扁平分区——组标题（`--dsw-font-base-16-*`，600）+ 组内条目间的 `0.5px` 发丝线；行是两列栅格（弹性说明列 + 固定控件列，间距 24px），多选分段控件独占一行放在标签下方，文本/数字字段是 320px 紧凑块。子项 `padding-left` 按 `depth` 递增 + 发丝线引导线，标签字号随层级略降。之所以不用卡片：设置本身已在宿主任弹窗表面上，再套卡片会在每组外多重一道轮廓（截图证据见 `.weir/uiux-visual-before/07-weir-settings.png`）。字号/行高走 `--dsw-font-*` 角色，颜色只用主题 token，深浅主题由宿主双值保证。三页共用这一套渲染：`WeirCard` 按 `props.page` 只取 `LAYOUT` 中该页的组，行、缩进、折叠与重启标记代码同一份。
+- **分区视觉（扁平，不再套卡片）**：每个分组是扁平分区——组标题（`--dsw-font-base-16-*`，600）+ 组内条目间的 `0.5px` 发丝线；行是两列栅格（弹性说明列 + 固定控件列，间距 24px），多选分段控件独占一行放在标签下方，单行文本/数字字段是 320px 紧凑块；主代理指令分组以标题作为输入标签，说明与全宽多行输入框纵向排列，可垂直调整高度。子项 `padding-left` 按 `depth` 递增 + 发丝线引导线，标签字号随层级略降。之所以不用卡片：设置本身已在宿主任弹窗表面上，再套卡片会在每组外多重一道轮廓（截图证据见 `.weir/uiux-visual-before/07-weir-settings.png`）。字号/行高走 `--dsw-font-*` 角色，颜色只用主题 token，深浅主题由宿主双值保证。三页共用这一套渲染：`WeirCard` 按 `props.page` 只取 `LAYOUT` 中该页的组，行、缩进、折叠与重启标记代码同一份。
 - **重启标记同源**：行内常驻 `primitives.Tag`（字典键 `restartRequired`，en 英文/zh 中文）与保存后弹窗共用客户端 `RESTART_FIELDS` 常量；该常量由测试与宿主 `RESTART_KEYS` 逐项对拍，任一侧漂移即红。配置文件面键没有行，因此也没有标记。
 - **保存流程**（`WeirCardController.inject()` + 本地表单壳 `WeirSettingsForm`）：表单壳替换宿主 `primitives.SettingsForm`（其页脚保存区位于长页底部、无法从外部重设样式），宿主契约原样保留——卸载即丢弃暂存草稿（ref 跟随最新 `onDiscard`，hooks 先于提前返回注册）、命名空间不可用时渲染提示行替代表单、只读部署在控件上方显示只读提示；保存入口收进表单末尾的吸底保存栏（`position: sticky` 于正常流末尾，仅 `dirty` 时渲染，分区卡片同款外观 + 柔和投影，`invalid || saving` 禁用保存）。控制器以 `page` 为构造参数（`main` / `routing` / `taste`），只持有本页字段——先读 `form.plan()` 记下触达字段；`await form.save()` 结算后 `settingsBus.notify()` 恰好一次；落地且触达 ∩ `RESTART_FIELDS` 非空时按注册表顺序写入 `restartReminder`；最后 `form.publish()` 重投影。投影为每个字段附带 `saved`（`form.sectionValue`），供不可解析草稿回退；另带 `pendingCount`（`form.plan().length`，纯读取）供保存栏显示待保存项数。三页共用这段流程：路由页与偏好与品味页的可见字段全为即时生效键，因此 `restartReminder` 恒不写入（测试钉住）。
 - **三个分区（组合根）**：`lib/client.js` 注册 `weir-settings`（order `40`）、`weir-model-routing`（`41`）和 `weir-taste`（`42`）。三个分区共享 `WeirSection`／`WeirCard` 和 `configForms`，分别消费 `settings.weir.item`、`settings.weir-routing.item` 和 `settings.weir-taste.item`。
@@ -78,7 +83,7 @@
 ## 测试
 
 - `client-model-picker.test.js`、`client-chain-editor.test.js` 和 `client.test.js`：验证目录接入、读取失败恢复、任务类别与精选代理编辑、单档降级、草稿及路由顺序。
-- 单元测试 `plugins/weir-harness/test/client-settings-page.test.js`：覆盖条件 DSL、布局校验、三页字段划分（主页面 8 组、路由页 3 组、偏好与品味页 2 组）、分组级折叠（默认折叠、展开挂载、折叠状态下的暂存项仍可保存、折叠标题的无障碍属性）、开关显隐、层级缩进、特殊编辑器（含 `tasteChainEditor`）、重启标记、产品默认值与草稿优先级、`SettingsValueField.onEdit`、本地表单壳与吸底保存栏、失败/只读/卸载语义、保存流程与 locale 完整性。`FIELD_DEFAULTS` 与服务端逐值一致；`RESTART_FIELDS` ↔ `RESTART_KEYS`，组标题恰 13 条且 zh/en 键集恒等，无配置面孤儿文案。
+- 单元测试 `plugins/weir-harness/test/client-settings-page.test.js`：覆盖主代理指令的双语标签与提示、焦点和宽度样式、原文暂存与保存重试、清除与恢复默认、条件 DSL、布局校验、三页字段划分（主页面 9 组、路由页 3 组、偏好与品味页 2 组）、分组级折叠（默认折叠、展开挂载、折叠状态下的暂存项仍可保存、折叠标题的无障碍属性）、开关显隐、层级缩进、特殊编辑器（含 `tasteChainEditor`）、重启标记、产品默认值与草稿优先级、`SettingsValueField.onEdit`、本地表单壳与吸底保存栏、失败/只读/卸载语义、保存流程与 locale 完整性。`FIELD_DEFAULTS` 与服务端逐值一致；`RESTART_FIELDS` ↔ `RESTART_KEYS`，组标题恰 14 条且 zh/en 键集恒等，无配置面孤儿文案。
 - 单元测试 `plugins/weir-harness/test/client.test.js`：组合断言覆盖三个设置分区的顺序；各页使用独立表单控制器和嵌套 item 槽，不再注册 `plugins.item`。
 - 单元测试 `plugins/weir-harness/test/settings-env-admin.test.js`：env 端点契约（注入 platform 的应答形状、无 connection 时警告且不注册、`wireEnvAdmin` 接线与幂等 dispose）。
 - `settings-fields.test.js` 核对 `RESTART_KEYS`、`CONFIG_FACE_ONLY_KEYS`、页面字段及 `FIELD_DEFAULTS`，并逐值比对各模块、客户端与预设配置。`settings.test.js` 验证阈值与 `tasteGraceMinMs <= tasteGraceMaxMs` / `tasteSidecarChain` 交叉约束；`context-guard.test.js` 验证同进程修改和旧测量失效；客户端保存用例覆盖仅改即时键无提醒、混合保存仅列重启键。
