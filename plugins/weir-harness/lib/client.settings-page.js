@@ -71,7 +71,11 @@ window.__ModuleLoader__.load({
 		// panels) hang in the same tree. Keys marked page:false in
 		// src/settings/sections.js (CONFIG_FACE_ONLY_KEYS) never appear here —
 		// config-face-only by declaration, pinned by test.
+		const instructionsId = `plugin-config-${WEIR_NS}-orchestratorInstructions`;
 		const GROUPS = [
+			{ id: "instructions", fields: [
+				{ field: "orchestratorInstructions", kind: "text", display: "multiline" }
+			] },
 			{ id: "intent", fields: [
 				{ field: "intentGateClassifier", kind: "enum", values: ["regex", "llm", "jev"] },
 				{ field: "intentGateProvider", kind: "custom", slot: "modelPicker", when: CLASSIFIER_LLM },
@@ -317,7 +321,7 @@ window.__ModuleLoader__.load({
 				const parsed = Number(trimmed);
 				return Number.isFinite(parsed) ? { kind: "set", value: parsed } : void 0;
 			}
-			return { kind: "set", value: trimmed };
+			return { kind: "set", value: descriptor.display === "multiline" ? text : trimmed };
 		}
 		/** One effective-value resolver shared by the Switch's `checked`
 		 * computation and every `when` evaluation, so display and conditions
@@ -475,6 +479,11 @@ window.__ModuleLoader__.load({
 			};
 		}
 		function specFor(descriptor) {
+			if (descriptor.display === "multiline") return {
+				field: descriptor.field,
+				format: (value) => typeof value === "string" ? value : "",
+				parse: (text) => parseDraft(descriptor, text)
+			};
 			if (descriptor.kind === "number") return primitives.settingsNumberField(descriptor.field);
 			if (descriptor.kind === "boolean") return booleanSpec(descriptor.field);
 			if (descriptor.kind === "enum") return enumSpec(descriptor.field, descriptor.values);
@@ -637,6 +646,12 @@ window.__ModuleLoader__.load({
 		// competing with the description for horizontal space.
 		const stackedRowStyle = { display: "grid", gap: "8px", padding: "12px 0" };
 		const stackedControlStyle = { display: "flex", flexDirection: "column", alignItems: "stretch", gap: "4px", minWidth: 0 };
+		const instructionsStyle = {
+			boxSizing: "border-box", width: "100%", minWidth: 0, minHeight: "96px", resize: "vertical",
+			fontFamily: "inherit", fontSize: labelStyle.fontSize, lineHeight: 1.5, padding: "10px 12px",
+			background: "var(--dsw-alias-bg-base)", color: "var(--dsw-alias-label-primary)",
+			border: "0.5px solid var(--dsw-alias-border-l2)", borderRadius: "var(--dsw-radius-sm)", overflowWrap: "anywhere"
+		};
 		const resetStyle = { background: "none", border: "none", cursor: "pointer", fontSize: "var(--dsw-font-xxs-12-font-size)", textDecoration: "underline", color: "var(--dsw-alias-label-secondary)" };
 		// Compact native dropdown for enum rows marked `display: "select"`
 		// (today only worktreeAutoApprove — its three long option labels squeeze
@@ -985,6 +1000,21 @@ window.__ModuleLoader__.load({
 						onReset: () => props.resetField(node.field)
 					}));
 				}
+				if (node.display === "multiline") {
+					const hintId = `${instructionsId}-hint`;
+					return wrap(react_jsx_runtime.jsxs("div", { style: { ...stackedControlStyle, gap: "8px" }, children: [
+						react_jsx_runtime.jsx("div", { id: hintId, style: hintStyle, children: t(`${node.field}Hint`) }),
+						react_jsx_runtime.jsx("style", { children: `#${instructionsId}:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }` }),
+						react_jsx_runtime.jsx("textarea", {
+							id: instructionsId, "aria-describedby": hintId, rows: 5, style: instructionsStyle,
+							value: field.text, disabled, onChange: (event) => props.edit(node.field, event.target.value)
+						}),
+						field.overridden ? react_jsx_runtime.jsxs("div", { style: { ...controlsStyle, flexWrap: "wrap" }, children: [
+							react_jsx_runtime.jsx(primitives.Tag, { tone: "accent", children: t("overridden") }),
+							react_jsx_runtime.jsx("button", { type: "button", style: resetStyle, disabled, onClick: () => props.resetField(node.field), children: t("reset") })
+						] }) : null
+					] }));
+				}
 				return wrap(react_jsx_runtime.jsx("div", { style: valueFieldStyle, children: react_jsx_runtime.jsx(primitives.SettingsValueField, {
 					id: `plugin-config-${WEIR_NS}-${node.field}`,
 					label: react_jsx_runtime.jsxs("span", { style: labelTextStyle, children: [t(node.field), restartTag(node, t)] }),
@@ -1015,7 +1045,9 @@ window.__ModuleLoader__.load({
 						style: cardStyle,
 						"data-group": groupLayout.id,
 						children: [
-							react_jsx_runtime.jsx("div", { style: cardTitleStyle, children: t(`group${groupLayout.id.charAt(0).toUpperCase()}${groupLayout.id.slice(1)}`) }),
+							groupLayout.id === "instructions"
+								? react_jsx_runtime.jsx("label", { htmlFor: instructionsId, style: cardTitleStyle, children: t("groupInstructions") })
+								: react_jsx_runtime.jsx("div", { style: cardTitleStyle, children: t(`group${groupLayout.id.charAt(0).toUpperCase()}${groupLayout.id.slice(1)}`) }),
 							...rows
 						],
 						key
@@ -1112,7 +1144,7 @@ window.__ModuleLoader__.load({
 		// union pin.
 		const dictionaries = {
 			en: {
-				description: "One-stop configuration for the Weir preset: intent classification, automatic task continuation, context pressure, file editing, worktree lanes, read-only shell, LSP, and notifications; model routing is a separate page.",
+				description: "One-stop configuration for the Weir preset: Orchestrator instructions, intent classification, automatic task continuation, context pressure, file editing, worktree lanes, read-only shell, LSP, and notifications; model routing is a separate page.",
 				routingDescription: "Which models delegated children run on: per task category or curated agent, with ordered fallbacks.",
 
 				unavailable: "This plugin is not loaded, so it cannot be configured right now.",
@@ -1138,6 +1170,9 @@ window.__ModuleLoader__.load({
 				providerEmpty: "Select a provider",
 				modelEmpty: "Select a model",
 				pickerUnavailable: "Model picker unavailable — reload the settings page to retry.",
+				groupInstructions: "Orchestrator Instructions",
+				orchestratorInstructions: "Orchestrator Instructions",
+				orchestratorInstructionsHint: "Guide only the main agent in Weir and Weir Creative. Saved changes apply to the next prompt. Clear and save to remove these instructions. This text goes to the model. Don’t include secrets.",
 				groupIntent: "Intent",
 				groupTodo: "Automatic task continuation",
 				groupGuard: "Context pressure",
@@ -1271,7 +1306,7 @@ window.__ModuleLoader__.load({
 				notifyForegroundOptionAlways: "Always notify",
 			},
 			zh: {
-				description: "Weir 预设的一站式配置：意图分类、任务自动续推、上下文压力、文件编辑、Worktree 车道、只读命令行、LSP 与系统通知；模型路由为独立页面。",
+				description: "Weir 预设的一站式配置：主代理指令、意图分类、任务自动续推、上下文压力、文件编辑、Worktree 车道、只读命令行、LSP 与系统通知；模型路由为独立页面。",
 				routingDescription: "委派给子代理的模型：按任务类别或精选代理指定，可设备选按序回退。",
 
 				unavailable: "此插件未加载，当前无法配置。",
@@ -1297,6 +1332,9 @@ window.__ModuleLoader__.load({
 				providerEmpty: "选择 provider",
 				modelEmpty: "选择模型",
 				pickerUnavailable: "模型选择器不可用——请重新加载设置页后重试。",
+				groupInstructions: "主代理自定义指令",
+				orchestratorInstructions: "主代理自定义指令",
+				orchestratorInstructionsHint: "仅为「Weir」和「Weir 创造模式」的主代理补充要求。保存后，下次组装提示词时生效。清空并保存即可撤回。正文会发送给模型，请勿填写密钥等秘密信息。",
 				groupIntent: "意图分类",
 				groupTodo: "任务自动续推",
 				groupGuard: "上下文压力",
