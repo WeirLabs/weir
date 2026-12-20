@@ -9,6 +9,7 @@ import { emitTaskExecutionChanged } from '../status/task-events.js'
 import { argumentError, isRecord, nonBlank } from '../shared/tool-arguments.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
 import { createScope, emptyScope } from './scope.js'
+import { authorizeTaskSteps } from './step-authorization.js'
 
 export const name = 'weir-todo-driver'
 export const inject = ['tools', 'agents', 'sessionProjections']
@@ -65,6 +66,7 @@ export function apply(ctx, config = {}) {
     if (live.has(agent)) return
     const row = { agent, session: agent.session, progress: progressTracker(), budget: createContinuationState(opts), snapshot: Symbol('handoff'), interactions: new Set() }
     row.scope = createScope(ctx, agent, () => invalidate(row))
+    row.steps = authorizeTaskSteps(agent)
     live.set(agent, row)
     row.scope.sample()
   }
@@ -73,6 +75,7 @@ export function apply(ctx, config = {}) {
     if (permanent) disposed.add(agent)
     if (!row) return
     live.delete(agent)
+    row.steps.dispose()
     invalidate(row)
   }
   function bySession(session) {
@@ -117,8 +120,13 @@ export function apply(ctx, config = {}) {
   on('session/disposed', session => {
     for (const row of live.values()) if (row.session === session) detach(row.agent)
   })
+  on('system-prompt/assemble', (_presentation, { agent, toolStep }, next) => {
+    lookup(agent)?.steps.capture(toolStep)
+    return next()
+  })
   on('tools/change', () => {
     for (const row of live.values()) {
+      row.steps.narrow()
       try { if (lookup(row.agent)) row.scope.sample() } catch { cancel(row) }
     }
   })

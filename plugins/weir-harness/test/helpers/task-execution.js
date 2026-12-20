@@ -43,6 +43,7 @@ export function harness(t, { config, timeline = true, list = false, header, sett
     on(event, handler) { handlers[event] = handler; return () => { delete handlers[event] } },
     emit(type, record) { audit.push({ type, data: record.data }) }, logger: { warn: message => warnings.push(message) },
     reflect: { provide(key, service) { services[key] = service } } }
+  agent.ctx = { tools: { ...ctx.tools, guard: () => () => {} } }
   const dispose = apply(ctx, config)
   t.after(dispose)
   const api = services.weirTaskExecution

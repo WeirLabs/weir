@@ -61,10 +61,6 @@ export function createModeRuntime({ ctx, projection, storeFor, skills, toolGate 
     const agent = key === MODE_PROJECTION_KEY && live.get(session)?.agent
     if (agent) refresh(agent, true)
   })
-  ctx.on('system-prompt/assemble', (_presentation, { agent, toolStep }, next) => {
-    if (agent && live.get(agent.session)?.agent === agent) toolGate.capture(agent, toolStep)
-    return next()
-  })
   ctx.on('tools/change', () => {
     for (const entry of live.values()) toolGate.resync?.(entry.agent)
   })

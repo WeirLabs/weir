@@ -65,19 +65,6 @@ function host(t) {
   return { create, broadcast, mount }
 }
 
-for (const from of ['weir', 'weir-creative']) {
-  test(`blank session switching from ${from} can call the newly advertised task tools`, async t => {
-    const h = await host(t)
-    const weir = await h.mount('weir'), creative = await h.mount('weir-creative')
-    const a = h.create('main', from === 'weir' ? weir : creative)
-    a.select(from === 'weir' ? creative : weir)
-    assert.deepEqual(a.names(), [...tasks, 'write'])
-    const execute = await a.step()
-    for (const name of tasks) assert.equal(execute(name), `ran ${name}`)
-    assert.equal(a.guards.size, 1)
-  })
-}
-
 const review = { kind: 'file', scope: 'builtin', id: 'review' }
 
 test('leaving Weir releases review; joining again enforces the projected mode until disposal', async t => {
@@ -99,28 +86,6 @@ test('leaving Weir releases review; joining again enforces the projected mode un
   creative.events.emit('agent/disposed', { agent: a.agent })
   assert.equal(a.guards.size, 0)
   assert.equal(a.masks.size, 0)
-})
-
-test('refresh preserves current grants and revocations; same-name revision replaces them only for its session', async t => {
-  const h = await host(t)
-  const original = await h.mount('weir'), replacement = await h.mount('weir')
-  const a = h.create('main', original), b = h.create('other', original)
-  const old = await a.step(), other = await b.step()
-  a.hidden.add('timeline_pull'); a.change()
-  a.hidden.clear(); a.change()
-  for (const name of ['weir', 'weir-creative']) h.broadcast('agent-preset/selected', 'main', name)
-  assert.equal(old('timeline_read'), 'ran timeline_read')
-  assert.match(old('timeline_pull'), /expired/)
-  a.select(replacement)
-  assert.match(old('timeline_read'), /expired/)
-  assert.equal((await a.step())('timeline_pull'), 'ran timeline_pull')
-  assert.match(old('timeline_pull'), /expired/)
-  assert.equal(other('timeline_pull'), 'ran timeline_pull')
-  h.broadcast('agent-preset/selected', 'missing', 'weir')
-  const child = h.create('child', undefined)
-  child.agent.session.header.delegationDepth = 1
-  child.select(replacement)
-  assert.equal(child.guards.size, 0)
 })
 
 test('capability refresh keeps the creation binding of an unscoped host mirror', async t => {

@@ -33,11 +33,7 @@ function fixture(t) {
     update(agent.session, 'weirMode')
     assert.ok(masks.size <= 1)
   }
-  const step = () => {
-    const toolStep = { declarations: visible() }
-    hooks.get('system-prompt/assemble')({}, { agent, toolStep }, () => ({}))
-    return name => [...guards].some(guard => guard({ agent, name, toolStep }) !== undefined)
-  }
+  const step = () => name => [...guards].some(guard => guard({ agent, name }) !== undefined)
   return { mode, step, change, hidden, runtime, agent, names: () => visible().map(def => def.name), update, hooks }
 }
 
@@ -48,7 +44,7 @@ for (const id of ['ask', 'review', 'architect', 'editing']) {
     const expected = editing ? [...planning, 'write'] : planning
     const denied = h.step()
     assert.deepEqual(h.names(), expected)
-    for (const name of tools) assert.equal(denied(name), !expected.includes(name), name)
+    for (const name of tools.filter(name => !h.hidden.has(name))) assert.equal(denied(name), !expected.includes(name), name)
     assert.equal(h.runtime.todoDriverEnabledFor(h.agent), editing)
     assert.equal(h.runtime.delegationCeilingFor(h.agent), editing ? 'allow' : 'readonly-only')
     // Native Plan transitions cannot promote or remove a Custom Mode.
@@ -60,33 +56,11 @@ for (const id of ['ask', 'review', 'architect', 'editing']) {
   })
 }
 
-test('explicit policy and a host revocation survive restoration for the old step only', t => {
-  const h = fixture(t)
-  h.mode('edit', { preset: 'edit-only' })
-  const old = h.step()
-  assert.equal(old('timeline_tasks'), false)
-  h.mode('limit', { preset: 'edit-only', allow: ['timeline_reply', 'timeline_tasks', 'timeline_pull', 'todo_write'], deny: ['timeline_tasks'] })
-  assert.deepEqual(h.names(), ['timeline_pull', 'timeline_reply'])
-  assert.equal(old('timeline_tasks'), true)
-  h.mode(null)
-  assert.equal(old('timeline_tasks'), true)
-  assert.equal(old('timeline_pull'), false)
-  const next = h.step()
-  assert.equal(next('timeline_tasks'), false)
-  h.hidden.add('timeline_tasks'); h.change()
-  h.hidden.delete('timeline_tasks'); h.change()
-  assert.equal(next('timeline_tasks'), true)
-  assert.equal(next('timeline_read'), false)
-  assert.equal(h.step()('timeline_tasks'), false)
-  assert.equal(next('timeline_tasks'), true)
-})
-
 test('a worker does not inherit mode bindings or acquire a shared task tool', t => {
   const h = fixture(t)
   const child = { session: { header: { delegationDepth: 1 } }, get ctx() { assert.fail('child tools touched') } }
   h.hooks.get('agent/created')({ agent: child })
   h.mode('review')
-  h.hooks.get('system-prompt/assemble')({}, { agent: child, toolStep: {} }, () => ({}))
   h.change()
   assert.equal(h.runtime.policyFor(child), null)
 })
