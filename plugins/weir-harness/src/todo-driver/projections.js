@@ -1,6 +1,6 @@
+import { timelineTools } from './step-authorization.js'
 // RC2 wire views, not the private reducers or a historical fallback.
 const versions = { plan: 5, todos: 2, timeline: 9, userQuestions: 2 }
-const timelineTools = ['timeline_tree', 'timeline_tasks', 'timeline_pull', 'timeline_read']
 const statuses = new Set(['active', 'pending', 'blocked', 'paused', 'done', 'retired'])
 const id = value => typeof value === 'string' && value.length > 0 && value.length <= 80 && value.trim() === value
 
@@ -89,13 +89,11 @@ function validTodos(value) {
 export function readCut(ctx, agent, previous, targetTree = undefined) {
   const { session } = agent
   try {
-    const modes = ctx.get('weirModes')
-    const tool = name => modes?.toolAllowedFor?.(agent, name) === false ? undefined : ctx.tools.get(name, agent)
+    const tool = name => ctx.tools.get(name, agent)
     const todo = tool('todo_write')
     const definitions = timelineTools.map(tool)
     const timeline = definitions.every(Boolean)
     const partial = !timeline && definitions.some(Boolean)
-    const disabled = modes?.todoDriverEnabledFor(agent) === false
     const keys = ['plan', 'userQuestions']
     if (timeline) keys.push('timeline')
     if (todo) keys.push('todos')
@@ -118,7 +116,7 @@ export function readCut(ctx, agent, previous, targetTree = undefined) {
     const durable = timeline && ctx.get('sessions')?.get(session.id) === session && !!ctx.get('sessionPersistence')
     const view = durable ? timelineOf(cell('timeline'), targetTree, previous) : null
     if (session.seq - 1 !== seq) throw Error('Projection cut moved')
-    return { planning, disabled, interaction, todo, definitions, timeline, partial, view,
+    return { planning, interaction, todo, definitions, timeline, partial, view,
       todos: validTodos(todos) ? todos : undefined, stop: !!tool('stop_continuation') }
   } catch { return { planning: null, definitions: [] } }
 }

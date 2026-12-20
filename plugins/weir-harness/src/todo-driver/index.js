@@ -9,6 +9,7 @@ import { emitTaskExecutionChanged } from '../status/task-events.js'
 import { argumentError, isRecord, nonBlank } from '../shared/tool-arguments.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
 import { createScope, emptyScope } from './scope.js'
+import { authorizeTaskSteps } from './step-authorization.js'
 
 export const name = 'weir-todo-driver'
 export const inject = ['tools', 'agents', 'sessionProjections']
@@ -65,6 +66,7 @@ export function apply(ctx, config = {}) {
     if (live.has(agent)) return
     const row = { agent, session: agent.session, progress: progressTracker(), budget: createContinuationState(opts), snapshot: Symbol('handoff'), interactions: new Set() }
     row.scope = createScope(ctx, agent, () => invalidate(row))
+    row.steps = authorizeTaskSteps(agent)
     live.set(agent, row)
     row.scope.sample()
   }
@@ -73,6 +75,7 @@ export function apply(ctx, config = {}) {
     if (permanent) disposed.add(agent)
     if (!row) return
     live.delete(agent)
+    row.steps.dispose()
     invalidate(row)
   }
   function bySession(session) {
@@ -117,8 +120,13 @@ export function apply(ctx, config = {}) {
   on('session/disposed', session => {
     for (const row of live.values()) if (row.session === session) detach(row.agent)
   })
+  on('system-prompt/assemble', (_presentation, { agent, toolStep }, next) => {
+    lookup(agent)?.steps.capture(toolStep)
+    return next()
+  })
   on('tools/change', () => {
     for (const row of live.values()) {
+      row.steps.narrow()
       try { if (lookup(row.agent)) row.scope.sample() } catch { cancel(row) }
     }
   })
@@ -140,7 +148,7 @@ export function apply(ctx, config = {}) {
     try { row.scope.finish(exec, result) } catch { row.scope.interrupt() }
   })
   disposers.push(ctx.sessionProjections.onChanged?.((session, key) => {
-    if (!['timeline', 'plan', 'weirMode', 'todos', 'userQuestions'].includes(key)) return
+    if (!['timeline', 'plan', 'todos', 'userQuestions'].includes(key)) return
     const row = bySession(session)
     if (!row) return
     const cut = row.scope.sample()
@@ -344,7 +352,7 @@ export function apply(ctx, config = {}) {
     if (!row || row.session !== session || session.id !== sessionId) return null
     const read = row.scope.inspect()
     const { source, todos, scope } = read
-    const retrying = !!row.ticket && !read.problem && !read.cut.disabled && read.cut.planning === false
+    const retrying = !!row.ticket && !read.problem && read.cut.planning === false
     const { state, reason } = retrying ? { state: 'retrying', reason: 'provider' } : decision(row, read, 'status')
     const { armed, consecutive, stopReason, errorStreak } = row.budget
     return { enabled: opts.enabled, armed, consecutive, maxConsecutive: opts.maxConsecutive,

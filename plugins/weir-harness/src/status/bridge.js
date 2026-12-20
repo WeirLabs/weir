@@ -8,16 +8,15 @@ import { clearTaskListeners } from './task-events.js'
  * @typedef {{ childId: string, lane?: string, label?: string, jobId?: string }} Spawn
  * @typedef {{ children: readonly Member[], groups: readonly { name: string, memberIds: readonly string[] }[], spawns?: readonly Spawn[] }} DelegateStatus
  * @typedef {'idle'|'active'|'waiting'|'paused'|'blocked'|'stalled'|'review'|'stopped'|'retrying'|'failed'|'unknown'|'done'|'disabled'|'revoked'} TaskState
- * @typedef {'input'|'queue'|'interaction'|'plan'|'mode'|'disabled'|'jobs'|'children'|'compaction'|'pause'|'dependency'|'review'|'progress'|'interrupt'|'stop'|'provider'|'budget'|'delivery'|'scope'|'source'|'projection'|'evidence'|'range'|'busy'} TaskReason
+ * @typedef {'input'|'queue'|'interaction'|'plan'|'disabled'|'jobs'|'children'|'compaction'|'pause'|'dependency'|'review'|'progress'|'interrupt'|'stop'|'provider'|'budget'|'delivery'|'scope'|'source'|'projection'|'evidence'|'range'|'busy'} TaskReason
  * @typedef {{ enabled: boolean, armed: boolean, consecutive: number, maxConsecutive: number,
  *   retrying: boolean, retryAt: number | null, pausedReason: string | null,
  *   source: 'todo'|'timeline'|null, todos: {total: number, completed: number}|null,
  *   state: TaskState, reason: TaskReason|null, retryCount: number, unresolved: boolean }} TodoDriverStatus
  * @typedef {{ ratio: number | null, level: 'normal' | 'soft' | 'hard' | 'unknown', compactionState: 'idle' | 'pending' | 'blocked' }} ContextStatus
- * @typedef {{ id: string, label: string }} ModeStatus
  * @typedef {{ enabled: boolean, activeCount: number, landableCount: number, dirtyCount: number }} WorktreeStatus
  * @typedef {{ entryCount: number }} BlackboardStatus
- * @typedef {{ delegate: DelegateStatus, todoDriver: TodoDriverStatus, contextGuard: ContextStatus, modes: ModeStatus }} LiveProbes
+ * @typedef {{ delegate: DelegateStatus, todoDriver: TodoDriverStatus, contextGuard: ContextStatus }} LiveProbes
  * @typedef {{ worktree: WorktreeStatus, blackboard: BlackboardStatus }} DetailProbes
  * @typedef {LiveProbes & DetailProbes} Probes
  * @typedef {(target: StatusTarget) => unknown} Probe

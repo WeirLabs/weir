@@ -75,12 +75,9 @@ test('nested mappings respect indentation, per-map uniqueness, policy and depth 
   expect(() => parse(nested(17))).toThrow()
 })
 
-test('optional Skill display strings are trimmed; blank and non-string scalars are omitted', () => {
+test('unknown display hints do not alter Skill content or metadata', () => {
   const parse = fields => parseSkillText(`---\nname: sample\ndescription: text\n${fields}\n---\nBody`)
-  const original = parse('')
-  expect(parse('icon: "  shield "\ncolor: " purple  "')).toEqual({ ...original, icon: 'shield', color: 'purple' })
-  expect(parse('icon: "  "\ncolor: true')).toEqual(original)
-  expect(parse('icon: 42\ncolor: null')).toEqual(original)
+  expect(parse('icon: shield\ncolor: purple')).toEqual(parse(''))
 })
 
 async function sandbox(t) {

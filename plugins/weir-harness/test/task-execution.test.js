@@ -16,14 +16,13 @@ test('stopped Todo attribution retains neither counters nor a fallback to Timeli
   assert.equal(h.status().source, 'timeline')
 })
 
-for (const policy of ['mode', 'disabled']) test(`${policy} permits accepted closure but never dispatches review`, async t => {
-  const h = harness(t, { config: { enabled: policy === 'mode' } })
-  if (policy === 'mode') h.services.weirModes = { todoDriverEnabledFor: () => false }
+test('disabled continuation permits accepted closure but never dispatches review', async t => {
+  const h = harness(t, { config: { enabled: false } })
   h.event('step/start', {})
   h.tree(); h.patch([active('T')])
   assert.deepEqual(h.scope().eligible, ['T'])
   await h.boundary()
-  assert.equal(h.status().reason, policy)
+  assert.equal(h.status().reason, 'disabled')
   const facts = h.services.weirSupervisionEvidence.tasksFor()
   h.services.weirSupervisionEvidence.tasksFor = () => facts
   facts.review.push('T')
@@ -403,11 +402,11 @@ test('observing a transient source loss cannot mutate execution or call a coordi
   assert.equal(h.scope().epoch, epoch)
 })
 
-test('old model steps cannot take up a plan after policy denial and restoration', t => {
+test('old model steps cannot take up a plan across a native Plan transition', t => {
   const h = harness(t)
   h.tree(); h.event('step/start', { turn: 1, step: 2 })
-  h.services.weirModes = { todoDriverEnabledFor: () => false }; h.publish('weirMode')
-  delete h.services.weirModes; h.publish('weirMode')
+  h.values.plan.active = true; h.publish('plan')
+  h.values.plan.active = false; h.publish('plan')
   h.patch([active('stale')]); assert.deepEqual(h.scope().eligible, [])
   h.event('step/start', { turn: 1, step: 3 }); h.patch([active('fresh')])
   assert.deepEqual(h.scope().eligible, ['fresh'])

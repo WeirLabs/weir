@@ -7,12 +7,12 @@ const target = { sessionId: 'root' }
 afterEach(clearStatusBridge)
 
 test('probe mounts filter by target, survive peer failure, and dispose independently', async () => {
-  const offBad = registerStatusProbe('modes', () => { throw Error('realm disposed') })
-  const off = registerStatusProbe('modes', ({ sessionId }) => sessionId === 'root' ? { id: 'review', label: 'Review' } : null)
-  assert.deepEqual(readStatusProbe('modes', target), { id: 'review', label: 'Review' })
-  assert.equal(readStatusProbe('modes', { sessionId: 'foreign' }), null)
+  const offBad = registerStatusProbe('contextGuard', () => { throw Error('realm disposed') })
+  const off = registerStatusProbe('contextGuard', ({ sessionId }) => sessionId === 'root' ? { ratio: 0.2, level: 'normal', compactionState: 'idle' } : null)
+  assert.deepEqual(readStatusProbe('contextGuard', target), { ratio: 0.2, level: 'normal', compactionState: 'idle' })
+  assert.equal(readStatusProbe('contextGuard', { sessionId: 'foreign' }), null)
   off(); off()
-  assert.equal(readStatusProbe('modes', target), null)
+  assert.equal(readStatusProbe('contextGuard', target), null)
   offBad()
   registerStatusProbe('blackboard', async () => { throw Error('missing sidecar') })
   assert.equal(await readStatusDetail('blackboard', target), null)

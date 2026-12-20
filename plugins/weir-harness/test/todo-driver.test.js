@@ -272,7 +272,7 @@ it('user interruption wins during compaction, including repeated abort channels 
   assert.equal(h.steers.length, 0)
 })
 
-for (const gate of ['queue', 'unknown', 'question', 'plan', 'approval', 'compaction', 'mode']) {
+for (const gate of ['queue', 'unknown', 'question', 'plan', 'approval', 'compaction', 'revoked']) {
   it(`${gate} prevents ordinary, reserved and due sends without rewriting queued messages`, async t => {
     for (const phase of ['boundary', 'reserve', 'fire']) {
       const h = list(t)
@@ -286,7 +286,7 @@ for (const gate of ['queue', 'unknown', 'question', 'plan', 'approval', 'compact
       else if (gate === 'plan') h.values.plan.pending = true
       else if (gate === 'approval') h.event('approval/asked', { id: 'A' })
       else if (gate === 'compaction') h.services.weirCompactionCoordinator = { evaluateBoundary() {}, blocksContinuation: () => true }
-      else h.services.weirModes = { todoDriverEnabledFor: () => false }
+      else h.tools.delete('todo_write')
       const before = structuredClone(inbox)
       if (phase === 'boundary') await h.boundary()
       if (phase === 'reserve') h.end()
@@ -298,14 +298,14 @@ for (const gate of ['queue', 'unknown', 'question', 'plan', 'approval', 'compact
   })
 }
 
-it('fresh input and a policy round trip invalidate old callbacks without deleting a newer ticket', t => {
+it('fresh input and a Plan round trip invalidate old callbacks without deleting a newer ticket', t => {
   const h = list(t)
   h.end(); h.insert({ id: 'replacement', source: { kind: 'user' } })
   assert.equal(h.timers[0].cancelled, true)
   h.start(); h.write(); h.end()
   h.timers[0].fire(); assert.equal(h.status().retrying, true)
-  h.services.weirModes = { todoDriverEnabledFor: () => false }; h.publish('weirMode')
-  delete h.services.weirModes; h.publish('weirMode'); h.timers[1].fire()
+  h.values.plan.pending = true; h.publish('plan')
+  h.values.plan.pending = false; h.publish('plan'); h.timers[1].fire()
   assert.equal(h.timers[1].cancelled, true)
   assert.equal(h.followups.length, 0)
 })
@@ -322,4 +322,18 @@ it('unknown steer result freezes; successful insertion followed by exception cou
   h.agent.steer = message => { h.insert(message, 'nextStep'); throw Error('late') }
   await h.boundary()
   assert.equal(h.status().consecutive, 1)
+})
+
+it('native Plan preserves delivery budget; a full cap cannot reserve a retry', async t => {
+  const h = harness(t, { timeline: false, list: true, config: { maxConsecutive: 2 } })
+  h.write(); await h.boundary()
+  h.values.plan.active = true; h.publish('plan')
+  h.start('runtime'); h.write(); await h.boundary(); h.end()
+  assert.equal(h.steers.length, 1)
+  assert.equal(h.timers.length, 0)
+  h.values.plan.active = false; h.publish('plan')
+  h.start('runtime'); h.write(); await h.boundary(); h.agent.inbox.nextStep = []; h.end()
+  assert.equal(h.steers.length, 2)
+  assert.equal(h.timers.length, 0)
+  assert.equal(h.status().consecutive, 2)
 })

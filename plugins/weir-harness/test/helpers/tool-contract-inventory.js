@@ -26,7 +26,7 @@ function rows(preset) {
     assert.doesNotMatch(row, /^ +disabled:/m)
     if (name === 'hashline-edit') assert.match(row, /^ +hideStockEdit: true$/m)
     if (name === 'skill-selection') assert.ok(row.includes(`readPresetId: ${preset}\n`))
-    if (!['core', 'creative-guide', 'modes', 'intent-gate', 'mcp-manager'].includes(name)) names.push(name)
+    if (!['core', 'creative-guide', 'intent-gate', 'mcp-manager'].includes(name)) names.push(name)
   }
   assert.equal(names.length, new Set(names).size, 'duplicate plugin row')
   return names

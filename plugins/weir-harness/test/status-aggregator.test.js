@@ -104,7 +104,6 @@ test('live telemetry is detached and sidebar skips detail probes and cold lookup
   registerStatusProbe('todoDriver', ({ agent, session }) => agent === f.root && session === f.root.session
     ? { source: 'todo', state: 'active', todos: { total: 2, completed: 1 } } : null)
   f.services.sessionQuery = { observeSession: () => assert.fail('sidebar must not observe cold history') }
-  registerStatusProbe('modes', () => ({ id: 'review', label: 'Review' }))
   let detailReads = 0
   registerStatusProbe('worktree', async () => { detailReads++; return { enabled: true, activeCount: 4, landableCount: 2, dirtyCount: 1 } })
   registerStatusProbe('blackboard', () => ({ entryCount: 3 }))
@@ -119,7 +118,7 @@ test('live telemetry is detached and sidebar skips detail probes and cold lookup
   const snapshot = await snapshotSession(f.ctx, 'root', f.options)
   assert.equal(snapshot.notifyGate.awaitingChildren, true)
   assert.deepEqual(snapshot.telemetry.todos, { total: 2, completed: 1 })
-  assert.equal(snapshot.telemetry.mode.label, 'Review')
+  assert.equal(Object.hasOwn(snapshot.telemetry, 'mode'), false)
   assert.equal(snapshot.telemetry.worktree.landableCount, 2)
   assert.equal(snapshot.telemetry.blackboard.entryCount, 3)
   assert.equal(detailReads, 1)
@@ -135,6 +134,7 @@ test('cold observation disposes on success and read failure, never activates', a
   assert.equal(cold.isWeir, true)
   assert.equal(cold.live, false)
   assert.equal(cold.rootStatus, 'cold')
+  assert.equal(Object.hasOwn(cold.telemetry, 'mode'), false)
   assert.equal(cold.telemetry.todos, null)
   assert.equal(cold.telemetry.todoDriver, null)
   assert.equal(cold.telemetry.context, null)

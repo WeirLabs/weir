@@ -12,7 +12,7 @@ Weir 是以 Orchestrator 为中心的编排式多 Agent 预设：主 Agent 派�
 
 - 在 `weir` / `weir-creative` 聊天中打开 DSH 会话面板，找到 **Weir** 分区。标题、排序、折叠、滚动和停靠由宿主管理。身份未确认或不是 Weir 时不显示。
 - **六个互斥阶段**：`running`（运行中）、`waiting_children`（等待子代理）、`waiting_user`（等待你回复）、`needs_adjudication`（待裁决：包括监督阻塞、主任务退避、停滞、待核验或计划压缩挂起）、`error_stopped`（最终失败或中止）、`idle`（空闲）。有效退避不算最终失败。
-- **运行与协作**：展开阶段行查看当前来源、[任务续推](todo-continuation.md)状态、等待或停止原因、可用的重试次数与期限、通知、模式和上下文压力。「通知静默期」表示还在等待结果稳定，不表示任务已完成。只有 Todo 当前清单可信且非空时才显示如 `3/5` 的进度；使用 Timeline 时请在官方时间线查看树和报告。暂停或切换会话时不沿用旧倒计时。空闲时不列「就绪」或空清单，有可查记录时点「运行详情」。
+- **运行与协作**：展开阶段行查看当前来源、[任务续推](todo-continuation.md)状态、等待或停止原因、可用的重试次数与期限、通知和上下文压力。「通知静默期」表示还在等待结果稳定，不表示任务已完成。只有 Todo 当前清单可信且非空时才显示如 `3/5` 的进度；使用 Timeline 时请在官方时间线查看树和报告。暂停或切换会话时不沿用旧倒计时。空闲时不列「就绪」或空清单，有可查记录时点「运行详情」。
 - **监督**：受阻优先，其次是自动重试。展开查看组别、车道、状态、摘要与可用耗时；长列表可点「显示更多」。仅在能确认直接父子地址时提供子会话跳转。普通子代理和后台任务仍由 DSH 列出和计数。
 - **工具**：点 [Worktree](git-worktree.md) 或[黑板](blackboard.md)行直达对应右栏页签；右栏未挂载到本会话时只读。窄屏跳转成功后收起宿主浮层。点[编辑锁](edit-lock.md)只在原处展开或收起，不关闭面板。外跳箭头、折叠箭头和无箭头分别表示直达、展开和只读。
 - **临时提示**：输入框下方只在本会话车道基线变化或监督成员明确受阻时显示一条合并提示，不依赖面板展开。唯一目标可直达，多目标时到 Weir 分区分别处理。自动恢复不告警，提问、审批和计划评审仍在原卡片中处理。仅当宿主交互卡接管输入区时，同一条异常提示临时移至会话顶栏。窄屏时在顶栏控件下方单列一行，例如「基线变动 · 2 项受阻 · 过期 · Weir 分区」，位置说明不可点击。卡片退出后，仍未解除的提示回到输入框下方。两处不会同时显示，单独的交互卡不触发提示。
@@ -27,7 +27,7 @@ Weir 是以 Orchestrator 为中心的编排式多 Agent 预设：主 Agent 派�
 
 ## 设计细节
 
-- **跨 Realm 只读桥（`src/status/bridge.js`）**：profile 层的 `weir-notify` 无法直接 `ctx.get(...)` 隔离 `delegation` realm 内的预设服务（`AGENTS.md` §3.3）。`delegate`、`todo-driver`、`context-guard`、`modes`、`worktree`、`blackboard` 在各自 `apply()` 时注册轻量只读探针回调并在 `dispose()` 反注册；同时提供 `onSupervisionSettled` / `onWorktreeQuestionSettled` 观察钩子。
+- **跨 Realm 只读桥（`src/status/bridge.js`）**：profile 层的 `weir-notify` 无法直接 `ctx.get(...)` 隔离 `delegation` realm 内的预设服务（`AGENTS.md` §3.3）。`delegate`、`todo-driver`、`context-guard`、`worktree`、`blackboard` 在各自 `apply()` 时注册轻量只读探针回调并在 `dispose()` 反注册；同时提供 `onSupervisionSettled` / `onWorktreeQuestionSettled` 观察钩子。
 - **单一真相源聚合器（`src/status/aggregator.js`）**：
   - 汇总 `agents` 运行态、`jobs`（仅 `kind === 'subagent'` 的 `running`/`stopping` 任务）与受监督协调器快照；
   - 通过 `delegate/index.js` 内 `AsyncLocalStorage` 关联的 `jobId ↔ childId` 精确去重，不依赖 label 猜配；
