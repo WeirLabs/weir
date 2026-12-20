@@ -86,7 +86,7 @@ test('the panel keeps an identical hook count across loading, loaded and MCP vie
   expect(findAll(mcp, node => typeof node.__type === 'function' && node.managed)).toHaveLength(1)
   const hookCounts = renders.map(render => `${render.useState}/${render.useEffect}`)
   expect(new Set(hookCounts).size).toBe(1)
-  expect(hookCounts[0]).toBe('11/3')
+  expect(hookCounts[0]).toBe('7/1')
 })
 
 test('open MCP panel refreshes on matching session frames and can Apply a same-name Classic selection', async () => {
@@ -334,8 +334,7 @@ test('same-named rows check independently and Apply carries the exact identity',
   expect(applied.skills).toEqual([a])
 })
 
-test('both shells keep unparsed Skills read-only beside a pinned candidate, through repair and legacy staging', async () => {
-  const { exports: modes } = await loadClientChunk('lib/client.mode-model.js')
+test('both shells keep unparsed Skills read-only beside a selected Skill, through repair and legacy staging', async () => {
   for (const shell of ['sidebar', 'popover']) {
     const runtime = makeReactRuntime()
     const { exports } = await loadClientChunk('lib/client.capability-manager.js', requireStubFor(runtime.react))
@@ -346,10 +345,11 @@ test('both shells keep unparsed Skills read-only beside a pinned candidate, thro
       { ...broken, scope: 'custom', entryName: 'lost', reason: 'unreadable' },
       { ...broken, scope: 'custom', entryName: 'other.md', reason: 'unavailable' }], mcpServers: [] }
     let locale = 'en'
+    const requests = []
     const props = { shell, sessionId: 's', model: loadModel(), t: key => exports.dictionaries[locale][key],
       fetchConditions: async () => [], fetchListing: async () => listing,
       fetchReceipt: async () => ({ status: 'applied', revision: 1, warnings: [], effective: { skills: ['same'], skillIdentities: [identity], mcpServers: [], digest: 'a'.repeat(64) } }),
-      loadModePin: async () => ({ model: modes, channel: { catalog: async () => ({ enabledSkills: [{ id: 'same' }] }), status: async () => ({ active: null }) } }) }
+      useProjection: key => requests.push(key), loadModePin: async () => { requests.push('pin') } }
     const render = () => { runtime.begin(); const tree = exports.CapabilityManagerPanel(props); runtime.effects(); return tree }
     const settle = () => new Promise(resolve => setImmediate(resolve))
     render(); await settle(); render(); await settle()
@@ -370,7 +370,8 @@ test('both shells keep unparsed Skills read-only beside a pinned candidate, thro
         expect(box['aria-label']).toContain(reasons[index])
         expect(findAll(tree, node => node.children === reasons[index])).toHaveLength(1)
       })
-      expect(findAll(tree, node => node.__type === exports.ModePinButton)).toHaveLength(1)
+      expect(requests).toEqual([])
+      expect(findAll(tree, node => node['aria-pressed'] !== undefined && node.title?.includes('same'))).toHaveLength(0)
       expect(findAll(tree, node => node.role === 'alert' && node.children === warning)).toHaveLength(1)
       expect(JSON.stringify(tree).includes('/private/error')).toBe(false)
       expect(findAll(tree, node => node.children === 'Apply')[0].disabled).toBe(true)

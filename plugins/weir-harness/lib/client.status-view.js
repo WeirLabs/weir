@@ -233,7 +233,7 @@ window.__ModuleLoader__.load({
       const [details, setDetails] = useState(false);
       const [expanded, setExpanded] = useState(false);
       const [all, setAll] = useState(false);
-      const { mode, todos, todoDriver: driver, context } = snapshot.telemetry ?? {};
+      const { todos, todoDriver: driver, context } = snapshot.telemetry ?? {};
       const gate = model.notifyGateSummary(snapshot.notifyGate);
       const pressure = ["soft", "hard", "normal"].includes(context?.level) && t(context.level);
       const ratio = Number.isFinite(context?.ratio) && `${Math.round(context.ratio * 100)}%`;
@@ -241,7 +241,7 @@ window.__ModuleLoader__.load({
       const progress = !stale && driver?.source === "todo" && Number.isInteger(todos?.completed) && todos.total > 0 && `${todos.completed}/${todos.total}`;
       const note = !stale && model.taskSummary(driver, t);
       const retrying = !stale && driver?.state === "retrying";
-      const lines = [gate !== "gateClear" && t(gate), compact, mode?.label && join(t("modeLabel"), mode.label),
+      const lines = [gate !== "gateClear" && t(gate), compact,
         (ratio || pressure) && join(t("contextLabel"), ratio, pressure), model.maskingSummary(context?.masking, t), note].filter(Boolean);
       const elapsed = snapshot.episode?.elapsedMs > 0 && model.formatDuration(snapshot.episode.elapsedMs, t);
       const phase = snapshot.phase === "needs_adjudication" && (retrying || compact) ? (retrying ? t("taskRetrying") : compact) : t(model.phasePresentation(snapshot.phase).label);

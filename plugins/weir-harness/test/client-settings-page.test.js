@@ -1407,6 +1407,16 @@ describe('client.settings-page chunk', () => {
     controller.dispose()
   })
 
+  it('controller: Taste saves through its own form with only Taste fields', async () => {
+    const { exports, specsSeen } = await loadPage()
+    const settingsBus = { subscribe: () => () => {}, notify() {} }
+    const controller = new exports.WeirCardController({ ns: 'weir-settings' }, { settingsBus, fetchEnv: () => new Promise(() => {}) }, 'taste')
+    expect(specsSeen.map(spec => spec.field)).toEqual(FIELD_NAMES.filter(name => name.startsWith('taste')))
+    await controller.inject().save()
+    expect(controller.form.saveCalls).toBe(1)
+    controller.dispose()
+  })
+
   it('controller: the routing page form tracks exactly the six routing fields', async () => {
     const { exports, specsSeen } = await loadPage()
     const settingsBus = { subscribe: () => () => {}, notify: () => {} }
@@ -1419,7 +1429,7 @@ describe('client.settings-page chunk', () => {
     const projection = controller.projection()
     expect(Object.keys(projection.fields).sort()).toEqual([...ROUTING_FIELD_NAMES].sort())
     expect(projection.restartReminder).toBe(null)
-    // the four pages partition the chunk FIELDS
+    // the three pages partition the chunk FIELDS
     const mainFields = exports.fieldsForPage('main').map((descriptor) => descriptor.field)
     expect([...mainFields, ...exports.fieldsForPage('routing').map((descriptor) => descriptor.field), ...exports.fieldsForPage('taste').map((descriptor) => descriptor.field)].sort())
       .toEqual(exports.FIELDS.map((descriptor) => descriptor.field).sort())
