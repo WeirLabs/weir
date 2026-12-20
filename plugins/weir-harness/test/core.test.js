@@ -395,6 +395,30 @@ it('does not downgrade a queued Timeline default to a residual checklist', async
   expect(render()[guidance]).toBe('')
 })
 
+for (const change of ['removed', 'replaced', 'unchanged', 'late mount']) {
+  it(`checks Timeline across the first queued input before admission: ${change}`, async t => {
+    const late = change === 'late mount'
+    const h = harness(t, { header: { agentPreset: 'standard' }, list: true }), render = taskPrompt(t, h)
+    const tools = new Map(h.tools)
+    if (late) h.tools.clear()
+    const registry = h.services.agentPresets
+    registry.composedPreset = () => 'weir'
+    registry.serviceFor = () => h.api
+    h.handlers['agent-preset/selected'](h.agent.id, 'weir')
+    if (late) expect(render()[guidance]).toBe('')
+    else expect(render()[guidance]).toContain('timeline_tasks')
+    h.insert(question('first'))
+    if (change === 'removed') {
+      for (const key of h.tools.keys()) if (key.startsWith('timeline_')) h.tools.delete(key)
+    } else if (change === 'replaced') h.tools.set('timeline_tasks', { name: 'timeline_tasks' })
+    else if (late) for (const [key, def] of tools) h.tools.set(key, def)
+    h.handlers['tools/change']()
+    h.insert(question('again')); h.start(null)
+    if (late || change === 'unchanged') expect(render()[guidance]).toContain('timeline_tasks')
+    else expect(render()[guidance]).toBe('')
+    expect(h.handoff().valid).toBe(false)
+  })
+}
 it('checks current step identity and definitions without mutating live authorization', async t => {
   const h = harness(t, { list: true }), render = taskPrompt(t, h)
   h.tree(); h.patch([active('T')])

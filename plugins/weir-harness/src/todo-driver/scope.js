@@ -60,7 +60,7 @@ export function createScope(ctx, agent, invalidate) {
   let terminal = null
   // A queued input retires execution immediately. Remember only which source
   // must remain valid until admission, never the grant or its prompt text.
-  // undefined outside the queue window; null after a veto, until reset.
+  // undefined until captured (tools may mount late); null after a veto, until reset.
   let queuedSource
   function sourceLost(source, cut) {
     if (source === 'timeline') return !cut.view || !same(previous.definitions, cut.definitions)
@@ -114,10 +114,11 @@ export function createScope(ctx, agent, invalidate) {
     const queued = kind === 'queued'
     // Queueing retires the main grant, not an already valid unbound dispatch.
     // Repeated inserts must never capture a replacement epoch after a veto.
-    if (queued && input) {
-      const read = describe(previous)
-      queuedEscalation = read.scope.escalationEpoch
-      queuedSource = read.source && previous.planning === false ? preferred(previous) : null
+    if (queued && input) queuedEscalation = describe(previous).scope.escalationEpoch
+    // The first insertion can precede any committed input or tool registration.
+    if (queued && queuedSource === undefined) {
+      if (currentSource(previous) && previous.planning === false) queuedSource = preferred(previous)
+      else if (input) queuedSource = null
     }
     input = false
     terminal = kind === 'terminal' && owner ? { source: owner, id: grant?.id, createdAt: grant?.createdAt } : null
