@@ -186,6 +186,12 @@ profile 的 patch 层把部署级 `workspaceRoot` 钉到 `<IT_ROOT>/outside`，�
 
 ## 测试
 
+### 双预设新会话退役回归
+
+从仓库根运行 `node plugins/weir-test-harness/run.mjs preset-retirement`。`weir` 和 `weir-creative` 分别启动隔离的生产组合，在新会话 `setup` 中挂载预设，检查实际挂载与会话选择一致。用 `/capabilities` 选择普通 Skill 并 Apply，核对命令目录、Typert 注册表、预设服务和会话投影中没有旧自定义模式入口。正常能力接口及具有当前水位的 Todo 投影必须同时可用。
+
+空系统段未必发送给模型，因此既检查装配中的段和变量，也按会话 ID 检查实际首请求及工具执行后的下一请求。两次都要有编排指令、读写和委派工具，无模式指令、切换通知或 `apply_patch`。模型调用 `todo_write` 后，下一请求须收到完成回执，投影也须显示任务已完成。缺少任一预设、观察或回执不能通过。该场景只测新装，不以此代替旧会话升级或客户端验收。
+
 ### 工具目录与委派纠错
 
 - 产品侧的 `test/tool-contract-inventory.test.js` 按两个生产预设的插件行分别收集注册来源，逐名对照 38 个自有工具的独立声明与正反例。`test/tool-contract-gates.test.js` 在隔离会话中检查条件工具的可见性、查询和撤权后保留的执行入口。单次请求中的工具数不能代替这个并集。
