@@ -1,5 +1,5 @@
 import { describe, expect, it } from './helpers.js'
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempDisposableSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { augmentedPath, childEnvironment, extraBinDirectories, npmGlobalPrefix, resolveExecutable } from '../src/process/index.js'
@@ -11,38 +11,33 @@ import { augmentedPath, childEnvironment, extraBinDirectories, npmGlobalPrefix, 
  * files in a temp dir, so the win32 branch is exercised with genuine path
  * separators on any host.
  */
-const tempDirs = []
-function tempDir() {
-  const dir = mkdtempSync(join(tmpdir(), 'weir-win-bin-'))
-  tempDirs.push(dir)
-  return dir
+function tempDir(t) {
+  const temp = mkdtempDisposableSync(join(tmpdir(), 'weir-win-bin-'))
+  t.after(() => temp.remove())
+  return temp.path
 }
-
-process.on('exit', () => {
-  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true })
-})
 
 const WIN_ENV = { HOME: 'C:\\Users\\tester', APPDATA: 'C:\\Users\\tester\\AppData\\Roaming', PATHEXT: '.COM;.EXE;.BAT;.CMD' }
 
 describe('lsp executable resolution on Windows', () => {
-  it('treats a win32 backslash path as an absolute path, not a command name', async () => {
-    const dir = tempDir()
+  it('treats a win32 backslash path as an absolute path, not a command name', async t => {
+    const dir = tempDir(t)
     const bin = join(dir, 'abs-ls.cmd')
     writeFileSync(bin, '')
     expect(await resolveExecutable({}, bin, [], { platform: 'win32' })).toBe(bin)
     expect(await resolveExecutable({}, join(dir, 'missing'), [], { platform: 'win32' })).toBe(undefined)
   })
 
-  it('treats a drive-letter path with forward slashes as absolute too', async () => {
-    const dir = tempDir()
+  it('treats a drive-letter path with forward slashes as absolute too', async t => {
+    const dir = tempDir(t)
     const bin = join(dir, 'fwd-ls.cmd')
     writeFileSync(bin, '')
     const forward = bin.replace(/\\/g, '/')
     expect(await resolveExecutable({}, forward, [], { platform: 'win32' })).toBe(forward)
   })
 
-  it('does not treat a win32 path as a service-resolvable command name', async () => {
-    const dir = tempDir()
+  it('does not treat a win32 path as a service-resolvable command name', async t => {
+    const dir = tempDir(t)
     const bin = join(dir, 'svc-ls.cmd')
     writeFileSync(bin, '')
     let calls = 0
@@ -104,17 +99,16 @@ describe('lsp executable resolution on Windows', () => {
     expect(npmGlobalPrefix(WIN_ENV, 'win32', { create: false })).toBe(join(WIN_ENV.APPDATA, 'npm'))
   })
 
-
-  it('probes PATHEXT when scanning a bare name', async () => {
-    const dir = tempDir()
+  it('probes PATHEXT when scanning a bare name', async t => {
+    const dir = tempDir(t)
     const shim = join(dir, 'shimmed-ls.cmd')
-    copyFileSync(process.execPath, shim)
+    writeFileSync(shim, '@echo off\n')
     const subprocess = { resolveExecutable: async () => undefined }
     expect(await resolveExecutable(subprocess, 'shimmed-ls', [dir], { platform: 'win32' })).toBe(join(dir, 'shimmed-ls.cmd'))
   })
 
-  it('rejects a same-named file without an executable extension', async () => {
-    const dir = tempDir()
+  it('rejects a same-named file without an executable extension', async t => {
+    const dir = tempDir(t)
     // the extensionless POSIX twin npm leaves beside every shim: CreateProcess
     // would not run it, so resolution must not report it as installed
     writeFileSync(join(dir, 'twin-ls'), '#!/bin/sh\n')
