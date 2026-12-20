@@ -218,12 +218,11 @@ export function apply(ctx) {
     const form = () => ctx.settings.describe({ redactSecrets: true }).find(d => d.ns === 'weir-settings')
     const field = 'orchestratorInstructions'
     const name = 'orchestrator:custom-instructions'
-    if (!(field in form().value)) {
-      assert.notEqual(process.env.REQUIRE_CUSTOM, '1', 'Missing custom instructions setting')
-      report.custom = 'unavailable'
+    if (legacy && process.env.REQUIRE_CUSTOM !== '1') {
+      report.custom = 'skipped'
       return
     }
-    for (const value of ['IT_ALPHA', 'IT_BETA', '']) {
+    for (const value of ['IT_ALPHA', 'IT_BETA', undefined]) {
       const op = value ? { op: 'set', value } : { op: 'unset' }
       await ctx.settings.mutate('weir-settings', [{ ...op, path: [field] }], form().revision)
       assert.equal(form().value[field], value)
