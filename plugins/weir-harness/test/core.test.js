@@ -6,8 +6,14 @@ import { readFileSync } from 'node:fs'
 function fakeCtx() {
   const registrations = []
   const variables = new Map()
+  const listeners = new Map()
   return {
     registrations,
+    listeners,
+    on(event, callback) {
+      listeners.set(event, callback)
+      return () => listeners.delete(event)
+    },
     variables,
     systemPrompt: {
       section(section) {
@@ -48,6 +54,40 @@ describe('weir-core', () => {
     expect(doctrine({ agent: { session: { header: { delegationDepth: 1 } } } })).toBe('')
     expect(doctrine({ agent: { session: { header: { delegationDepth: 2 } } } })).toBe('')
     expect(typeof dispose).toBe('function')
+  })
+
+  it('retracts only committed nonempty instructions on the affected main Agent', () => {
+    const ctx = fakeCtx()
+    const dispose = apply(ctx)
+    const created = ctx.listeners.get('agent/created')
+    const scoped = new Set()
+    function open({ name = 'weir:custom-mode', text = 'Legacy', needsRebuild = false, header = {}, nodes = [1] } = {}) {
+      const session = { header, surface: { systemNodes: nodes }, readonlyView: () => ({
+        getState: key => key === 'systemSections' && { value: { needsRebuild, sections: [{ name, text }] } },
+      }) }
+      const agent = { session, ctx: { systemPrompt: { section(row) {
+        scoped.add(row)
+        return () => scoped.delete(row)
+      } } } }
+      created({ agent })
+      return agent
+    }
+    open({ nodes: [] })
+    open({ text: '' })
+    open({ name: 'unrelated', text: 'weir:custom-mode' })
+    open({ needsRebuild: true })
+    open({ header: { origin: 'subagent' } })
+    open({ header: { delegationDepth: 1 } })
+    open({ header: { origin: 'side' } })
+    expect(scoped.size).toBe(0)
+    open()
+    open({ header: { origin: 'rewind' } })
+    expect(scoped.size).toBe(2)
+    expect([...scoped][0]).toEqual({ name: 'weir:custom-mode', order: 640, text: '' })
+    expect(ctx.registrations).toHaveLength(1)
+    dispose()
+    expect(scoped.size).toBe(0)
+    expect(ctx.listeners.size).toBe(0)
   })
 
   it('doctrine covers every contracted rule', () => {
