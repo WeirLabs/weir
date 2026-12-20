@@ -1,6 +1,6 @@
+import { timelineTools } from './step-authorization.js'
 // RC2 wire views, not the private reducers or a historical fallback.
 const versions = { plan: 5, todos: 2, timeline: 9, userQuestions: 2 }
-export const timelineTools = ['timeline_tree', 'timeline_tasks', 'timeline_pull', 'timeline_read']
 const statuses = new Set(['active', 'pending', 'blocked', 'paused', 'done', 'retired'])
 const id = value => typeof value === 'string' && value.length > 0 && value.length <= 80 && value.trim() === value
 

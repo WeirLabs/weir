@@ -1,4 +1,5 @@
-import { timelineTools } from './projections.js'
+// A cached pre-upgrade projections.js only exports readCut.
+export const timelineTools = ['timeline_tree', 'timeline_tasks', 'timeline_pull', 'timeline_read']
 
 const taskTools = new Set([...timelineTools, 'timeline_reply', 'todo_write'])
 
