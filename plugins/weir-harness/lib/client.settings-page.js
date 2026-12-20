@@ -73,9 +73,6 @@ window.__ModuleLoader__.load({
 		// config-face-only by declaration, pinned by test.
 		const instructionsId = `plugin-config-${WEIR_NS}-orchestratorInstructions`;
 		const GROUPS = [
-			{ id: "instructions", fields: [
-				{ field: "orchestratorInstructions", kind: "text", display: "multiline" }
-			] },
 			{ id: "intent", fields: [
 				{ field: "intentGateClassifier", kind: "enum", values: ["regex", "llm", "jev"] },
 				{ field: "intentGateProvider", kind: "custom", slot: "modelPicker", when: CLASSIFIER_LLM },
@@ -166,6 +163,9 @@ window.__ModuleLoader__.load({
 				// confirms its platform (self-gating), so it stays unconditional
 				// here even as a custom node in the tree.
 				{ kind: "custom", slot: "notifyPermissions" }
+			] },
+			{ id: "instructions", advanced: true, fields: [
+				{ field: "orchestratorInstructions", kind: "text", display: "multiline" }
 			] }
 		];
 		// Form fields: every node that names a flat settings key (custom
@@ -646,6 +646,8 @@ window.__ModuleLoader__.load({
 		// competing with the description for horizontal space.
 		const stackedRowStyle = { display: "grid", gap: "8px", padding: "12px 0" };
 		const stackedControlStyle = { display: "flex", flexDirection: "column", alignItems: "stretch", gap: "4px", minWidth: 0 };
+		// Stable mount ref: reveal the last field even in read-only mode, never on each edit.
+		const revealInstructions = (input) => { input?.scrollIntoView({ block: "center" }); };
 		const instructionsStyle = {
 			boxSizing: "border-box", width: "100%", minWidth: 0, minHeight: "96px", resize: "vertical",
 			fontFamily: "inherit", fontSize: labelStyle.fontSize, lineHeight: 1.5, padding: "10px 12px",
@@ -1007,6 +1009,7 @@ window.__ModuleLoader__.load({
 						react_jsx_runtime.jsx("style", { children: `#${instructionsId}:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }` }),
 						react_jsx_runtime.jsx("textarea", {
 							id: instructionsId, "aria-describedby": hintId, rows: 5, style: instructionsStyle,
+							ref: revealInstructions, autoFocus: !disabled,
 							value: field.text, disabled, onChange: (event) => props.edit(node.field, event.target.value)
 						}),
 						field.overridden ? react_jsx_runtime.jsxs("div", { style: { ...controlsStyle, flexWrap: "wrap" }, children: [
@@ -1045,9 +1048,7 @@ window.__ModuleLoader__.load({
 						style: cardStyle,
 						"data-group": groupLayout.id,
 						children: [
-							groupLayout.id === "instructions"
-								? react_jsx_runtime.jsx("label", { htmlFor: instructionsId, style: cardTitleStyle, children: t("groupInstructions") })
-								: react_jsx_runtime.jsx("div", { style: cardTitleStyle, children: t(`group${groupLayout.id.charAt(0).toUpperCase()}${groupLayout.id.slice(1)}`) }),
+							react_jsx_runtime.jsx("div", { style: cardTitleStyle, children: t(`group${groupLayout.id.charAt(0).toUpperCase()}${groupLayout.id.slice(1)}`) }),
 							...rows
 						],
 						key
@@ -1057,13 +1058,22 @@ window.__ModuleLoader__.load({
 				const expanded = advancedOpen[groupLayout.id] === true;
 				// The body is only mounted while expanded: a collapsed fold holds no
 				// rows at all (nothing hidden, nothing focusable behind a closed title).
-				const cardChildren = [react_jsx_runtime.jsxs("button", {
+				const toggle = {
 					type: "button",
-					style: advancedToggleStyle,
-					"data-advanced-toggle": true,
 					"aria-expanded": expanded,
 					"aria-controls": bodyId,
-					onClick: () => setAdvancedOpen((current) => ({ ...current, [groupLayout.id]: current[groupLayout.id] !== true })),
+					onClick: () => setAdvancedOpen((current) => ({ ...current, [groupLayout.id]: current[groupLayout.id] !== true }))
+				};
+				const cardChildren = [groupLayout.id === "instructions" ? react_jsx_runtime.jsxs("div", { style: rowStyle, children: [
+					react_jsx_runtime.jsxs("div", { style: { ...labelTextStyle, flexWrap: "wrap", overflowWrap: "anywhere" }, children: [
+						react_jsx_runtime.jsx(expanded ? "label" : "span", { htmlFor: expanded ? instructionsId : undefined, style: labelStyle, children: t("groupInstructions") }),
+						react_jsx_runtime.jsx("span", { style: hintStyle, children: t("instructionsOptional") })
+					] }),
+					react_jsx_runtime.jsx("button", { ...toggle, style: resetStyle, children: t(expanded ? "instructionsCollapse" : "instructionsEdit") })
+				] }) : react_jsx_runtime.jsxs("button", {
+					...toggle,
+					style: advancedToggleStyle,
+					"data-advanced-toggle": true,
 					children: [
 						react_jsx_runtime.jsxs("span", { style: advancedToggleTitleStyle, children: [
 							react_jsx_runtime.jsx("span", { style: cardTitleStyle, children: t(`group${groupLayout.id.charAt(0).toUpperCase()}${groupLayout.id.slice(1)}`) }),
@@ -1144,7 +1154,7 @@ window.__ModuleLoader__.load({
 		// union pin.
 		const dictionaries = {
 			en: {
-				description: "One-stop configuration for the Weir preset: Orchestrator instructions, intent classification, automatic task continuation, context pressure, file editing, worktree lanes, read-only shell, LSP, and notifications; model routing is a separate page.",
+				description: "One-stop configuration for the Weir preset: intent classification, automatic task continuation, context pressure, file editing, worktree lanes, read-only shell, LSP, and notifications; model routing is a separate page.",
 				routingDescription: "Which models delegated children run on: per task category or curated agent, with ordered fallbacks.",
 
 				unavailable: "This plugin is not loaded, so it cannot be configured right now.",
@@ -1171,6 +1181,9 @@ window.__ModuleLoader__.load({
 				modelEmpty: "Select a model",
 				pickerUnavailable: "Model picker unavailable — reload the settings page to retry.",
 				groupInstructions: "Orchestrator Instructions",
+				instructionsOptional: "Optional",
+				instructionsEdit: "Edit",
+				instructionsCollapse: "Collapse",
 				orchestratorInstructions: "Orchestrator Instructions",
 				orchestratorInstructionsHint: "Guide only the main agent in Weir and Weir Creative. Saved changes apply to the next prompt. Clear and save to remove these instructions. This text goes to the model. Don’t include secrets.",
 				groupIntent: "Intent",
@@ -1306,7 +1319,7 @@ window.__ModuleLoader__.load({
 				notifyForegroundOptionAlways: "Always notify",
 			},
 			zh: {
-				description: "Weir 预设的一站式配置：主代理指令、意图分类、任务自动续推、上下文压力、文件编辑、Worktree 车道、只读命令行、LSP 与系统通知；模型路由为独立页面。",
+				description: "Weir 预设的一站式配置：意图分类、任务自动续推、上下文压力、文件编辑、Worktree 车道、只读命令行、LSP 与系统通知；模型路由为独立页面。",
 				routingDescription: "委派给子代理的模型：按任务类别或精选代理指定，可设备选按序回退。",
 
 				unavailable: "此插件未加载，当前无法配置。",
@@ -1333,6 +1346,9 @@ window.__ModuleLoader__.load({
 				modelEmpty: "选择模型",
 				pickerUnavailable: "模型选择器不可用——请重新加载设置页后重试。",
 				groupInstructions: "主代理自定义指令",
+				instructionsOptional: "可选",
+				instructionsEdit: "编辑",
+				instructionsCollapse: "收起",
 				orchestratorInstructions: "主代理自定义指令",
 				orchestratorInstructionsHint: "仅为「Weir」和「Weir 创造模式」的主代理补充要求。保存后，下次组装提示词时生效。清空并保存即可撤回。正文会发送给模型，请勿填写密钥等秘密信息。",
 				groupIntent: "意图分类",
