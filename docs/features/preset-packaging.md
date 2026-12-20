@@ -17,6 +17,12 @@ Weir 的全部能力以一个 bundle 包（`plugins/weir-harness/`，包名 `wei
 - 插件管理器中的 `weir-harness` bundle 卡片/详情/行显示 Weir 品牌图标：`package.json` 顶层 `icon` 字段指向包内 `icon.svg`（品牌资产 `docs/assets/brand/weir-icon.svg` 的副本，已加入 `files` 发布清单）。
 - **BREAKING：单一任务派遣入口**：两个预设都只通过 `delegate` 派任务，不再提供 `subagent`、`subagent_fork`、`list_subagent_models`、`workflow`。保留 `send_message`、`interrupt_agent`、`list_agents` 与 `resume_agent`、`terminate_agent`、`supervised_status`。批量/分组委派不等价于 JavaScript workflow 的可编程流水线或结构化脚本能力，旧 workflow 脚本不自动迁移（见 [分类委派](category-delegation.md)）。
 
+### 从使用过自定义模式的版本升级
+
+升级后请完全退出并重启 DSH，让恢复和分叉的会话采用新版预设。**旧 Ask、Review、Architect 等模式不再保证只读。** 继续工作前，请在当前会话输入框的权限选择器或 `/permission` 中核对宿主权限，需要只读时选择 **Read Only**。通用设置里的默认权限只影响新会话；原生 Plan 也不能替代权限限制。
+
+新版不读取或修改个人、项目的模式文件，不执行待切换目标，也不模拟退出。已经生效或后来手动修改的模型、权限和能力选择按各自的恢复与继承规则处理。历史命令和正文仍可阅读；移除提供方本身不等于撤回旧指令。若旧主会话仍有生效的非空模式指令（包括原先固定的 Skill），宿主在首次接受请求时撤回该段，或在压缩后重建系统提示时移除它。取消且未提交的请求不算撤回。未使用模式、已经撤回的会话无需处理。
+
 ### Weir 创造模式（weir-creative）
 
 以 `weir` 组合为基底，融合 DSH 内置创造模式（`cordis` 预设）的全部三个增量并追加使用指引，用于开发、调试和实验 DSH 本身：
@@ -42,7 +48,7 @@ bundle 另在 profile 层插入 `weir-harness/settings` 行：以 schemastery �
 
 ## 设计细节
 
-- bundle 是公共 npm 包，清单经 `dsh.bundle.patch` 指向 Cordis patch 文件；宿主版本闸门由 `engines.dsh` 与 `peerDependencies["@deepseek-ai/dsh"]` 双声明为 `>=0.3.0-rc.1 <0.4.0-0`（`<0.4.0-0` 排除 `0.4.0` 预发布）；**不声明任何 `@deepseek-ai/*` 运行时依赖**——这些在运行时由安装环境解析（link 安装下静态 import 不可解析，插件代码一律走 `ctx`）。Host 层远程接收器（`weir-modes-remote`、`weir-capability-remote`、`weir-blackboard-remote`、`weir-taste-remote`）统一通过 `ctx.reflect.provide` 发布服务。
+- bundle 是公共 npm 包，清单经 `dsh.bundle.patch` 指向 Cordis patch 文件；宿主版本闸门由 `engines.dsh` 与 `peerDependencies["@deepseek-ai/dsh"]` 双声明为 `>=0.3.0-rc.1 <0.4.0-0`（`<0.4.0-0` 排除 `0.4.0` 预发布）；**不声明任何 `@deepseek-ai/*` 运行时依赖**——这些在运行时由安装环境解析（link 安装下静态 import 不可解析，插件代码一律走 `ctx`）。Host 层远程接收器（`weir-capability-remote`、`weir-blackboard-remote`、`weir-taste-remote`）统一通过 `ctx.reflect.provide` 发布服务。
 - 预设组合包含：标准工具面（`tool-fs` 显式设置 `applyPatch: false`、搜索、bash 或 pwsh、jobs、todo、web、`@deepseek-ai/dsh-tool-document` 文档工具、ask-user、present、skills）、计划模式组、压缩组、Weir 自有委派模块与 DSH 子代理控制行。两个 `delegation` 组均不再挂载 `tool-subagent`、`tool-subagent-fork`、`workflow-ptc`、`tool-workflow`，也不再 isolate `workflowEngine`；保留 `tool-subagent-control`，由该主入口统一注册 `list_agents`，不再挂载已删除的 `tool-subagent-list-agents` 子路径行；`tool-ralph` 继续禁用。宿主 `subagents` 服务及 spawn/fork providers 不变。预设刻意排除 DSH 的 goal 行（`command-goal`/`tool-goal`）：goal 驱动的续推与 Weir 事件驱动的多 Agent 编排相冲突。
 - 技能经预设内**选择 provider**（`weir-skill-selection` 行，`src/capabilities/skill-selection-plugin.js`）挂载：bundle 自带目录由 provider 枚举并标注为 Weir 内置（原 `skill-filesystem` 行及其 `customSkillDirs` 已移除；宿主层 `skill-filesystem`/`tool-skill` 由 patch 行显式 `disabled: true`），预设保留 stock `tool-skill` 作为 catalog 与 loader。自带目录：`deep-work`、`research`、`mcp-server-setup`、`review-work`、`debugging`、`git-master`、`refactor`、`programming`（含分语言 references/）、`remove-ai-slops`、`work-with-pr`、`remove-deadcode`。结构纪律：frontmatter `name`==目录名、`description` 一行、正文英文（`test/skills.test.js` 机器强制）。详见 [会话能力管理器](session-capability-manager.md)「库存、身份与选择 provider」。
 - 服务隔离纪律：被 `isolate` 的服务（如压缩组），其消费者插件行必须与提供者同组，否则预设加载永久等待（历史事故，已修复并镜像进集成测试）。

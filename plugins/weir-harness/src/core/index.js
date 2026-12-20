@@ -22,6 +22,21 @@ Use todo_write for this turn's implementation checklist. Mark work in progress a
  * @returns {() => void} the section registration disposer.
  */
 const apply = (ctx) => {
+  // RC4 retains committed sources across restarts, but forgets their providers.
+  // Keep the empty replacement until Agent disposal: disposing on assembly can
+  // lose a cancelled request; disposing after admission emits a second notice.
+  const replacements = new Map()
+  const offCreate = ctx.on('agent/created', ({ agent }) => {
+    const { session } = agent
+    const { origin } = session.header
+    if (isDelegatedChild({ agent }) || origin === 'side' || origin === 'subagent' || !session.surface.systemNodes.length) return
+    const committed = session.readonlyView().getState('systemSections')?.value
+    const name = 'weir:custom-mode'
+    if (!committed?.needsRebuild && committed?.sections.some(row => row.name === name && row.text)) {
+      replacements.set(agent, agent.ctx.systemPrompt.section({ name, order: 640, text: '' }))
+    }
+  })
+  const offDispose = ctx.on('agent/disposed', ({ agent }) => { replacements.delete(agent) })
   // The section text is a STATIC bare variable reference; the suppression
   // for delegated children rides the variable provider, which DSH evaluates
   // at every prompt assembly — a function-valued section text proved fragile
@@ -45,6 +60,10 @@ const apply = (ctx) => {
     return DOCTRINE + taskGuidance(task?.armed && task.reason !== 'plan' ? task.source : null)
   })
   return () => {
+    offCreate()
+    offDispose()
+    for (const dispose of replacements.values()) dispose()
+    replacements.clear()
     disposeSection()
     disposeVariable()
   }
