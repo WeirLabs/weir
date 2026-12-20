@@ -7,6 +7,7 @@ import { isDelegatedChild } from '../shared/child-scope.js'
 
 const name = 'weir-core'
 const inject = ['systemPrompt']
+const guidanceVariable = 'weir_task_guidance'
 const instructionsVariable = 'weir_orchestrator_instructions'
 
 // Keep the standing prefix byte-identical across task progress and source changes.
@@ -53,12 +54,17 @@ const apply = (ctx) => {
     order: DOCTRINE_SECTION_ORDER,
     text: `{{${DOCTRINE_VARIABLE_NAME}}}`,
   })
-  const disposeVariable = ctx.systemPrompt.variable(DOCTRINE_VARIABLE_NAME, (context) => {
-    if (isDelegatedChild(context)) return ''
-    const agent = context?.agent, session = agent?.session
-    if (session?.header?.origin === 'subagent') return ''
-    const task = session && readStatusProbe('todoDriver', { agent, session, sessionId: session.id })
-    return DOCTRINE + taskGuidance(task?.armed && task.reason !== 'plan' ? task.source : null)
+  const child = context => isDelegatedChild(context) || context?.agent?.session?.header?.origin === 'subagent'
+  const disposeVariable = ctx.systemPrompt.variable(DOCTRINE_VARIABLE_NAME, context => child(context) ? '' : DOCTRINE)
+  const disposeGuidance = ctx.systemPrompt.section({
+    name: 'orchestrator:task-guidance',
+    order: DOCTRINE_SECTION_ORDER + 1,
+    text: `{{${guidanceVariable}}}`,
+  })
+  const disposeGuidanceVariable = ctx.systemPrompt.variable(guidanceVariable, context => {
+    const { agent, session, toolStep } = context ?? {}
+    if (!session || child(context)) return ''
+    return taskGuidance(readStatusProbe('taskGuidance', { agent, session, sessionId: session.id, toolStep }))
   })
   // One substitution keeps {{...}} in the user's text literal. Return empty
   // text on the same source to withdraw even after a cold resume.
@@ -83,6 +89,8 @@ const apply = (ctx) => {
     replacements.clear()
     disposeSection()
     disposeVariable()
+    disposeGuidance()
+    disposeGuidanceVariable()
     disposeInstructions()
     disposeInstructionsVariable()
   }

@@ -347,9 +347,18 @@ export function apply(ctx, config = {}) {
     },
   }
   ctx.tools.register(stopTool)
-  disposers.push(registerStatusProbe('todoDriver', ({ agent, sessionId, session }) => {
+  function probeRow({ agent, sessionId, session }) {
     const row = lookup(agent)
-    if (!row || row.session !== session || session.id !== sessionId) return null
+    return row && row.session === session && session.id === sessionId ? row : null
+  }
+  disposers.push(registerStatusProbe('taskGuidance', target => {
+    const row = probeRow(target)
+    if (!row?.budget.armed || target.toolStep?.agent !== row.agent) return null
+    return row.scope.guidance(target.toolStep)
+  }))
+  disposers.push(registerStatusProbe('todoDriver', target => {
+    const row = probeRow(target)
+    if (!row) return null
     const read = row.scope.inspect()
     const { source, todos, scope } = read
     const retrying = !!row.ticket && !read.problem && read.cut.planning === false

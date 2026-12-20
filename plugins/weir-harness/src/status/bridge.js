@@ -3,7 +3,7 @@ import { clearTaskListeners } from './task-events.js'
 // The profile observer cannot see isolated preset services. Mounts publish
 // narrow read faces here, not the services that can change orchestration.
 /**
- * @typedef {{ sessionId: string, session?: any, agent?: any }} StatusTarget
+ * @typedef {{ sessionId: string, session?: any, agent?: any, toolStep?: any }} StatusTarget
  * @typedef {{ id: string, name?: string, group?: string, status: string, retries?: number, report?: string, summary?: string }} Member
  * @typedef {{ childId: string, lane?: string, label?: string, jobId?: string }} Spawn
  * @typedef {{ children: readonly Member[], groups: readonly { name: string, memberIds: readonly string[] }[], spawns?: readonly Spawn[] }} DelegateStatus
@@ -16,7 +16,7 @@ import { clearTaskListeners } from './task-events.js'
  * @typedef {{ ratio: number | null, level: 'normal' | 'soft' | 'hard' | 'unknown', compactionState: 'idle' | 'pending' | 'blocked' }} ContextStatus
  * @typedef {{ enabled: boolean, activeCount: number, landableCount: number, dirtyCount: number }} WorktreeStatus
  * @typedef {{ entryCount: number }} BlackboardStatus
- * @typedef {{ delegate: DelegateStatus, todoDriver: TodoDriverStatus, contextGuard: ContextStatus }} LiveProbes
+ * @typedef {{ delegate: DelegateStatus, todoDriver: TodoDriverStatus, taskGuidance: 'timeline'|'todo', contextGuard: ContextStatus }} LiveProbes
  * @typedef {{ worktree: WorktreeStatus, blackboard: BlackboardStatus }} DetailProbes
  * @typedef {LiveProbes & DetailProbes} Probes
  * @typedef {(target: StatusTarget) => unknown} Probe

@@ -58,6 +58,10 @@ export function createScope(ctx, agent, invalidate) {
   let escalationEpoch = token(), queuedEscalation = null
   // Terminal attribution is for inspect() only. Never retain paths or Todo content.
   let terminal = null
+  // A queued input retires execution immediately. Remember only which source
+  // must remain valid until admission, never the grant or its prompt text.
+  // undefined outside the queue window; null after a veto, until reset.
+  let queuedSource
   function sourceLost(source, cut) {
     if (source === 'timeline') return !cut.view || !same(previous.definitions, cut.definitions)
     return source === 'todo' && (cut.todos === undefined || previous.todo !== cut.todo || (!previous.timeline && cut.timeline))
@@ -91,6 +95,7 @@ export function createScope(ctx, agent, invalidate) {
     touch(true)
   }
   function reset() {
+    queuedSource = undefined
     input = true
     queuedEscalation = null
     terminal = null
@@ -109,11 +114,16 @@ export function createScope(ctx, agent, invalidate) {
     const queued = kind === 'queued'
     // Queueing retires the main grant, not an already valid unbound dispatch.
     // Repeated inserts must never capture a replacement epoch after a veto.
-    if (queued && input) queuedEscalation = describe(previous).scope.escalationEpoch
+    if (queued && input) {
+      const read = describe(previous)
+      queuedEscalation = read.scope.escalationEpoch
+      queuedSource = read.source && previous.planning === false ? preferred(previous) : null
+    }
     input = false
     terminal = kind === 'terminal' && owner ? { source: owner, id: grant?.id, createdAt: grant?.createdAt } : null
     if (queued && grant) interruptedTree = { id: grant.id, createdAt: grant.createdAt, leaves: runnableLeaves(grant, previous.view.selected) }
     if (!queued) {
+      queuedSource = undefined
       escalationEpoch = token()
       interruptedTree = null
       freshPause = null
@@ -153,6 +163,9 @@ export function createScope(ctx, agent, invalidate) {
         if (previous?.view && !knownControls.has(control.id) && control.action === 'resume' && control.status === null) freshControls.add(control.id)
       }
       knownControls = ids
+    }
+    if (queuedSource && (cut.planning !== false || sourceLost(queuedSource, cut) || targetChanged(interruptedTree, tree))) {
+      queuedSource = null
     }
     const lost = sourceLost(owner, cut)
     const prior = previous
@@ -232,9 +245,23 @@ export function createScope(ctx, agent, invalidate) {
     const read = describe(cut)
     return terminal ? { ...read, source: terminalSource(cut) } : read
   }
+  function preferred(cut) {
+    return cut.timeline ? (cut.view ? 'timeline' : null) : cut.todo && cut.todos !== undefined && !cut.partial ? 'todo' : null
+  }
+  function currentSource(cut, queued = false) {
+    if (fault || cut.planning === null || revoked && !queued) return null
+    return owner ?? preferred(cut)
+  }
+  function guidance(step) {
+    const cut = readCut(ctx, agent, previous?.view)
+    if (cut.planning !== false || cut.partial || queuedSource === null ||
+        sourceLost(owner ?? queuedSource, cut) || targetChanged(grant ?? interruptedTree, cut.view?.selected)) return null
+    const source = currentSource(cut, !!queuedSource)
+    if (source === 'timeline') return cut.definitions.every(def => step.declares(def)) ? source : null
+    return source === 'todo' && step.declares(cut.todo) ? source : null
+  }
   function describe(cut) {
-    const preferred = cut.timeline ? (cut.view ? 'timeline' : null) : cut.todo && cut.todos !== undefined && !cut.partial ? 'todo' : null
-    const source = fault || revoked || cut.planning === null ? null : owner ?? preferred
+    const source = currentSource(cut)
     const problem = cut.planning === null ? 'projection' : fault ?? (!source && (cut.partial || cut.timeline || cut.todo) ? 'source' : null)
     const scope = emptyScope(epoch, revoked || !!problem || !input || cut.planning !== false)
     const pending = []
@@ -367,6 +394,6 @@ export function createScope(ctx, agent, invalidate) {
     if (ids.length) ctx.get('weirSupervisionEvidence')?.tasksUpdated?.(agent, describe(after).scope, ids)
     touch()
   }
-  return { sample, inspect, step: () => { sample(); staleStep = false }, begin, finish, reset, interrupt, newTurn, wrote: () => { writeCount++ },
+  return { sample, inspect, guidance, step: () => { sample(); staleStep = false }, begin, finish, reset, interrupt, newTurn, wrote: () => { writeCount++ },
     read: () => describe(sample()), get version() { return version } }
 }
