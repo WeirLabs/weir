@@ -27,11 +27,18 @@ function committedChanges(before, tree, patches, receipt) {
     const task = tree.tasks.get(id), previous = before.tasks.get(id)
     if (!task || ids.has(id) || task.updatedAt !== receipt.at || task.createdAt !== (previous?.createdAt ?? receipt.at)) return
     ids.add(id)
-    for (const key of ['status', 'parent', 'title', 'note', 'description', 'details', 'mode']) {
+    // RC4 trims identifiers and titles, not explanatory text. An explicit
+    // done status fills every unit even when the submitted count was partial.
+    for (const key of ['parent', 'title', 'note', 'description', 'details', 'mode']) {
       const value = patch[key]
-      if (value !== undefined && task[key] !== (typeof value === 'string' ? value.trim() : value)) return
+      const expected = key === 'parent' || key === 'title' ? value?.trim() ?? value : value
+      if (value !== undefined && task[key] !== expected) return
     }
-    if (patch.weight !== undefined && patch.weight !== task.timeShare || patch.done && !same(patch.done, task.done)) return
+    const done = patch.done ?? previous?.done ?? [0, 1]
+    const status = patch.status ?? (patch.done === undefined ? previous?.status ?? 'pending' :
+      done[0] === done[1] ? 'done' : done[0] > 0 ? 'active' : 'pending')
+    if (task.status !== status || !same(status === 'done' ? [done[1], done[1]] : done, task.done) ||
+        patch.weight !== undefined && patch.weight !== task.timeShare) return
     if (!previous || ['title', 'description', 'details', 'note', 'status', 'parent', 'timeShare', 'remaining', 'mode'].some(k => task[k] !== previous[k]) ||
         !same(task.done, previous.done)) changed.set(id, patch)
   }
@@ -404,7 +411,7 @@ export function createScope(ctx, agent, invalidate) {
     const stable = [...changed].filter(([id]) => !before.tasks.has(id) || before.paths.get(id) === tree.paths.get(id))
     const started = stable.filter(([id, patch]) => present(tree, id) && tree.tasks.get(id).status === 'active' &&
       (patch.status === 'active' || patch.done) && (before.tasks.get(id)?.status !== 'active' ||
-        patch.note?.trim() && before.tasks.get(id)?.note !== patch.note.trim()))
+        patch.note?.trim() && before.tasks.get(id)?.note !== patch.note))
     const previousGrant = grant
     if (!grant && started.length) {
       const explicit = stable.filter(([id, patch]) => present(tree, id) && runnable(patch.status) && patch.note?.trim())

@@ -103,6 +103,7 @@ export function harness(t, { config, timeline = true, list = false, header, sett
       let previous = target.tasks.find(row => row.id === task.id)
       if (!previous) target.tasks.push(previous = { createdAt: serial, parent: null, note: '', status: 'pending', done: [0, 1] })
       Object.assign(previous, task, { updatedAt: serial })
+      if (previous.status === 'done') previous.done = [previous.done[1], previous.done[1]]
     }
     view.activeTreeId = tree
     if (!noReceipt) target.lastTaskUpdate = serial

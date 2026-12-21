@@ -659,3 +659,32 @@ for (const ack of ['immediate', 'delayed', 'stale', 'unknown']) test(`whole-tree
     assert.ok(!h.scope().eligible.includes('c'))
   }
 })
+
+for (const variant of ['spaces', 'completion', 'wrong note', 'wrong progress', 'wrong status']) test(`native mixed receipt: ${variant}`, async t => {
+  const h = setup(t)
+  await h.run(bound('a'))
+  const finish = { id: 'a', status: 'done', note: 'verified', done: [1, 2] }
+  const extra = { id: ' c ', parent: ' group ', title: ' C ', status: 'active' }
+  if (variant === 'spaces' || variant === 'wrong note') {
+    Object.assign(extra, { note: ' note ', description: ' desc ', details: ' more ' })
+    finish.done = [2, 2]
+  }
+  const tasks = [finish, extra], original = structuredClone(tasks)
+  h.patch(tasks, { beforeResult() {
+    const rows = h.view.trees[0].tasks
+    Object.assign(rows.at(-1), { id: 'c', parent: 'group', title: 'C' })
+    if (variant === 'wrong note') rows.at(-1).note = 'note'
+    const a = rows.find(row => row.id === 'a')
+    a.done = variant === 'wrong progress' ? [1, 2] : [2, 2]
+    if (variant === 'wrong status') a.status = 'active'
+  } })
+  assert.deepEqual(tasks, original)
+  if (variant.startsWith('wrong')) {
+    await assert.rejects(h.run(bound('c')), /OUT_OF_SCOPE|NO_LIVE_GOAL/)
+    assert.equal(h.status().unresolved, true)
+  } else {
+    await h.run(bound('c'))
+    h.patch([{ id: 'c', note: 'verified' }])
+    assert.equal(h.status().unresolved, false)
+  }
+})
