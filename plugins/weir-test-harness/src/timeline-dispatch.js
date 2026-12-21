@@ -15,7 +15,8 @@ const expected = {
   boundary: [take + 'timeline_tasks delegate ' + review + ' timeline_tasks timeline_tasks delegate ' + review,
     ['ba', 'b', 'ac', 'a'], ['ab', 'b', 'ab', 'a', 'c', 'a']],
   restart: ['timeline_tasks stop_continuation text delegate timeline_tasks delegate ' + review, ['a', 'ax', 'a'], ['a', 'a', 'a']],
-  receipt: ['timeline_tasks timeline_tasks timeline_tasks delegate timeline_tasks ' + review, ['ab', 'ab'], ['a', 'b', 'b', 'b', 'ab']],
+  receipt: ['timeline_tasks timeline_tasks timeline_tasks delegate timeline_tasks delegate timeline_pull timeline_tasks ' + review,
+    ['ab', 'ab', 'c'], ['a', 'b', 'b', 'b', 'a c ', 'bc']],
   baseline: ['timeline_tasks ' + review, ['ab'], ['ab', 'ab']],
 }
 const denied = {
@@ -64,14 +65,15 @@ function verifySteps(row, tree) {
     if (call.name !== 'timeline_tasks') continue
     const { receipt } = call.value
     assert.equal(receipt.tree, tree)
-    assert.deepEqual(receipt.tasks.map(t => t.id), call.args.tasks.map(t => t.id))
+    assert.deepEqual(receipt.tasks.map(t => t.id), call.args.tasks.map(t => t.id.trim()))
     for (const patch of call.args.tasks) {
-      const saved = task(call.cut, patch.id)
+      const id = patch.id.trim()
+      const saved = task(call.cut, id)
       assert.equal(saved.status, patch.status ?? 'pending')
-      assert.equal(saved.parent, ['a', 'd'].includes(patch.id) ? 'g' : null)
-      assert.equal(receipt.tasks.find(t => t.id === patch.id).status, saved.status)
+      assert.equal(saved.parent, ['a', 'd'].includes(id) ? 'g' : null)
+      assert.equal(receipt.tasks.find(t => t.id === id).status, saved.status)
       if (patch.note) assert.equal(saved.note, patch.note)
-      assert.notDeepEqual(task(q.before, patch.id), saved)
+      assert.notDeepEqual(task(q.before, id), saved)
     }
   }
   assert.equal(index, results.length)
@@ -167,6 +169,26 @@ function verifyJob(row) {
   assert.match(visible(row, output), /SHELL_MARKER/)
 }
 
+function verifyCanonical(row) {
+  const write = row.results.find(r => r.name === 'timeline_tasks' && r.args.tasks[0].status === 'done')
+  const [a, c] = write.args.tasks
+  assert.deepEqual(a, { id: 'a', status: 'done', done: [1, 2], note: 'Verified report ' })
+  assert.equal(write.value.receipt.tasks[0].note, 'Verified report ')
+  assert.deepEqual(task(write.cut, 'a').done, [2, 2])
+  assert.deepEqual(task(row.final, 'a').done, [2, 2])
+  if (row.name === 'receipt') {
+    assert.deepEqual(c, { id: ' c ', title: ' Additional work ', description: 'Follow-up ', details: 'Check marker ', status: 'active' })
+    assert.deepEqual(write.value.receipt.tasks.map(t => t.id), ['a', 'c'])
+    const before = row.requests.find(q => q.visible?.id === write.id).before
+    assert.deepEqual(tasks(before), tasks(write.cut))
+    const saved = task(before, 'c')
+    assert.equal(saved.title, 'Additional work')
+    assert.equal(saved.description, 'Follow-up ')
+    assert.equal(saved.details, 'Check marker ')
+  }
+  assert.equal(row.requests.at(-1).task.unresolved, false)
+  assert.equal(row.task.unresolved, false)
+}
 function verifyAcceptance(row, tree) {
   const { requests, task: final } = row
   assert.equal(row.activations.length, 1, 'expected one background worker')
@@ -183,7 +205,7 @@ function verifyAcceptance(row, tree) {
     assert.equal(task(q.before, 'a').status, 'active')
     assert.equal(q.task.unresolved, true)
   }
-  assert.equal(task(row.final, 'a').note, 'Verified report')
+  assert.equal(task(row.final, 'a').note, 'Verified report ')
   assert.equal(requests[11].task.unresolved, false)
   assert.equal(final.unresolved, false)
   for (const state of [...requests.slice(6).map(q => q.task), final]) {
@@ -267,5 +289,6 @@ export function verifyDispatch(row, verify) {
   verify('dispatch steps, task receipts and exact wake budget', () => verifySteps(row, tree))
   verify('native Job registration, settlement and idle wake', () => verifyJob(row))
   verify('first preflight, assignment identity, delivery and side effects', () => verifyBatches(row, tree))
+  if (['receipt', 'collect'].includes(row.name)) verify('canonical task completion', () => verifyCanonical(row))
   if (row.name === 'collect') verify('dispatch-only acceptance after native job output', () => verifyAcceptance(row, tree))
 }

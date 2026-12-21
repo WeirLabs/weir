@@ -9,6 +9,7 @@ const take = { id: 'a', status: 'active', note: 'Take A' }
 const both = tasks(take, { id: 'b', status: 'pending', note: 'Next B' })
 const extra = { id: 'c', title: 'Additional work', status: 'active' }
 const finish = (...ids) => tasks(...ids.map(id => ({ id, status: 'done', note: 'Verified report' })))
+const verified = { id: 'a', status: 'done', done: [1, 2], note: 'Verified report ' }
 const command = [shellToolName(), { description: 'Check marker in the background', run_in_background: true,
   command: shellCommand('echo-and-wait', process.platform, { text: 'SHELL_MARKER', seconds: 1 }) }]
 
@@ -42,7 +43,7 @@ export async function dispatch(test, { ctx, agent, cut, requests, inbox, enqueue
     if (test === 'collect') {
       const [name, args] = batch('a')
       await turn('delegate A', [name, { ...args, run_in_background: true }])
-      await settle(results.at(-1).value?.jobs?.[0]?.job_id, pull, finish('a'))
+      await settle(results.at(-1).value?.jobs?.[0]?.job_id, pull, tasks(verified))
       return steps
     }
     if (test === 'follow') await turn('delegate both', batch('a', 'b'), pull, finish('a'))
@@ -54,7 +55,9 @@ export async function dispatch(test, { ctx, agent, cut, requests, inbox, enqueue
     // to register B. A later genuine uptake must still succeed.
     await turn('receipts', tasks(take), tasks({ id: 'b', status: 'active' }),
       ['timeline_tasks', { tasks: [{ id: 'b', status: 'active', note: 'Replayed' }] }, 'fixture-3'],
-      batch('a', 'b'), tasks({ id: 'b', status: 'active', note: 'Take B later' }), batch('a', 'b'), pull, finish('a', 'b'))
+      batch('a', 'b'), tasks({ id: 'b', status: 'active', note: 'Take B later' }), batch('a', 'b'), pull,
+      tasks(verified, { id: ' c ', title: ' Additional work ', description: 'Follow-up ', details: 'Check marker ', status: 'active' }),
+      batch('c'), pull, finish('b', 'c'))
   } else if (test === 'increment') {
     await turn('expand', tasks(take), tasks(extra), tasks({ ...extra, id: 'd', parent: 'g' }),
       tasks({ id: 'b', status: 'active', note: 'Take B later' }), batch('a', 'c', 'd', 'b'), pull, finish('a', 'b', 'c'))
