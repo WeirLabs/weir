@@ -465,8 +465,15 @@ test('real land attempt requires actual merge even after failed preflight, decli
   assert.deepEqual(await accept(), ['a'])
   assert.equal(sh(f.repo, 'show', 'HEAD:a.txt'), 'a')
   approved = true
+  const beforeMerge = h.beginUpdate()
   await h.call('worktree_land', { lane })
   assert.equal(sh(f.repo, 'show', 'HEAD:a.txt'), 'delivery')
+  const afterMerge = h.beginUpdate()
+  await h.handlers['tools/pre-execute']({ name: 'timeline_tasks', agent: parent }, async () => ({}))
+  h.update(['a'], beforeMerge)
+  assert.deepEqual(h.facts().review, ['a'])
+  h.update(['a'], afterMerge)
+  assert.deepEqual(h.facts().review, [])
   assert.deepEqual(await accept(), [])
 })
 

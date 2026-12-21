@@ -255,7 +255,7 @@ export function createTimelineEvidence(ctx, execution, receiptFor) {
           const replacement = parents.get(parent)?.get(lane.child)
           if (replacement?.lane === row.lane && tasks.every(task => matches(replacement.assignment, view, task))) continue
           lane = { state: 'superseded' }
-        } else if (lanes.probeDelivery && ['landable', 'landed', 'kept', 'cleaned'].includes(lane.state) &&
+        } else if (!capture && lanes.probeDelivery && ['landable', 'landed', 'kept', 'cleaned'].includes(lane.state) &&
             JSON.stringify(row.verified) !== JSON.stringify(lane)) {
           lane = { ...lane, state: row.verified?.state === 'stale' ? 'stale' : 'unconfirmed', verification: 'unknown' }
         }
@@ -329,6 +329,8 @@ export function createTimelineEvidence(ctx, execution, receiptFor) {
   function tasksUpdating(parent, view) {
     const capture = new Map()
     try {
+      // The pre-execute probe may run after capture. Freeze logical readiness
+      // from the ledger; only the post-write snapshot can accept verified keys.
       if (snapshot(parent, view, null, { capture }).unknown) return
     } catch { return }
     return (after, ids) => {
