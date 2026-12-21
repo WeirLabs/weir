@@ -379,13 +379,13 @@ export function createGroupCoordinator(deps, config = {}) {
   }
 
   /** resume_agent: blocked → running with resume context. */
-  async function resume(ref, context) {
+  async function resume(ref, context, step) {
     const child = memberByRef(ref)
     if (!child) throw new Error(`resume_agent: no supervised child named "${ref}"`)
     if (child.status !== 'blocked') {
       throw new Error(`resume_agent: child "${child.name}" is ${child.status}, not blocked`)
     }
-    const admission = deps.prepareResume?.(child.id)
+    const admission = deps.prepareResume?.(child.id, step)
     const ticket = { abort: new AbortController(), counted: false }
     pending.set(child, ticket)
     const { retries, lastText, report } = child

@@ -15,10 +15,22 @@ const ref = (...tasks) => ({ tree: 'T', tasks })
 const item = { category: 'deep', prompt: 'TASK: investigate' }
 const initialScope = () => ({ tree: 'T', epoch: {}, eligible: ['a','b'], paused: [], active: ['a'], blocked: [], done: [], revoked: false })
 
+function tasks(scope) {
+  function assignmentFor(agent) {
+    if (agent !== parent || scope.revoked) return
+    return { tree: scope.tree, epoch: scope.epoch, task(id) {
+      if (scope.paused.includes(id)) return { identity: id, reason: 'PAUSED' }
+      if (scope.eligible.includes(id)) return { identity: id, permit: id, declared: true }
+      if (scope.done.includes(id)) return { identity: id, reason: 'NOT_RUNNABLE' }
+    } }
+  }
+  return { autoFor: () => scope, dispatchFor: assignmentFor, assignmentFor }
+}
+
 function harness(options = {}) {
   const scope = initialScope()
   const h = createSpawnHarness(options)
-  h.deps.scopeFor = agent => agent === parent ? scope : undefined
+  h.deps.execution = () => tasks(scope)
   const tool = createDelegateTool(h.deps)
   return { ...h, scope, run: args => tool.execute(args, { agent: parent }), render: value => tool.output.render({}, value)[0].text }
 }
@@ -114,7 +126,7 @@ function mounted(t, options = {}) {
   const sent = [], registered = {}, services = {}, jobs = [], pending = [], listeners = new Set()
   surface.agentsById.set(parent.id, parent)
   services.agents = { ...surface.agents, list: () => [...surface.agentsById.values()] }
-  services.weirTaskExecution = { scopeFor: agent => agent === parent ? scope : null,
+  services.weirTaskExecution = { ...tasks(scope),
     onScopeChange(listener) { listeners.add(listener); return () => listeners.delete(listener) } }
   services.jobs = { list: () => jobs, start(spec) {
     const id = `job-${jobs.length}`
@@ -136,8 +148,8 @@ function mounted(t, options = {}) {
   const evidence = services.weirSupervisionEvidence
   const call = (name, args) => registered[name].execute(args, { agent: parent })
   return { ...surface, ctx, services, sent, jobs, pending, scope, call, withdraw, guards, contexts, run: args => call('delegate', args),
-    change: () => listeners.forEach(fn => fn(parent)), facts: () => evidence.tasksFor(parent, scope),
-    update: ids => evidence.tasksUpdated(parent, scope, ids), evidence }
+    change: () => listeners.forEach(fn => fn(parent)), facts: () => evidence.tasksFor(parent, scope, services.weirTaskExecution.assignmentFor(parent)),
+    update: ids => evidence.tasksUpdated(parent, services.weirTaskExecution.assignmentFor(parent), ids), evidence }
 }
 
 test('publication, not reservation, establishes ownership; all matching contributors must deliver', async t => {
@@ -467,8 +479,8 @@ for (const whole of [true, false]) test(`unbound escalation after grant reset re
     if (!whole) d.patch([{ id: 'T', status: 'paused', note: 'held' }])
     return { stopReason: 'completed', output: [{ type: 'text', text: 'ESCALATE: deep-plus\nfirst findings' }] }
   } })
-  h.deps.scopeFor = d.scope
-  const result = await h.run(item)
+  h.deps.execution = () => d.api
+  const result = await createDelegateTool(h.deps).execute(item, { agent: d.agent })
   assert.equal(d.scope().tree, null)
   if (!whole) return assert.equal(h.children.length, 2)
   assert.equal(h.children.length, 1)
@@ -481,12 +493,12 @@ async function backgroundDeep(d, assignment = {}) {
   let done
   const h = createSpawnHarness({ result: spec => spec.label.endsWith('(escalated)')
     ? { stopReason: 'completed', output: [{ type: 'text', text: 'verified' }] } : first.promise })
-  h.deps.scopeFor = d.api.scopeFor
+  h.deps.execution = () => d.api
   h.deps.jobs = { start(spec) {
     done = spec.run({ id: 'job', updateProgress: running.resolve }).done
     return 'job'
   } }
-  await createDelegateTool(h.deps).execute({ ...item, ...assignment, run_in_background: true }, { agent: d.agent })
+  await createDelegateTool(h.deps).execute({ ...item, ...assignment, run_in_background: true }, { agent: d.agent, toolStep: d.stepForCall() })
   await running.promise
   assert.equal(h.spawned.length, 1)
   return { ...h, escalate() {

@@ -7,6 +7,7 @@ const id = value => typeof value === 'string' && value.length > 0 && value.lengt
 // Reuse a path only when the node and its entire ancestry still match.
 class TaskPath {
   constructor(task, parent) {
+    this.identity = Symbol('task path')
     this.id = task.id
     this.createdAt = task.createdAt
     this.parent = parent

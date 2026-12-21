@@ -166,7 +166,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
     const coordinator = createGroupCoordinator(
       {
         holdReason: childId => timeline?.reason(parent, childId),
-        prepareResume: childId => timeline?.prepareResume(parent, childId),
+        prepareResume: (childId, step) => timeline?.prepareResume(parent, childId, step),
         sendTo: async (childId, text, signal) => {
           await ctx.subagents.sendMessage(parent, childId, [{ type: 'text', text }], { signal })
         },

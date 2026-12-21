@@ -1,4 +1,5 @@
 // Execution is a live grant, not an attribute of a selected/persisted tree.
+import { createDispatch } from './dispatch.js'
 import { readCut } from './projections.js'
 
 const writers = ['timeline_tree', 'timeline_tasks', 'todo_write']
@@ -14,11 +15,27 @@ export function emptyScope(epoch = null, revoked = true) {
   return { epoch, tree: null, eligible: [], paused: [], active: [], blocked: [], done: [], revoked }
 }
 
-function changedPatch(task, previous, patch) {
-  return task && (patch.status === undefined || task.status === patch.status) &&
-    (patch.note === undefined || task.note === patch.note.trim()) && (!previous ||
-    ['title', 'description', 'details', 'note', 'status', 'parent', 'timeShare'].some(k => task[k] !== previous[k]) ||
-    !same(task.done, previous.done))
+// The native progress card is truncated. Correlate the complete patch with
+// both projection cuts and the committed result, not the displayed rows.
+function committedChanges(before, tree, patches, receipt) {
+  if (before?.id !== tree.id || before.createdAt !== tree.createdAt || receipt?.version !== 1 ||
+      receipt.tree !== tree.id || !Number.isFinite(receipt.at) || receipt.at !== tree.at ||
+      receipt.previousAt !== (before.at ?? null)) return
+  const changed = new Map(), ids = new Set()
+  for (const patch of patches) {
+    const id = patch.id.trim()
+    const task = tree.tasks.get(id), previous = before.tasks.get(id)
+    if (!task || ids.has(id) || task.updatedAt !== receipt.at || task.createdAt !== (previous?.createdAt ?? receipt.at)) return
+    ids.add(id)
+    for (const key of ['status', 'parent', 'title', 'note', 'description', 'details', 'mode']) {
+      const value = patch[key]
+      if (value !== undefined && task[key] !== (typeof value === 'string' ? value.trim() : value)) return
+    }
+    if (patch.weight !== undefined && patch.weight !== task.timeShare || patch.done && !same(patch.done, task.done)) return
+    if (!previous || ['title', 'description', 'details', 'note', 'status', 'parent', 'timeShare', 'remaining', 'mode'].some(k => task[k] !== previous[k]) ||
+        !same(task.done, previous.done)) changed.set(id, patch)
+  }
+  return changed
 }
 
 // The public control sequence is append ordered. Supersession on an overlap
@@ -47,6 +64,7 @@ function runnableLeaves(target, tree) {
 }
 
 export function createScope(ctx, agent, invalidate) {
+  const dispatch = createDispatch()
   let epoch = token(), version = token(), input = false, owner = null, draft = null, grant = null
   let revoked = false, fault = null, previous, todoValue, writeCount = 0
   const calls = new Map(), seen = new Set(), freshControls = new Set(), resumed = new Set()
@@ -82,7 +100,10 @@ export function createScope(ctx, agent, invalidate) {
   }
   function revoke(reason, transition = false) {
     revoked = !!owner || !!grant || revoked
-    if (reason) escalationEpoch = token()
+    if (reason) {
+      dispatch.clear()
+      escalationEpoch = token()
+    }
     owner = draft = grant = todoValue = null
     if (!transition) calls.clear()
     else for (const [key, call] of calls) {
@@ -95,6 +116,7 @@ export function createScope(ctx, agent, invalidate) {
     touch(true)
   }
   function reset() {
+    dispatch.reset()
     queuedSource = undefined
     input = true
     queuedEscalation = null
@@ -121,9 +143,12 @@ export function createScope(ctx, agent, invalidate) {
       else queuedSource = input ? null : false
     }
     input = false
-    terminal = kind === 'terminal' && owner ? { source: owner, id: grant?.id, createdAt: grant?.createdAt } : null
+    terminal = (kind === 'terminal' || kind === 'freeze') && owner ? { source: owner, id: grant?.id, createdAt: grant?.createdAt } : null
     if (queued && grant) interruptedTree = { id: grant.id, createdAt: grant.createdAt, leaves: runnableLeaves(grant, previous.view.selected) }
-    if (!queued) {
+    if (queued) dispatch.reset()
+    else {
+      if (kind === 'freeze') dispatch.reset()
+      else dispatch.clear()
       queuedSource = undefined
       escalationEpoch = token()
       interruptedTree = null
@@ -186,6 +211,11 @@ export function createScope(ctx, agent, invalidate) {
         touch()
       }
     }
+    if (dispatch.goal && (targetChanged(dispatch.goal, tree) || cut.planning !== false || !same(prior.definitions, cut.definitions) ||
+        !same(controlsOf(prior.view.selected), controlsOf(tree).slice(0, prior.view.selected.controls.length)))) {
+      dispatch.clear()
+      invalidate()
+    }
     if (draft && (draft.id !== tree?.id || draft.createdAt !== tree.createdAt)) draft = null
     if (targetChanged(grant, tree)) revoke('scope', tree?.id ?? false)
     if (grant) {
@@ -205,10 +235,15 @@ export function createScope(ctx, agent, invalidate) {
         }
       }
     }
+    if (resumed.size) {
+      for (const id of resumed) if (!tree?.controls.some(c => c.id === id && approved(c))) resumed.delete(id)
+    }
     if (pendingResume) settleResume(tree)
+    if (dispatch.observe(tree, restriction, calls.size)) invalidate()
     return cut
   }
-  function take(tree, allowed, whole = false) {
+  function take(tree, allowed, whole = false, control = undefined) {
+    dispatch.take(tree, allowed, control)
     grant = { id: tree.id, createdAt: tree.createdAt, whole, controls: controlsOf(tree),
       paths: new Map([...allowed].map(id => [id, tree.paths.get(id)])) }
     freshPause = null
@@ -236,7 +271,7 @@ export function createScope(ctx, agent, invalidate) {
     if (!candidate.started.some(id => allowed.has(id) && present(tree, id) &&
       tree.tasks.get(id).status === 'active' && !paused(tree, id, released))) return
     resumed.add(control.id)
-    take(tree, allowed)
+    take(tree, allowed, false, control)
   }
   // Reporting must never trigger cancellation, evidence collection effects or
   // delegation listeners. Revalidate the projection without committing a change.
@@ -264,6 +299,14 @@ export function createScope(ctx, agent, invalidate) {
     if (source === 'timeline') return cut.definitions.every(def => step.declares(def)) ? source : null
     return source === 'todo' && step.declares(cut.todo) ? source : null
   }
+  function restriction(tree, id) {
+    if (tree.parents.has(id)) return 'NOT_LEAF'
+    if (!tree.paths.has(id)) return 'NOT_RUNNABLE'
+    const control = tree.controls.findLast(c => covers(c, tree.paths.get(id)))
+    if (control?.action === 'resume' && !resumed.has(control.id) && (control.status === null || control.status === 'applied')) return 'CONTROL_PENDING'
+    if (paused(tree, id, resumed)) return 'PAUSED'
+    if (!runnable(tree.tasks.get(id).status)) return 'NOT_RUNNABLE'
+  }
   function describe(cut) {
     const source = currentSource(cut)
     const problem = cut.planning === null ? 'projection' : fault ?? (!source && (cut.partial || cut.timeline || cut.todo) ? 'source' : null)
@@ -287,22 +330,29 @@ export function createScope(ctx, agent, invalidate) {
     // must not follow a new delegation made after an independent question.
     const queued = queuedEscalation === escalationEpoch && cut.planning === false
     scope.escalationEpoch = (scope.revoked && !queued) || treePause || freshPause === 'tree' ? null : escalationEpoch
-    return { source, scope, pending, todos, problem, version, cut, pauseResult: !owner && (freshPause !== null || pauseResult) }
+    const reason = cut.planning ? 'PLAN_RESTRICTED' : !cut.view || cut.planning === null ? 'SOURCE_UNAVAILABLE' :
+      !input || owner === 'todo' ? 'NO_LIVE_GOAL' : null
+    const assignment = dispatch.snapshot(cut.view?.selected, reason, restriction)
+    for (const value of Object.values(scope)) if (Array.isArray(value)) Object.freeze(value)
+    Object.freeze(scope)
+    return { source, scope, assignment, pending, todos, problem, version, cut, pauseResult: !owner && (freshPause !== null || pauseResult) }
   }
-  function begin(exec) {
+  function begin(exec, automatic) {
     if (!writers.includes(exec.name) || !input || !exec.callId || exec.parent || exec.rootCallId !== exec.callId) return
     const cut = sample(typeof exec.arguments?.tree === 'string' ? exec.arguments.tree.trim() : undefined)
     const def = exec.name === 'todo_write' ? cut.todo : cut.definitions[writers.indexOf(exec.name)]
     if (staleStep || cut.planning !== false || !def || def !== exec.definition || !exec.token || exec.name !== 'todo_write' && seen.has(exec.callId)) return
     if (exec.name !== 'todo_write') seen.add(exec.callId)
     if (calls.size) for (const other of calls.values()) other.conflict = true
-    calls.set(exec.token, { name: exec.name, id: exec.callId, args: exec.arguments, cut, writeCount, conflict: !!calls.size })
+    calls.set(exec.token, { name: exec.name, id: exec.callId, args: exec.arguments, cut, writeCount, automatic,
+      step: exec.toolStep, definition: def, conflict: !!calls.size })
   }
   function finish(exec, result) {
     const call = calls.get(exec.token)
     if (!call) return
     const after = sample()
     if (!calls.delete(exec.token) || call.conflict || call.id !== exec.callId || exec.signal.aborted ||
+        call.step !== exec.toolStep || call.definition !== exec.definition || exec.parent || exec.rootCallId !== call.id ||
         call.name !== exec.name || result?.isError !== false || !result.value || after.planning !== false || !input) return
     const { args, cut } = call
     if (call.name === 'todo_write') {
@@ -310,6 +360,7 @@ export function createScope(ctx, agent, invalidate) {
       const expected = args.todos.map(item => ({ content: item.content.trim(), status: item.status }))
       if (JSON.stringify(expected) !== JSON.stringify(after.todos) || JSON.stringify(result.value.todos) !== JSON.stringify(expected)) return
       const replace = owner !== 'todo'
+      dispatch.clear()
       owner = 'todo'; fault = null; revoked = false; todoValue = JSON.stringify(expected)
       touch(replace)
       return
@@ -324,15 +375,14 @@ export function createScope(ctx, agent, invalidate) {
       return
     }
     const before = cut.view.trees.get(args.tree?.trim() ?? cut.view.selected?.id)
-    const receipt = result.value.receipt
-    if (before?.id !== tree.id || before.createdAt !== tree.createdAt || value.tree !== tree.id ||
-        receipt?.version !== 1 || receipt.tree !== tree.id || receipt.at !== tree.at) return
-    const changed = new Map()
-    for (const patch of args.tasks) {
-      const id = patch.id.trim()
-      if (changedPatch(tree.tasks.get(id), before.tasks.get(id), patch)) changed.set(id, patch)
+    if (value.tree !== tree.id) return
+    const changed = committedChanges(before, tree, args.tasks, result.value.receipt)
+    if (!changed?.size) return
+    if (!call.automatic) {
+      dispatch.extend(before, tree, changed, false)
+      updated(after, tree, changed)
+      return
     }
-    if (!changed.size) return
     // Control notifications have user provenance but no durable message-to-
     // annotation link. Record actual work stopped by this call separately
     // from authority; just reading a previously paused tree is not a pause.
@@ -352,6 +402,7 @@ export function createScope(ctx, agent, invalidate) {
     const started = [...changed].filter(([id, patch]) => present(tree, id) && tree.tasks.get(id).status === 'active' &&
       (patch.status === 'active' || patch.done) && (before.tasks.get(id)?.status !== 'active' ||
         patch.note?.trim() && before.tasks.get(id)?.note !== patch.note.trim()))
+    const previousGrant = grant
     if (!grant && started.length) {
       const explicit = [...changed].filter(([id, patch]) => present(tree, id) && runnable(patch.status) && patch.note?.trim())
       const controls = tree.controls.filter(control => control.action === 'resume' && resumeRequests.has(control.id))
@@ -379,13 +430,14 @@ export function createScope(ctx, agent, invalidate) {
           if (tree.paths.get(id) === path) allowed.add(id)
         }
       } else if (started.some(([id, patch]) => patch.status === 'active' && patch.note?.trim())) {
-        for (const [id] of explicit) allowed.add(id)
+        for (const [id] of explicit) if (dispatch.inside(tree.paths.get(id))) allowed.add(id)
       }
       if (started.some(([id]) => allowed.has(id) && !paused(tree, id, resumed))) {
         take(tree, allowed, !!draft)
       }
     }
-    if (!grant) return
+    if (previousGrant || !grant) dispatch.extend(before, tree, changed, !!previousGrant)
+    if (!grant) { updated(after, tree, changed); return }
     // New decomposition may inherit membership, never a moved historical node.
     for (const id of changed.keys()) {
       if (before.tasks.has(id) || !tree.paths.has(id)) continue
@@ -394,10 +446,16 @@ export function createScope(ctx, agent, invalidate) {
       while (ancestor && !before.tasks.has(ancestor.id) && changed.has(ancestor.id)) ancestor = ancestor.parent
       if (ancestor ? grant.paths.has(ancestor.id) : grant.whole) grant.paths.set(id, path)
     }
-    const ids = [...changed.keys()].filter(id => grant.paths.has(id) && present(tree, id))
-    if (ids.length) ctx.get('weirSupervisionEvidence')?.tasksUpdated?.(agent, describe(after).scope, ids)
-    touch()
+    updated(after, tree, changed)
+    if ([...changed.keys()].some(id => grant.paths.has(id))) touch()
   }
-  return { sample, inspect, guidance, step: () => { sample(); staleStep = false }, begin, finish, reset, interrupt, newTurn, wrote: () => { writeCount++ },
+  function updated(after, tree, changed) {
+    if (!dispatch.goal) return
+    const { assignment } = describe(after)
+    const ids = [...changed.keys()].filter(id => assignment.task?.(id)?.identity)
+    if (ids.length) ctx.get('weirSupervisionEvidence')?.tasksUpdated?.(agent, assignment, ids)
+  }
+  return { sample, inspect, guidance, step: () => { calls.clear(); sample(); staleStep = false }, begin, finish, reset, interrupt, newTurn, wrote: () => { writeCount++ },
+    get goalEpoch() { return input ? dispatch.epoch : null },
     read: () => describe(sample()), get version() { return version } }
 }

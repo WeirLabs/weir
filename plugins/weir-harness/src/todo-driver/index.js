@@ -63,10 +63,30 @@ export function apply(ctx, config = {}) {
       if (live.has(agent)) detach(agent, false)
       return
     }
+    for (const prior of live.keys()) if (prior !== agent && prior.id === agent.id) detach(prior)
     if (live.has(agent)) return
-    const row = { agent, session: agent.session, progress: progressTracker(), budget: createContinuationState(opts), snapshot: Symbol('handoff'), interactions: new Set() }
+    const row = { agent, session: agent.session, claims: new Set(), progress: progressTracker(), budget: createContinuationState(opts), snapshot: Symbol('handoff'), interactions: new Set() }
     row.scope = createScope(ctx, agent, () => invalidate(row))
     row.steps = authorizeTaskSteps(agent)
+    // RC4 has no structured job ID in the notice. Pair the notice with a
+    // locally observed, uncollected shell settlement from this exact request.
+    const shells = new Map()
+    row.offJobs = ctx.get('jobs')?.events?.subscribe({ owner: agent.id }, event => {
+      const { job } = event
+      if (job?.owner !== agent.id || job.kind !== 'bash') return
+      if (event.type === 'registered') {
+        const epoch = row.scope.goalEpoch
+        if (epoch) shells.set(job.id, epoch)
+      } else if (event.type === 'settled' || event.type === 'removed') {
+        const epoch = shells.get(job.id)
+        shells.delete(job.id)
+        if (!epoch || event.type !== 'settled' || event.cause !== 'producer' || event.awaited) return
+        // RC4 notifies owner listeners before the scoped tool-jobs listener,
+        // which inserts the notice synchronously. Never save a spare credit.
+        row.settling = epoch
+        queueMicrotask(() => { row.settling = null })
+      }
+    })
     live.set(agent, row)
     row.scope.sample()
   }
@@ -75,6 +95,7 @@ export function apply(ctx, config = {}) {
     if (permanent) disposed.add(agent)
     if (!row) return
     live.delete(agent)
+    row.offJobs?.()
     row.steps.dispose()
     invalidate(row)
   }
@@ -83,7 +104,19 @@ export function apply(ctx, config = {}) {
     return row?.session === session ? row : undefined
   }
   const service = {
-    scopeFor(agent) { return lookup(agent)?.scope.read().scope ?? emptyScope() },
+    autoFor(agent) { return lookup(agent)?.scope.read().scope ?? emptyScope() },
+    dispatchFor(agent, step) {
+      const row = lookup(agent)
+      if (!row) return
+      const { assignment } = row.scope.read()
+      if (assignment.reason === 'PLAN_RESTRICTED' || assignment.reason === 'SOURCE_UNAVAILABLE') return assignment
+      if (row.queued || !step || row.admitted !== step || row.ended) return Object.freeze({ reason: 'STALE_REQUEST' })
+      if (assignment.reason) return assignment
+      if (assignment.closed) return Object.freeze({ reason: 'NO_LIVE_GOAL' })
+      if (!admitted(row, step)) return Object.freeze({ reason: 'STALE_REQUEST' })
+      return assignment
+    },
+    assignmentFor(agent) { return lookup(agent)?.scope.read().assignment },
     onScopeChange(listener) {
       if (!closed) listeners.add(listener)
       return () => { listeners.delete(listener) }
@@ -97,8 +130,9 @@ export function apply(ctx, config = {}) {
       }
       const row = lookup(agent)
       if (!row) return { epoch: null, valid: false, task: null }
-      const { scope, todos, pending, problem, cut, pauseResult } = row.scope.read()
-      const evidence = evidenceFor(ctx, row, scope)
+      const read = row.scope.read()
+      const { scope, todos, pending, problem, cut, pauseResult } = read
+      const evidence = evidenceFor(ctx, row, read)
       const valid = row.budget.armed && (!scope.tree || row.currentTurn) && !problem && !pauseResult && !scope.revoked && !cut.planning && !row.queued &&
         !evidence?.unknown && (!scope.paused.length || !!scope.eligible.length)
       const task = todos?.length ? { source: 'todo', todos } : scope.tree ? {
@@ -120,8 +154,18 @@ export function apply(ctx, config = {}) {
   on('session/disposed', session => {
     for (const row of live.values()) if (row.session === session) detach(row.agent)
   })
+  on('agent/inbox/claimed', ({ agent, message }) => {
+    const row = lookup(agent)
+    if (row && isGenuineUserMessage(message)) row.claims.add(message.id)
+  })
   on('system-prompt/assemble', (_presentation, { agent, toolStep }, next) => {
-    lookup(agent)?.steps.capture(toolStep)
+    const row = lookup(agent)
+    row?.steps.capture(toolStep)
+    if (row && toolStep?.agent === agent) {
+      row.proposed = toolStep
+      row.inputs = row.claims
+      row.claims = new Set()
+    }
     return next()
   })
   on('tools/change', () => {
@@ -130,10 +174,28 @@ export function apply(ctx, config = {}) {
       try { if (lookup(row.agent)) row.scope.sample() } catch { cancel(row) }
     }
   })
+  function admitted(row, step) {
+    if (!step || row.admitted !== step || row.ended || row.queued || !row.currentTurn && !row.shellTurn) return false
+    try { return ![...row.agent.inbox.nextTurn, ...row.agent.inbox.nextStep].some(isGenuineUserMessage) }
+    catch { return false }
+  }
   on('tools/pre-execute', (exec, next) => {
     const row = lookup(exec.agent)
-    if (row?.currentTurn || exec.name === 'todo_write') row?.scope.begin(exec)
+    if (row && (exec.name === 'todo_write' || admitted(row, exec.toolStep))) row.scope.begin(exec, row.currentTurn)
     return next()
+  })
+  on('tools/post-execute', async (exec, result, next) => {
+    const decision = await next()
+    if (exec.name !== 'timeline_read' || result.isError !== true || result.error?.info?.code !== 'TIMELINE_INVALID_ARGUMENT' ||
+        decision.kind !== 'accept' || Object.hasOwn(decision, 'content') || Object.hasOwn(decision, 'value') ||
+        exec.signal.aborted || !isRecord(exec.arguments) || !lookup(exec.agent) ||
+        !exec.definition || ctx.tools.get(exec.name, exec.agent) !== exec.definition) return decision
+    const fields = Object.keys(exec.arguments)
+    const mixed = fields.includes('task') && (fields.includes('status') || fields.includes('limit')) ||
+      fields.length > 1 && (fields.includes('report') || fields.includes('annotation'))
+    if (!mixed) return decision
+    const text = 'Choose one: task with optional tree (no status or limit), a list with tree/status/limit, or report or annotation alone. Omit unused fields, including empty strings.'
+    return { ...decision, content: [...result.content, { type: 'text', text }] }
   })
   on('tools/result', (exec, result) => {
     const row = lookup(exec.agent)
@@ -141,7 +203,7 @@ export function apply(ctx, config = {}) {
     if (exec.name === 'timeline_pull' || exec.name === 'timeline_read') {
       try {
         const read = row.scope.read()
-        row.progress.checked(exec, result, read, evidenceFor(ctx, row, read.scope))
+        row.progress.checked(exec, result, read, evidenceFor(ctx, row, read))
       } catch { /* A malformed read cannot certify a dependency check. */ }
       return
     }
@@ -162,7 +224,7 @@ export function apply(ctx, config = {}) {
     row.stopKind = reason
     row.stopState = state
     row.budget.onStopContinuation(notice)
-    row.scope.interrupt('terminal')
+    row.scope.interrupt(reason === 'budget' || reason === 'progress' ? 'freeze' : 'terminal')
     audit(row.session, AUDIT_TYPES.continuationBlocked, { notice })
     ctx.logger?.warn?.(`todo-driver: ${notice}`)
   }
@@ -208,12 +270,17 @@ export function apply(ctx, config = {}) {
   on('agent/inbox/inserted', ({ agent, message }) => {
     const row = lookup(agent)
     if (!row) return
+    if (row.settling && message.source?.kind === 'tool-jobs' && message.source.form === 'notice') {
+      row.shell = { id: message.id, epoch: row.settling }
+      row.settling = null
+    }
     if (row.sending === message.id) { row.inserted = message.id; return }
     if (message.source?.kind === 'weir-context-guard' && row.compacted && row.compacted === row.scope.version) {
       row.handoffWake = message.id
       row.compacted = null
     }
     if (isGenuineUserMessage(message)) {
+      row.admitted = row.proposed = null
       row.queued = true
       row.scope.interrupt('queued')
     }
@@ -258,19 +325,24 @@ export function apply(ctx, config = {}) {
     switch (event.type) {
       case 'user/message':
         if (!isGenuineUserMessage(event)) {
-          if (row.currentTurn || row.ended || !data.id) break
           const kind = data.source?.kind
+          if (kind === 'tool-jobs' && data.id && data.id === row.shell?.id) {
+            row.shellTurn = row.shell.epoch === row.scope.goalEpoch
+            row.shell = null
+          }
+          if (row.currentTurn || row.ended || !data.id) break
           if (kind === 'weir-todo-driver' && row.retryWake === data.id ||
             kind === 'weir-context-guard' && row.handoffWake === data.id) row.currentTurn = true
           else if (['tool-jobs', 'subagent-settled', 'weir-delegate'].includes(kind)) {
             // A label is not proof of delivery. Require fresh contributions
             // certified by the delegation owner against this exact grant.
-            const facts = evidenceFor(ctx, row, row.scope.read().scope)
+            const facts = evidenceFor(ctx, row, row.scope.read())
             if (facts && !facts.unknown && facts.evidence.some(key => !row.previousEvidence?.has(key))) row.currentTurn = true
           }
           if (row.currentTurn) row.retryWake = row.handoffWake = null
           break
         }
+        if (!row.inputs?.delete(data.id)) row.admitted = null
         row.currentTurn = true
         row.queued = false
         row.stopKind = row.stopState = row.error = null
@@ -279,8 +351,10 @@ export function apply(ctx, config = {}) {
         row.scope.reset()
         break
       case 'turn/start':
+        row.claims.clear()
         row.turn = data.turn
-        row.currentTurn = false
+        row.admitted = row.proposed = null
+        row.shellTurn = row.currentTurn = false
         row.compacted = row.compacting = null
         row.ended = false
         row.error = null
@@ -295,7 +369,14 @@ export function apply(ctx, config = {}) {
         if (data.compactionId && row.compacting?.id === data.compactionId && !data.error) row.compacted = row.compacting.version
         row.compacting = null
         break
-      case 'step/start': row.scope.step(); break
+      // The host assembles AFTER claiming inputs but BEFORE committing the
+      // step and its user messages. A later insertion invalidates both slots.
+      case 'step/start':
+        row.admitted = row.proposed
+        row.proposed = null
+        row.scope.step()
+        break
+      case 'step/end': row.admitted = null; break
       case 'todo/write': row.scope.wrote(); break
       case 'approval/asked': row.interactions.add(data.id); cancel(row); break
       case 'approval/decided': row.interactions.delete(data.id); break
@@ -305,9 +386,10 @@ export function apply(ctx, config = {}) {
       case 'tool/result': row.interactions.delete(data.message.toolCallId); break
       case 'turn/end': {
         if (row.turn !== data.turn || row.ended) return
+        row.settling = null
         row.ended = true
         const read = row.scope.read()
-        row.previousEvidence = new Set(evidenceFor(ctx, row, read.scope)?.evidence)
+        row.previousEvidence = new Set(evidenceFor(ctx, row, read)?.evidence)
         row.retryWake = row.handoffWake = null
         const verdict = data.reason?.kind === 'error' && decision(row, read, 'reserve')
         const result = row.budget.decideTurnEnd(data.reason, !!verdict?.message)
@@ -364,10 +446,11 @@ export function apply(ctx, config = {}) {
     const retrying = !!row.ticket && !read.problem && read.cut.planning === false
     const { state, reason } = retrying ? { state: 'retrying', reason: 'provider' } : decision(row, read, 'status')
     const { armed, consecutive, stopReason, errorStreak } = row.budget
+    const facts = read.assignment?.tree && evidenceFor(ctx, row, read)
     return { enabled: opts.enabled, armed, consecutive, maxConsecutive: opts.maxConsecutive,
       retrying, retryAt: retrying ? row.ticket.at : null, pausedReason: stopReason,
       source, todos: todos?.length ? { total: todos.length, completed: todos.filter(t => t.status === 'completed').length } : null,
-      retryCount: errorStreak, state, reason, unresolved: !['idle', 'done'].includes(state) && (state !== 'disabled' || !!scope.tree || !!todos?.some(t => t.status !== 'completed')) }
+      retryCount: errorStreak, state, reason, unresolved: !!facts?.unresolved || !!facts?.unknown || !['idle', 'done'].includes(state) && (state !== 'disabled' || !!scope.tree || !!todos?.some(t => t.status !== 'completed')) }
   }))
   return () => {
     closed = true

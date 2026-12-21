@@ -18,7 +18,6 @@ test('stopped Todo attribution retains neither counters nor a fallback to Timeli
 
 test('disabled continuation permits accepted closure but never dispatches review', async t => {
   const h = harness(t, { config: { enabled: false } })
-  h.event('step/start', {})
   h.tree(); h.patch([active('T')])
   assert.deepEqual(h.scope().eligible, ['T'])
   await h.boundary()
@@ -39,7 +38,7 @@ for (const enabled of [true, false]) test(`verified Timeline completion survives
   const h = harness(t, { config: { enabled } })
   const jobs = []
   h.services.jobs.list = () => jobs
-  const evidence = createTimelineEvidence({ get: key => h.services[key], on() {} }, h.api.scopeFor)
+  const evidence = createTimelineEvidence({ get: key => h.services[key], on() {} }, () => h.api)
   t.after(evidence.dispose)
   h.services.weirSupervisionEvidence = evidence
   h.tree(); h.patch([active('T')])
@@ -79,7 +78,7 @@ test('exact Agent, Session, retained revision and disposal govern all reads', t 
   a.tree(); a.patch([active('backend')]); b.tree(); b.patch([active('frontend')])
   assert.deepEqual(a.scope().eligible, ['backend'])
   assert.deepEqual(b.scope().eligible, ['frontend'])
-  assert.equal(a.api.scopeFor(b.agent).revoked, true)
+  assert.equal(a.api.autoFor(b.agent).revoked, true)
   assert.equal(readStatusProbe('todoDriver', { agent: b.agent, session: a.session, sessionId: a.agent.id }), null)
   a.services.agentPresets.serviceFor = () => b.api
   assert.equal(a.status(), null)
@@ -108,7 +107,7 @@ test('reloaded or inherited tree, stale success, note-only and failed writes do 
   h.patch([{ id: 'old', status: 'active', note: 'current' }, { id: 'tests', status: 'pending', note: 'also requested' }])
   assert.notEqual(h.scope().epoch, original)
   assert.deepEqual(h.scope().eligible, ['old', 'tests'])
-  const before = h.scope(); before.eligible.push('other')
+  const before = h.scope(); assert.throws(() => before.eligible.push('other'), TypeError)
   assert.deepEqual(h.scope().eligible, ['old', 'tests'])
   h.start('runtime')
   assert.equal(h.scope().epoch, before.epoch)
@@ -384,7 +383,7 @@ test('neither stale direct user input nor an already scheduled callback can surv
   h.patch([{ id: 'a', status: 'active', note: 'fresh work' }]); h.end()
   const next = { ...h.agent, session: { ...h.session } }
   h.services.agents.set(next.id, next); h.handlers['agent/created']({ agent: next })
-  assert.equal(h.api.scopeFor(next).tree, null)
+  assert.equal(h.api.autoFor(next).tree, null)
   h.timers[0].fire(); assert.equal(h.followups.length, 0)
 })
 

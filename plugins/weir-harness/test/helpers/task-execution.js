@@ -12,7 +12,7 @@ export const evidence = () => ({ waiting: [], review: [], independent: [], unkno
 export function harness(t, { config, timeline = true, list = false, header, settings } = {}) {
   const handlers = {}, tools = new Map(), agents = new Map(), timers = [], steers = [], followups = [], audit = [], warnings = []
   const session = { id: 's1', seq: 0, header: { agentPreset: 'weir', ...header }, snapshotEvents: () => assert.fail('historical read') }
-  let turn = 0, serial = 0, changed, publishing = false
+  let turn = 0, serial = 0, changed, publishing = false, toolStep, jobListener
   const agent = { session, id: session.id, status: 'idle', inbox: { nextStep: [], nextTurn: [] },
     steer(message) { steers.push(message); insert(message, 'nextStep') },
     followup(message) { assert.equal(publishing, false); followups.push(message); insert(message) } }
@@ -33,7 +33,7 @@ export function harness(t, { config, timeline = true, list = false, header, sett
     },
   }
   const services = { agents, sessionProjections: projections, sessions: { get: () => session }, sessionPersistence: {},
-    weirSettings: { get: () => settings }, jobs: { list: () => [] },
+    weirSettings: { get: () => settings }, jobs: { list: () => [], events: { subscribe(filter, listener) { jobListener = listener; return () => { jobListener = null } } } },
     weirSupervisionEvidence: { tasksFor: evidence, tasksUpdated: (...args) => updates.push(args) },
     timer: { timeout(fire, delay) { const item = { fire, delay }; timers.push(item); return () => { item.cancelled = true } } },
     agentPresets: { serviceFor: () => services.weirTaskExecution },
@@ -49,6 +49,7 @@ export function harness(t, { config, timeline = true, list = false, header, sett
   const api = services.weirTaskExecution
   handlers['agent/created']?.({ agent })
   function event(type, data) {
+    if (type === 'step/start' && data.step) assemble()
     publishing = true
     try { handlers['session/event'](session, { type, data, seq: session.seq++ }) } finally { publishing = false }
   }
@@ -57,17 +58,29 @@ export function harness(t, { config, timeline = true, list = false, header, sett
     agent.inbox[target].push(message)
     handlers['agent/inbox/inserted']?.({ agent, message })
   }
+  function assemble() {
+    const declarations = [...tools.values()]
+    toolStep = { agent, declarations, declares: def => declarations.includes(def) }
+    handlers['system-prompt/assemble']({}, { agent, toolStep }, () => {})
+    return toolStep
+  }
   function start(kind = 'user') {
     const message = agent.inbox.nextTurn.find(item => item.source.kind === kind)
     agent.status = 'running'; agent.inbox = { nextTurn: [], nextStep: [] }; values.todos = null
     event('turn/start', { turn: ++turn })
-    if (kind) event('user/message', message ?? { source: { kind }, id: `msg-${turn}` })
+    if (kind) {
+      const input = message ?? { source: { kind }, id: `msg-${turn}` }
+      handlers['agent/inbox/claimed']?.({ agent, message: input, turn })
+      assemble()
+      event('step/start', { turn })
+      event('user/message', input)
+    }
   }
   function end(reason = rateLimit) { event('turn/end', { turn, reason }); agent.status = 'idle' }
   function boundary(signal = new AbortController().signal) { return handlers['agent/turn-stopping']({ agent, turn, signal }) }
   function begin(name, args) {
     const callId = `call-${++serial}`
-    const exec = { agent, name, arguments: args, token: {}, callId, rootCallId: callId, definition: tools.get(name), signal: new AbortController().signal }
+    const exec = { agent, toolStep, name, arguments: args, token: {}, callId, rootCallId: callId, definition: tools.get(name), signal: new AbortController().signal }
     event('tool/call', { name, callId, arguments: JSON.stringify(args), turn })
     handlers['tools/pre-execute']?.(exec, () => Promise.resolve({ kind: 'allow' }))
     handlers['tools/execute']?.(exec, () => Promise.resolve())
@@ -85,6 +98,7 @@ export function harness(t, { config, timeline = true, list = false, header, sett
   function patch(tasks, { tree = view.activeTreeId, failed, beforeResult, noReceipt } = {}) {
     const finish = begin('timeline_tasks', { tree, tasks })
     const target = view.trees.find(row => row.id === tree)
+    const previousAt = target.lastTaskUpdate ?? null
     for (const task of tasks) {
       let previous = target.tasks.find(row => row.id === task.id)
       if (!previous) target.tasks.push(previous = { createdAt: serial, parent: null, note: '', status: 'pending', done: [0, 1] })
@@ -93,12 +107,13 @@ export function harness(t, { config, timeline = true, list = false, header, sett
     view.activeTreeId = tree
     if (!noReceipt) target.lastTaskUpdate = serial
     beforeResult?.(); publish()
-    finish({ receipt: noReceipt ? null : { version: 1, tree, at: serial }, content: JSON.stringify({ tree }) }, failed)
+    finish({ receipt: noReceipt ? null : { version: 1, tree, previousAt, at: serial, tasks: tasks.slice(0, 6) }, content: JSON.stringify({ tree }) }, failed)
   }
   const status = () => readStatusProbe('todoDriver', { agent, sessionId: session.id, session })
   const stop = reason => tools.get('stop_continuation').execute({ reason }, { agent })
   start()
   return { api, agent, session, status, handlers, services, tools, values, view, versions, overrides, timers, steers, followups, warnings,
     audit, updates, insert, start, end, begin, tree, patch, publish, write, event, boundary, dispose, stop,
-    scope: () => api.scopeFor(agent), handoff: () => api.handoffFor(agent) }
+    assemble, stepForCall: () => toolStep, jobEvent: event => jobListener?.(event),
+    scope: () => api.autoFor(agent), handoff: () => api.handoffFor(agent) }
 }

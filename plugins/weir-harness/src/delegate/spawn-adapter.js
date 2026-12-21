@@ -84,7 +84,7 @@ export async function spawnGuardedChild(assignment, lane, deps) {
   // composition registration is keyed by it, the continuable/supervised lanes
   // get their messageId back through it, and handle normalization is exact.
   const childId = deps.reserveChildId?.() ?? randomUUID()
-  const tasteSlice = deps.composition ? await prepareTasteSlice(assignment, deps, childId) : ''
+  const tasteSlice = deps.composition ? await prepareTasteSlice(assignment, deps, childId, check) : ''
   // Register the pending composition BEFORE the start call: the child's
   // creation window (agent/created) runs inside startActivation, so this entry
   // is always present when the listener fires (no race).
@@ -176,7 +176,7 @@ export async function spawnGuardedChild(assignment, lane, deps) {
   return started
 }
 
-async function prepareTasteSlice({ parent, tasteTarget }, deps, childId) {
+async function prepareTasteSlice({ parent, tasteTarget }, deps, childId, check) {
   if (!tasteTarget || !deps.tasteBroker) return ''
   try {
     const broker = deps.tasteBroker()
@@ -185,6 +185,7 @@ async function prepareTasteSlice({ parent, tasteTarget }, deps, childId) {
     const { targetKind, targetName } = tasteTarget
     const slice = await broker?.renderChildSlice({ session: parent?.session, targetKind, targetName })
     if (!slice) return ''
+    check()
     await broker.saveChildSlice(childId, slice)
     return slice
   } catch {
