@@ -273,6 +273,8 @@ it('keeps doctrine stable across progress and changes only the current plan guid
   expect(original).toContain('timeline_tasks')
   expect(original).toContain('status:active')
   expect(original).toContain('timeline: {tree, tasks}')
+  expect(original).toContain('list with optional tree/status/limit')
+  expect(original).toContain('report alone or annotation alone')
   expect(original).not.toContain('todo_write')
   h.write()
   expect(prompt()).toContain('todo_write')

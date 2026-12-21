@@ -74,8 +74,8 @@ const apply = (ctx, config = {}) => {
   const agents = { ...CURATED_AGENTS, ...(config.agents ?? {}) }
   const receiptPolicy = { agents, categories: { ...DEFAULT_CATEGORIES, ...(config.categories ?? {}) }, shellName: overlay.shellName }
   const replayStore = createChildReplayStore(ctx.get?.('profileContext'))
-  const scopeFor = agent => ctx.get?.('weirTaskExecution')?.scopeFor(agent)
-  const timeline = createTimelineEvidence(ctx, scopeFor, (parent, id) => {
+  const execution = () => ctx.get?.('weirTaskExecution')
+  const timeline = createTimelineEvidence(ctx, execution, (parent, id) => {
     if (!ctx.get?.('profileContext')) return
     try {
       const receipt = replayStore.read(id, parent.session.header?.cwd)
@@ -106,7 +106,7 @@ const apply = (ctx, config = {}) => {
   ctx.reflect?.provide?.('weirSupervisionEvidence', {
     childStatusFor: mount.childStatusFor,
     tasksFor: timeline.tasksFor,
-    tasksUpdated: timeline.tasksUpdated,
+    tasksUpdating: timeline.tasksUpdating,
     landRequested: timeline.landRequested,
   })
 
@@ -186,7 +186,7 @@ const apply = (ctx, config = {}) => {
       agents: ctx.get('agents'),
       jobs: delegateJobs,
       coordinatorFor,
-      scopeFor, timeline,
+      execution, timeline,
       lanes,
       tasteBroker,
       // Live resolver (read per spawn): the composition's restrictable tool

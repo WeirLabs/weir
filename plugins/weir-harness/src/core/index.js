@@ -13,7 +13,7 @@ const instructionsVariable = 'weir_orchestrator_instructions'
 // Keep the standing prefix byte-identical across task progress and source changes.
 function taskGuidance(source) {
   if (source === 'timeline') return `
-Follow official Timeline guidance. Only for an execution request, start the requested work in timeline_tasks. To take up existing work, explicitly submit status:active with a fresh uptake note for each active leaf and status:pending with notes for requested later leaves in the same batch. Stay within the request, relay controls and pass timeline: {tree, tasks} when delegating. Verify results before updating the tree. Record blockers and continue independent authorized work; one blocked leaf does not stop the session.`
+For requested execution, start work in timeline_tasks. Change status/progress on leaves only. Register new work before delegating with timeline: {tree, tasks}; reuse valid same-goal leaves after follow-ups. For automatic continuation of existing work, submit status:active with fresh uptake notes and requested status:pending leaves with notes together. Respect pauses and directed limits; clarify ambiguity, never drop bindings to bypass rejection. Verify delivery. Continue independent work. For timeline_read choose one: task with optional tree, list with optional tree/status/limit, report alone or annotation alone. Omit unused fields, including empty strings.`
   if (source === 'todo') return `
 Use todo_write for this turn's implementation checklist. Mark work in progress as you begin and completed immediately on verification. Explain blockers and continue independent work.`
   return ''

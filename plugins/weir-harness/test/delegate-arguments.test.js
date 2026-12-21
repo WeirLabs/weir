@@ -55,7 +55,8 @@ test('Timeline preflight rejects malformed and ineligible references before all 
   const timeline = { tree: 'T', tasks: ['a'] }
   const { refuse, deps } = harness()
   await refuse({ ...item, timeline }, /timeline/)
-  deps.scopeFor = () => ({ tree: 'T', epoch: 1, eligible: ['a', 'b'], paused: ['b'], revoked: false })
+  deps.execution = () => ({ assignmentFor() {}, dispatchFor: () => ({ tree: 'T', epoch: 1, task: id =>
+    id === 'a' ? { identity: 'a', permit: 'a', declared: true } : id === 'b' ? { reason: 'PAUSED' } : undefined }) })
   for (const [bad, suffix] of [
     [null, ''], [{ ...timeline, extra: 'SECRET' }, ''], [{ tasks: ['a'] }, '.tree'],
     [{ tree: ' ' }, '.tree'], [{ tree: 'T' }, '.tasks'], [{ ...timeline, tasks: [] }, '.tasks'],

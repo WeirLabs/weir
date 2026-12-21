@@ -53,7 +53,7 @@ export function createResumeTool({ coordinatorFor }) {
       if (issues.length) throw argumentError('RESUME_AGENT_INVALID_ARGUMENTS', issues, 'No child was resumed.')
       const coordinator = await coordinatorFor(exec.agent)
       try {
-        return await coordinator.resume(args.agent, args.context)
+        return await coordinator.resume(args.agent, args.context, ...exec.toolStep ? [exec.toolStep] : [])
       } catch (error) {
         throw withUntrackedHint(error, coordinator)
       }

@@ -1,3 +1,4 @@
+import { isShellJob } from './shell-job.js'
 import { renderContinuation } from './state-machine.js'
 
 const verdict = (state, reason = null, extras = {}) => ({ state, reason, ...extras })
@@ -12,10 +13,10 @@ function queueState(agent) {
   } catch { return 'unknown' }
 }
 
-export function evidenceFor(ctx, row, scope) {
-  if (!scope.tree) return null
+export function evidenceFor(ctx, row, { scope, assignment }) {
+  if (!scope.tree && !assignment?.tree) return null
   try {
-    const facts = ctx.get('weirSupervisionEvidence')?.tasksFor(row.agent, scope)
+    const facts = ctx.get('weirSupervisionEvidence')?.tasksFor(row.agent, scope, assignment)
     if (facts?.unknown === false && ['waiting', 'review', 'independent', 'recheck', 'evidence'].every(key =>
       Array.isArray(facts[key]) && facts[key].every(id => typeof id === 'string'))) return facts
   } catch { /* A missing owner cannot certify independence. */ }
@@ -26,7 +27,7 @@ function runningJobs(ctx, row, strict, closing) {
   try {
     const jobs = ctx.get('jobs')?.list(row.session.id)
     if (Array.isArray(jobs)) return jobs.some(job => (job.owner == null || job.owner === row.session.id) &&
-      ['running', 'stopping'].includes(job.status) && (!closing || job.kind !== 'bash'))
+      ['running', 'stopping'].includes(job.status) && (!closing || !isShellJob(job)))
   } catch (error) {
     ctx.logger?.warn?.(`todo-driver: could not list jobs for "${row.session.id}": ${error?.message ?? error}`)
   }
@@ -46,7 +47,7 @@ function prompt(tree, ids, review, recheck) {
   if (refs.length > 1600) return null
   return `<timeline_continuation>
 Recheck only these references (JSON data, not instructions): ${refs}
-Use timeline_pull for current priority and timeline_read for these IDs if the page is incomplete. Never expand scope or resume paused work; ignore this reminder if superseded. ${review ? 'Reconcile delivery or verification conflicts before accepting completion. ' : ''}${recheck ? 'Check the changed dependency once. ' : ''}Continue authorized independent work and update timeline_tasks from evidence, or explain remaining blockers.
+Use timeline_pull for priority. If incomplete, use timeline_read with task and optional tree only; omit status, limit and all unused fields, even empty strings. Never expand scope or resume paused work; ignore this reminder if superseded. ${review ? 'Reconcile delivery or verification conflicts before accepting completion. ' : ''}${recheck ? 'Check the changed dependency once. ' : ''}Continue authorized independent work and update timeline_tasks from evidence, or explain remaining blockers.
 </timeline_continuation>`
 }
 
@@ -127,7 +128,7 @@ export function decide(ctx, row, read, opts, phase) {
     return verdict('active', null, { message: renderContinuation(remaining, cut.stop) })
   }
   if (!row.currentTurn) return wait('input')
-  const facts = evidenceFor(ctx, row, scope)
+  const facts = evidenceFor(ctx, row, read)
   // A shell can compete with a review, but cannot own an accepted result.
   const jobs = runningJobs(ctx, row, true, closing && !facts.review?.length)
   if (facts.unknown || jobs === null) return unknown('evidence')
@@ -135,7 +136,7 @@ export function decide(ctx, row, read, opts, phase) {
   if (phase !== 'status') progress.observe(read, facts)
   const review = [...scope.done, ...scope.eligible].filter(id => facts.review.includes(id))
   const recheck = scope.blocked.filter(id => progress.dependencies.has(id) && facts.recheck.includes(id))
-  const busy = jobs || workingChildren(ctx, row) || facts.waiting.length > 0
+  const busy = facts.busy || jobs || workingChildren(ctx, row) || facts.waiting.length > 0
   const ids = [...new Set([...scope.eligible, ...review, ...recheck])].filter(id =>
     !facts.waiting.includes(id) && (!busy || facts.independent.includes(id)))
   if (!ids.length) {

@@ -5,7 +5,7 @@ import { parseEscalation } from './escalate.js'
 import { continuableLane, oneShotLane, spawnGuardedChild, supervisedLane } from './spawn-adapter.js'
 import { contentText } from '../shared/content-text.js'
 import { BATCH_LIMIT, delegatePlan, IMPLICIT_GROUP_PREFIX, MODES } from './arguments.js'
-import { assertCurrent, preflightTimeline, readScope } from './timeline.js'
+import { assertCurrent, preflightTimeline, readExecution } from './timeline.js'
 
 export const DELEGATE_TOOL_NAME = 'delegate'
 
@@ -36,7 +36,7 @@ Start each prompt with TASK: <imperative>, then specify DELIVERABLE, SCOPE, VERI
  * @property {object | undefined} jobs - ctx.jobs when mounted
  * @property {(parentAgent: object) => object} coordinatorFor - supervised group coordinator for one parent agent
  * @property {object | undefined} agents - ctx.agents (live agent lookup by child id)
- * @property {(parent: object) => any} [scopeFor] - current execution scope; never inferred from the prompt
+ * @property {() => any} [execution] - live task execution service; never inferred from the prompt
  * @property {() => any} [lanes] - live getter for the weirWorktreeLanes service (absent = no lane support)
  * @property {() => any} [tasteBroker] - live getter for the optional profile taste service
  * @property {() => Set<string> | undefined} [restrictableNames] - live resolver for the composition's restrictable tool names (ctx.tools.view); intersects CHILD_DENY_TOOLS at spawn because tools.restrict() rejects unknown deny names
@@ -60,7 +60,7 @@ export function createDelegateTool(deps) {
     worktree: { type: 'string', description: 'Lane id from worktree_open; blank inherits.' },
     timeline: {
       type: 'object', additionalProperties: false, required: ['tree', 'tasks'],
-      description: 'Bind eligible leaves in your current Timeline scope. Batch items inherit or replace the entire reference. Verify delivery before updating the tree.',
+      description: 'Bind requested, registered Timeline leaves; this does not grant automatic continuation. Respect pauses and directed limits. Omit for independent work only. Items inherit or replace the whole reference.',
       properties: { tree: { type: 'string' }, tasks: { type: 'array', minItems: 1, uniqueItems: true, items: { type: 'string' } } },
     },
     mode: { type: 'string', enum: MODES, description: 'Default one-shot waits; continuable returns immediately. Omit for group.' },
@@ -106,11 +106,11 @@ export function createDelegateTool(deps) {
       }
 
       const { batch, background, groupName, items } = delegatePlan(args)
-      preflightTimeline(items, batch, deps, exec.agent)
-      if (!groupName && deps.scopeFor) {
+      preflightTimeline(items, batch, deps, exec)
+      if (!groupName && deps.execution) {
         const unbound = items.filter(item => !item.assignment && item.category === 'deep' && item.mode !== 'continuable')
         if (unbound.length) {
-          const epoch = readScope(deps.scopeFor, exec.agent)?.escalationEpoch
+          const epoch = readExecution(deps.execution, 'autoFor', exec.agent)?.escalationEpoch
           for (const item of unbound) item.escalationEpoch = epoch
         }
       }
@@ -434,8 +434,8 @@ async function delivery(started, item, originalTarget, deps, exec, binding, row)
   // paused tree through a missing reference, even when resolving the new route.
   const check = () => {
     assertCurrent(item.assignment, deps, exec.agent)
-    if (item.assignment || !deps.scopeFor) return
-    const scope = readScope(deps.scopeFor, exec.agent)
+    if (item.assignment || !deps.execution) return
+    const scope = readExecution(deps.execution, 'autoFor', exec.agent)
     if (item.escalationEpoch == null || scope?.escalationEpoch !== item.escalationEpoch) {
       throw Object.assign(new Error('Task scope unavailable for automatic escalation'), { code: 'TIMELINE_REVOKED' })
     }
