@@ -34,7 +34,7 @@ test('disabled continuation permits accepted closure but never dispatches review
   assert.equal(h.status().unresolved, false)
 })
 
-for (const enabled of [true, false]) test(`verified Timeline completion survives background bash (enabled=${enabled})`, async t => {
+for (const kind of ['bash', 'pwsh']) for (const enabled of [true, false]) test(`verified Timeline completion survives background ${kind} (enabled=${enabled})`, async t => {
   const h = harness(t, { config: { enabled } })
   const jobs = []
   h.services.jobs.list = () => jobs
@@ -42,7 +42,7 @@ for (const enabled of [true, false]) test(`verified Timeline completion survives
   t.after(evidence.dispose)
   h.services.weirSupervisionEvidence = evidence
   h.tree(); h.patch([active('T')])
-  const job = { owner: h.agent.id, id: 'shell', kind: 'bash', status: 'running' }
+  const job = { owner: h.agent.id, id: 'shell', kind, status: 'running' }
   if (enabled) jobs.push(job)
   await h.boundary()
   assert.equal(h.steers.length, 0)

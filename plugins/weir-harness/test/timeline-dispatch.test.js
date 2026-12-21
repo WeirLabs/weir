@@ -3,6 +3,7 @@ import test from 'node:test'
 import { active, harness } from './helpers/task-execution.js'
 import { createSpawnHarness } from './helpers/spawn-harness.js'
 import { createTimelineEvidence } from '../src/delegate/timeline-evidence.js'
+import { createGroupCoordinator } from '../src/delegate/group-coordinator.js'
 import { createDelegateTool } from '../src/delegate/tool.js'
 
 const item = { category: 'deep', prompt: 'TASK: verify' }
@@ -11,7 +12,7 @@ const bound = (...ids) => ({ ...item, timeline: ref(...ids) })
 const take = id => ({ id, status: 'active', note: 'requested' })
 const completed = { kind: 'completed' }
 
-function setup(t, config) {
+function setup(t, config, uptake = [take('a')]) {
   const d = harness(t, { config })
   const h = createSpawnHarness()
   h.deps.execution = () => d.api
@@ -29,13 +30,15 @@ function setup(t, config) {
   d.tree('T')
   d.patch([{ id: 'group' }, { id: 'a', parent: 'group' }, { id: 'b' }, { id: 'other' }])
   d.end(completed); d.start()
-  d.patch([take('a')])
-  assert.deepEqual(d.scope().eligible, ['a'])
+  if (uptake) {
+    d.patch(uptake)
+    assert.deepEqual(d.scope().eligible, ['a'])
+  }
   return { ...h, ...d, run, guards, events, evidence, delivery: () => contexts[0].text({ agent: d.agent }) }
 }
 
-function shellWake(h) {
-  const job = { owner: h.agent.id, id: 'bash-test', kind: 'bash', status: 'running' }
+function shellWake(h, kind = 'bash') {
+  const job = { owner: h.agent.id, id: 'shell-test', kind, status: 'running' }
   h.services.jobs.list = () => [job]
   h.jobEvent({ type: 'registered', job })
   h.end(completed)
@@ -131,15 +134,19 @@ test('mixed coverage: only matching leaves and deliveries reach automatic review
   assert.equal(h.steers.length + h.timers.length, 0)
 })
 
-test('the review stall ends automatic action, not goal contact after new input', async t => {
+for (const stop of [false, true]) test(`repeated input after review stall, explicit stop=${stop}`, async t => {
   const h = setup(t)
   await h.boundary(); h.agent.inbox.nextStep = []; await h.boundary()
   assert.equal(h.status().state, 'stalled')
   await assert.rejects(h.run(bound('a')), /NO_LIVE_GOAL/)
-  h.end(completed); h.insert({ id: 'more', source: { kind: 'user' } }); h.start()
-  await h.run(bound('a'))
-  assert.equal(h.children.length, 1)
-  assert.deepEqual(h.scope().eligible, [])
+  if (stop) await h.stop('blocked')
+  for (const id of ['more', 'again']) {
+    h.end(completed); h.insert({ id, source: { kind: 'user' } }); h.start()
+    assert.deepEqual(h.scope().eligible, [])
+    if (stop) await assert.rejects(h.run(bound('a')), /NO_LIVE_GOAL/)
+    else await h.run(bound('a'))
+  }
+  assert.equal(h.children.length, stop ? 0 : 2)
 })
 
 function control(h, action, task, delivery = 'accepted') {
@@ -311,7 +318,10 @@ test('dispatch-only job requires a completed matching pull and a later successfu
   h.services.jobs.list = () => [job]
   h.deps.jobs = { start(spec) { done = spec.run({ id: job.id, updateProgress() {} }).done; return job.id } }
   await h.run({ ...bound('a'), run_in_background: true })
+  h.end(completed)
   job.status = (await done).status
+  h.start('tool-jobs')
+  await assert.rejects(h.run(bound('a')), /STALE_REQUEST/)
   h.patch([{ id: 'a', status: 'done' }])
   assert.equal(h.status().unresolved, true)
   h.events['tools/result']({ name: 'job_output', agent: h.agent, arguments: { job_id: job.id } },
@@ -322,6 +332,51 @@ test('dispatch-only job requires a completed matching pull and a later successfu
   assert.equal(h.status().unresolved, false)
   await h.boundary(); h.end()
   assert.equal(h.steers.length + h.timers.length, 0)
+})
+
+test('a later admitted step accepts only the settled dispatch and grants no membership', async t => {
+  const h = setup(t)
+  h.start()
+  const gate = Promise.withResolvers(), start = h.deps.subagents.startActivation
+  h.deps.subagents.startActivation = async spec => ({ ...await start(spec), result: gate.promise })
+  await h.run({ ...bound('a'), mode: 'continuable' })
+  h.end(completed)
+  gate.resolve({ stopReason: 'completed' }); await new Promise(resolve => setImmediate(resolve))
+  h.start('subagent-settled')
+  assert.match(h.delivery(), /child-1/)
+  h.patch([take('b'), active('new')])
+  h.patch([{ id: 'a', note: 'late' }], { beforeResult() { h.event('step/end', {}) } })
+  h.assemble(); h.event('step/start', {})
+  h.patch([{ id: 'a', note: 'late' }]) // no semantic change
+  assert.equal(h.status().unresolved, true)
+  await assert.rejects(h.run(bound('a')), /STALE_REQUEST/)
+  h.patch([{ id: 'a', status: 'done' }])
+  assert.equal(h.status().unresolved, false)
+  assert.deepEqual(h.scope().eligible, [])
+  assert.equal(h.handoff().task, null)
+  await h.boundary(); h.end()
+  assert.equal(h.steers.length + h.timers.length, 0)
+  h.start(); await assert.rejects(h.run(bound('new')), /NO_LIVE_GOAL|OUT_OF_SCOPE/)
+})
+
+test('supervised settlement needs verified completion before a later matching update', async t => {
+  const h = setup(t)
+  const coordinator = createGroupCoordinator({ schedule() {}, onFact(fact) {
+    if (fact.kind === 'settle') h.evidence.settle(h.agent, fact.childId, fact.status)
+  } })
+  t.after(coordinator.dispose)
+  h.deps.coordinatorFor = () => coordinator
+  h.start()
+  const { members } = await h.run({ ...bound('a'), group: 'g' })
+  h.end(completed); h.start('weir-delegate')
+  h.patch([{ id: 'a', note: 'not ready' }])
+  assert.equal(h.status().unresolved, true)
+  coordinator.noteAssistantText(members[0].id, 'STATUS: completed\nREPORT: verified')
+  await coordinator.onTurnEnd(members[0].id, completed)
+  assert.equal(h.status().unresolved, true)
+  h.patch([{ id: 'a', status: 'done' }])
+  assert.equal(h.status().unresolved, false)
+  assert.equal(h.handoff().task, null)
 })
 
 test('dispatch-only settlement cannot unlock an automatic reminder or retry on a new turn', async t => {
@@ -535,4 +590,53 @@ test('incomplete execution providers do not authorize even valid-shaped tasks', 
   h.deps.execution = () => ({ dispatchFor: h.api.dispatchFor })
   await assert.rejects(h.run(bound('a')), /timeline.tree: SOURCE_UNAVAILABLE/)
   assert.equal(h.children.length, 0)
+})
+
+for (const status of ['active', 'pending']) test(`first uptake includes a new ${status} leaf without widening automatic work`, async t => {
+  const h = setup(t, {}, [take('a'), { id: 'c', status }])
+  await h.run(bound('a', 'c'))
+  assert.deepEqual(h.scope().eligible, ['a'])
+  await assert.rejects(h.run(bound('b')), /OUT_OF_SCOPE/)
+})
+
+test('moving historical work cannot establish the first grant', async t => {
+  const h = setup(t, {}, null)
+  h.patch([{ ...take('b'), parent: 'group' }])
+  assert.deepEqual(h.scope().eligible, [])
+  await assert.rejects(h.run(bound('b')), /NO_LIVE_GOAL/)
+})
+
+for (const ack of ['immediate', 'delayed', 'stale']) test(`directed uptake includes only new descendants after acknowledgement: ${ack}`, async t => {
+  const h = setup(t)
+  control(h, 'pause', 'group'); h.patch([{ id: 'a', status: 'paused' }])
+  const resume = control(h, 'resume', 'group', ack === 'immediate' ? 'accepted' : 'sending')
+  h.start(); h.patch([take('a'), { ...active('inside'), parent: 'group' }, active('outside')], {
+    beforeResult() { resume.outcome = { status: 'applied' } },
+  })
+  if (ack !== 'immediate') {
+    await assert.rejects(h.run(bound('inside')), /CONTROL_PENDING/)
+    await assert.rejects(h.run(bound('outside')), /OUT_OF_SCOPE/)
+    if (ack === 'stale') h.start()
+    resume.delivery = 'accepted'; h.publish()
+  }
+  await assert.rejects(h.run(bound('outside')), /OUT_OF_SCOPE/)
+  if (ack === 'stale') {
+    await assert.rejects(h.run(bound('inside')), /CONTROL_PENDING/)
+    assert.deepEqual(h.scope().eligible, [])
+  } else {
+    await h.run(bound('a', 'inside'))
+    assert.deepEqual(h.scope().eligible, ['a', 'inside'])
+  }
+})
+
+for (const kind of ['bash', 'pwsh']) test(`${kind} settlement admits same-goal additions, not historical work`, async t => {
+  const h = setup(t)
+  shellWake(h, kind)
+  h.patch([active('new'), take('b')])
+  await assert.rejects(h.run(bound('b')), /OUT_OF_SCOPE/)
+  await h.run(bound('a', 'new'))
+  assert.deepEqual(h.scope().eligible, ['a'])
+  assert.equal(h.handoff().task, null)
+  await h.boundary(); h.end()
+  assert.equal(h.steers.length + h.timers.length, 0)
 })

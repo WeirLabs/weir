@@ -337,14 +337,15 @@ export function createScope(ctx, agent, invalidate) {
     Object.freeze(scope)
     return { source, scope, assignment, pending, todos, problem, version, cut, pauseResult: !owner && (freshPause !== null || pauseResult) }
   }
-  function begin(exec, automatic) {
+  function begin(exec, mode) {
+    if (mode === 'delivery' && exec.name !== 'todo_write' && (exec.name !== 'timeline_tasks' || !dispatch.goal)) return
     if (!writers.includes(exec.name) || !input || !exec.callId || exec.parent || exec.rootCallId !== exec.callId) return
     const cut = sample(typeof exec.arguments?.tree === 'string' ? exec.arguments.tree.trim() : undefined)
     const def = exec.name === 'todo_write' ? cut.todo : cut.definitions[writers.indexOf(exec.name)]
     if (staleStep || cut.planning !== false || !def || def !== exec.definition || !exec.token || exec.name !== 'todo_write' && seen.has(exec.callId)) return
     if (exec.name !== 'todo_write') seen.add(exec.callId)
     if (calls.size) for (const other of calls.values()) other.conflict = true
-    calls.set(exec.token, { name: exec.name, id: exec.callId, args: exec.arguments, cut, writeCount, automatic,
+    calls.set(exec.token, { name: exec.name, id: exec.callId, args: exec.arguments, cut, writeCount, mode,
       step: exec.toolStep, definition: def, conflict: !!calls.size })
   }
   function finish(exec, result) {
@@ -378,8 +379,8 @@ export function createScope(ctx, agent, invalidate) {
     if (value.tree !== tree.id) return
     const changed = committedChanges(before, tree, args.tasks, result.value.receipt)
     if (!changed?.size) return
-    if (!call.automatic) {
-      dispatch.extend(before, tree, changed, false)
+    if (call.mode !== 'automatic') {
+      if (call.mode === 'shell') dispatch.extend(before, tree, changed, false)
       updated(after, tree, changed)
       return
     }
@@ -399,12 +400,13 @@ export function createScope(ctx, agent, invalidate) {
         if (!before.tasks.has(id) && tree.paths.has(id)) draft.members.set(id, tree.paths.get(id))
       }
     }
-    const started = [...changed].filter(([id, patch]) => present(tree, id) && tree.tasks.get(id).status === 'active' &&
+    const stable = [...changed].filter(([id]) => !before.tasks.has(id) || before.paths.get(id) === tree.paths.get(id))
+    const started = stable.filter(([id, patch]) => present(tree, id) && tree.tasks.get(id).status === 'active' &&
       (patch.status === 'active' || patch.done) && (before.tasks.get(id)?.status !== 'active' ||
         patch.note?.trim() && before.tasks.get(id)?.note !== patch.note.trim()))
     const previousGrant = grant
     if (!grant && started.length) {
-      const explicit = [...changed].filter(([id, patch]) => present(tree, id) && runnable(patch.status) && patch.note?.trim())
+      const explicit = stable.filter(([id, patch]) => present(tree, id) && runnable(patch.status) && patch.note?.trim())
       const controls = tree.controls.filter(control => control.action === 'resume' && resumeRequests.has(control.id))
       const allowed = new Set()
       if (resumeRequests.size) {
@@ -418,6 +420,12 @@ export function createScope(ctx, agent, invalidate) {
           }
           const ids = started.map(([id]) => id).filter(id => paths.has(id))
           if (!ids.length) continue
+          // Only an existing path can anchor a resume. Capture this receipt's
+          // new descendants too, but publish none until delivery is confirmed.
+          for (const id of changed.keys()) {
+            const path = tree.paths.get(id)
+            if (!before.tasks.has(id) && path && covers(control, path) && path.parent) paths.set(id, path)
+          }
           pauseResult = true
           touch()
           pendingResume = { control: control.id, tree: tree.id, createdAt: tree.createdAt, at: tree.at,
@@ -436,7 +444,7 @@ export function createScope(ctx, agent, invalidate) {
         take(tree, allowed, !!draft)
       }
     }
-    if (previousGrant || !grant) dispatch.extend(before, tree, changed, !!previousGrant)
+    if (grant || !resumeRequests.size) dispatch.extend(before, tree, changed, !!previousGrant)
     if (!grant) { updated(after, tree, changed); return }
     // New decomposition may inherit membership, never a moved historical node.
     for (const id of changed.keys()) {

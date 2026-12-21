@@ -1,3 +1,4 @@
+import { isShellJob } from './shell-job.js'
 import { renderContinuation } from './state-machine.js'
 
 const verdict = (state, reason = null, extras = {}) => ({ state, reason, ...extras })
@@ -26,7 +27,7 @@ function runningJobs(ctx, row, strict, closing) {
   try {
     const jobs = ctx.get('jobs')?.list(row.session.id)
     if (Array.isArray(jobs)) return jobs.some(job => (job.owner == null || job.owner === row.session.id) &&
-      ['running', 'stopping'].includes(job.status) && (!closing || job.kind !== 'bash'))
+      ['running', 'stopping'].includes(job.status) && (!closing || !isShellJob(job)))
   } catch (error) {
     ctx.logger?.warn?.(`todo-driver: could not list jobs for "${row.session.id}": ${error?.message ?? error}`)
   }

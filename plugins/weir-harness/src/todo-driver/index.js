@@ -1,3 +1,4 @@
+import { isShellJob } from './shell-job.js'
 // One live driver for both native plans. Never recover execution from history.
 import { createContinuationState, DEFAULTS } from './state-machine.js'
 import { AUDIT_TYPES, createAudit } from '../shared/audit.js'
@@ -73,7 +74,7 @@ export function apply(ctx, config = {}) {
     const shells = new Map()
     row.offJobs = ctx.get('jobs')?.events?.subscribe({ owner: agent.id }, event => {
       const { job } = event
-      if (job?.owner !== agent.id || job.kind !== 'bash') return
+      if (job?.owner !== agent.id || !isShellJob(job)) return
       if (event.type === 'registered') {
         const epoch = row.scope.goalEpoch
         if (epoch) shells.set(job.id, epoch)
@@ -113,7 +114,7 @@ export function apply(ctx, config = {}) {
       if (row.queued || !step || row.admitted !== step || row.ended) return Object.freeze({ reason: 'STALE_REQUEST' })
       if (assignment.reason) return assignment
       if (assignment.closed) return Object.freeze({ reason: 'NO_LIVE_GOAL' })
-      if (!admitted(row, step)) return Object.freeze({ reason: 'STALE_REQUEST' })
+      if (!row.currentTurn && !row.shellTurn || !admitted(row, step)) return Object.freeze({ reason: 'STALE_REQUEST' })
       return assignment
     },
     assignmentFor(agent) { return lookup(agent)?.scope.read().assignment },
@@ -175,13 +176,17 @@ export function apply(ctx, config = {}) {
     }
   })
   function admitted(row, step) {
-    if (!step || row.admitted !== step || row.ended || row.queued || !row.currentTurn && !row.shellTurn) return false
+    if (!step || row.admitted !== step || row.ended || row.queued) return false
     try { return ![...row.agent.inbox.nextTurn, ...row.agent.inbox.nextStep].some(isGenuineUserMessage) }
     catch { return false }
   }
   on('tools/pre-execute', (exec, next) => {
     const row = lookup(exec.agent)
-    if (row && (exec.name === 'todo_write' || admitted(row, exec.toolStep))) row.scope.begin(exec, row.currentTurn)
+    if (row && (exec.name === 'todo_write' || admitted(row, exec.toolStep))) {
+      // A committed step can verify an existing delivery without permission
+      // to dispatch, register new work or drive automatic continuation.
+      row.scope.begin(exec, row.currentTurn ? 'automatic' : row.shellTurn ? 'shell' : 'delivery')
+    }
     return next()
   })
   on('tools/post-execute', async (exec, result, next) => {
@@ -207,6 +212,7 @@ export function apply(ctx, config = {}) {
       } catch { /* A malformed read cannot certify a dependency check. */ }
       return
     }
+    if (exec.name === 'timeline_tasks' && !admitted(row, exec.toolStep)) return
     try { row.scope.finish(exec, result) } catch { row.scope.interrupt() }
   })
   disposers.push(ctx.sessionProjections.onChanged?.((session, key) => {
@@ -419,8 +425,9 @@ export function apply(ctx, config = {}) {
       const row = lookup(exec.agent)
       if (!row || exec.signal?.aborted) throw Error('stop_continuation requires a live owning main agent')
       const reason = args.reason.trim()
-      if (row.budget.armed) {
+      if (row.budget.armed || row.stopKind === 'progress' || row.stopKind === 'budget') {
         row.stopKind = 'stop'
+        row.stopState = null
         row.budget.onStopContinuation(reason)
         row.scope.interrupt('terminal')
         audit(row.session, AUDIT_TYPES.continuationStop, { reason })
