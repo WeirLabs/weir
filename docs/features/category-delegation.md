@@ -77,7 +77,7 @@
 - **读取时解析**——设置服务每次 `get` 都重新计算 section，因此 `delegate` 在**每次消费点**重新解析，而不是在 `apply` 期读一次：委派时解析只读工具面与守卫列表（一次委派内取同一份快照，不会出现「已授予 shell 但守卫已关」），建协调器时解析监督参数。
 - **提交时推送**——协调器是按父会话缓存的长生命周期对象，不会再随新委派重建；因此 `apply` 同时订阅设置服务的变更广播，把新的监督参数推入**已存在**的协调器（与 `src/lsp/index.js` 同一范式）。
 
-注：`intentGate`/`todoDriver`/`contextGuard`/`hashlineEdit` 四个插件仍在 `apply` 期做同类快照，**热更新语义未覆盖它们**，需重启才生效。设置页保存触达这些键（以及挂载门 `editLockEnabled`）并落地后，会在居中警告弹窗里点名提醒哪些改动需要重启，见 [settings-page.md](settings-page.md)。
+注：`intentGate`/`todoDriver`/`contextGuard`/`hashlineEdit` 四个插件仍在 `apply` 期做同类快照，**热更新语义未覆盖它们**，需重启才生效。设置页保存触达这些键并落地后，会在居中警告弹窗里点名提醒哪些改动需要重启，见 [settings-page.md](settings-page.md)。
 
 ## 设计细节
 
@@ -129,13 +129,9 @@
 
 ## 与编辑锁的关系
 
-[Edit Lock 编辑锁仲裁](edit-lock.md) 生效时（默认开启；显式关闭须重启），每个子代理就是**它自己的会话**，持有自己的一份锁状态：
+[编辑锁](edit-lock.md)随预设挂载，没有用户开关。父会话和它委派的子代理按同一根会话（`lineage`）共享租约归属，彼此不互斥。分派并行写入时仍要划分文件范围，不能靠编辑锁防止同组成员互相覆盖。
 
-- 子代理占用的文件对父会话与兄弟子代理一样按普通占用拒绝——父会话要改同一个文件，只能等它释放或请求转交（`edit_lock_try_steal`）。
-- **终态结算走标准 end-of-agent 处置（R1）**：子代理跑到终态且结束形态正常时，它的编辑域走与 `agent/disposed` 同一个幂等处置——仍 `active` 的锁按普通释放路径释放（同一事务内先释放再撤权遗忘），其他会话随即可以获取；被停止（`user-interrupted`）、出错（`abnormal`，等 `turn/end` 分类落盘）与未决发布围栏保护的锁原样保留，留给人工处理。此前一次性子代理在终态仍持 active 锁、只能靠重启或面板强解的缺陷由此消除。
-- **结果与车道交接等待静止＋处置 ACK（R1 顺序）**：一次性委派的结果、ESCALATE 重派与车道交接都要等该化身**实际观测到的运行时静止**（`agent/disposed`，或携带 runId 的 `subagent/end`）＋处置确认（含远端 publisher 应答）之后才继续；仅一份终态 `STATUS` 报告或运行中成员被打断这一事实不构成静止证据（之后仍可能有已排队的收尾 followup 真实执行），确认不了就告警＋审计并保留车道绑定，绝不提前放开车道或谎报交接成功。
-- **`resume_agent` 是子会话的受信 Continue（R2）**：编辑锁开启时，主 agent 的显式 `resume_agent` 不只注入续推上下文，还按既有受信规则恢复该子会话的编辑权——仍属其所有的 `user-interrupted` 锁转 `pending-confirmation`（不自动确认），非撤权的被中断子会话可以继续编辑；同一 Session ID 在旧 Agent 处置后被冷激活（冷 resume 重建 Agent）也在同一次投递窗口内拿到这次恢复。协调器自身的续推、结算通知、运行时注入消息与 `send_message` 都不具备该效果，被 ADMIN OVERRIDE 撤权的子会话恒为终态；投递失败会回滚刚恢复的编辑权，不留「未送达却已重新武装」的子会话。
-- 停止父会话不会停止已经在跑的子代理，也不撤销子代理的编辑权：父会话收回的只是它自己的那部分。
+共享归属不增加权限。子代理仍受原有工具限制和车道写范围约束，不能自行调用 `edit_lock_acquire`、`edit_lock_release` 或 `edit_lock_watch`。不同谱系通过受管 `write`、`hash_edit` 或 `lsp_rename` 写同一文件时会争用租约；shell 和外部编辑器不受保护。
 
 ## 测试
 
@@ -149,6 +145,6 @@
 - **监督组通知回归**：`test/group-coordinator.test.js` 覆盖成员通知门控、1s 兜底与同名批次顺序；`test/rehydrate.test.js` 用确定性内存夹具在记录组事实后、安排通知前中断，对照事实保留与缺失，连续重建并验证补发去重（不是安装版崩溃实测）。`test/supervision-mount.test.js` 覆盖忙闲分流、有界重试、同名 FIFO、销毁和独立车道交接。
 - **真实并发集成**：`delegate-parallel` 场景启动两个真实 one-shot 子会话；双方分别落盘到达标记并等待对方，形成任意进入顺序都成立的对称 rendezvous，串行首项则必然有界失败。断言检查两个 depth-1 子会话、双方握手输出、父面输入有序报告与干净退出，不比较墙钟耗时；绿色 trace/run 作为 replay fixture 入库。
 - 集成测试：`delegate` 场景（父委派、子会话、结果回传，以及 quick 不再默认推销拆分）；`robash` 场景——只读子代理的受守卫 bash：放行命令执行、写命令拒绝、目标文件零损伤；`grouped` 场景——受监督分组端到端：批量派发、供应商错误成员退避续推恢复、成员正文经 DSH 内建结算通知（`subagent-settled` 源）送达父会话、一行 group-settled 信号到达、父 agent 观察到信号；`continuable` 场景——`mode: 'continuable'` 端到端：立即返回 childId、首轮结果经内建结算通知送达父会话、父 agent `send_message` 追问、子代带着既有上下文作答、第二次结算通知到达、父 agent 观察到两轮结果；`escalate` 场景（ESCALATE 重派与发现传递）；`background` 场景（后台委派：紧凑通知到达、报告全文不入父上下文、父 agent 观察到通知）；`terminate` 场景（运行中成员真打断（turn aborted）、组 settle 信号到达）；`rehydrate` 场景（两阶段重启：blocked 报告经内建结算通知送达、send_message 工具面契约、审计事实链含 resume 与 group-settled、重建后 resume_agent 复工、历史 group-settled 信号及结算事实不重复）；`child-prompt` 场景——子代首请求系统提示词无 `Orchestration Doctrine`/`Delegation targets`/`Worktree lanes` 段落、tools 载荷不含任何 `CHILD_DENY_TOOLS` 成员、persona 携带 `WORKER_CONTRACT` 关键句，且父面三者俱在（抑制只作用于子代）。
-- **委派生命周期 × 编辑锁**：安装版场景 `editlock-delegate-settle` 12/12（一次性子代理在终态仍持 active 锁，父会话第一件事即成功 `edit_lock_acquire` 到 generation+1，无人工解锁、无子代理自助释放）与 `editlock-delegate-resume` 10/10（用户打断受监督子代理后经 `supervised_status` → `resume_agent` 显式恢复，同一 Session ID 冷替换、旧锁转 `pending-confirmation`、新文件在新 epoch 写入成功）；等待顺序与处置 ACK 语义另由 `test/delegate-disposition-ordering.test.js`（11 项）与 `test/edit-lock-auto-resume.test.js`／`test/supervision-mount.test.js` 的 bridge 用例钉住，细节见 [edit-lock.md](edit-lock.md)。
+- **委派与编辑锁**：`filelease-lineage` 场景验证父会话持有租约时，有写权限的子代理可以写同一文件，其他谱系的写入被拒绝。见 [编辑锁测试](edit-lock.md)。
 - `delegate` 场景断言父系统提示词含委托目标指引（含启用类别名与精选 agent 名）；新增停用场景：被停用类别既不在小节里，派发它又得到显式 disabled 错误且不出现于 available 名单。
 - `preset-delegation-surface` 场景额外直接挂载两个生产预设声明，在禁用宿主原生委派工具的独立 profile 中检查真实请求目录，断言新 DIRECT/委派收益/disjoint-scope 判据与既有真实并发、部分失败提示均在场，并验证一次性委派及 continuable → `send_message` → 带原上下文的第二轮结果；`core.test.js` 保证指引不再推荐已移除工具。

@@ -12,6 +12,7 @@
 |---|---|---|
 | 预设打包 | [preset-packaging.md](preset-packaging.md) | `cordis.patch.yml`（bundle 清单） |
 | Weir 设置页 | [settings-page.md](settings-page.md) | 三个 `settings.section`：`weir-settings` / `weir-model-routing` / `weir-taste` |
+| 旧自定义模式迁移 | [custom-modes.md](custom-modes.md) | Ask、Review、Architect 不再保证只读；需要时选择 Read Only |
 | 偏好与品味（Preferences & Taste） | [preferences-and-taste.md](preferences-and-taste.md) | `weir-harness/taste` + `taste-broker` + `taste-remote` + 浏览器 Taste chunks |
 | Orchestrator 总指挥 | [orchestrator-persona.md](orchestrator-persona.md) | `weir-harness/core` |
 | 意图门 | [intent-gate.md](intent-gate.md) | `weir-harness/intent-gate` |
@@ -31,14 +32,10 @@
 | Worktree 车道 | [git-worktree.md](git-worktree.md) | `weir-harness/worktree` + `delegate` 的 `worktree` 参数（设置 `worktree*`） |
 | 系统通知 | [notify.md](notify.md) | `weir-harness/notify`（profile 级，设置 `notify*`；Weir 编排感知完成通知 + Windows 品牌化投递） |
 | 会话面板 › Weir | [session-status.md](session-status.md) | 编排与监督、Worktree、黑板和编辑锁；临时异常提示（交互卡接管时移至顶栏）、左栏同步 |
-| 会话能力管理器 | [session-capability-manager.md](session-capability-manager.md) | `weir-harness/capabilities`（实施中，已落地持久化存储层） |
+| 会话能力管理器 | [session-capability-manager.md](session-capability-manager.md) | `weir-harness/capabilities`（按会话选择技能与受管 MCP，Apply 后生效） |
 | MCP server 管理 | [mcp-server-management.md](mcp-server-management.md) | `weir-harness/capabilities` + `lib/client.mcp-manager.js`（两种 transport、秘密安全、AI 确认与完整管理 UX） |
 | 工具使用观测 | [tool-usage-observability.md](tool-usage-observability.md) | `weir-harness/capabilities/tool-usage-observability` + `shared/audit`（本地请求工具面与调用结果事实） |
-| 会话黑板 | [blackboard.md](blackboard.md) | `weir-harness/blackboard`（设计中，设置 `blackboard*`） |
+| 会话黑板 | [blackboard.md](blackboard.md) | `weir-harness/blackboard`（会话内共享发现，由用户决定是否写入长期文档） |
 | npm 公共分发 | [npm-distribution.md](npm-distribution.md) | `plugins/weir-harness/package.json`（manifest 契约）+ `scripts/release.mjs` |
-- [Skill 分发（已撤回）](skill-distribution.md)：第三方 Skill 受管分发从未交付，代码与声明已于 2026-10-16 撤回；实际等价路径为 v2 预设包导入、npm bundle 更新与本地技能发现根。
-- [会话能力管理器](session-capability-manager.md)：会话级能力选择、Apply 事务、MCP 会话级关闭、预设库与默认值、管理界面与通知。
-- [MCP server 管理](mcp-server-management.md)：完整生命周期、registry incarnation、strict mount/disposal、批量预览、credential refs、AI Host 确认与 Select/Apply 边界。
-- [工具使用观测](tool-usage-observability.md)：冷安全的本地 JSONL 请求工具面计数/字节与调用结果审计，不记录载荷、不进行外部上报。
-- [Weir 客户端设计系统](ui-design-system.md)：令牌纪律、圆角/材质/遮罩/菜单/排版规则、共享原语与契约测试——改任何客户端界面前先读这篇。
-- [会话黑板](blackboard.md)：会话内 Agent 协作的知识交换所——发现即写、仲裁写入、类型枚举、用量可计量，晋升评估由用户一键发起并逐项裁决。
+| Weir 客户端设计系统 | [ui-design-system.md](ui-design-system.md) | 界面令牌、共享原语与契约测试 |
+| Skill 分发（已撤回） | [skill-distribution.md](skill-distribution.md) | 第三方 Skill 受管分发未交付；替代路径为预设包导入、npm bundle 更新与本地技能发现根 |
