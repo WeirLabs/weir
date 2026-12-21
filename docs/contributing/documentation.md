@@ -23,6 +23,16 @@
 - **打版**：CHANGELOG Unreleased 固化 + README 版本相关信息核对 + tag（完整要求见 [releasing.md](releasing.md)）。
 - **README 克制原则**：实现细节只放 `docs/features/`，README 只做链接；README 中每个特性一句话说清「用户得到什么」，不说「内部怎么实现」。
 
+### 官网同步清单
+
+打版时按[发布核对项](releasing.md#4-打版必须同步的两处)走查；安装、升级或权限说明变化时也要复查。官网在独立的 [gh-pages 分支](https://github.com/WeirLabs/weir/tree/gh-pages)维护，单独预览和交付，不与 `main` 合并，打版不会自动更新官网。
+
+1. **仓库与 npm**：对照正式包清单、CHANGELOG、tag 和 npm `latest`，核对[根 README](../../README.md) 的版本徽标、[包内 README](../../plugins/weir-harness/README.md) 和两处安装示例。头图不印版本。官网只推荐已发布版本；按[兼容矩阵](../compatibility.md)区分 DSH 安装区间、实测范围和旧宿主最后支持版本。
+2. **静态 HTML**：检查 `index.html` 的 `#install` 包名、固定版本 CLI（`<profile>` 换成实际名称）、兼容范围与升级提示。对照[旧模式迁移说明](../features/custom-modes.md)，确认提醒用户完全退出并重启、继续旧会话前检查权限，需要只读时选 Read Only。
+3. **双语与复制**：在 `/weir/` 下分别打开 `?lang=zh`、`?lang=en`，再页内切换。核对 `i18n.js` 和 `site.js` 生效后的安装、升级文案；两种语言下分别复制包名和 CLI，粘贴比对静态正文，拒绝剪贴板权限后仍能手选。
+4. **跳跃手感示例**：从两份 README 和中英首页进入 `#conductor`。确认默认就能读到平台边缘晚按、落地前早按的反馈与示例回复。「怎么改的」「怎么验的」可独立展开，也可同时打开；来回切换语言后各自状态不变。
+5. **无脚本与互链**：禁用 JavaScript 后重载，确认对话仍可读、两项说明仍可展开、安装正文可选取。双向检查 README 与官网的示例、安装和文档链接，分别记录候选预览与上线后复验结果。
+
 ## 3. 特性文档格式
 
 一律从 [_template.md](../features/_template.md) 复制骨架：概述 / 用户可见行为 / 配置 / 设计细节 / 边界与失败语义 / 测试。索引维护在 [docs/features/README.md](../features/README.md)。

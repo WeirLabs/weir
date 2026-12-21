@@ -166,6 +166,8 @@ manifest 契约（`files` 白名单、`prepack` 门禁、patch 行说明符）�
 - **README**：安装说明中的包名版本号（`weir-harness@X.Y.Z`）与顶部版本徽标随打版一并 bump，与 manifest 版本保持一致。
 - **兼容性矩阵**：[docs/compatibility.md](../compatibility.md) 必须登记新版本行（Weir 版本 / 支持的 DSH 版本 / 状态 / 备注）。涉及 DSH 支持边界变化时标注「最后支持版本」/「起需要 …」，并在 CHANGELOG 版本段开头同步提示。
 
+另按[官网同步清单](documentation.md#官网同步清单)核对包内 README 与独立 `gh-pages` 候选页面。确认 npm `latest` 就位后再对外推荐新版；官网部署不属于打版脚本的动作。
+
 ## 5. 打版前门禁
 
 - 静态检查、单元测试、集成测试全绿（矩阵见 [testing.md](testing.md)）；集成测试的运行环境与运行时覆盖见该文档 §4。
