@@ -33,7 +33,22 @@ Weir 和创造模式共用以下规则。工具声明说明字段类型，执行
 
 非空 `prompt` 加 `tasks: []` 仍是单项；非空列表加空白顶层 `prompt` 是批量。两者都有任务或都没有任务时，工具不会替你选。只有一项的列表仍按批量报告成败。
 
-要把工作关联到本轮已接手的 Timeline 叶子，可附 `"timeline": {"tree": "tree-…", "tasks": ["parse", "verify"]}`，用实际 ID 替换示例。批次子项省略时继承，显式传入时整体替换，不能只覆盖 `tasks`。引用不合法、已暂停或越出范围会使整批在派发前失败；按返回的字段位置修正，不要删掉引用来绕过暂停。没有关联需求时省略整个字段。详见[分类委派](category-delegation.md)。
+关联当前目标中的工作时，可附 `"timeline": {"tree": "tree-…", "tasks": ["parse", "verify"]}`，用实际 ID 替换示例。批次子项省略时继承，显式传入时整体替换，不能只覆盖 `tasks`。同一目标后续登记的新任务可以直接关联，不必把整份计划重新写一遍。预检拒绝时按字段位置和原因修正，不要删掉引用来绕过暂停。独立、无关联的工作才省略整个字段。详见[分类委派](category-delegation.md)。
+
+### 读取 Timeline 时只选一种查询
+
+官方 `timeline_read` 按字段是否传入来选查询方式。**不用的字段直接省略**，不要填 `""` 或 `null`。下表用示例 ID，每行是一次独立调用：
+
+| 想查什么 | 参数 |
+|---|---|
+| 当前计划概览 | `{}` |
+| 指定树中任务 `yuan` 的详情和状态 | `{"tree":"tree-…","task":"yuan"}` |
+| 该树已完成的叶子，最多一项 | `{"tree":"tree-…","status":"done","limit":1}` |
+| 一份报告或一条讨论 | `{"report":"report-…"}` 或 `{"annotation":"note-…"}`，不带 `tree` |
+
+遇到 `Read one report or annotation without other filters`，先去掉空的 `report`、`annotation` 占位；如果确实要查报告或讨论，只保留对应 ID。遇到 `Use either task or a status query`，查单项就同时去掉 `status` 和 `limit`，查列表就去掉 `task`。即使只填 `limit` 也会进入列表查询，默认筛选未完成项。要确认某一项是否完成，直接看详情返回的 `task.status`。
+
+更新树时，`timeline_tasks` 会从子项汇总父组的进度和状态。给分组增加子任务时，保留分组的 ID 和标题，只在叶子上设置 `status` 和 `done`；更新已有叶子的状态还需要说明 `note`。
 
 ### 旧调用怎么改
 

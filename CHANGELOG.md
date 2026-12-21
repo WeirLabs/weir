@@ -7,6 +7,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 修复在时间线中追加要求、给已有分组新增任务或等待后台命令结束后，主代理可能无法[委派当前工作](docs/features/category-delegation.md)的问题。分派新增任务不再要求重写原计划，也不会自动恢复历史工作或解除暂停。
+- 补充[时间线查询指引](docs/features/tool-argument-contracts.md#读取-timeline-时只选一种查询)，区分任务详情、状态列表、报告和讨论，提醒模型省略未使用的字段。
+
 ## [3.2.0] - 2026-12-21
 
 ### Removed
