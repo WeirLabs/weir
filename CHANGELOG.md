@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [3.2.1] - 2026-12-21
+
 ### Fixed
 
 - 修复追加要求、给已有分组新增任务或等待后台命令结束后，主代理可能无法[委派当前工作](https://github.com/WeirLabs/weir/blob/v3.2.1/docs/features/category-delegation.md)的问题。同一目标下的任务可以分批登记和委派，无需重写原计划，也不会自动恢复历史工作或解除暂停。
