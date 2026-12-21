@@ -1,7 +1,7 @@
 ![Weir — Orchestrator preset for DeepSeek Harness](docs/assets/readme-hero.svg)
 
 <p>
-  <img src="https://img.shields.io/badge/版本-3.2.0-0a0a0b?labelColor=1c1d20&color=ccff00" alt="版本 3.2.0">
+  <img src="https://img.shields.io/badge/版本-3.2.1-0a0a0b?labelColor=1c1d20&color=ccff00" alt="版本 3.2.1">
   <img src="https://img.shields.io/badge/许可-MIT-0a0a0b?labelColor=1c1d20&color=ccff00" alt="许可 MIT">
   <img src="https://img.shields.io/badge/宿主-DeepSeek%20Harness-0a0a0b?labelColor=1c1d20&color=ecece6" alt="宿主">
 </p>
@@ -95,13 +95,13 @@ Weir 会话只使用**已启用**的技能与 MCP server。右侧栏 **Capabilit
 
 ## 安装与更新
 
-> **升级到 3.2.0 后，请先核对旧会话的权限。** Weir 已移除[自定义模式](docs/features/custom-modes.md)，旧会话不再受 Ask、Review 或 Architect 的只读限制。请完全退出并重启 DSH，继续旧会话前查看会话权限选择器；如需只读，请选择 **Read Only**。
+> **从 3.2.0 之前的版本升级，请先核对旧会话的权限。** Weir 已移除[自定义模式](docs/features/custom-modes.md)，旧会话不再受 Ask、Review 或 Architect 的只读限制。请完全退出并重启 DSH，继续旧会话前查看会话权限选择器；如需只读，请选择 **Read Only**。
 
-**前置要求**：Weir **3.2.0** 的安装范围保持为 `>=0.3.0-rc.1 <0.4.0-0`。想用时间线（Timeline）按分支继续任务，建议使用 DSH **0.3.0 RC 4**；未启用时间线时仍使用原生待办。仍在使用 DSH **0.2.2 RC 5** 的用户请安装最后一个兼容版本 `weir-harness@2.7.6`。DSH 0.2.1 线请安装 **2.1.3**；DSH 0.2.0 线请安装 **1.2.1**。逐版本支持范围见 [版本兼容性矩阵](docs/compatibility.md)。
+**前置要求**：Weir **3.2.1** 的安装范围保持为 `>=0.3.0-rc.1 <0.4.0-0`。想用时间线（Timeline）按分支继续任务，建议使用 DSH **0.3.0 RC 4**；未启用时间线时仍使用原生待办。仍在使用 DSH **0.2.2 RC 5** 的用户请安装最后一个兼容版本 `weir-harness@2.7.6`。DSH 0.2.1 线请安装 **2.1.3**；DSH 0.2.0 线请安装 **1.2.1**。逐版本支持范围见 [版本兼容性矩阵](docs/compatibility.md)。
 
 **已安装 Weir？** 打开桌面的**插件管理**，在 `weir-harness` 的版本列表里选新版，点**更新**并确认，不用卸载或打开终端。如果提示需要重启，新版已经安装；正常退出并重新打开 DeepSeek Harness 即可。如果提示「更新失败，已恢复到 …」，表示这次没有更新成功，当前仍是旧版。
 
-**首次安装**：在同一面板点击**添加插件**，输入 `weir-harness@3.2.0` 并点击**安装**。也可用终端执行 `dsh plugin --profile <profile> add weir-harness@3.2.0`。
+**首次安装**：在同一面板点击**添加插件**，输入 `weir-harness@3.2.1` 并点击**安装**。也可用终端执行 `dsh plugin --profile <profile> add weir-harness@3.2.1`。
 
 安装成功后：
 

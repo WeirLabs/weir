@@ -9,8 +9,9 @@
 
 ### Fixed
 
-- 修复在时间线中追加要求、给已有分组新增任务或等待后台命令结束后，主代理可能无法[委派当前工作](docs/features/category-delegation.md)的问题。分派新增任务不再要求重写原计划，也不会自动恢复历史工作或解除暂停。
-- 补充[时间线查询指引](docs/features/tool-argument-contracts.md#读取-timeline-时只选一种查询)，区分任务详情、状态列表、报告和讨论，提醒模型省略未使用的字段。
+- 修复追加要求、给已有分组新增任务或等待后台命令结束后，主代理可能无法[委派当前工作](https://github.com/WeirLabs/weir/blob/v3.2.1/docs/features/category-delegation.md)的问题。同一目标下的任务可以分批登记和委派，无需重写原计划，也不会自动恢复历史工作或解除暂停。
+- 修复后台子代理跨回合交付后仍显示未验收的问题。更新任务时，尚未返回的结果不会被提前验收；暂停生效后，受影响的监督任务不再收到额外催报。
+- 改进[时间线查询指引](https://github.com/WeirLabs/weir/blob/v3.2.1/docs/features/tool-argument-contracts.md#读取-timeline-时只选一种查询)。模型混用任务详情、状态列表、报告或讨论的参数时，Weir 会保留原始报错，并提示应使用哪组参数、哪些空字段应省略。
 
 ## [3.2.0] - 2026-12-21
 

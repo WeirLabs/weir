@@ -6,7 +6,8 @@
 
 | Weir 版本 | 支持的 DSH 版本 | 状态 | 备注 |
 |---|---|---|---|
-| **3.2.0** | `0.3.0-rc.4`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | 当前版本 | 移除[自定义模式](features/custom-modes.md)，继续旧会话前请核对权限。新增主代理自定义指令，修复追问时重复追加协作规则的问题。macOS arm64 上已通过 RC4 CLI 全量无界面集成测试。未验证从 3.1.2 的原生桌面升级或 Windows 桌面版。 |
+| **3.2.1** | `0.3.0-rc.4`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | 当前版本 | 修复追加任务后[时间线委派](features/category-delegation.md)被误拒的问题，改进[查询参数提示](features/tool-argument-contracts.md#读取-timeline-时只选一种查询)。macOS arm64 上已通过 RC4 CLI 全量无界面集成测试及同版 Timeline 联合验收。未验证从 3.2.0 的原生桌面升级或 Windows 桌面版。 |
+| **3.2.0** | `0.3.0-rc.4`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 移除[自定义模式](features/custom-modes.md)，继续旧会话前请核对权限。新增主代理自定义指令，修复追问时重复追加协作规则的问题。macOS arm64 上已通过 RC4 CLI 全量无界面集成测试。未验证从 3.1.2 的原生桌面升级或 Windows 桌面版。 |
 | **3.1.2** | `0.3.0-rc.4`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 改进偏好浏览与逐条审阅，修复技能识别和创造模式默认选择。macOS arm64 上已通过 RC4 CLI 全量无界面集成测试。未验证从 3.1.1 的原生桌面升级或 Windows 桌面版。 |
 | **3.1.1** | `0.3.0-rc.4`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 修复空白会话切换预设后 Timeline 和待办工具误报授权过期的问题。macOS arm64 上通过 RC4 全量集成、预设切换和旧版模块缓存回归。从 3.1.0 原生升级时，已有 Weir 会话需按提示重启，旧会话记录和设置保留；空闲时立即生效。未验证 Windows 桌面版。 |
 | **3.1.0** | `0.3.0-rc.4`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 支持按时间线分支继续或暂停任务，未启用时间线时沿用原生待办。macOS arm64 上，RC4 全量集成和从 3.0.3 的原生升级均通过：已有 Weir 会话时按提示重启，旧会话记录和设置保留；空闲时立即生效。未验证 Windows 桌面版。 |
