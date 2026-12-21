@@ -1,12 +1,8 @@
 /* 官网：双语切换、导航、安装复制与发布片播放。 */
 (() => {
   const { $, $$ } = WeirTL;
-  const grid = $("#grid12");
-  if (grid) grid.innerHTML = Array.from({ length: 6 }, (_, i) => `<div class="gc"><span class="mono">${String(i + 1).padStart(2, "0")}</span><b data-i="d${i + 1}t"></b><p data-i="d${i + 1}p"></p></div>`).join("");
-
   const film = $("#film-v");
-  const filmButton = $("#film-play");
-  let filmStarted = false;
+  const filmError = $("#film-error");
   const chapters = $$("#chapters button");
   const copyButtons = $$("button[data-copy]");
   const copyStatus = $("#copy-status");
@@ -19,9 +15,7 @@
   if (supported(queryLang)) lang = queryLang;
 
   function syncFilm() {
-    if (!film) return;
-    const playing = filmStarted && !film.paused && !film.ended;
-    filmButton?.classList.toggle("gone", playing);
+    const playing = !film.paused && !film.ended;
     let current = 0;
     chapters.forEach((button, i) => { if (film.currentTime >= Number(button.dataset.t) - 0.05) current = i; });
     chapters.forEach((button, i) => button.classList.toggle("on", playing && i === current));
@@ -33,24 +27,17 @@
     const dictionary = I18N[lang];
     document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
     $$("[data-i]").forEach((node) => { const text = dictionary[node.dataset.i]; if (text !== undefined) node.textContent = text; });
-    $$("[data-ih]").forEach((node) => { const text = dictionary[node.dataset.ih]; if (text !== undefined) node.innerHTML = text; });
     $$("[data-i-aria]").forEach((node) => { const text = dictionary[node.dataset.iAria]; if (text !== undefined) node.setAttribute("aria-label", text); });
     $$(".lang button").forEach((button) => {
       const active = button.dataset.lang === lang;
       button.classList.toggle("on", active);
       button.setAttribute("aria-pressed", String(active));
     });
-    $$("[data-i-demo=eval]").forEach((node) => { if (dictionary["demo.bb.eval"]) node.textContent = dictionary["demo.bb.eval"]; });
-    copyButtons.forEach((button) => {
-      clearTimeout(copyTimers.get(button));
-      button.textContent = dictionary["copy.label"] || (lang === "zh" ? "复制" : "Copy");
-    });
-    if (copyStatus) copyStatus.textContent = "";
-    try { localStorage.setItem("weir.lang", lang); } catch (_) { /* Language switching does not require storage. */ }
-    document.title = dictionary["meta.title"] || (lang === "zh" ? "Weir — 多代理协作，有序推进" : "Weir — Multi-agent work, in sync.");
-    const description = dictionary["meta.description"] || (lang === "zh"
-      ? "Weir 是面向 DeepSeek Harness 的多代理协作预设。并行分工、共享发现，以编辑锁和工作树管理协作。"
-      : "Weir is a multi-agent preset for DeepSeek Harness. Coordinate specialist agents with shared knowledge, edit locks, and worktree lanes.");
+    copyButtons.forEach((button) => clearTimeout(copyTimers.get(button)));
+    copyStatus.textContent = "";
+    try { localStorage.setItem("weir.lang", lang); } catch (_) { /* Storage is optional. */ }
+    document.title = dictionary["meta.title"];
+    const description = dictionary["meta.description"];
     document.querySelector('meta[name="description"]')?.setAttribute("content", description);
     document.querySelector('meta[property="og:title"]')?.setAttribute("content", document.title);
     document.querySelector('meta[property="og:description"]')?.setAttribute("content", description);
@@ -58,24 +45,24 @@
       const source = lang === "en" ? "assets/weir-launch-en.mp4" : "assets/weir-launch.mp4";
       film.poster = lang === "en" ? "assets/poster.jpg" : "assets/poster-zh.jpg";
       if (film.getAttribute("src") !== source) {
-        filmStarted = false;
+        filmError.hidden = true;
         film.pause();
         film.setAttribute("src", source);
-        film.load();
         syncFilm();
       }
     }
   }
   $$(".lang button").forEach((button) => button.addEventListener("click", () => applyLang(button.dataset.lang)));
   applyLang(lang);
+  document.documentElement.classList.add('enhanced');
 
   /* —— 安装命令 —— */
   copyButtons.forEach((button) => button.addEventListener("click", async () => {
     const command = document.getElementById(button.dataset.copy);
-    if (!command) return;
+    if (!command || button.getAttribute('aria-busy') === 'true') return;
     clearTimeout(copyTimers.get(button));
-    button.disabled = true;
-    if (copyStatus) copyStatus.textContent = "";
+    button.setAttribute('aria-busy', 'true');
+    copyStatus.textContent = '';
     let copied = false;
     try {
       await navigator.clipboard.writeText(command.textContent.trim());
@@ -88,22 +75,32 @@
       selection?.removeAllRanges();
       selection?.addRange(range);
     } finally {
-      button.disabled = false;
+      button.removeAttribute('aria-busy');
     }
     const dictionary = I18N[lang];
-    const label = dictionary["copy.label"] || (lang === "zh" ? "复制" : "Copy");
-    const message = copied
-      ? dictionary["copy.done"] || (lang === "zh" ? "已复制" : "Copied")
-      : dictionary["copy.failed"] || (lang === "zh" ? "请手动复制已选中的命令。" : "Please copy the selected command manually.");
-    button.textContent = copied ? message : label;
-    if (copyStatus) copyStatus.textContent = message;
+    const message = dictionary[copied ? 'copy.done' : 'copy.failed'];
+    button.textContent = copied ? message : dictionary.copy;
+    copyStatus.textContent = message;
     copyTimers.set(button, setTimeout(() => {
-      button.textContent = I18N[lang]["copy.label"] || (lang === "zh" ? "复制" : "Copy");
+      button.textContent = I18N[lang].copy;
     }, 2400));
   }));
 
   /* —— 品牌 —— */
   WeirLogo.mount();
+  // Flow lines pass behind the mark; only the fluid inside it is animated.
+  const currents = $('#currents');
+  for (let n = -24; n <= 24; n++) {
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    const angle = n * 0.11;
+    const rise = 190 * Math.sin(angle);
+    const start = 320 + 8 * n;
+    const peak = 314 + 5 * n - rise;
+    const end = 320 + 7 * n - 94 * Math.cos(angle);
+    path.setAttribute('d', `M-180 ${start} C90 ${start - 320} 155 ${peak + 104} 362 ${peak} S655 ${end + 145} 1020 ${end - 180}`);
+    path.setAttribute('stroke-opacity', String(0.18 + 0.5 * Math.cos(angle / 2)));
+    currents.append(path);
+  }
   // The shared renderer also serves exported films; website scheduling lives here.
   (() => {
     const motion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -175,8 +172,21 @@
     bar?.classList.toggle("menu-open", open);
     menuToggle?.setAttribute("aria-expanded", String(open));
   };
-  menuToggle?.addEventListener("click", () => setMenu(menuToggle.getAttribute("aria-expanded") !== "true"));
-  nav?.addEventListener("click", (event) => { if (event.target.closest('a[href^="#"]')) setMenu(false); });
+  menuToggle.addEventListener('click', () => {
+    const open = menuToggle.getAttribute('aria-expanded') !== 'true';
+    setMenu(open);
+    if (open) $('a', nav).focus();
+  });
+  nav.addEventListener('click', (event) => {
+    const link = event.target.closest('a[href^="#"]');
+    if (!link) return;
+    setMenu(false);
+    const target = $(link.hash);
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+  });
+  document.addEventListener('pointerdown', event => { if (!bar.contains(event.target)) setMenu(false); });
+  document.addEventListener('focusin', event => { if (!bar.contains(event.target)) setMenu(false); });
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && menuToggle?.getAttribute("aria-expanded") === "true") {
       setMenu(false);
@@ -188,42 +198,34 @@
 
   /* —— 导航高亮 —— */
   const links = $$('.bar nav a[href^="#"]');
-  const sections = links.map((link) => document.getElementById(link.hash.slice(1))).filter(Boolean);
   if ("IntersectionObserver" in window) {
-    const observer = new IntersectionObserver((entries) => entries.forEach((entry) => {
-      if (entry.isIntersecting) links.forEach((link) => {
-        const active = link.hash === "#" + entry.target.id;
-        link.classList.toggle("on", active);
-        if (active) link.setAttribute("aria-current", "location");
-        else link.removeAttribute("aria-current");
-      });
-    }), { rootMargin: "-35% 0px -45% 0px" });
-    sections.forEach((section) => observer.observe(section));
-
-    const reveal = new IntersectionObserver((entries) => entries.forEach((entry) => {
-      if (entry.isIntersecting) { entry.target.classList.add("in"); reveal.unobserve(entry.target); }
-    }), { rootMargin: "0px 0px -8% 0px" });
-    $$(".sec .head, .lead, .feat, .pipe > div, .gc, .faq details, .install-intro, .install-guide").forEach((node) => {
-      node.classList.add("rv");
-      reveal.observe(node);
-    });
+    const visible = new Set();
+    const observer = new IntersectionObserver(entries => {
+      for (const { target, isIntersecting } of entries) {
+        if (isIntersecting) visible.add('#' + target.id);
+        else visible.delete('#' + target.id);
+      }
+      const current = links.find(link => visible.has(link.hash));
+      for (const link of links) {
+        if (link === current) link.setAttribute('aria-current', 'location');
+        else link.removeAttribute('aria-current');
+      }
+    }, { rootMargin: '-80px 0px -65% 0px' });
+    links.forEach(link => observer.observe($(link.hash)));
   }
 
-  /* —— 发布片：只有实际开始播放才隐藏封面按钮 —— */
-  if (film) {
-    const playFilm = async () => {
-      try { await film.play(); } catch (_) { filmStarted = false; }
-      syncFilm();
-    };
-    filmButton?.addEventListener("click", playFilm);
-    film.addEventListener("playing", () => { filmStarted = true; syncFilm(); });
-    ["pause", "ended", "emptied", "error"].forEach((event) => film.addEventListener(event, () => { filmStarted = false; syncFilm(); }));
-    film.addEventListener("timeupdate", syncFilm);
-    chapters.forEach((button) => button.addEventListener("click", () => {
-      film.currentTime = Number(button.dataset.t);
-      playFilm();
-      $("#film")?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "start" });
-    }));
-    syncFilm();
-  }
+  /* The native player works without JS. Chapters are an optional enhancement. */
+  film.addEventListener('error', () => { filmError.hidden = false; });
+  film.addEventListener('playing', () => { filmError.hidden = true; syncFilm(); });
+  for (const event of ['timeupdate', 'pause', 'ended', 'emptied']) film.addEventListener(event, syncFilm);
+  chapters.forEach(button => button.addEventListener('click', async () => {
+    const source = film.getAttribute('src');
+    film.currentTime = Number(button.dataset.t);
+    film.scrollIntoView({ block: 'nearest' });
+    try {
+      await film.play();
+    } catch (error) {
+      if (error.name !== 'AbortError' && source === film.getAttribute('src')) filmError.hidden = false;
+    }
+  }));
 })();

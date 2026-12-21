@@ -1,201 +1,255 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Weir — 让多代理协作有序交付</title>
-<meta name="description" content="Weir 为 DeepSeek Harness 带来任务编排、并行协作与可靠编辑。从需求到验收，让复杂任务有序完成。" />
-<meta property="og:title" content="Weir — 让多代理协作有序交付" />
-<meta property="og:description" content="任务编排、并行协作与可靠编辑。为 DeepSeek Harness 打造的多代理预设。" />
-<meta name="theme-color" content="#0b0d0c" />
-<meta property="og:type" content="website" />
-<link rel="icon" href="assets/weir-icon.svg" type="image/svg+xml" />
-<link rel="stylesheet" href="shared/tokens.css" />
-<link rel="stylesheet" href="shared/mocks.css" />
-<link rel="stylesheet" href="site.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Weir — DeepSeek Harness 的编程智能体预设</title>
+  <meta name="description" content="Weir 是 DeepSeek Harness 里的编程智能体预设。看看一句「跳起来有点吞键」如何变成可以进关卡试玩的改动，以及 Weir 怎么排查和复核。">
+  <meta property="og:title" content="Weir — DeepSeek Harness 的编程智能体预设">
+  <meta property="og:description" content="Weir 是 DeepSeek Harness 里的编程智能体预设。看看一句「跳起来有点吞键」如何变成可以进关卡试玩的改动，以及 Weir 怎么排查和复核。">
+  <meta property="og:type" content="website">
+  <meta name="theme-color" content="#0b0d0c">
+  <link rel="canonical" href="https://weirlabs.github.io/weir/">
+  <link rel="icon" href="assets/weir-icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="shared/tokens.css">
+  <link rel="stylesheet" href="site.css">
 </head>
-<body>
-<div id="top" aria-hidden="true"></div>
-
-<a class="skip-link" href="#main" data-i="skip">跳转至内容</a>
+<body id="top">
+<a href="#main" class="skip" data-i="skip">跳至正文</a>
 <header class="bar">
-  <a class="bar-logo" href="#top" aria-label="Weir"><span data-svg="lockup"></span></a>
-  <nav id="site-nav" aria-label="Main navigation">
-    <a href="#only" data-i="nav.only">核心能力</a>
-    <a href="#conductor" data-i="nav.conductor">工作方式</a>
-    <a href="#install" data-i="nav.install">安装</a>
-    <a href="https://github.com/WeirLabs/weir" target="_blank" rel="noopener noreferrer">GitHub <span aria-hidden="true">↗</span></a>
-  </nav>
-  <div class="bar-r">
-    <div class="lang" role="group" aria-label="Language"><button data-lang="zh" aria-label="简体中文">中</button><button data-lang="en" aria-label="English">EN</button></div>
-    <a class="btn-cta nav-cta" href="#install" data-i="nav.cta">开始使用 ↗</a>
-    <button id="menu-toggle" class="menu-toggle" aria-controls="site-nav" aria-expanded="false" data-i-aria="nav.menu" aria-label="打开导航"><span></span><span></span></button>
+  <div class="wrap bar-inner">
+    <a class="logo" href="#top" aria-label="Weir"><span data-svg="lockup"></span><noscript>Weir</noscript></a>
+    <nav id="site-nav" aria-label="主导航" data-i-aria="nav">
+      <a href="#conductor" data-i="nav.demo">开发示例</a>
+      <a href="#only" data-i="nav.team">协作方式</a>
+      <a href="#details" data-i="nav.setup">个性化</a>
+      <a href="#install" data-i="nav.install">安装与更新</a>
+    </nav>
+    <div class="utilities">
+      <div class="lang js" role="group" aria-label="语言" data-i-aria="language">
+        <button data-lang="zh" lang="zh-CN" aria-label="简体中文">中</button><button data-lang="en" lang="en" aria-label="English">EN</button>
+      </div>
+      <a class="github" href="https://github.com/WeirLabs/weir">GitHub <span aria-hidden="true">↗</span></a>
+      <button id="menu-toggle" aria-controls="site-nav" aria-expanded="false" data-i-aria="menu" aria-label="切换导航"><span></span><span></span></button>
+    </div>
   </div>
 </header>
 
 <main id="main">
-<!-- HERO -->
-<section class="hero" id="hero">
-  <div class="hero-copy">
-    <div class="kicker"><span class="status-dot" aria-hidden="true"></span><span data-i="hero.kick">为 DeepSeek Harness 打造</span></div>
-    <h1 class="serif" data-ih="hero.h1">调度百川<br><em>水到渠成</em></h1>
-    <p data-i="hero.p">让 AI 助手成为你的总指挥。拆解任务、调度专业代理、共享发现，从并行执行到结果验收，让复杂工作有序完成。</p>
-    <div class="hero-cta">
-      <a class="btn-cta mono" href="#install" data-i="hero.cta1">安装 Weir ↗</a>
-      <a class="btn-ghost mono" href="#film" data-i="hero.cta2">观看产品短片 ↘</a>
+  <section class="hero" id="hero">
+    <div class="wrap hero-inner">
+      <div class="intro">
+        <div class="eyebrow"><span class="signal" aria-hidden="true"></span>DeepSeek Harness <span>/</span> Coding Agent Preset</div>
+        <h1><span data-i="hero.first">调度百川</span> <em data-i="hero.second">水到渠成</em></h1>
+        <p data-i="hero.body">Weir 是 DeepSeek Harness 的编程智能体预设。你说清想改什么，Weir 负责排查问题、按需分工、跟进改动并核对结果。重要的决定由你来做。</p>
+        <div class="actions">
+          <a class="primary" href="#install"><span data-i="hero.install">安装 Weir</span><span aria-hidden="true">↓</span></a>
+          <a class="secondary" href="#conductor"><span data-i="hero.example">看个例子</span><span aria-hidden="true">→</span></a>
+        </div>
+      </div>
+      <div class="art" aria-hidden="true">
+        <svg id="currents" viewBox="0 0 800 620" fill="none"></svg>
+        <div class="mk"><div data-svg="symbol"></div><div class="mk-fluid" data-fluid="oil" data-mask="notch" data-seed="3" data-scale="1.4" data-q="1"></div></div>
+        <noscript><img src="assets/weir-icon.svg" alt=""></noscript>
+      </div>
     </div>
-    <div class="hero-meta mono"><span data-i="hero.m1">v1.2.2</span><span data-i="hero.m2">MIT 开源</span><span data-i="hero.m3">桌面端预设</span></div>
-  </div>
-  <div class="hero-stage" aria-hidden="true"><div class="stage-orbit orbit-one"></div><div class="stage-orbit orbit-two"></div>
+  </section>
 
-    <div class="mk mk-hero"><div data-svg="symbol" data-opts="plate=#ECECE6"></div><div class="mk-fluid" data-fluid="oil" data-mask="notch" data-seed="3" data-scale="1.4" data-q="0.9"></div></div>
-    <div class="hero-tag mono tl" data-i="hero.fig">WEIR / ORCHESTRATION</div>
-    <div class="hero-tag mono br" data-i="hero.fig2">MANY CURRENTS. ONE COURSE.</div><div class="stage-caption"><span class="status-dot"></span><span data-i="hero.stage">让每一份能力，各得其所</span><span class="stage-line"></span><span class="mono">WEIR</span></div>
-  </div>
-</section>
-
-<div class="value-strip">
-  <div><span class="mono">01 /</span><span data-i="value.1">按专长分工</span></div>
-  <div><span class="mono">02 /</span><span data-i="value.2">在协作中共享</span></div>
-  <div><span class="mono">03 /</span><span data-i="value.3">以验证完成交付</span></div>
-</div>
-
-<!-- ONLY IN WEIR -->
-<section class="sec" id="only">
-  <div class="head"><span class="mono n">01 /</span><h2 data-i="only.h">协作有章法，交付有依据</h2><span class="mono en" data-i="only.en">BUILT FOR COLLABORATION</span></div>
-  <p class="lead" data-i="only.p">用共享知识、写入保护和任务监督，为多代理协作建立清晰的边界。</p><p class="demo-caption" data-i="demo.caption">以下为功能流程示意</p>
-
-  <article class="feat" id="blackboard">
-    <div class="feat-copy">
-      <div class="mono kicker"><span data-i="bb.k">01 / 共享知识</span><span class="tag" data-i="bb.tag">会话黑板</span></div>
-      <h3 class="serif" data-ih="bb.h">发现一次<br><em>共同受益</em></h3>
-      <p data-i="bb.p">把代码布局、关键约束和已排除的方案留在会话黑板，让后续代理接着已有发现工作。</p>
-      <ul class="ticks-list"><li data-ih="bb.l1"><b>共享发现</b>，减少重复探索。</li><li data-ih="bb.l2"><b>延续发现</b>，重启保留；Fork 会话继承独立快照。</li><li data-ih="bb.l3"><b>由你筛选</b>，将有价值的知识保存为跨会话文档。</li></ul>
-      <a class="text-link" href="https://github.com/WeirLabs/weir/blob/main/docs/features/blackboard.md" target="_blank" rel="noopener noreferrer" data-i="feature.docs">了解工作原理 ↗</a>
+  <section class="wrap section" id="conductor">
+    <div class="kicker"><span>01</span><span data-i="demo.label">开发示例 · 平台跳跃游戏</span></div>
+    <h2 data-i="demo.title">你说的是手感，不是技术方案</h2>
+    <div class="dialogue">
+      <div class="request">
+        <h3 data-i="demo.you">你</h3>
+        <q data-i="demo.request">这游戏跳起来有点吞键，尤其是跑到平台边上、还有快落地的时候。帮我调顺一点。</q>
+        <svg class="jump" viewBox="0 0 300 78" aria-hidden="true" fill="currentColor">
+          <path opacity=".18" d="M0 54h78v24H0zm198 8h102v16H198z"/>
+          <path d="M0 54h78v3H0zm198 8h102v3H198z"/>
+          <path d="M28 49h48l10 5Q146 -38 214 58q26 -44 62 -36" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="2 7"/>
+          <g fill="var(--acid)">
+            <circle cx="86" cy="54" r="3"/><circle cx="214" cy="58" r="3"/>
+            <path d="M138 4h16v4h4v12h-4v4h-4v-4h-8v4h-8v-4h4v-4h-6v-4h6z"/>
+          </g>
+          <path fill="var(--panel)" d="M146 9h3v5h-3zm7 0h3v5h-3z"/>
+        </svg>
+      </div>
+      <div class="reply">
+        <h3 data-i="demo.reply">Weir · 示例回复</h3>
+        <p class="timing"><span data-i="demo.edge">现在跑出平台边缘</span><strong data-i="demo.late">晚一点按跳</strong><span data-i="demo.takeoff">，角色还能起跳。</span></p>
+        <p class="timing"><span data-i="demo.land">快落地时</span><strong data-i="demo.early">提前按</strong><span data-i="demo.touchdown">，脚一沾地就会跳起来。</span></p>
+        <p data-i="demo.unchanged">跳跃高度和重力没改，按住跳跃键也不会连续起跳。</p>
+        <p data-i="demo.try">两段时间都能在角色配置里单独调。你可以直接进关卡试手感，不用改代码。</p>
+      </div>
     </div>
-    <div class="feat-demo" aria-hidden="true" id="demo-bb"></div>
-  </article>
-
-  <article class="feat rev" id="editlock">
-    <div class="feat-copy">
-      <div class="mono kicker"><span data-i="lk.k">02 / 可靠编辑</span><span class="tag" data-i="lk.tag">默认开启</span></div>
-      <h3 class="serif" data-ih="lk.h">明确归属<br><em>减少冲突</em></h3>
-      <p data-i="lk.p">编辑锁为文件分配写入权，让并行会话在修改前协调，减少相互覆盖。</p>
-      <ul class="ticks-list"><li data-ih="lk.l1"><b>按文件保护</b>，跨会话协调写入。</li><li data-ih="lk.l2"><b>支持转交</b>，由当前持有者处理请求。</li><li data-ih="lk.l3"><b>及时释放</b>，回合结束时释放或限时保留。</li></ul>
-      <p class="note mono" data-i="lk.note">保护范围为宿主编辑工具，不包含 shell 和外部编辑器。</p>
-      <a class="text-link" href="https://github.com/WeirLabs/weir/blob/main/docs/features/edit-lock.md" target="_blank" rel="noopener noreferrer" data-i="feature.docs">了解工作原理 ↗</a>
+    <div class="split takeaway">
+      <p><span data-i="demo.follow">你不用先查清这两种情况叫什么，也不用给 AI 派活、催它补测试。Weir 跟进这些细节，</span><strong data-i="demo.decide">你来判断跳起来对不对味。</strong></p>
+      <div>
+        <details>
+          <summary data-i="demo.change">怎么改的</summary>
+          <p data-i="demo.input">Weir 先看游戏怎么读取按键、判断落地，再按项目原有的写法，把下面两段时间放进角色配置。</p>
+          <p><strong data-i="demo.coyote">土狼时间：</strong><span data-i="demo.grace">刚跑出平台时，短暂保留起跳的机会。如果是主动跳起，就没有这次额外的机会。</span></p>
+          <p><strong data-i="demo.buffer">跳跃缓冲：</strong><span data-i="demo.press">快落地时新按下的跳跃键，先记一下。落地时还有效就跳一次，用过或过期就清掉。按住不算新输入。</span></p>
+        </details>
+        <details>
+          <summary data-i="demo.check">怎么验的</summary>
+          <p data-i="demo.checkEdge">刚跑出平台时按跳，能起跳；掉下去一段再按，就不能凭空起跳。正常跳起后再按，也不会多跳一次。</p>
+          <p data-i="demo.checkLand">快落地时按，着地就跳；按得太早，输入过期就不触发。一次按键只触发一次，按住不连跳。跳跃高度和重力保持不变。</p>
+          <p data-i="demo.review">Weir 按项目惯例补上这些测试，跟进结果，需要时再请另一个代理独立复核。测试能查出漏跳和误跳，时间调多长最舒服，还得你进关卡试。</p>
+        </details>
+      </div>
     </div>
-    <div class="feat-demo" aria-hidden="true" id="demo-lk"></div>
-  </article>
+  </section>
 
-  <article class="feat" id="lanes">
-    <div class="feat-copy">
-      <div class="mono kicker"><span data-i="ln.k">03 / 隔离开发</span><span class="tag" data-i="ln.tag">Worktree 车道</span></div>
-      <h3 class="serif" data-ih="ln.h">各自推进<br><em>有序汇合</em></h3>
-      <p data-i="ln.p">每条车道拥有独立分支与目录，让并行改动保持清晰，检查后再合并。</p>
-      <ul class="ticks-list"><li data-ih="ln.l1"><b>独立工作区</b>，隔离每个任务的改动。</li><li data-ih="ln.l2"><b>合并前检查</b>，预检冲突并支持验证命令。</li><li data-ih="ln.l3"><b>可配置授权</b>，按工作习惯选择合并策略。</li></ul>
-      <a class="text-link" href="https://github.com/WeirLabs/weir/blob/main/docs/features/git-worktree.md" target="_blank" rel="noopener noreferrer" data-i="feature.docs">了解工作原理 ↗</a>
+  <section class="wrap section" id="only">
+    <div class="kicker"><span>02</span><span data-i="nav.team">协作方式</span></div>
+    <div class="heading">
+      <h2 data-i="team.title">什么时候值得分工？</h2>
+      <p data-i="team.lead">需要连贯判断的工作，总指挥自己做。适合并行调查、隔离改动或独立复核时，它才会委派。下面是四种协作场景示意。</p>
     </div>
-    <div class="feat-demo" aria-hidden="true" id="demo-ln"></div>
-  </article>
-
-  <article class="feat rev" id="groups">
-    <div class="feat-copy">
-      <div class="mono kicker"><span data-i="sg.k">04 / 任务监督</span><span class="tag" data-i="sg.tag">受监督任务组</span></div>
-      <h3 class="serif" data-ih="sg.h">并行执行<br><em>进展可循</em></h3>
-      <p data-i="sg.p">将相关任务组成受监督的代理组，集中跟进进度、处理阻塞并汇总结果。</p>
-      <ul class="ticks-list"><li data-ih="sg.l1"><b>明确状态</b>，成员报告完成或阻塞。</li><li data-ih="sg.l2"><b>及时回报</b>，成员结果随完成送达，组收尾时统一通知。</li><li data-ih="sg.l3"><b>持续跟进</b>，支持恢复子任务与重启后的状态重建。</li></ul>
-      <a class="text-link" href="https://github.com/WeirLabs/weir/blob/main/docs/features/category-delegation.md" target="_blank" rel="noopener noreferrer" data-i="feature.docs">了解工作原理 ↗</a>
+    <div class="features">
+      <article id="groups">
+        <div class="diagram" id="demo-sg" aria-hidden="true">
+          <div class="line-label"><strong data-i="group">监督组</strong><span data-i="group.scope">核对安装说明</span></div>
+          <div class="track"><span data-i="group.one">查包清单</span><i></i><b data-i="reported">已回报</b></div>
+          <div class="track"><span data-i="group.two">查兼容矩阵</span><i></i><b data-i="reported">已回报</b></div>
+          <div class="outcome" data-i="group.out">总指挥核对两份结果</div>
+        </div>
+        <h3 data-i="group.title">分头调查，统一核对</h3>
+        <p data-i="group.body">子代理可以同时调查不同问题。打开「会话面板 → Weir」就能看到在等谁、哪里受阻。子代理回报后，总指挥还要验收。</p>
+        <a class="out" href="https://github.com/WeirLabs/weir/blob/main/docs/features/category-delegation.md" data-i="group.more">了解任务委派</a>
+      </article>
+      <article id="blackboard">
+        <div class="diagram" id="demo-bb" aria-hidden="true">
+          <div class="line-label"><strong data-i="board">会话黑板</strong><span data-i="board.type">已核对的约束</span></div>
+          <div class="finding"><code>package.json → engines.dsh</code><p data-i="board.fact">安装前先检查 DSH 版本。</p></div>
+          <div class="outcome" data-i="board.out">写文档的代理复用这条发现</div>
+        </div>
+        <h3 data-i="board.title">查明的事，不用再查一遍</h3>
+        <p data-i="board.body">同一会话里的代理能在黑板上查到已验证的结论和走不通的方案。哪些发现值得写进项目文档，由你决定。</p>
+        <a class="out" href="https://github.com/WeirLabs/weir/blob/main/docs/features/blackboard.md" data-i="board.more">查看会话黑板</a>
+      </article>
+      <article id="lanes">
+        <div class="diagram" id="demo-ln" aria-hidden="true">
+          <div class="line-label"><strong>Worktree</strong><span data-i="lane.mode">手动确认示例 · manual</span></div>
+          <svg viewBox="0 0 400 106" fill="none" class="branches">
+            <g><path d="M94 18H388"/><path d="M94 54H256C302 54 287 18 330 18"/><path d="M94 90H284"/></g>
+            <g class="points"><circle cx="116" cy="18" r="5"/><circle cx="218" cy="54" r="5"/><circle cx="148" cy="90" r="5"/><circle cx="284" cy="90" r="5"/><circle cx="330" cy="18" r="6"/></g>
+            <g class="branch-labels"><text x="0" y="23">main</text><text x="0" y="59">weir/docs</text><text x="0" y="95">weir/ui</text></g>
+          </svg>
+          <div class="outcome" data-i="lane.out">文档改动已合并，界面改动仍独立</div>
+        </div>
+        <h3 data-i="lane.title">改动分开，检查后再合并</h3>
+        <p data-i="lane.body">每条车道有独立分支和目录，可在原车道返工。默认 auto-clean 会自动批准合并或放弃，并尝试清理工作树和分支。想逐次确认？先切到手动档。</p>
+        <a class="out" href="https://github.com/WeirLabs/weir/blob/main/docs/features/git-worktree.md" data-i="lane.more">选择合并策略</a>
+      </article>
+      <article id="editlock">
+        <div class="diagram" id="demo-lk" aria-hidden="true">
+          <div class="line-label"><strong data-i="lock">编辑锁</strong><code>README.md</code></div>
+          <div class="handoff"><span data-i="session.a">会话 A</span><i></i><span data-i="session.b">会话 B</span></div>
+          <div class="outcome" data-i="lock.out">A 同意转交，B 获得写入权</div>
+        </div>
+        <h3 data-i="lock.title">同一文件，先协调再写入</h3>
+        <p data-i="lock.body">不同会话要改同一个文件时，编辑锁会协调写入。会话可以请求转交，或等释放后重新申请。它随预设启用，不保护 shell 命令和外部编辑器的写入。</p>
+        <a class="out" href="https://github.com/WeirLabs/weir/blob/main/docs/features/edit-lock.md" data-i="lock.more">查看保护范围</a>
+      </article>
     </div>
-    <div class="feat-demo" aria-hidden="true" id="demo-sg"></div>
-  </article>
-</section>
+    <div class="caption">
+      <p data-i="team.scope">启用 DSH 时间线（Timeline）后，可以只继续指定的任务分支。未启用时，Weir 沿用原生待办。只问进度不会让暂停的工作重新开始。</p>
+      <a class="out" href="https://github.com/WeirLabs/weir/blob/main/docs/features/todo-continuation.md" data-i="team.more">任务如何继续</a>
+    </div>
+  </section>
 
-<!-- CONDUCTOR -->
-<section class="sec" id="conductor">
-  <div class="head"><span class="mono n">02 /</span><h2 data-ih="con.h">从一个目标，到完整交付</h2><span class="mono en" data-i="con.en">THE WORKFLOW</span></div>
-  <p class="lead" data-i="con.p">简单任务直接完成，复杂任务按专长分工。每一步围绕明确的交付标准展开。</p>
-  <div class="pipe">
-    <div><span class="mono">01</span><b data-i="con.s1">理解目标</b><p data-i="con.d1">明确需求、范围与约束。</p></div>
-    <div><span class="mono">02</span><b data-i="con.s2">制定计划</b><p data-i="con.d2">拆解任务，建立执行清单。</p></div>
-    <div><span class="mono">03</span><b data-i="con.s3">并行委派</b><p data-i="con.d3">按任务类别匹配模型与代理。</p></div>
-    <div><span class="mono">04</span><b data-i="con.s4">跟进进度</b><p data-i="con.d4">处理阻塞，推进未完成事项。</p></div>
-    <div><span class="mono">05</span><b data-i="con.s5">验证交付</b><p data-i="con.d5">检查实际结果，确认完成。</p></div>
-  </div>
-</section>
+  <section class="wrap section split" id="details">
+    <div>
+      <div class="kicker"><span>03</span><span data-i="nav.setup">个性化</span></div>
+      <h2 data-i="setup.title">按你的习惯工作</h2>
+      <p data-i="setup.lead">默认配置就能开始。想固定交付格式、挑选模型，或者只给这次会话开几项工具，可以从这里调整。</p>
+      <a class="out" href="https://github.com/WeirLabs/weir/blob/main/docs/features/README.md" data-i="setup.more">查看全部特性</a>
+    </div>
+    <div class="preferences">
+      <article><h3><a class="out" href="https://github.com/WeirLabs/weir/blob/main/docs/features/settings-page.md" data-i="instruction">主代理自定义指令</a></h3><p data-i="instruction.body">例如「先给结论，再列证据和未验证项」。在「设置 → Weir」保存，两个 Weir 预设的主代理都能用。子代理不会自动继承，权限也不会改变。</p></article>
+      <article><h3><a class="out" href="https://github.com/WeirLabs/weir/blob/main/docs/features/preferences-and-taste.md" data-i="taste">偏好与品味</a></h3><p data-i="taste.body">你可以修改或撤回从对话中学到的偏好。偏好学习和低风险问题自动代答默认开启，可分别关闭。审批、计划评审和破坏性操作不由它代答。</p></article>
+      <article><h3><a class="out" href="https://github.com/WeirLabs/weir/blob/main/docs/features/category-delegation.md#配置" data-i="route">模型路由</a></h3><p data-i="route.body">想让代码检索和架构评审用不同的模型？在「设置 → Weir 模型路由」选择首选模型，也可以加上备选。</p></article>
+      <article><h3><a class="out" href="https://github.com/WeirLabs/weir/blob/main/docs/features/session-capability-manager.md" data-i="tools">技能与 MCP</a></h3><p data-i="tools.body">在右栏 Capabilities 勾选研究、调试、审查等技能或受管 MCP 服务，点 Apply。新安装的 MCP 服务还需要在会话里启用。</p></article>
+    </div>
+  </section>
 
-<!-- DETAILS -->
-<section class="sec" id="details">
-  <div class="head"><span class="mono n">03 /</span><h2 data-i="det.h">为日常开发，考虑周全</h2><span class="mono en" data-i="det.en">EVERYDAY CAPABILITIES</span></div>
-  <div class="grid12" id="grid12"><div class="gc"><span class="mono">01</span><b data-i="d1t">模型各司其职</b><p data-i="d1p">九类任务与三个只读研究代理，各自配置模型及备选链。</p></div>
-    <div class="gc"><span class="mono">02</span><b data-i="d2t">编辑有据可依</b><p data-i="d2p">锚点校验拒绝过期编辑，逐行 diff 清楚呈现改动。</p></div>
-    <div class="gc"><span class="mono">03</span><b data-i="d3t">上下文有序整理</b><p data-i="d3p">提前提醒保存关键进展，在合适时机整理历史并从摘要继续。</p></div>
-    <div class="gc"><span class="mono">04</span><b data-i="d4t">语义级代码工具</b><p data-i="d4p">接入 LSP，定位定义、查找引用并执行跨文件重命名。</p></div>
-    <div class="gc"><span class="mono">05</span><b data-i="d5t">内置工作技能</b><p data-i="d5p">研究、调试、重构与审查等十项技能，按需加载。</p></div>
-    <div class="gc"><span class="mono">06</span><b data-i="d6t">关键进展及时通知</b><p data-i="d6p">需要审批、回答问题或长任务完成时，通过系统通知提醒。</p></div></div>
-  <a class="text-link det-more" href="https://github.com/WeirLabs/weir/blob/main/docs/features/README.md" target="_blank" rel="noopener noreferrer" data-i="det.more">查看完整功能文档 ↗</a>
-</section>
+  <section class="paper" id="install">
+    <div class="wrap section split">
+      <div>
+        <div class="kicker"><span>04</span><span data-i="nav.install">安装与更新</span></div>
+        <h2 data-i="install.title">开始使用 Weir</h2>
+        <p data-i="install.lead">在 DeepSeek Harness 桌面应用里安装。不用克隆仓库，也不用另装多代理插件。</p>
+        <div class="range"><span data-i="install.range">DSH 安装范围</span> <code>&gt;=0.3.0-rc.1 &lt;0.4.0-0</code></div>
+        <p class="small" data-i="install.tested">已在 macOS arm64 的 DSH 0.3.0-rc.4 CLI 上通过无界面集成测试。</p>
+        <p class="small"><span data-i="install.legacy">DSH 0.2.2 线（实测至 RC 5）的最后兼容版为</span> <code>weir-harness@2.7.6</code><span data-i="install.legacyNext">。要用 Weir 3.x，请先升级 DSH。</span></p>
+        <a class="out" href="https://github.com/WeirLabs/weir/blob/main/docs/compatibility.md" data-i="install.matrix">查看其他版本</a>
+      </div>
+      <div class="guide">
+        <h3 data-i="install.new">首次安装</h3>
+        <ol>
+          <li class="package-step">
+            <span data-i="install.add">打开「插件管理 → 添加插件」，输入包名，点击「安装」。</span>
+            <div class="command"><code id="package-name">weir-harness@3.2.1</code><button class="js" data-copy="package-name" data-i="copy">复制</button></div>
+          </li>
+          <li data-i="install.select">如提示重启，完全退出并重新打开 DSH。选择 Weir 预设，新建会话。</li>
+        </ol>
+        <details>
+          <summary data-i="install.terminal">使用终端安装</summary>
+          <p class="small" data-i="install.profile">先把 &lt;profile&gt; 替换成实际使用的 DSH 配置名称。</p>
+          <div class="command"><code id="install-command">dsh plugin --profile &lt;profile&gt; add weir-harness@3.2.1</code><button class="js" data-copy="install-command" data-i="copy">复制</button></div>
+        </details>
+        <div id="copy-status" role="status"></div>
+        <h3 data-i="install.update">更新已有版本</h3>
+        <p data-i="install.updateBody">在插件管理中找到 weir-harness，选新版，点「更新」并确认。提示重启表示已安装，重开同一配置后生效。若提示已恢复旧版，说明更新未成功。</p>
+        <aside id="upgrade"><strong data-i="upgrade">继续旧会话前，检查权限</strong><p data-i="upgrade.body">如果从 3.2.0 之前的版本升级，请完全退出并重启 DSH。自定义模式已移除，Ask、Review、Architect 不再保证只读。需要只读时，在会话权限选择器中选择 Read Only。</p></aside>
+        <a class="out" href="https://github.com/WeirLabs/weir#安装与更新" data-i="install.docs">阅读安装指南</a>
+        <a class="out" href="https://github.com/WeirLabs/weir/blob/main/docs/features/custom-modes.md" data-i="install.migration">旧会话权限说明</a>
+      </div>
+    </div>
+  </section>
 
-<!-- FILM -->
-<section class="sec" id="film">
-  <div class="head"><span class="mono n">04 /</span><h2 data-i="film.h">看看 Weir 如何协作</h2><span class="mono en" data-i="film.en">PRODUCT FILM / 1:44</span></div>
-  <p class="lead" data-i="film.p">用一支短片，了解从任务拆解到协作交付的全过程。</p>
-  <div class="film">
-    <video id="film-v" preload="metadata" poster="assets/poster-zh.jpg" playsinline controls src="assets/weir-launch.mp4"></video>
-    <button class="film-play mono" id="film-play" data-i-aria="film.play" aria-label="播放产品短片"><span class="tri"></span><em data-i="film.play">播放产品短片</em></button>
-  </div>
-  <div class="chapters mono" id="chapters">
-    <button data-t="0"><b>00:00</b><span data-i="film.c0">协作挑战</span></button>
-    <button data-t="24.05"><b>00:24</b><span data-i="film.c1">总指挥</span></button>
-    <button data-t="40.05"><b>00:40</b><span data-i="film.c2">代理组</span></button>
-    <button data-t="48.05"><b>00:48</b><span data-i="film.c3">黑板</span></button>
-    <button data-t="60.05"><b>01:00</b><span data-i="film.c4">编辑锁</span></button>
-    <button data-t="72.05"><b>01:12</b><span data-i="film.c5">车道</span></button>
-    <button data-t="84.05"><b>01:24</b><span data-i="film.c6">更多能力</span></button>
-    <button data-t="92.05"><b>01:32</b><span data-i="film.c7">完整交付</span></button>
-  </div>
-</section>
+  <section class="wrap section split" id="faq">
+    <div><div class="kicker"><span>05</span>FAQ</div><h2 data-i="faq.title">常见问题</h2></div>
+    <div>
+      <details open><summary data-i="faq.q1">第一条消息可以怎么写？</summary><p><span data-i="faq.a1">从你在项目里遇到的现象说起。比如做平台跳跃游戏时，告诉 Weir 跑到边缘或快落地时按跳没反应，不用先找出原因。</span> <a href="#conductor" data-i="faq.example">看示例回复 ↑</a></p></details>
+      <details><summary data-i="faq.q2">Weir 和 Weir 创造模式有什么区别？</summary><p data-i="faq.a2">日常工作选 Weir。开发或调试 DeepSeek Harness 本身时，创造模式还提供运行时检查工具和开发技能。两个预设都不依赖实验性 Agent Team 插件。</p></details>
+      <details><summary data-i="faq.q3">长任务中途整理了对话，怎么接着做？</summary><p data-i="faq.a3">整理成功后，Weir 可以从摘要和交接记录中找回当前范围、文件和待办。在「会话面板 → Weir」查看等待和重试原因。仅重新打开会话不会让旧工作自动继续。</p></details>
+      <details><summary data-i="faq.q4">怎么让每次合并都先问我？</summary><p><span data-i="faq.a4">使用车道前，在当前会话中输入：</span> <code>/worktree approve manual</code></p></details>
+      <details><summary data-i="faq.q5">会影响其他预设吗？</summary><p data-i="faq.a5">Weir 不会接管其他预设的对话，也不会把自己设为默认预设。系统通知对整个 DSH 配置生效，可在「设置 → Weir」关闭。</p></details>
+    </div>
+  </section>
 
-<!-- INSTALL -->
-<section class="sec install-sec" id="install">
-  <div class="install-intro">
-    <div class="kicker mono" data-i="inst.kick">GET STARTED / v1.2.2</div>
-    <h2 data-ih="inst.h">下一项工作<br><em>交给 Weir</em></h2>
-    <p class="install-lead" data-i="inst.p">安装后重启 DSH，选择 Weir 预设，即可开始。无需克隆仓库，默认配置开箱即用。</p>
-    <div class="compatibility"><span data-i="inst.requires">兼容版本</span><strong>DeepSeek Harness</strong><code>&gt;=0.2.1-rc.1 &lt;0.3.0</code><span data-i="inst.desktop">桌面版 · 安装时自动校验</span><p class="compat-note" data-i="inst.legacy">仍在使用 DSH 0.2.0？请安装 weir-harness@1.2.1，这是该版本线最后一个兼容版本。</p><a class="text-link" href="https://github.com/WeirLabs/weir/blob/main/docs/compatibility.md" target="_blank" rel="noopener noreferrer" data-i="inst.compatibility">查看版本兼容性 ↗</a></div>
-    <a class="text-link" href="https://github.com/WeirLabs/weir#安装" target="_blank" rel="noopener noreferrer" data-i="inst.readme">阅读安装文档 ↗</a>
-  </div>
-  <div class="install-guide">
-    <ol class="install-steps">
-      <li><span class="step-number mono">01</span><div><h3 data-i="i1t">打开插件管理</h3><p data-i="i1p">在 DeepSeek Harness 桌面应用中，进入插件管理面板，点击「添加插件」。</p></div></li>
-      <li><span class="step-number mono">02</span><div><h3 data-i="i2t">输入包名并安装</h3><div class="command package-command"><code id="package-name">weir-harness@1.2.2</code><button type="button" data-copy="package-name" data-i="copy.label">复制</button></div></div></li>
-      <li><span class="step-number mono">03</span><div><h3 data-i="i3t">重启 DSH</h3><p data-i="i3p">安装完成后，退出并重新打开 DeepSeek Harness（DSH），再继续下一步。</p></div></li>
-      <li><span class="step-number mono">04</span><div><h3 data-i="i4t">选择 Weir，新建会话</h3><p data-i="i4p">重启后，在 Web GUI 的预设选择器中选择 Weir，新建会话即可使用。</p></div></li>
-    </ol>
-    <details class="terminal-install"><summary data-i="inst.terminal">使用终端安装</summary><div class="command terminal-command"><pre><code id="install-command">dsh plugin --profile &lt;profile&gt; add weir-harness@1.2.2</code></pre><button type="button" data-copy="install-command" data-i="copy.label">复制</button></div><p data-i="inst.profile">将 &lt;profile&gt; 替换为你的 Harness profile 名称。安装完成后请重启 DSH，再选择 Weir 新建会话。</p></details>
-    <p class="install-config" data-i="inst.config">全局设置中，「Weir」管理通用行为，「Weir 模型路由」配置委派模型与备选链。</p>
-    <p id="copy-status" class="copy-status" role="status" aria-live="polite"></p>
-  </div>
-</section>
-
-<!-- FAQ -->
-<section class="sec" id="faq">
-  <div class="head"><span class="mono n">05 /</span><h2 data-i="faq.h">你可能还想了解</h2><span class="mono en" data-i="faq.en">FAQ</span></div>
-  <div class="faq">
-    <details><summary data-i="q1">Weir 是独立应用吗？</summary><p data-i="a1">Weir 是运行在 DeepSeek Harness 桌面应用上的预设。安装后重启 DSH，再选择 Weir 新建会话；其他预设不受影响，系统通知设置对整个 profile 生效。</p></details>
-    <details><summary data-i="q2">需要额外配置模型吗？</summary><p data-i="a2">安装并重启 DSH 后可以使用默认配置。也可以在「全局设置 → Weir 模型路由」中，为不同任务类别设置模型、推理等级与备选链。</p></details>
-    <details><summary data-i="q3">如何隔离并行任务的改动？</summary><p data-i="a3">Worktree 车道提供独立分支与目录。按需开启 Worktree 模式可要求所有写入经过车道；合并授权方式可在设置中调整。</p></details>
-    <details><summary data-i="q4">编辑锁默认开启吗？</summary><p data-i="a4">编辑锁现已稳定并默认开启；显式关闭过的设置会保留。它保护宿主编辑工具的写入，shell 和外部编辑器不在保护范围。开关变更需重启生效。</p></details>
-  </div>
-</section>
+  <section class="wrap section split" id="film">
+    <div>
+      <div class="kicker"><span>06</span>01:44</div>
+      <h2 data-i="film.title">早期版本短片</h2>
+      <p data-i="film.body">回看 Weir 最初的协作方式。片中的界面和操作可能已有变化，请以本页的安装与更新说明为准。</p>
+      <a class="back" href="#install" data-i="film.install">回到安装说明 ↑</a>
+    </div>
+    <div>
+      <video id="film-v" preload="none" poster="assets/poster-zh.jpg" playsinline controls src="assets/weir-launch.mp4" aria-label="Weir 早期版本演示" data-i-aria="film.alt"></video>
+      <div class="chapters js" id="chapters">
+        <button data-t="0"><b>00:00</b><span data-i="film.c0">协作挑战</span></button>
+        <button data-t="24.05"><b>00:24</b><span data-i="film.c1">总指挥</span></button>
+        <button data-t="40.05"><b>00:40</b><span data-i="film.c2">代理组</span></button>
+        <button data-t="48.05"><b>00:48</b><span data-i="film.c3">黑板</span></button>
+        <button data-t="60.05"><b>01:00</b><span data-i="film.c4">编辑锁</span></button>
+        <button data-t="72.05"><b>01:12</b><span data-i="film.c5">车道</span></button>
+        <button data-t="84.05"><b>01:24</b><span data-i="film.c6">更多能力</span></button>
+        <button data-t="92.05"><b>01:32</b><span data-i="film.c7">完整交付</span></button>
+      </div>
+      <p id="film-error" role="status" hidden data-i="film.error">短片暂时无法播放。上面的任务示例和安装说明仍可使用。</p>
+    </div>
+  </section>
 </main>
-
-<footer class="foot">
-  <div class="foot-top"><a class="bar-logo" href="#top" aria-label="Weir"><span data-svg="lockup"></span></a><p data-i="foot.tag">调度百川，水到渠成。</p><a class="text-link" href="https://github.com/WeirLabs/weir" target="_blank" rel="noopener noreferrer">GitHub <span aria-hidden="true">↗</span></a></div>
-  <div class="foot-bot"><span data-i="foot.p">© 2026 WeirLabs · 为 DeepSeek Harness 打造</span><div><a href="https://github.com/WeirLabs/weir/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" data-i="foot.changelog">更新记录 ↗</a><a href="https://github.com/WeirLabs/weir/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License ↗</a><a href="#top" data-i="foot.top">返回顶部 ↑</a></div></div>
+<footer class="wrap">
+  <a class="logo" href="#top" aria-label="Weir"><span data-svg="lockup"></span><noscript>Weir</noscript></a>
+  <span>© 2026 WeirLabs</span>
+  <a href="https://github.com/WeirLabs/weir/blob/main/CHANGELOG.md" data-i="changelog">更新记录</a>
+  <a href="https://github.com/WeirLabs/weir/blob/main/LICENSE">MIT License</a>
+  <a href="#top" data-i="top">返回顶部 ↑</a>
 </footer>
-<noscript><div class="no-script">Weir · DeepSeek Harness 多代理预设。安装包：weir-harness@1.2.2。安装完成后请重启 DSH。<a href="https://github.com/WeirLabs/weir#安装">阅读安装说明 / Read the installation guide ↗</a></div></noscript>
-
 <script src="shared/tl.js"></script>
 <script src="shared/logo.js"></script>
 <script src="shared/fluid-engine.js"></script>
