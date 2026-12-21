@@ -9,7 +9,7 @@ import { redact } from '../src/timeline-trace.js'
 // Independent of the launcher and model scripts. A case removed from the live
 // loop must not shrink the replay oracle with it.
 test('an empty recording cannot satisfy any Timeline matrix', () => {
-  assert.deepEqual(timelineScenarios.map(s => s.id), ['timeline-plain', 'timeline-sources', 'timeline-controls', 'timeline-retries', 'timeline-coordination'])
+  assert.deepEqual(timelineScenarios.map(s => s.id), ['timeline-plain', 'timeline-sources', 'timeline-controls', 'timeline-retries', 'timeline-coordination', 'timeline-dispatch'])
   for (const scenario of timelineScenarios) {
     const failures = []
     assertMatrix(scenario.id, { records: [], code: 0, check: (label, ok) => { if (!ok) failures.push(label) } })
@@ -123,4 +123,22 @@ test('Windows captures the OS delivery command without invoking PowerShell', () 
   assert.equal(records[0].file, 'powershell.exe')
   assert.equal(records[0].title, 'Task finished')
   assert.ok(!JSON.stringify(records).includes('private'))
+})
+
+test('strict live requires both Desktop RC4 manifests; historical replay remains pinned to RC2', () => {
+  const records = readFileSync(plain, 'utf8').trim().split('\n').map(JSON.parse)
+  const failures = requireTimeline => {
+    const failed = []
+    assertMatrix('timeline-plain', { records, code: 0, requireTimeline, check: (label, ok) => { if (!ok) failed.push(label) } })
+    return failed
+  }
+  assert.deepEqual(failures(false), [])
+  assert.equal(failures(true).length, 1)
+  for (const pkg of records[0].versions) pkg.version = '0.3.0-rc.4'
+  assert.deepEqual(failures(true), [])
+  assert.equal(failures(false).length, 1)
+  records[0].versions[1].origin = 'node_modules/@deepseek-ai/dsh-timeline/package.json'
+  assert.ok(failures(true).length)
+  records[0].versions.pop()
+  assert.ok(failures(true).length)
 })

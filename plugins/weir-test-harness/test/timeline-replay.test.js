@@ -46,3 +46,61 @@ for (const [group, name, label, mutate] of mutations) {
     assert.ok(failed.some(title => title.startsWith(`weir/${name}: ${label}`)), JSON.stringify(failed))
   })
 }
+
+test('dispatch accepts npm manifests only in generic live runs', () => {
+  const text = readFileSync(new URL('./fixtures/traces/timeline-dispatch/trace.jsonl', import.meta.url), 'utf8')
+  const records = text.trim().split('\n').map(JSON.parse)
+  const roots = records.filter(r => r.kind === 'timeline-root')
+  const failures = options => {
+    const failed = []
+    byId('timeline-dispatch').assert({ records, code: 0, ...options, check: (title, ok) => { if (!ok) failed.push(title) } })
+    return failed
+  }
+  const live = { skip: assert.fail }
+  const baseline = failures(live)
+  for (const root of roots) {
+    for (const pkg of root.versions) pkg.origin = `node_modules/${pkg.name}/package.json`
+  }
+  assert.deepEqual(failures(live), baseline)
+  const pinned = roots.map(r => `${r.preset}/${r.name}: Desktop target 0.3.0-rc.4`)
+  for (const options of [{ ...live, requireTimeline: true }, {}]) {
+    assert.deepEqual(failures(options).filter(title => !baseline.includes(title)), pinned)
+  }
+  roots[0].versions[1].origin = 'invalid/package.json'
+  assert.ok(failures(live).some(title => title.startsWith('weir/follow: installed packages')))
+})
+test('dispatch replay requires every preset, original shell wake and joined worker evidence', () => {
+  const text = readFileSync(new URL('./fixtures/traces/timeline-dispatch/trace.jsonl', import.meta.url), 'utf8')
+  const replay = mutate => {
+    const records = text.trim().split('\n').map(JSON.parse)
+    const roots = records.filter(r => r.kind === 'timeline-root')
+    const weir = Object.fromEntries(roots.filter(r => r.preset === 'weir').map(r => [r.name, r]))
+    mutate(weir, records, roots)
+    const failed = []
+    byId('timeline-dispatch').assert({ records, code: 0, check: (title, ok) => { if (!ok) failed.push(title) } })
+    return failed
+  }
+  assert.deepEqual(replay(() => {}), [])
+  for (const [prefix, mutate] of [
+    ['complete isolated', (_, records, roots) => records.splice(records.indexOf(roots.find(r => r.preset === 'weir-creative')))],
+    ['complete isolated', (_, records, roots) => { roots[1].session = roots[0].session }],
+    ['weir/follow: Desktop target', ({ follow }) => { follow.versions[1].version = '0.3.0-rc.2' }],
+    ['weir/command: native Job', ({ command }) => { command.events = command.events.filter(e => e.type !== 'job/settled') }],
+    ['weir/command: native Job', ({ command }) => { command.events.find(e => e.type === 'job/settled').job.jobId = 'different' }],
+    ['weir/command: dispatch steps', ({ command }) => { command.inbox[2].source = 'weir-todo-driver' }],
+    ['weir/collect: dispatch-only acceptance', ({ collect }) => { collect.task.unresolved = true }],
+    ['weir/collect: canonical task completion', ({ collect }) => {
+      collect.results.at(-1).cut.values.timeline.trees[0].tasks.find(t => t.id === 'a').done = [1, 2]
+    }],
+    ['weir/receipt: canonical task completion', ({ receipt }) => {
+      receipt.results.at(-4).cut.values.timeline.trees[0].tasks.find(t => t.id === 'c').details = 'Check marker'
+    }],
+    ['weir/receipt: first preflight', ({ receipt }) => { receipt.results.at(-3).error = true }],
+    ['weir/collect: native Job', ({ collect }) => { collect.results.find(r => r.name === 'job_output').args.job_id = 'different' }],
+    ['weir/increment: first preflight', ({ increment }) => { increment.activations.pop() }],
+    ['weir/increment: first preflight', ({ increment }) => { increment.results[6].value.results[1].timeline.tasks = ['a'] }],
+    ['weir/boundary: first preflight', ({ boundary }) => { delete boundary.results[4].effects }],
+    ['weir/restart: first preflight', ({ restart }) => { restart.results[6].effects.groups.push('leaked') }],
+    ['weir/follow: first preflight', (_, records) => { records.find(r => r.delivery?.length).delivery.length = 0 }],
+  ]) assert.ok(replay(mutate).some(title => title.startsWith(prefix)), String(mutate))
+})

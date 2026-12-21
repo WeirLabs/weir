@@ -91,6 +91,7 @@ import timelinePlain from './timeline-plain.js'
 import timelineSources from './timeline-sources.js'
 import timelineControls from './timeline-controls.js'
 import timelineRetries from './timeline-retries.js'
+import timelineDispatch from './timeline-dispatch.js'
 import timelineCoordination from './timeline-coordination.js'
 const SCENARIOS = [deepwork, delegate, hashline, pressure, robash, semantic, grouped, escalate, background, terminate, rehydrate, lsp, targets, editlock, worktree, capstore, jobsAwareTodo]
 SCENARIOS.push(...skillComposition)
@@ -157,7 +158,7 @@ SCENARIOS.push(presetRetirement)
 SCENARIOS.push(mcpConnectorsDualMode)
 SCENARIOS.push(delegateContracts)
 SCENARIOS.push(managedEditorSandbox)
-SCENARIOS.push(timelinePlain, timelineSources, timelineControls, timelineRetries, timelineCoordination)
+SCENARIOS.push(timelinePlain, timelineSources, timelineControls, timelineRetries, timelineCoordination, timelineDispatch)
 
 /**
  * Find a scenario entry by id.

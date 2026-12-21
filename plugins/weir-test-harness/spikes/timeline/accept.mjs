@@ -21,7 +21,7 @@ for (const id of names.length ? names : timelineScenarios.map(s => s.id)) {
   view.requireTimeline = true
   if (diagnostic) diagnostic.assert(view)
   else scenario.assert(view)
-  if (directory && verdicts.results.every(r => r.ok)) {
+  if (directory && id === 'timeline-dispatch' && verdicts.results.every(r => r.ok)) {
     assert.equal(directory, join(import.meta.dirname, '../../test/fixtures/traces'))
     scenario.record(run, directory)
   }

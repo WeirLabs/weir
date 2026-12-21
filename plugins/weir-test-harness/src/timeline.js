@@ -7,6 +7,7 @@ import { toolCallChunks } from './mock-kit.js'
 import { resolveDshLauncher } from './launcher.js'
 import { decode, recordsFor, lines, recordTimeline } from './timeline-trace.js'
 import { verifyRoot } from './timeline-check.js'
+import { dispatchCases } from '../spikes/timeline/dispatch.mjs'
 
 const groups = {
   'timeline-plain': ['plain'],
@@ -14,6 +15,7 @@ const groups = {
   'timeline-controls': ['controls', 'seed', 'restore'],
   'timeline-retries': ['retry', 'native', 'queued', 'cancel', 'tree429', 'pause429', 'swap', 'exhaust'],
   'timeline-coordination': ['foreground', 'background', 'continuable', 'supervised', 'lane', 'handoff', 'race', 'pauseCompact', 'partial', 'land'],
+  'timeline-dispatch': dispatchCases,
 }
 const presets = id => id === 'timeline-plain' ? ['plain'] : ['weir', 'weir-creative', 'mirror']
 // Keep expected cases independent of the scripts and boot loop.
@@ -23,6 +25,7 @@ const expectedCases = {
   'timeline-controls': 'controls seed restore',
   'timeline-retries': 'retry native queued cancel tree429 pause429 swap exhaust',
   'timeline-coordination': 'foreground background continuable supervised lane handoff race pauseCompact partial land',
+  'timeline-dispatch': 'follow query increment command unrelated boundary restart baseline receipt collect',
 }
 function keys(id) {
   const roots = id === 'timeline-plain' ? ['plain'] : ['weir', 'weir-creative', 'mirror']
@@ -74,19 +77,26 @@ export function assertMatrix(id, view, filter) {
     rows = decode(id, missing ? records.slice(0, -1) : records)
     assert.equal(view.code, 0)
     assert.deepEqual(rows.map(r => `${r.preset}/${r.name}`), expected)
+    if (id === 'timeline-dispatch') assert.equal(new Set(rows.map(r => r.session)).size, rows.length)
   } catch (error) {
     check('complete isolated root matrix and paired requests', false, error.message)
     return
   }
   for (const [i, row] of rows.entries()) {
-    if (view.requireTimeline || !view.skip) {
-      check(`${row.preset}/${row.name}: target RC2`, row.versions.every(v => v.version === '0.3.0-rc.2'), JSON.stringify(row.versions))
-    }
     const verify = (label, fn) => {
       const title = `${row.preset}/${row.name}: ${label}`
       let failure
       try { fn() } catch (error) { failure = error }
       check(title, !failure, failure?.message.slice(0, 600))
+    }
+    if (view.requireTimeline || !view.skip) {
+      const historical = !view.requireTimeline && id !== 'timeline-dispatch'
+      const version = historical ? '0.3.0-rc.2' : '0.3.0-rc.4'
+      verify(`${historical ? 'historical replay' : 'Desktop target'} ${version}`, () => {
+        assert.deepEqual(row.versions, ['@deepseek-ai/dsh', '@deepseek-ai/dsh-timeline'].map(name => ({
+          name, version, origin: `app.asar/dsh/node_modules/${name}/package.json`,
+        })))
+      })
     }
     verifyRoot(row, rows[i - 1], verify)
   }
