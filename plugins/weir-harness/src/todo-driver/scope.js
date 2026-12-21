@@ -242,8 +242,8 @@ export function createScope(ctx, agent, invalidate) {
     if (dispatch.observe(tree, restriction, calls.size)) invalidate()
     return cut
   }
-  function take(tree, allowed, whole = false, control = undefined) {
-    dispatch.take(tree, allowed, control)
+  function take(tree, allowed, whole = false, control = undefined, explicitOnly = []) {
+    dispatch.take(tree, [...allowed, ...explicitOnly], control)
     grant = { id: tree.id, createdAt: tree.createdAt, whole, controls: controlsOf(tree),
       paths: new Map([...allowed].map(id => [id, tree.paths.get(id)])) }
     freshPause = null
@@ -271,7 +271,8 @@ export function createScope(ctx, agent, invalidate) {
     if (!candidate.started.some(id => allowed.has(id) && present(tree, id) &&
       tree.tasks.get(id).status === 'active' && !paused(tree, id, released))) return
     resumed.add(control.id)
-    take(tree, allowed, false, control)
+    const roots = [...candidate.roots].filter(([id, path]) => tree.paths.get(id) === path && present(tree, id))
+    take(tree, allowed, false, control, roots.map(([id]) => id))
   }
   // Reporting must never trigger cancellation, evidence collection effects or
   // delegation listeners. Revalidate the projection without committing a change.
@@ -421,15 +422,19 @@ export function createScope(ctx, agent, invalidate) {
           const ids = started.map(([id]) => id).filter(id => paths.has(id))
           if (!ids.length) continue
           // Only an existing path can anchor a resume. Capture this receipt's
-          // new descendants too, but publish none until delivery is confirmed.
+          // new descendants and dispatch-only roots until delivery is confirmed.
+          const roots = new Map()
           for (const id of changed.keys()) {
             const path = tree.paths.get(id)
-            if (!before.tasks.has(id) && path && covers(control, path) && path.parent) paths.set(id, path)
+            if (!before.tasks.has(id) && path && covers(control, path)) {
+              if (path.parent) paths.set(id, path)
+              else roots.set(id, path)
+            }
           }
           pauseResult = true
           touch()
           pendingResume = { control: control.id, tree: tree.id, createdAt: tree.createdAt, at: tree.at,
-            controls: controlsOf(tree), started: ids, paths }
+            controls: controlsOf(tree), started: ids, paths, roots }
           settleResume(tree)
           break
         }

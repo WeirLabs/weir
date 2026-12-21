@@ -640,3 +640,22 @@ for (const kind of ['bash', 'pwsh']) test(`${kind} settlement admits same-goal a
   await h.boundary(); h.end()
   assert.equal(h.steers.length + h.timers.length, 0)
 })
+
+for (const ack of ['immediate', 'delayed', 'stale', 'unknown']) test(`whole-tree uptake keeps new roots dispatch-only: ${ack}`, async t => {
+  const h = setup(t)
+  control(h, 'pause'); h.patch([{ id: 'a', status: 'paused' }])
+  const resume = control(h, 'resume', null, ack === 'immediate' ? 'accepted' : 'sending')
+  h.start(); h.patch([take('a'), active('c')], { beforeResult() { resume.outcome = { status: 'applied' } } })
+  if (ack !== 'immediate') {
+    await assert.rejects(h.run(bound('c')), /CONTROL_PENDING/)
+    if (ack === 'stale') h.patch([{ id: 'b', note: 'later' }])
+    resume.delivery = ack === 'unknown' ? 'unknown' : 'accepted'; h.publish()
+  }
+  if (ack === 'stale' || ack === 'unknown') {
+    await assert.rejects(h.run(bound('c')), /CONTROL_PENDING|PAUSED/)
+    assert.deepEqual(h.scope().eligible, [])
+  } else {
+    await h.run(bound('a', 'c'))
+    assert.ok(!h.scope().eligible.includes('c'))
+  }
+})
