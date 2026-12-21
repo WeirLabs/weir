@@ -89,7 +89,7 @@ export function assertMatrix(id, view, filter) {
       try { fn() } catch (error) { failure = error }
       check(title, !failure, failure?.message.slice(0, 600))
     }
-    if (view.requireTimeline || !view.skip || id === 'timeline-dispatch') {
+    if (view.requireTimeline || !view.skip) {
       const historical = !view.requireTimeline && id !== 'timeline-dispatch'
       const version = historical ? '0.3.0-rc.2' : '0.3.0-rc.4'
       verify(`${historical ? 'historical replay' : 'Desktop target'} ${version}`, () => {

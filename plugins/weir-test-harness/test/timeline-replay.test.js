@@ -47,6 +47,28 @@ for (const [group, name, label, mutate] of mutations) {
   })
 }
 
+test('dispatch accepts npm manifests only in generic live runs', () => {
+  const text = readFileSync(new URL('./fixtures/traces/timeline-dispatch/trace.jsonl', import.meta.url), 'utf8')
+  const records = text.trim().split('\n').map(JSON.parse)
+  const roots = records.filter(r => r.kind === 'timeline-root')
+  const failures = options => {
+    const failed = []
+    byId('timeline-dispatch').assert({ records, code: 0, ...options, check: (title, ok) => { if (!ok) failed.push(title) } })
+    return failed
+  }
+  const live = { skip: assert.fail }
+  const baseline = failures(live)
+  for (const root of roots) {
+    for (const pkg of root.versions) pkg.origin = `node_modules/${pkg.name}/package.json`
+  }
+  assert.deepEqual(failures(live), baseline)
+  const pinned = roots.map(r => `${r.preset}/${r.name}: Desktop target 0.3.0-rc.4`)
+  for (const options of [{ ...live, requireTimeline: true }, {}]) {
+    assert.deepEqual(failures(options).filter(title => !baseline.includes(title)), pinned)
+  }
+  roots[0].versions[1].origin = 'invalid/package.json'
+  assert.ok(failures(live).some(title => title.startsWith('weir/follow: installed packages')))
+})
 test('dispatch replay requires every preset, original shell wake and joined worker evidence', () => {
   const text = readFileSync(new URL('./fixtures/traces/timeline-dispatch/trace.jsonl', import.meta.url), 'utf8')
   const replay = mutate => {
