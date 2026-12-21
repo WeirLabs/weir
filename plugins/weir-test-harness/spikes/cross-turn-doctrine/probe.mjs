@@ -5,10 +5,10 @@ import { createRequire } from 'node:module'
 import { textChunks, toolCallChunks } from '../../src/mock-kit.js'
 import { userTextMessage } from '../../../weir-harness/src/shared/user-message.js'
 import { start, active, done, todo, pull } from '../timeline/script.mjs'
-import { stable, isolated, observe, doctrine, guidance } from './check.mjs'
+import { stable, isolated, observe, doctrine, guidance, taskText, readFailure } from './check.mjs'
 
 export const name = 'it-cross-turn'
-export const inject = ['llm', 'tools', 'agents', 'sessions', 'settings', 'typertGateway', 'sessionController']
+export const inject = ['llm', 'sessionProjections', 'tools', 'agents', 'sessions', 'settings', 'typertGateway', 'sessionController']
 const { MODE: mode, PHASE: phase, WEIR_IT_ROOT: root } = process.env
 const signal = () => AbortSignal.timeout(15000)
 const state = agent => agent.session.readonlyView().getState('systemSections').value
@@ -17,7 +17,16 @@ export function apply(ctx) {
   const { version } = createRequire(ctx.get('profileContext').installAnchor)('@deepseek-ai/dsh/package.json')
   const report = { version, cases: {} }
   const registry = ctx.get('agentPresets')
-  const scope = agent => registry.serviceFor(agent, 'weirTaskExecution').scopeFor(agent)
+  const handoff = agent => registry.serviceFor(agent, 'weirTaskExecution').handoffFor(agent).task
+  function timeline({ session }) {
+    const cut = ctx.sessionProjections.getProjections(session, ['timeline'])
+    assert.equal(cut.asOfSeq, session.seq - 1)
+    assert.equal(cut.meta.timeline.seq, cut.asOfSeq)
+    assert.equal(cut.meta.timeline.error, false)
+    assert.ok(cut.meta.timeline.registered && cut.values.timeline.activeTreeId)
+    return cut.values.timeline
+  }
+  const rootGuidance = new Set()
   let owner, target, script, calls, children, cursor
   async function* stream(options) {
     if (options.purpose) return yield* textChunks('Checkpoint.')
@@ -33,16 +42,16 @@ export function apply(ctx) {
     }
     const events = target.session.snapshotEvents(cursor)
     cursor = target.session.seq
-    const execution = registry.serviceFor(target, 'weirTaskExecution')
-    const task = execution?.handoffFor(target).task?.source
-    calls.push({ task, options, events, sections: state(target).sections })
+    const preset = registry.presetForSession(target.session)
+    const task = preset === 'plain' ? undefined : handoff(target)?.source
+    calls.push({ first: !calls.length && !report.cases[preset]?.length, task, options, events, sections: state(target).sections })
     const next = script.shift()
-    const action = next === 'delegate' ? ['delegate', { agent: 'finder', timeline: { tree: scope(target).tree, tasks: ['a'] },
+    const action = next === 'delegate' ? ['delegate', { agent: 'finder', timeline: { tree: timeline(target).activeTreeId, tasks: ['a'] },
       prompt: 'TASK: verify\nDELIVERABLE: evidence\nSCOPE: no writes\nVERIFY: check\nSTOP WHEN: verified' }] : next
     if (action) {
       // RC4 de-duplicates Timeline writes by call ID, even across steps.
       const id = `mock-${cursor}`
-      for (const chunk of toolCallChunks(...action)) {
+      for (const chunk of toolCallChunks(action[0], action[1])) {
         if (chunk.id) chunk.id = id
         if (chunk.block) chunk.block.id = id
         yield chunk
@@ -88,9 +97,18 @@ export function apply(ctx) {
       assert.equal(options.messages.filter(m => m.id === message.id).length, 1)
     }
     const events = calls.flatMap(c => c.events)
-    assert.deepEqual(events.filter(e => e.type === 'tool/result').map(e => e.data.message.isError), actions.map(() => false))
+    const errors = events.filter(e => e.type === 'tool/result').map(e => e.data.message.isError)
+    assert.deepEqual(errors, actions.map(a => a[0] === 'timeline_read' && !!a[2]))
     assert.equal(children.length, Number(actions.includes('delegate')))
-    children.forEach(isolated)
+    for (const call of calls) {
+      const text = taskText(call.sections)
+      if (text) rootGuidance.add(text)
+    }
+    children.forEach(child => {
+      assert.ok(rootGuidance.size)
+      isolated(child, rootGuidance)
+      assert.ok(!child.tools.some(t => ['timeline_tasks', 'timeline_tree', 'timeline_reply', 'delegate'].includes(t.name)))
+    })
     if (registry.presetForSession(agent.session) === 'plain') return calls
     for (const { options } of calls) {
       const tools = options.tools.map(t => t.name)
@@ -133,7 +151,7 @@ export function apply(ctx) {
       assert.deepEqual(rows.flatMap(r => r.updates), [doctrine])
       writeFileSync(file, agent.id)
     } else {
-      assert.equal(scope(agent).tree, null)
+      assert.ok(!handoff(agent))
       const body = state(agent).sections.find(s => s.name === doctrine)
       assert.equal(body.text.length, legacy || phase === 'upgrade' ? 6068 : 5544)
       await cancel(agent)
@@ -178,7 +196,7 @@ export function apply(ctx) {
       const change = legacy ? doctrine : guidance
       assert.deepEqual(rows.slice(1).map(r => r.updates), [[change], [], [change], []])
       await cancel(agent, true)
-      assert.equal(scope(agent).tree, null)
+      assert.ok(!handoff(agent))
       report.cancellations = (report.cancellations ?? 0) + 1
       return
     }
@@ -212,7 +230,52 @@ export function apply(ctx) {
     const quiet = again.map(c => observe(c, mode, legacy))
     stable(pair[1], quiet)
     rows.push(...quiet)
+    if (mode === 'timeline') await reads(agent, rows, legacy)
     if (mode === 'todo') await custom(agent, rows, legacy)
+  }
+  async function reads(agent, rows, legacy) {
+    const before = structuredClone(timeline(agent))
+    const tree = before.activeTreeId
+    assert.ok(tree && before.trees.some(t => t.id === tree))
+    const queries = [
+      ['timeline_read', { tree, task: 'a', status: 'done', limit: 10, report: '', annotation: '' },
+        'Error: Read one report or annotation without other filters'],
+      ['timeline_read', { tree, task: 'a', limit: 10 }, 'Error: Use either task or a status query'],
+      ['timeline_read', { tree, task: 'a' }],
+      ['timeline_read', { tree, status: 'done', limit: 10 }],
+    ]
+    const outcomes = []
+    const off = ctx.on('tools/result', (exec, result) => {
+      if (exec.agent === agent && exec.name === 'timeline_read' && !exec.parent) outcomes.push({ exec, result })
+    })
+    const samples = await turn(agent, 'Inspect the completed work', ...queries).finally(off)
+    assert.equal(outcomes.length, queries.length)
+    assert.deepEqual(timeline(agent), before)
+    for (const [i, sample] of samples.entries()) {
+      const row = observe(sample, 'timeline', legacy)
+      assert.equal(row.system, rows.at(-1).system)
+      assert.deepEqual(row.updates, [])
+      assert.equal(row.task, null)
+      rows.push(row)
+      if (!i) continue
+      const [, args, expected] = queries[i - 1]
+      const result = sample.events.find(e => e.type === 'tool/result').data.message
+      const sent = sample.options.messages.find(m => m.id === result.id)
+      assert.deepEqual(sent.content, result.content)
+      const { exec, result: final } = outcomes[i - 1]
+      assert.deepEqual(exec.arguments, args)
+      assert.equal(final.isError, sent.isError)
+      assert.deepEqual(final.content, sent.content)
+      if (expected) {
+        row.read = readFailure(final, expected)
+      } else {
+        const data = JSON.parse(sent.content[0].text)
+        assert.equal(data.tree.id, tree)
+        const tasks = args.task ? [data.task] : data.tasks
+        assert.deepEqual(tasks.map(t => [t.id, t.status]), [['a', 'done']])
+        row.read = args.task ? 'task' : 'status'
+      }
+    }
   }
   async function custom(agent, rows, legacy) {
     const form = () => ctx.settings.describe({ redactSecrets: true }).find(d => d.ns === 'weir-settings')
@@ -247,7 +310,7 @@ export function apply(ctx) {
         for (const preset of ['weir', 'weir-creative']) await run(preset)
         if (mode === 'dual') {
           const [plain] = await turn(await live('plain'), 'Control')
-          isolated(plain.options)
+          isolated(plain.options, rootGuidance)
           report.plain = true
         }
         writeFileSync(join(root, phase + '.json'), JSON.stringify(report))

@@ -13,22 +13,49 @@ export function stable(previous, rows) {
 
 const digest = text => createHash('sha256').update(text).digest('hex')
 export const doctrine = 'orchestrator:doctrine', guidance = 'orchestrator:task-guidance'
-const expected = {
-  timeline: 'Follow official Timeline guidance. Only for an execution request, start the requested work in timeline_tasks. To take up existing work, explicitly submit status:active with a fresh uptake note for each active leaf and status:pending with notes for requested later leaves in the same batch. Stay within the request, relay controls and pass timeline: {tree, tasks} when delegating. Verify results before updating the tree. Record blockers and continue independent authorized work; one blocked leaf does not stop the session.',
-  todo: "Use todo_write for this turn's implementation checklist. Mark work in progress as you begin and completed immediately on verification. Explain blockers and continue independent work.",
+const markers = /# Orchestration Doctrine|Use todo_write for this turn's implementation checklist/g
+const fixedLength = 5544
+export const taskText = sections => sections.find(s => s.name === guidance)?.text ??
+  sections.find(s => s.name === doctrine)?.text.slice(fixedLength).trim()
+const encoded = text => JSON.stringify(text).slice(1, -1)
+
+export function promptCost(text, tools) {
+  const delegates = tools.filter(t => t.name === 'delegate')
+  assert.equal(delegates.length, 1)
+  const schema = delegates[0].parameters
+  assert.equal(schema.properties.timeline.type, 'object')
+  const measure = ({ length: chars }) => ({ chars, estimatedTokens: Math.ceil(chars / 4) })
+  return { system: measure(text), toolCount: tools.length, tools: measure(JSON.stringify(tools)),
+    delegateSchema: measure(JSON.stringify(schema)) }
 }
-const markers = /# Orchestration Doctrine|Follow official Timeline guidance|Use todo_write for this turn's implementation checklist/g
+
+export function readFailure({ isError, error, content }, native) {
+  assert.equal(isError, true)
+  const { code, name } = error.info
+  assert.equal(code, 'TIMELINE_INVALID_ARGUMENT')
+  assert.equal(name, 'TimelineError')
+  const blocks = content.map(b => b.type)
+  assert.ok(blocks.every(type => type === 'text'))
+  const text = content.map(b => b.text).join('\n')
+  assert.ok(text.startsWith(native))
+  const hint = text.slice(native.length)
+  assert.ok(hint.length <= 1024)
+  return { isError, code, name, blocks, native, hint: hint.trim() }
+}
+
 const tracked = name => name === doctrine || name === guidance
 const parts = m => (m.source?.sections ?? []).filter(s => tracked(s.name))
 const runtime = m => m.source?.kind === 'runtime-context'
 
-export function isolated({ messages, tools }) {
+export function isolated({ messages, tools }, rootGuidance) {
   assert.ok(messages.length && tools.length)
   assert.ok(!messages.some(m => parts(m).length))
-  assert.doesNotMatch(JSON.stringify([messages, tools]), markers)
+  const wire = JSON.stringify([messages, tools])
+  assert.doesNotMatch(wire, markers)
+  for (const text of rootGuidance) assert.ok(!wire.includes(encoded(text)), 'root guidance leaked')
 }
 
-export function observe({ options, events, sections, task }, source, legacy = false) {
+export function observe({ options, events, sections, task, first }, source, legacy = false) {
   const { messages, tools } = options
   const systems = messages.filter(m => m.role === 'system')
   const updates = events.filter(e => e.type === 'system/message').map(e => e.data.message)
@@ -51,15 +78,29 @@ export function observe({ options, events, sections, task }, source, legacy = fa
     assert.equal(digest(section.text), digest(wire.text))
   }
   const body = current[0].text
-  const suffix = legacy && source ? `\n\n${expected[source]}` : ''
-  assert.ok(body.endsWith(suffix))
-  assert.equal(digest(body.slice(0, body.length - suffix.length)), 'f8bb3743b7d1dd23bd8d5700a02692f99f00a6a8ad573a6d2424b91d6c1c887f')
-  if (!legacy) assert.equal(current[1].text, expected[source])
+  const textPart = taskText(current)
+  if (legacy) assert.equal(body.slice(fixedLength), source ? `\n\n${textPart}` : '')
+  else assert.equal(body.length, fixedLength)
+  assert.equal(digest(body.slice(0, fixedLength)), 'f8bb3743b7d1dd23bd8d5700a02692f99f00a6a8ad573a6d2424b91d6c1c887f')
+  if (source === 'timeline') {
+    assert.match(textPart, /timeline_tasks/)
+    assert.match(textPart, /tree/)
+    assert.match(textPart, /\btasks\b/)
+    assert.doesNotMatch(textPart, /todo_write/)
+  } else if (source === 'todo') {
+    assert.match(textPart, /todo_write/)
+    assert.doesNotMatch(textPart, /timeline_tasks/)
+  } else assert.equal(textPart, '')
+  const wire = JSON.stringify([messages, tools])
+  for (const part of new Set(history.map(s => taskText([s])).filter(Boolean))) {
+    assert.equal(wire.split(encoded(part)).length - 1, history.filter(s => s.text.includes(part)).length, 'duplicated guidance')
+  }
   const count = text => text.match(markers)?.length ?? 0
-  assert.equal(count(JSON.stringify([messages, tools])), history.reduce((sum, s) => sum + count(s.text), 0), 'duplicated outside system sections')
+  assert.equal(count(wire), history.reduce((sum, s) => sum + count(s.text), 0), 'duplicated outside system sections')
   const text = systems.flatMap(m => m.content.map(b => b.text)).join('\n\n')
   const context = messages.findLast(runtime).source.sections
-  return { step: events.find(e => e.type === 'step/start').seq, task: task ?? null,
+  return { ...(first && { cost: promptCost(text, tools) }),
+    step: events.find(e => e.type === 'step/start').seq, task: task ?? null,
     length: body.length, guidance: current[1]?.text.length, system: digest(text), chars: text.length,
     updates: updates.flatMap(m => parts(m).map(s => s.name)), history: history.length,
     runtime: snapshots.map(m => digest(JSON.stringify(m.source.sections))),
