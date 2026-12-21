@@ -58,6 +58,11 @@ function boot(mode, phase, source) {
     const rows = report.cases[preset]
     assert.ok(rows.length >= 2)
     console.log(phase, mode, preset, rows.map(r => r.length))
+    if (mode !== 'migration') {
+      assert.ok(rows[0].cost)
+      console.log('first request:', JSON.stringify(rows[0].cost))
+    }
+    if (mode === 'timeline') console.log('timeline_read:', rows.filter(r => r.read).map(r => r.read))
   }
 }
 for (const mode of ['timeline', 'todo', 'dual']) boot(mode, baseline ? 'baseline' : 'accept', bundle)
