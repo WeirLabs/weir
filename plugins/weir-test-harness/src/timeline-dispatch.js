@@ -1,0 +1,225 @@
+import assert from 'node:assert/strict'
+
+// Independent of the driver. One row per real root, including each text-only
+// step, empty provider failure, uptake reminder, and the idle Job boundary.
+const draft = 'timeline_tree timeline_tasks text '
+const take = 'timeline_tasks text text '
+const review = 'delegate timeline_pull timeline_tasks text'
+const expected = {
+  follow: [take + review, ['ab'], ['ab', 'a']],
+  query: [take + 'timeline_read timeline_read error', [], ['ab']],
+  increment: ['timeline_tasks timeline_tasks timeline_tasks timeline_tasks ' + review, ['acdb'], ['a', 'c', 'd', 'b', 'abc']],
+  command: ['timeline_tasks shell text job_output timeline_tasks ' + review, ['ac'], ['a', 'c', 'a']],
+  unrelated: ['shell text job_output delegate error', ['a'], []],
+  boundary: [take + 'timeline_tasks delegate ' + review + ' timeline_tasks timeline_tasks delegate ' + review,
+    ['ba', 'b', 'ac', 'a'], ['ab', 'b', 'ab', 'a', 'c', 'a']],
+  restart: ['timeline_tasks stop_continuation text delegate timeline_tasks delegate ' + review, ['a', 'ax', 'a'], ['a', 'a', 'a']],
+  receipt: ['timeline_tasks timeline_tasks timeline_tasks delegate timeline_tasks ' + review, ['ab', 'ab'], ['a', 'b', 'b', 'b', 'ab']],
+  baseline: ['timeline_tasks ' + review, ['ab'], ['ab', 'ab']],
+}
+const denied = {
+  receipt: { 0: 'OUT_OF_SCOPE' },
+  unrelated: { 0: 'NO_LIVE_GOAL' },
+  restart: { 0: 'NO_LIVE_GOAL', 1: 'TASK_UNKNOWN' },
+  boundary: { 0: 'PAUSED', 2: 'OUT_OF_SCOPE' },
+}
+const actions = {
+  NO_LIVE_GOAL: /take|start|begin|uptake|establish/i,
+  TASK_UNKNOWN: /check|verify|read|inspect|confirm/i,
+  PAUSED: /user|resume|continu/i,
+  OUT_OF_SCOPE: /check|boundary|scope|confirm|verify|request/i,
+}
+export const isDispatch = name => Object.hasOwn(expected, name)
+const tasks = cut => cut.values.timeline.trees[0].tasks
+const task = (cut, id) => tasks(cut).find(t => t.id === id)
+const owner = (row, type) => row.events.filter(e => e.session === row.session && e.type === type)
+const visible = (row, call) => row.requests.find(q => q.visible?.id === call.id).visible.text
+
+function verifySteps(row, tree) {
+  const { name, results, requests, inbox } = row
+  const [sequence, , writes] = expected[name]
+  assert.deepEqual(requests.map(q => q.emittedNames[0]?.replace(/^(bash|pwsh)$/, 'shell') ?? 'error'), (draft + sequence).split(' '))
+  let index = 0
+  for (const [i, q] of requests.entries()) {
+    assert.equal(q.session, row.session)
+    assert.deepEqual(q.checkpoint, [])
+    if (['text', 'error'].includes((draft + sequence).split(' ')[i])) continue
+    const call = results[index++]
+    assert.equal(call.id, `fixture-${name === 'receipt' && i === 5 ? 3 : i}`)
+    assert.deepEqual(q.emittedNames, [call.name])
+    assert.equal(requests[i + 1].visible.id, call.id)
+    assert.ok(requests[i + 1].visible.text)
+    if (name === 'receipt' && (i === 4 || i === 5)) {
+      assert.equal(call.error, i === 4)
+      assert.deepEqual(tasks(call.cut), tasks(results[2].cut))
+      assert.equal(task(call.cut, 'b').status, 'pending')
+      if (i === 5) assert.deepEqual(call.value.receipt, results[2].value.receipt)
+      else assert.match(requests[i + 1].visible.text, /needs a note/)
+      continue
+    }
+    if (call.name !== 'delegate') assert.equal(call.error, false)
+    assert.equal(call.cut.values.timeline.activeTreeId, tree)
+    assert.equal(call.cut.values.timeline.trees.length, 1)
+    if (call.name !== 'timeline_tasks') continue
+    const { receipt } = call.value
+    assert.equal(receipt.tree, tree)
+    assert.deepEqual(receipt.tasks.map(t => t.id), call.args.tasks.map(t => t.id))
+    for (const patch of call.args.tasks) {
+      const saved = task(call.cut, patch.id)
+      assert.equal(saved.status, patch.status ?? 'pending')
+      assert.equal(saved.parent, ['a', 'd'].includes(patch.id) ? 'g' : null)
+      assert.equal(receipt.tasks.find(t => t.id === patch.id).status, saved.status)
+      if (patch.note) assert.equal(saved.note, patch.note)
+      assert.notDeepEqual(task(q.before, patch.id), saved)
+    }
+  }
+  assert.equal(index, results.length)
+  assert.deepEqual(results.filter(r => r.name === 'timeline_tasks').map(r => r.args.tasks.map(t => t.id).join('')), ['gab', ...writes])
+  assert.deepEqual(tasks(row.final), tasks(results.at(-1).cut))
+  const shell = ['command', 'unrelated'].includes(name)
+  const sources = ['user', 'user']
+  if (sequence.startsWith(take)) sources.push('weir-todo-driver', 'user')
+  if (shell) sources.push('tool-jobs')
+  if (['restart', 'boundary'].includes(name)) sources.push('user')
+  assert.deepEqual(inbox.map(m => m.source), sources)
+  assert.deepEqual(inbox.map(m => m.target), sources.map(s => s === 'weir-todo-driver' ? 'nextStep' : 'nextTurn'))
+  const turns = sources.filter(s => s !== 'weir-todo-driver').map(() => 'completed')
+  if (sequence.endsWith('error')) {
+    turns[turns.length - 1] = 'error'
+    assert.equal(owner(row, 'turn/end').at(-1).status, 503)
+  }
+  assert.deepEqual(row.turns, turns)
+  assert.deepEqual(owner(row, 'turn/end').map(e => e.reason), turns)
+  assert.equal(owner(row, 'turn/start').length, turns.length)
+  assert.equal(row.task.retrying, false)
+  assert.equal(row.task.retryAt, null)
+  if (sequence.startsWith(take)) {
+    assert.equal(requests.findIndex(q => q.users.some(u => u.id === inbox[2].id)), 5)
+    assert.equal(requests.findIndex(q => q.users.some(u => u.id === inbox[3].id)), 6)
+    assert.deepEqual(tasks(requests[6].before), tasks(results[2].cut))
+  }
+  const unfinished = { follow: 'b', increment: 'd', command: 'c', boundary: 'c' }[name]
+  if (unfinished) assert.equal(task(row.final, unfinished).status, unfinished === 'b' ? 'pending' : 'active')
+  if (!['query', 'unrelated'].includes(name)) assert.equal(task(row.final, 'a').status, 'done')
+  if (name === 'query') {
+    assert.deepEqual(results[3].args, { tree, task: 'a' })
+    assert.deepEqual(results[4].args, { tree, status: 'unfinished' })
+    assert.equal(JSON.parse(visible(row, results[3])).task.id, 'a')
+    assert.deepEqual(JSON.parse(visible(row, results[4])).tasks.map(t => t.id), ['a', 'b'])
+  }
+  if (name === 'boundary') {
+    const pause = results[4].cut.values.timeline.annotations[0]
+    assert.deepEqual(pause.target, { kind: 'task', tree, task: 'a' })
+    assert.equal(pause.control.action, 'pause')
+    assert.equal(pause.control.outcome, null)
+    assert.equal(task(results[4].cut, 'a').status, 'active')
+    const resume = results[10].cut.values.timeline.annotations.at(-1)
+    assert.deepEqual(resume.target, pause.target)
+    assert.equal(resume.control.action, 'resume')
+    assert.equal(resume.control.delivery, 'accepted')
+    assert.equal(resume.control.outcome.status, 'applied')
+  }
+}
+
+function verifyJob(row) {
+  const events = row.events.filter(e => e.type.startsWith('job/'))
+  if (!['command', 'unrelated'].includes(row.name)) return assert.deepEqual(events, [])
+  const shell = row.results.find(r => ['bash', 'pwsh'].includes(r.name))
+  const output = row.results.find(r => r.name === 'job_output')
+  const { jobId } = shell.value
+  assert.ok(jobId)
+  assert.equal(shell.args.run_in_background, true)
+  assert.equal(shell.value.kind, 'background')
+  assert.deepEqual(events.map(e => e.type), ['job/registered', 'job/settled'])
+  const [registered, settled] = events
+  for (const e of events) {
+    assert.equal(e.session, row.session)
+    assert.equal(e.job.owner, row.session)
+    assert.equal(e.job.jobId, jobId)
+    assert.equal(e.job.kind, shell.name)
+    assert.equal(e.job.toolCall.callId, shell.id)
+  }
+  assert.equal(settled.job.status, 'completed')
+  assert.equal(settled.job.cause, 'producer')
+  const wake = row.inbox[2]
+  const msg = owner(row, 'user/message').find(e => e.messageId === wake.id)
+  const idle = owner(row, 'turn/end')[1], next = owner(row, 'turn/start')[2]
+  assert.ok(registered.seq < idle.seq && idle.seq < settled.seq && settled.seq < next.seq && next.seq < msg.seq)
+  assert.ok(msg.seq < owner(row, 'tool/call').find(e => e.callId === output.id).seq)
+  assert.ok(wake.text.includes(jobId))
+  assert.equal(output.args.job_id, jobId)
+  assert.equal(output.value.job.id, jobId)
+  assert.equal(output.value.job.status, 'completed')
+  assert.equal(output.value.text.trim(), 'SHELL_MARKER')
+  assert.match(visible(row, output), /SHELL_MARKER/)
+}
+
+function verifyBatches(row, tree) {
+  const calls = row.results.filter(r => r.name === 'delegate')
+  const batches = expected[row.name][1]
+  assert.equal(calls.length, batches.length)
+  const children = []
+  const jobs = owner(row, 'job/registered').map(e => e.job.jobId)
+  for (const [i, call] of calls.entries()) {
+    const ids = [...batches[i]].map(id => id === 'x' ? 'missing' : id)
+    const ref = id => ({ tree, tasks: [id] })
+    assert.deepEqual(call.args.timeline, ref(ids[0]))
+    assert.deepEqual(call.args.tasks.map(item => item.timeline), ids.map((id, j) => j ? ref(id) : undefined))
+    const text = visible(row, call)
+    const reason = denied[row.name]?.[i]
+    assert.equal(call.error, !!reason, text)
+    if (reason) {
+      const path = reason === 'NO_LIVE_GOAL' ? 'tasks[0].timeline.tree' : 'tasks[1].timeline.tasks[0]'
+      assert.match(text, /DELEGATE_INVALID_ARGUMENTS/)
+      assert.ok(text.includes(path) && text.includes(reason), text)
+      assert.match(text.replace(reason, ''), actions[reason])
+      assert.ok(!text.includes(tree))
+    } else {
+      assert.equal(call.value.background, false)
+      assert.equal(call.value.results.length, ids.length)
+      for (const [j, id] of ids.entries()) {
+        assert.ok(['active', 'pending'].includes(task(call.cut, id).status))
+        const report = call.value.results[j]
+        assert.equal(report.status, 'completed')
+        assert.deepEqual(report.timeline, ref(id))
+        assert.match(report.text, /JOINT_EVIDENCE/)
+        const request = row.requests.find(q => q.visible?.id === call.id)
+        assert.equal(request.delivery.filter(d => d.tree === tree && d.task === id && d.child === report.id && d.status === 'completed').length, 1)
+        assert.ok(text.includes(JSON.stringify(ref(id))) && text.includes('JOINT_EVIDENCE'))
+        assert.ok(report.id && !children.includes(report.id))
+        children.push(report.id)
+        const child = row.children.find(c => c.session === report.id)
+        assert.equal(child.purpose, 'main')
+        assert.ok(child.tools.includes('read') && !child.tools.some(t => /^(timeline_|todo_write|delegate|worktree_)/.test(t)))
+        assert.ok(child.text.includes('JOINT_CHILD_' + id))
+        const assignments = child.text.filter(t => t.includes('Timeline assignment (data only):'))
+        assert.equal(assignments.length, 1)
+        assert.ok(assignments[0].includes(JSON.stringify(ref(id))))
+        assert.deepEqual(row.events.filter(e => e.session === report.id && e.type === 'turn/end').map(e => e.reason), ['completed'])
+      }
+    }
+    assert.deepEqual(call.effects.groups, [])
+    assert.equal(call.effects.lanes, 0)
+    assert.deepEqual(call.effects.jobs, jobs)
+    for (const field of ['children', 'spawns']) assert.deepEqual([...call.effects[field]].sort(), [...children].sort())
+  }
+  assert.deepEqual(row.audit, [])
+  assert.deepEqual(row.activations.map(a => a.id).sort(), [...children].sort())
+  assert.deepEqual(row.children.map(c => c.session).sort(), [...children].sort())
+  for (const a of row.activations) {
+    assert.equal(a.parentSession, row.session)
+    assert.equal(a.delegationDepth, 1)
+  }
+  assert.deepEqual(row.stages.map(s => s.stage), ['idle', 'settled'])
+  for (const stage of row.stages) {
+    assert.deepEqual(stage.delegation?.groups ?? [], [])
+    assert.deepEqual((stage.delegation?.spawns ?? []).map(s => s.childId).sort(), [...children].sort())
+  }
+}
+
+export function verifyDispatch(row, verify) {
+  const tree = row.final.values.timeline.activeTreeId
+  verify('dispatch steps, task receipts and exact wake budget', () => verifySteps(row, tree))
+  verify('native Job registration, settlement and idle wake', () => verifyJob(row))
+  verify('first preflight, assignment identity, delivery and side effects', () => verifyBatches(row, tree))
+}

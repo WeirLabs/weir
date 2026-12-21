@@ -34,4 +34,4 @@ export const jointScripts = {
 export const notifyCase = name => ['plain', 'replace', 'stop', 'seed', 'exhaust', 'tree429', 'pause429', 'background', 'supervised'].includes(name)
 export const allowsTodo = name => ['coexist', 'switch', 'handoff'].includes(name)
 export const hasTimeline = name => !['mount', 'absent', 'retry', 'cancel', 'queued', 'native', 'timer', 'timer-cancel', 'fault'].includes(name)
-export const isRetry = name => (scripts[name] ?? jointScripts[name]).includes('429')
+export const isRetry = name => (scripts[name] ?? jointScripts[name] ?? []).includes('429')

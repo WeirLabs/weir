@@ -50,6 +50,7 @@ export function observeJoint(ctx, test, current, cut, requests, inbox) {
     events.push({ session: session.id, seq, type, at: elapsed(), reason: data.reason?.kind,
       source: data.source?.kind, messageId: type === 'user/message' ? data.id : undefined,
       callId: data.callId ?? data.message?.toolCallId, name: data.name,
+      ...(type.startsWith('job/') && { job: data }),
       ...(type === 'tool/result' && { error: data.message.isError === true }),
       ...(type === 'turn/end' && { status: data.reason.error?.status }) })
   })
@@ -61,6 +62,11 @@ export function observeJoint(ctx, test, current, cut, requests, inbox) {
     }
   })
   return {
+    effects() {
+      const { spawns, groups } = status('delegate') ?? { spawns: [], groups: [] }
+      return { children: activations.map(a => a.id), spawns: spawns.map(s => s.childId), groups: groups.map(g => g.name),
+        jobs: ctx.get('jobs').list(subject()).map(j => j.id), lanes: audit.filter(a => a.type === 'worktree/bind').length }
+    },
     status: () => status('todoDriver'),
     async *child(options) {
       const text = options.messages.map(m => textOf(m)).join('\n')

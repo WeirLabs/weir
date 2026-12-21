@@ -10,6 +10,8 @@ import { scripts, jointScripts, isRetry, todo, done, pull } from './script.mjs'
 import { observeJoint, assignment } from './joint.mjs'
 import { setTimeout as wait } from 'node:timers/promises'
 
+import { dispatch, dispatchCases } from './dispatch.mjs'
+import { textOf } from '../../src/message-text.js'
 import { exerciseControls } from './controls.mjs'
 
 import { retryProbe, message } from './retry.mjs'
@@ -38,7 +40,8 @@ function versions(ctx) {
 export function apply(ctx) {
   let agent, retry, owner, started = false
   const test = process.env.TIMELINE_CASE
-  const script = [...(scripts[test] ?? jointScripts[test])]
+  const dispatching = dispatchCases.includes(test)
+  const script = dispatching ? [] : [...(scripts[test] ?? jointScripts[test])]
   const resumeSessionId = process.env.TIMELINE_RESUME
   const joint = process.env.TIMELINE_JOINT === '1'
   const reports = [], requests = [], results = [], inbox = []
@@ -65,7 +68,7 @@ export function apply(ctx) {
   }
   ctx.on('tools/result', (exec, result) => {
     if (exec.agent !== agent) return
-    results.push({ id: exec.callId, root: exec.rootCallId, name: exec.name, args: exec.arguments, error: result.isError,
+    results.push({ ...(dispatching && exec.name === 'delegate' && { effects: probe.effects() }), id: exec.callId, root: exec.rootCallId, name: exec.name, args: exec.arguments, error: result.isError,
       value: result.value, failure: result.error, cut: cut(), ...(joint && { session: agent.id, cursor: agent.session.seq - 1 }) })
   })
   ctx.on('agent/inbox/inserted', payload => {
@@ -102,7 +105,12 @@ export function apply(ctx) {
     if (test === 'report' && index === 2) await wait(63_000)
     const filter = tool => test === 'mount' || /^(todo_write|timeline_.*|stop_continuation)$/.test(tool.name)
     const action = decide(options, index)
-    requests.push({ users: options.messages.filter(m => m.role === 'user' && inbox.some(i => i.id === m.id)).map(message), tools: options.tools.filter(filter).map(tool => tool.name).sort(),
+    const tool = options.messages.findLast(m => m.role === 'tool')
+    const delivery = dispatching && options.messages.flatMap(m => textOf(m).split('\n'))
+      .filter(line => line.startsWith('{"tree":') && line.includes('"child":')).map(line => JSON.parse(line))
+    requests.push({ ...(dispatching && { delivery }),
+      ...(dispatching && tool && tool.toolCallId === results.at(-1)?.id && { visible: { id: tool.toolCallId, text: textOf(tool) } }),
+      users: options.messages.filter(m => m.role === 'user' && inbox.some(i => i.id === m.id)).map(message), tools: options.tools.filter(filter).map(tool => tool.name).sort(),
       scoped: ctx.tools.getAll(agent).filter(filter).map(tool => tool.name).sort(),
       ...(joint && { session: agent.id, task: probe.status(), purpose: options.purpose ?? 'main',
         before: cut(), checkpoint: options.messages.filter(m => m.source?.kind === 'compact-checkpoint').map(m => m.id),
@@ -155,7 +163,9 @@ export function apply(ctx) {
           return agent
         }
         if (isRetry(test)) retry = retryProbe(ctx, agent, test, requests, cut, restore)
-        if (test === 'controls') {
+        if (dispatching) {
+          steps = await dispatch(test, { ctx, agent, cut, requests, results, inbox, enqueue })
+        } else if (test === 'controls') {
           steps = await exerciseControls({ ctx, agent, cut, requests, results, inbox,
             restore, enqueue })
         } else if (resumeSessionId) {

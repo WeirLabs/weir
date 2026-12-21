@@ -9,7 +9,7 @@ function projection(cut) {
   const { timeline, todos, plan } = cut.values
   return { asOfSeq: cut.asOfSeq, meta: cut.meta, values: { todos, plan, timeline: timeline && {
     activeTreeId: timeline.activeTreeId,
-    trees: timeline.trees.map(({ id, tasks }) => ({ id, tasks: tasks.map(({ id, status, note }) => ({ id, status, note })) })),
+    trees: timeline.trees.map(({ id, tasks }) => ({ id, tasks: tasks.map(({ id, status, note, parent }) => ({ id, status, note, parent })) })),
     annotations: timeline.annotations.map(({ target, control }) => ({ target, control })),
   } } }
 }
@@ -18,11 +18,12 @@ function resultRecord({ value, failure, cut, ...result }) {
   let data = value
   if (result.name === 'timeline_tasks' && value) {
     const r = value.receipt
-    data = { receipt: r && { tree: r.tree, tasks: r.tasks.map(({ id, status, note }) => ({ id, status, note })) } }
+    data = { receipt: r && { tree: r.tree, tasks: r.tasks.map(({ id, status, note, parent }) => ({ id, status, note, parent })) } }
   } else if (result.name === 'timeline_pull' && value) {
     const { tree, next } = JSON.parse(value.content)
     data = { content: JSON.stringify({ tree: { id: tree.id }, next }) }
   } else if (/^timeline_(read|reply)$/.test(result.name)) data = undefined
+  if (['bash', 'pwsh'].includes(result.name) && value) data = { kind: value.kind, jobId: value.jobId }
   if (result.name === 'worktree_land' && value) data = { lane: value.lane, state: value.state, merge: value.merge }
   if (result.name === 'worktree_open' && value) data = { lane: value.lane, state: value.state }
   return { ...result, failure: failure && { info: { code: failure.info?.code } }, value: data, cut: projection(cut) }
@@ -63,7 +64,7 @@ export function decode(scenario, records) {
   return rows
 }
 
-const uuid = /[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}|(?:tree|subagent|note)-[a-f\d]{16}/gi
+const uuid = /[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}|(?:tree|subagent|note|bash|pwsh)-[a-f\d]{16}/gi
 export function redact(records) {
   const aliases = new Map()
   function alias(key) {

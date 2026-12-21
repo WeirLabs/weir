@@ -46,3 +46,30 @@ for (const [group, name, label, mutate] of mutations) {
     assert.ok(failed.some(title => title.startsWith(`weir/${name}: ${label}`)), JSON.stringify(failed))
   })
 }
+
+test('dispatch replay requires every preset, original shell wake and joined worker evidence', () => {
+  const text = readFileSync(new URL('./fixtures/traces/timeline-dispatch/trace.jsonl', import.meta.url), 'utf8')
+  const replay = mutate => {
+    const records = text.trim().split('\n').map(JSON.parse)
+    const roots = records.filter(r => r.kind === 'timeline-root')
+    const weir = Object.fromEntries(roots.filter(r => r.preset === 'weir').map(r => [r.name, r]))
+    mutate(weir, records, roots)
+    const failed = []
+    byId('timeline-dispatch').assert({ records, code: 0, check: (title, ok) => { if (!ok) failed.push(title) } })
+    return failed
+  }
+  assert.deepEqual(replay(() => {}), [])
+  for (const [prefix, mutate] of [
+    ['complete isolated', (_, records, roots) => records.splice(records.indexOf(roots.find(r => r.preset === 'weir-creative')))],
+    ['complete isolated', (_, records, roots) => { roots[1].session = roots[0].session }],
+    ['weir/follow: Desktop target', ({ follow }) => { follow.versions[1].version = '0.3.0-rc.2' }],
+    ['weir/command: native Job', ({ command }) => { command.events = command.events.filter(e => e.type !== 'job/settled') }],
+    ['weir/command: native Job', ({ command }) => { command.events.find(e => e.type === 'job/settled').job.jobId = 'different' }],
+    ['weir/command: dispatch steps', ({ command }) => { command.inbox[2].source = 'weir-todo-driver' }],
+    ['weir/increment: first preflight', ({ increment }) => { increment.activations.pop() }],
+    ['weir/increment: first preflight', ({ increment }) => { increment.results[6].value.results[1].timeline.tasks = ['a'] }],
+    ['weir/boundary: first preflight', ({ boundary }) => { delete boundary.results[4].effects }],
+    ['weir/restart: first preflight', ({ restart }) => { restart.results[6].effects.groups.push('leaked') }],
+    ['weir/follow: first preflight', (_, records) => { records.find(r => r.delivery?.length).delivery.length = 0 }],
+  ]) assert.ok(replay(mutate).some(title => title.startsWith(prefix)), String(mutate))
+})

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { verifyControls, verifyFork, verifyRetry, verifyHandoff, verifyAssignment, verifySettlement } from './timeline-races.js'
 import { verifyDeliveryRace, verifyPauseDuringSummary } from './timeline-delivery.js'
+import { isDispatch, verifyDispatch } from './timeline-dispatch.js'
 import { checkSource } from '../spikes/timeline/check.mjs'
 
 const driver = 'weir-todo-driver'
@@ -74,7 +75,7 @@ function verifyCalls(row) {
     assert.ok(calls[i].seq <= result.cursor && result.cursor < results[i].seq)
     assert.equal(result.cursor, result.cut.asOfSeq)
     if (result.error) {
-      assert.ok(['replace', 'switch', 'controls'].includes(row.name))
+      assert.ok(isDispatch(row.name) || ['replace', 'switch', 'controls'].includes(row.name))
       continue
     }
     if (result.name === 'todo_write') {
@@ -87,7 +88,7 @@ function verifyCalls(row) {
       assert.ok(tree(result.cut))
       assert.notEqual(tree(admitted[i].before), tree(result.cut))
     }
-    if (result.name === 'timeline_tasks' && row.name !== 'controls') {
+    if (result.name === 'timeline_tasks' && row.name !== 'controls' && !isDispatch(row.name)) {
       const task = result.args.tasks[0]
       const receipt = result.value.receipt
       assert.equal(receipt.tree, tree(result.cut))
@@ -120,7 +121,7 @@ function verifyDelivery(row) {
     assert.ok(row.requests.some(q => q.session === session && q.users.some(m => m.id === id && m.text === text && m.source === source)))
   }
   for (const e of row.events) assert.ok(native.has(e.type), `Unexpected Session event: ${e.type}`)
-  if (!delegation.has(row.name) && !['land', 'partial'].includes(row.name)) {
+  if (!isDispatch(row.name) && !delegation.has(row.name) && !['land', 'partial'].includes(row.name)) {
     assert.deepEqual(row.children, [])
     assert.deepEqual(row.activations, [])
   }
@@ -131,7 +132,7 @@ function verifyDelivery(row) {
     const scope = JSON.parse(reminder.text.match(/\{"tree":.*\}/)?.[0] ?? 'null')
     const request = row.requests.find(q => q.users.some(u => u.id === reminder.id))
     assert.equal(scope.tree, tree(request.before))
-    const expected = row.name === 'controls' && row.steps.find(s => s.inputs > row.inbox.indexOf(reminder)).stage === 'take' ? ['a', 'b'] : ['a']
+    const expected = isDispatch(row.name) || row.name === 'controls' && row.steps.find(s => s.inputs > row.inbox.indexOf(reminder)).stage === 'take' ? ['a', 'b'] : ['a']
     assert.deepEqual(scope.tasks, expected)
   }
 }
@@ -189,6 +190,7 @@ export function verifyRoot(row, previous, verify) {
     assert.deepEqual(row.quiet.before, row.quiet.after)
     assert.deepEqual(row.quiet.after, { requests: row.requests.length, inbox: row.inbox.length })
   })
+  if (isDispatch(name)) return verifyDispatch(row, verify)
   if (Object.hasOwn(notices, name) && row.preset !== 'mirror') verify('OS delivery count and timing', () => verifyNotice(row))
   if (name === 'plain') verify('ordinary conversation remains independent of active tree', () => verifySource(row))
   else verify('effective task source after successful uptake', () => {
