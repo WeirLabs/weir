@@ -20,6 +20,7 @@ export function createTimelineEvidence(ctx, execution, receiptFor) {
     for (const assignment of assignments) pending.set(assignment, (pending.get(assignment) ?? 0) + 1)
     return () => {
       for (const assignment of assignments) {
+        delete assignment.pendingId
         if (pending.get(assignment) === 1) pending.delete(assignment)
         else pending.set(assignment, pending.get(assignment) - 1)
       }
@@ -32,9 +33,9 @@ export function createTimelineEvidence(ctx, execution, receiptFor) {
   let disposed = false
   const current = agent => !disposed && ctx.get('agents')?.get(agent.id) === agent
   function reason(parent, id) {
-    const row = parents.get(parent)?.get(id)
-    if (!row) return
-    const { assignment } = row
+    const assignment = parents.get(parent)?.get(id)?.assignment ??
+      [...(starting.get(parent)?.keys() ?? [])].find(item => item.pendingId === id)
+    if (!assignment) return
     return assignment.held ??= holdReason(assignment, readExecution(execution, 'assignmentFor', parent))
   }
   function observe(mount) {
@@ -44,7 +45,10 @@ export function createTimelineEvidence(ctx, execution, receiptFor) {
         const rows = parents.get(parent)
         if (!rows && !starting.has(parent)) return
         const live = withdrawn ? null : readExecution(execution, 'assignmentFor', parent)
-        for (const assignment of starting.get(parent)?.keys() ?? []) assignment.held ??= holdReason(assignment, live)
+        for (const assignment of starting.get(parent)?.keys() ?? []) {
+          assignment.held ??= holdReason(assignment, live)
+          if (assignment.pendingId && assignment.held) mount.hold(parent, assignment.pendingId, assignment.held)
+        }
         for (const row of rows?.values() ?? []) {
           const why = holdReason(row.assignment, live)
           if (!why) continue
@@ -151,6 +155,7 @@ export function createTimelineEvidence(ctx, execution, receiptFor) {
         prior.assignment.epoch === row.assignment.epoch && prior.assignment.ref.tasks.some(id => row.assignment.ref.tasks.includes(id)))
     }
     rows.set(row.id, row)
+    delete item.assignment.pendingId
     if (channel === 'continuable') {
       void started.result?.then(result => {
         if (!row.run) row.status = result.stopReason

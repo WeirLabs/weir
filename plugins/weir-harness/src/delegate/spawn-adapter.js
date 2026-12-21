@@ -155,6 +155,9 @@ export async function spawnGuardedChild(assignment, lane, deps) {
     }
     throw outcome.error
   }
+  // The coordinator can process turn/end during registration or while a
+  // sibling is still starting. This identity is for holds, not delivery.
+  if (lane.laneName === 'supervised' && assignment.timeline) assignment.timeline.pendingId = started.childId
   lane.beforeGuardAttach?.(started, target)
   if (assignment.laneGuard) {
     try {

@@ -688,3 +688,38 @@ for (const variant of ['spaces', 'completion', 'wrong note', 'wrong progress', '
     assert.equal(h.status().unresolved, false)
   }
 })
+
+for (const race of ['quiet', 'error', 'report', 'backoff', 'rollback']) test(`supervised pause before lane commit: ${race}`, async t => {
+  const h = setup(t), started = Promise.withResolvers(), gate = Promise.withResolvers()
+  const sent = [], rollbacks = []
+  const coordinator = createGroupCoordinator({ schedule() {}, sendTo(id) { sent.push(id) },
+    holdReason: id => h.evidence.reason(h.agent, id) })
+  t.after(coordinator.dispose)
+  t.after(h.evidence.observe({ hold(parent, id, why) { coordinator.hold(id, why) }, statusFor() {} }))
+  h.deps.coordinatorFor = () => coordinator
+  h.deps.lanes = () => ({ enabled: () => true, prepareBind: async () => ({
+    lane: { id: 'lane' }, spec: { laneId: 'lane' }, rollback() { rollbacks.push(true) },
+    commit(id) { started.resolve(id); return gate.promise },
+  }) })
+  const dispatch = h.run({ ...bound('a'), mode: 'continuable', worktree: 'lane' })
+  const id = await started.promise
+  if (race === 'backoff') await coordinator.onTurnEnd(id, { kind: 'error' })
+  control(h, 'pause', 'a')
+  if (race === 'report') coordinator.noteAssistantText(id, 'STATUS: completed\nREPORT: saved')
+  if (race !== 'backoff') await coordinator.onTurnEnd(id, race === 'error' ? { kind: 'error' } : completed)
+  assert.equal(h.delivery(), '')
+  if (race === 'rollback') {
+    gate.reject(new Error('commit failed'))
+    await assert.rejects(dispatch, /commit failed/)
+    assert.equal(h.evidence.reason(h.agent, id), undefined)
+    assert.equal(h.delivery(), '')
+    return
+  }
+  gate.resolve(); await dispatch
+  assert.deepEqual(sent, [])
+  assert.deepEqual(rollbacks, [])
+  const child = coordinator.memberOf(id)
+  assert.equal(child.status, race === 'report' ? 'completed' : 'blocked')
+  assert.match(child.report, race === 'report' ? /saved/ : /paused/)
+  assert.equal(child.retries, 0)
+})
