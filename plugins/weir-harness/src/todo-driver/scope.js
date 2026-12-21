@@ -353,7 +353,9 @@ export function createScope(ctx, agent, invalidate) {
     if (staleStep || cut.planning !== false || !def || def !== exec.definition || !exec.token || exec.name !== 'todo_write' && seen.has(exec.callId)) return
     if (exec.name !== 'todo_write') seen.add(exec.callId)
     if (calls.size) for (const other of calls.values()) other.conflict = true
-    calls.set(exec.token, { name: exec.name, id: exec.callId, args: exec.arguments, cut, writeCount, mode,
+    const accept = exec.name === 'timeline_tasks' && dispatch.goal
+      ? ctx.get('weirSupervisionEvidence')?.tasksUpdating?.(agent, describe(cut).assignment) : undefined
+    calls.set(exec.token, { name: exec.name, id: exec.callId, args: exec.arguments, cut, writeCount, mode, accept,
       step: exec.toolStep, definition: def, conflict: !!calls.size })
   }
   function finish(exec, result) {
@@ -389,7 +391,7 @@ export function createScope(ctx, agent, invalidate) {
     if (!changed?.size) return
     if (call.mode !== 'automatic') {
       if (call.mode === 'shell') dispatch.extend(before, tree, changed, false)
-      updated(after, tree, changed)
+      updated(after, call.accept, changed)
       return
     }
     // Control notifications have user provenance but no durable message-to-
@@ -457,7 +459,7 @@ export function createScope(ctx, agent, invalidate) {
       }
     }
     if (grant || !resumeRequests.size) dispatch.extend(before, tree, changed, !!previousGrant)
-    if (!grant) { updated(after, tree, changed); return }
+    if (!grant) { updated(after, call.accept, changed); return }
     // New decomposition may inherit membership, never a moved historical node.
     for (const id of changed.keys()) {
       if (before.tasks.has(id) || !tree.paths.has(id)) continue
@@ -466,14 +468,14 @@ export function createScope(ctx, agent, invalidate) {
       while (ancestor && !before.tasks.has(ancestor.id) && changed.has(ancestor.id)) ancestor = ancestor.parent
       if (ancestor ? grant.paths.has(ancestor.id) : grant.whole) grant.paths.set(id, path)
     }
-    updated(after, tree, changed)
+    updated(after, call.accept, changed)
     if ([...changed.keys()].some(id => grant.paths.has(id))) touch()
   }
-  function updated(after, tree, changed) {
+  function updated(after, accept, changed) {
     if (!dispatch.goal) return
     const { assignment } = describe(after)
     const ids = [...changed.keys()].filter(id => assignment.task?.(id)?.identity)
-    if (ids.length) ctx.get('weirSupervisionEvidence')?.tasksUpdated?.(agent, assignment, ids)
+    if (ids.length) accept?.(assignment, ids)
   }
   return { sample, inspect, guidance, step: () => { calls.clear(); sample(); staleStep = false }, begin, finish, reset, interrupt, newTurn, wrote: () => { writeCount++ },
     get goalEpoch() { return input ? dispatch.epoch : null },

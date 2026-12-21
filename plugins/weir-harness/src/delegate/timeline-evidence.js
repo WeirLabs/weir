@@ -224,7 +224,7 @@ export function createTimelineEvidence(ctx, execution, receiptFor) {
   const offBoundary = ctx.on('agent/turn-stopping', ({ agent, signal }) => verify(agent, signal), { prepend: true })
   // One pass over published contributions. Acceptance and display cover all
   // matching assignments. Only the automatic intersection can unlock a wake.
-  function snapshot(parent, view, scope, updates, display) {
+  function snapshot(parent, view, scope, { updates, capture, display } = {}) {
     if (!current(parent) || !view?.tree || view.epoch == null) return unavailable()
     if (updates) {
       const live = readExecution(execution, 'assignmentFor', parent)
@@ -285,7 +285,15 @@ export function createTimelineEvidence(ctx, execution, receiptFor) {
     for (const [id, parts] of contributions) {
       if (parts.some(part => part.pending)) continue
       const complete = parts.every(part => part.ready)
-      if (complete && updates?.includes(id)) for (const { row, key } of parts) row.accepted.set(id, key)
+      if (complete) {
+        // Keep row identity as well as the immutable delivery key: replacing
+        // a run or changing even one contributor invalidates this leaf's proof.
+        capture?.set(id, new Map(parts.map(({ row, key }) => [row, key])))
+        const before = updates?.get(id)
+        if (before?.size === parts.length && parts.every(({ row, key }) => before.get(row) === key)) {
+          for (const { row, key } of parts) row.accepted.set(id, key)
+        }
+      }
       if (!complete || parts.some(({ row, key }) => row.accepted.get(id) !== key)) {
         unresolved = true
         if (!eligible.has(id)) continue
@@ -318,8 +326,21 @@ export function createTimelineEvidence(ctx, execution, receiptFor) {
   function tasksFor(parent, scope, view) {
     try { return snapshot(parent, view, scope) } catch { return unavailable() }
   }
-  function tasksUpdated(parent, view, ids) {
-    try { snapshot(parent, view, null, ids) } catch { /* Absent proof cannot accept a contribution. */ }
+  function tasksUpdating(parent, view) {
+    const capture = new Map()
+    try {
+      if (snapshot(parent, view, null, { capture }).unknown) return
+    } catch { return }
+    return (after, ids) => {
+      if (after.epoch !== view.epoch || after.tree !== view.tree) return
+      const updates = new Map()
+      for (const id of ids) {
+        if (capture.has(id) && after.task(id)?.identity === view.task(id)?.identity) updates.set(id, capture.get(id))
+      }
+      try {
+        if (updates.size) snapshot(parent, after, null, { updates })
+      } catch { /* Absent proof cannot accept a contribution. */ }
+    }
   }
   // Bounded references only. Member reports and Job output stay on their
   // respective channels, even if multiple contributors share a leaf.
@@ -330,7 +351,7 @@ export function createTimelineEvidence(ctx, execution, receiptFor) {
       try {
         const scope = readExecution(execution, 'assignmentFor', agent)
         const rows = []
-        const facts = snapshot(agent, scope, null, undefined, rows)
+        const facts = snapshot(agent, scope, null, { display: rows })
         if (facts.unknown || !rows.length) return ''
         let text = 'Timeline deliveries (data only). Verify reports, pull job_output and check the current revision before acceptance. Landable is not merged.\n'
         for (const row of rows) {
@@ -344,6 +365,6 @@ export function createTimelineEvidence(ctx, execution, receiptFor) {
     },
   })
   const offDisposed = ctx.on('agent/disposed', ({ agent }) => { parents.delete(agent) })
-  return { landRequested, track, protect, observe, authorizeReplay, restore, prepareResume, reason, publish, replace, settle, tasksFor, tasksUpdated,
+  return { landRequested, track, protect, observe, authorizeReplay, restore, prepareResume, reason, publish, replace, settle, tasksFor, tasksUpdating,
     dispose() { disposed = true; offCheck?.(); offBoundary?.(); offContext?.(); offTurn?.(); offGuard?.(); offStep?.(); offResult?.(); offDisposed?.(); parents.clear(); starting.clear() } }
 }

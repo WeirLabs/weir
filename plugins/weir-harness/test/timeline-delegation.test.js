@@ -149,7 +149,8 @@ function mounted(t, options = {}) {
   const call = (name, args) => registered[name].execute(args, { agent: parent })
   return { ...surface, ctx, services, sent, jobs, pending, scope, call, withdraw, guards, contexts, run: args => call('delegate', args),
     change: () => listeners.forEach(fn => fn(parent)), facts: () => evidence.tasksFor(parent, scope, services.weirTaskExecution.assignmentFor(parent)),
-    update: ids => evidence.tasksUpdated(parent, services.weirTaskExecution.assignmentFor(parent), ids), evidence }
+    beginUpdate: () => evidence.tasksUpdating(parent, services.weirTaskExecution.assignmentFor(parent)),
+    update(ids, accept = this.beginUpdate()) { accept?.(services.weirTaskExecution.assignmentFor(parent), ids) }, evidence }
 }
 
 test('publication, not reservation, establishes ownership; all matching contributors must deliver', async t => {
@@ -314,12 +315,14 @@ test('a later turn of a continuable supersedes a prior delivery, not a newer run
   agent.status = 'idle'
   h.update(['a'])
   assert.deepEqual(h.facts().waiting, [])
+  const accept = h.beginUpdate()
   agent.status = 'running'
   h.handlers['session/event'](agent.session, { type: 'turn/start', data: { turn: 2 } })
   assert.deepEqual(h.facts().waiting, ['a'])
   end(h, agent, 'completed', 'old delivery', 1)
   assert.deepEqual(h.facts().waiting, ['a'])
   end(h, agent, 'completed', 'new delivery', 2)
+  h.update(['a'], accept)
   assert.deepEqual(h.facts().review, ['a'])
 })
 
@@ -616,4 +619,16 @@ test('queued user input still fences a previously bound escalation', async t => 
   d.insert({ id: 'notice', source: { kind: 'user' } })
   assert.match((await h.escalate()).result, /first findings\nEscalation withheld/)
   assert.equal(h.spawned.length, 1)
+})
+
+
+test('a new contributor during an update requires fresh acceptance of the whole leaf', async t => {
+  const h = mounted(t)
+  await h.run({ ...item, timeline: ref('a') })
+  const accept = h.beginUpdate()
+  await h.run({ ...item, timeline: ref('a') })
+  h.update(['a'], accept)
+  assert.deepEqual(h.facts().review, ['a'])
+  h.update(['a'])
+  assert.deepEqual(h.facts().review, [])
 })

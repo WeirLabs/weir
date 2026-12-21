@@ -324,8 +324,10 @@ test('dispatch-only job requires a completed matching pull and a later successfu
   await assert.rejects(h.run(bound('a')), /STALE_REQUEST/)
   h.patch([{ id: 'a', status: 'done' }])
   assert.equal(h.status().unresolved, true)
-  h.events['tools/result']({ name: 'job_output', agent: h.agent, arguments: { job_id: job.id } },
+  const pull = () => h.events['tools/result']({ name: 'job_output', agent: h.agent, arguments: { job_id: job.id } },
     { isError: false, value: { job, text: 'verified' } })
+  h.patch([{ id: 'a', note: 'before pull' }], { beforeResult: pull })
+  assert.equal(h.status().unresolved, true)
   h.patch([{ id: 'a', note: 'rejected' }], { failed: true })
   assert.equal(h.status().unresolved, true)
   h.patch([{ id: 'a', note: 'verified' }])
@@ -372,7 +374,9 @@ test('supervised settlement needs verified completion before a later matching up
   h.patch([{ id: 'a', note: 'not ready' }])
   assert.equal(h.status().unresolved, true)
   coordinator.noteAssistantText(members[0].id, 'STATUS: completed\nREPORT: verified')
-  await coordinator.onTurnEnd(members[0].id, completed)
+  h.patch([{ id: 'a', note: 'before settlement' }], { beforeResult() {
+    void coordinator.onTurnEnd(members[0].id, completed)
+  } })
   assert.equal(h.status().unresolved, true)
   h.patch([{ id: 'a', status: 'done' }])
   assert.equal(h.status().unresolved, false)
@@ -501,6 +505,9 @@ test('an older async writer check cannot replace a newer rejected revision', asy
   h.patch([{ id: 'a', status: 'done' }]); assert.equal(h.status().unresolved, true)
   assert.match(h.delivery(), /stale/)
   lanes.probeDelivery = async () => ledger
+  await verify()
+  h.patch([{ id: 'a', note: 'previous revision' }], { beforeResult() { ledger.tree = 'changed' } })
+  assert.equal(h.status().unresolved, true)
   await verify(); h.patch([{ id: 'a', note: 'verified' }])
   assert.equal(h.status().unresolved, false)
   h.evidence.landRequested(h.agent, 'lane', ledger.child)

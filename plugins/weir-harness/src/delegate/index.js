@@ -106,7 +106,7 @@ const apply = (ctx, config = {}) => {
   ctx.reflect?.provide?.('weirSupervisionEvidence', {
     childStatusFor: mount.childStatusFor,
     tasksFor: timeline.tasksFor,
-    tasksUpdated: timeline.tasksUpdated,
+    tasksUpdating: timeline.tasksUpdating,
     landRequested: timeline.landRequested,
   })
 
