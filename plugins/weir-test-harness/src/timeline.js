@@ -25,7 +25,7 @@ const expectedCases = {
   'timeline-controls': 'controls seed restore',
   'timeline-retries': 'retry native queued cancel tree429 pause429 swap exhaust',
   'timeline-coordination': 'foreground background continuable supervised lane handoff race pauseCompact partial land',
-  'timeline-dispatch': 'follow query increment command unrelated boundary restart baseline receipt',
+  'timeline-dispatch': 'follow query increment command unrelated boundary restart baseline receipt collect',
 }
 function keys(id) {
   const roots = id === 'timeline-plain' ? ['plain'] : ['weir', 'weir-creative', 'mirror']

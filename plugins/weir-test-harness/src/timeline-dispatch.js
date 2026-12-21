@@ -7,6 +7,7 @@ const take = 'timeline_tasks text text '
 const review = 'delegate timeline_pull timeline_tasks text'
 const expected = {
   follow: [take + review, ['ab'], ['ab', 'a']],
+  collect: [take + 'delegate text job_output timeline_pull timeline_tasks text', ['a'], ['ab', 'a']],
   query: [take + 'timeline_read timeline_read error', [], ['ab']],
   increment: ['timeline_tasks timeline_tasks timeline_tasks timeline_tasks ' + review, ['acdb'], ['a', 'c', 'd', 'b', 'abc']],
   command: ['timeline_tasks shell text job_output timeline_tasks ' + review, ['ac'], ['a', 'c', 'a']],
@@ -76,10 +77,10 @@ function verifySteps(row, tree) {
   assert.equal(index, results.length)
   assert.deepEqual(results.filter(r => r.name === 'timeline_tasks').map(r => r.args.tasks.map(t => t.id).join('')), ['gab', ...writes])
   assert.deepEqual(tasks(row.final), tasks(results.at(-1).cut))
-  const shell = ['command', 'unrelated'].includes(name)
+  const background = ['command', 'unrelated', 'collect'].includes(name)
   const sources = ['user', 'user']
   if (sequence.startsWith(take)) sources.push('weir-todo-driver', 'user')
-  if (shell) sources.push('tool-jobs')
+  if (background) sources.push('tool-jobs')
   if (['restart', 'boundary'].includes(name)) sources.push('user')
   assert.deepEqual(inbox.map(m => m.source), sources)
   assert.deepEqual(inbox.map(m => m.target), sources.map(s => s === 'weir-todo-driver' ? 'nextStep' : 'nextTurn'))
@@ -98,7 +99,7 @@ function verifySteps(row, tree) {
     assert.equal(requests.findIndex(q => q.users.some(u => u.id === inbox[3].id)), 6)
     assert.deepEqual(tasks(requests[6].before), tasks(results[2].cut))
   }
-  const unfinished = { follow: 'b', increment: 'd', command: 'c', boundary: 'c' }[name]
+  const unfinished = { follow: 'b', collect: 'b', increment: 'd', command: 'c', boundary: 'c' }[name]
   if (unfinished) assert.equal(task(row.final, unfinished).status, unfinished === 'b' ? 'pending' : 'active')
   if (!['query', 'unrelated'].includes(name)) assert.equal(task(row.final, 'a').status, 'done')
   if (name === 'query') {
@@ -123,37 +124,73 @@ function verifySteps(row, tree) {
 
 function verifyJob(row) {
   const events = row.events.filter(e => e.type.startsWith('job/'))
-  if (!['command', 'unrelated'].includes(row.name)) return assert.deepEqual(events, [])
-  const shell = row.results.find(r => ['bash', 'pwsh'].includes(r.name))
+  const collect = row.name === 'collect'
+  if (!collect && !['command', 'unrelated'].includes(row.name)) return assert.deepEqual(events, [])
+  const start = row.results.find(r => collect ? r.name === 'delegate' : ['bash', 'pwsh'].includes(r.name))
   const output = row.results.find(r => r.name === 'job_output')
-  const { jobId } = shell.value
+  assert.equal(start.error, false, visible(row, start))
+  const jobId = collect ? start.value.jobs[0].job_id : start.value.jobId
   assert.ok(jobId)
-  assert.equal(shell.args.run_in_background, true)
-  assert.equal(shell.value.kind, 'background')
+  assert.equal(start.args.run_in_background, true)
+  if (!collect) assert.equal(start.value.kind, 'background')
   assert.deepEqual(events.map(e => e.type), ['job/registered', 'job/settled'])
   const [registered, settled] = events
   for (const e of events) {
     assert.equal(e.session, row.session)
     assert.equal(e.job.owner, row.session)
     assert.equal(e.job.jobId, jobId)
-    assert.equal(e.job.kind, shell.name)
-    assert.equal(e.job.toolCall.callId, shell.id)
+    assert.equal(e.job.kind, collect ? 'subagent' : start.name)
+    if (!collect) assert.equal(e.job.toolCall.callId, start.id)
   }
   assert.equal(settled.job.status, 'completed')
   assert.equal(settled.job.cause, 'producer')
-  const wake = row.inbox[2]
+  const wake = row.inbox.at(-1)
   const msg = owner(row, 'user/message').find(e => e.messageId === wake.id)
-  const idle = owner(row, 'turn/end')[1], next = owner(row, 'turn/start')[2]
+  assert.equal(msg.source, 'tool-jobs')
+  const idle = owner(row, 'turn/end').at(-2), next = owner(row, 'turn/start').at(-1)
   assert.ok(registered.seq < idle.seq && idle.seq < settled.seq && settled.seq < next.seq && next.seq < msg.seq)
   assert.ok(msg.seq < owner(row, 'tool/call').find(e => e.callId === output.id).seq)
   assert.ok(wake.text.includes(jobId))
   assert.equal(output.args.job_id, jobId)
   assert.equal(output.value.job.id, jobId)
   assert.equal(output.value.job.status, 'completed')
+  if (collect) {
+    const end = row.events.find(e => e.session === row.activations[0].id && e.type === 'turn/end')
+    assert.ok(row.events.indexOf(idle) < row.events.indexOf(end) && row.events.indexOf(end) < row.events.indexOf(settled))
+    assert.equal(row.requests.findIndex(q => q.users.some(u => u.id === wake.id)), 8)
+    assert.equal(output.value.job.kind, 'subagent')
+    assert.match(output.value.text, /JOINT_EVIDENCE/)
+    assert.match(visible(row, output), /JOINT_EVIDENCE/)
+    return
+  }
   assert.equal(output.value.text.trim(), 'SHELL_MARKER')
   assert.match(visible(row, output), /SHELL_MARKER/)
 }
 
+function verifyAcceptance(row, tree) {
+  const { requests, task: final } = row
+  assert.equal(row.activations.length, 1, 'expected one background worker')
+  const child = row.activations[0].id
+  const job = owner(row, 'job/registered')[0].job.jobId
+  for (const stage of row.stages) {
+    assert.deepEqual(stage.delegation.spawns, [{ childId: child, lane: 'one-shot', jobId: job }])
+    assert.equal(stage.task.unresolved, false)
+  }
+  // The prompt retains earlier delivery snapshots. Only the newest one reflects the pull.
+  for (const index of [8, 9, 10]) {
+    const q = requests[index]
+    assert.deepEqual(q.delivery.at(-1), { tree, task: 'a', child, job, status: 'completed', pull: index === 8 })
+    assert.equal(task(q.before, 'a').status, 'active')
+    assert.equal(q.task.unresolved, true)
+  }
+  assert.equal(task(row.final, 'a').note, 'Verified report')
+  assert.equal(requests[11].task.unresolved, false)
+  assert.equal(final.unresolved, false)
+  for (const state of [...requests.slice(6).map(q => q.task), final]) {
+    assert.equal(state.retrying, false)
+    assert.equal(state.retryCount, 0)
+  }
+}
 function verifyBatches(row, tree) {
   const calls = row.results.filter(r => r.name === 'delegate')
   const batches = expected[row.name][1]
@@ -175,33 +212,41 @@ function verifyBatches(row, tree) {
       assert.match(text.replace(reason, ''), actions[reason])
       assert.ok(!text.includes(tree))
     } else {
-      assert.equal(call.value.background, false)
-      assert.equal(call.value.results.length, ids.length)
+      const background = row.name === 'collect'
+      assert.equal(call.value.background, background)
+      const reports = background ? call.value.jobs : call.value.results
+      assert.equal(reports.length, ids.length)
       for (const [j, id] of ids.entries()) {
         assert.ok(['active', 'pending'].includes(task(call.cut, id).status))
-        const report = call.value.results[j]
-        assert.equal(report.status, 'completed')
+        const report = reports[j]
         assert.deepEqual(report.timeline, ref(id))
-        assert.match(report.text, /JOINT_EVIDENCE/)
-        const request = row.requests.find(q => q.visible?.id === call.id)
-        assert.equal(request.delivery.filter(d => d.tree === tree && d.task === id && d.child === report.id && d.status === 'completed').length, 1)
-        assert.ok(text.includes(JSON.stringify(ref(id))) && text.includes('JOINT_EVIDENCE'))
-        assert.ok(report.id && !children.includes(report.id))
-        children.push(report.id)
-        const child = row.children.find(c => c.session === report.id)
+        if (!background) {
+          assert.equal(report.status, 'completed')
+          assert.match(report.text, /JOINT_EVIDENCE/)
+          const request = row.requests.find(q => q.visible?.id === call.id)
+          assert.equal(request.delivery.filter(d => d.tree === tree && d.task === id && d.child === report.id && d.status === 'completed').length, 1)
+          assert.ok(text.includes('JOINT_EVIDENCE'))
+        } else assert.ok(text.includes(report.job_id))
+        assert.ok(text.includes(JSON.stringify(ref(id))))
+        const childId = background ? row.activations[0].id : report.id
+        assert.ok(childId && !children.includes(childId))
+        children.push(childId)
+        const child = row.children.find(c => c.session === childId)
         assert.equal(child.purpose, 'main')
         assert.ok(child.tools.includes('read') && !child.tools.some(t => /^(timeline_|todo_write|delegate|worktree_)/.test(t)))
         assert.ok(child.text.includes('JOINT_CHILD_' + id))
         const assignments = child.text.filter(t => t.includes('Timeline assignment (data only):'))
         assert.equal(assignments.length, 1)
         assert.ok(assignments[0].includes(JSON.stringify(ref(id))))
-        assert.deepEqual(row.events.filter(e => e.session === report.id && e.type === 'turn/end').map(e => e.reason), ['completed'])
+        assert.deepEqual(row.events.filter(e => e.session === childId && e.type === 'turn/end').map(e => e.reason), ['completed'])
       }
     }
     assert.deepEqual(call.effects.groups, [])
     assert.equal(call.effects.lanes, 0)
     assert.deepEqual(call.effects.jobs, jobs)
-    for (const field of ['children', 'spawns']) assert.deepEqual([...call.effects[field]].sort(), [...children].sort())
+    assert.deepEqual([...call.effects.spawns].sort(), [...children].sort())
+    // Background registration precedes asynchronous activation on RC4.
+    if (row.name !== 'collect' || call.effects.children.length) assert.deepEqual([...call.effects.children].sort(), [...children].sort())
   }
   assert.deepEqual(row.audit, [])
   assert.deepEqual(row.activations.map(a => a.id).sort(), [...children].sort())
@@ -222,4 +267,5 @@ export function verifyDispatch(row, verify) {
   verify('dispatch steps, task receipts and exact wake budget', () => verifySteps(row, tree))
   verify('native Job registration, settlement and idle wake', () => verifyJob(row))
   verify('first preflight, assignment identity, delivery and side effects', () => verifyBatches(row, tree))
+  if (row.name === 'collect') verify('dispatch-only acceptance after native job output', () => verifyAcceptance(row, tree))
 }

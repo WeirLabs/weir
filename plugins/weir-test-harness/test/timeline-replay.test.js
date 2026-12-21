@@ -88,6 +88,8 @@ test('dispatch replay requires every preset, original shell wake and joined work
     ['weir/command: native Job', ({ command }) => { command.events = command.events.filter(e => e.type !== 'job/settled') }],
     ['weir/command: native Job', ({ command }) => { command.events.find(e => e.type === 'job/settled').job.jobId = 'different' }],
     ['weir/command: dispatch steps', ({ command }) => { command.inbox[2].source = 'weir-todo-driver' }],
+    ['weir/collect: dispatch-only acceptance', ({ collect }) => { collect.task.unresolved = true }],
+    ['weir/collect: native Job', ({ collect }) => { collect.results.find(r => r.name === 'job_output').args.job_id = 'different' }],
     ['weir/increment: first preflight', ({ increment }) => { increment.activations.pop() }],
     ['weir/increment: first preflight', ({ increment }) => { increment.results[6].value.results[1].timeline.tasks = ['a'] }],
     ['weir/boundary: first preflight', ({ boundary }) => { delete boundary.results[4].effects }],
