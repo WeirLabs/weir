@@ -20,8 +20,8 @@ import { join } from 'node:path'
 import process from 'node:process'
 import { EVENTS, PROTOCOL, validateFrame } from './protocol.js'
 
-/** Idle window before a client-less daemon exits. */
-export const DEFAULT_IDLE_MS = 60_000
+/** Desktop uses its own executable for the broker. The Windows updater waits only 10s for it to exit. */
+export const DEFAULT_IDLE_MS = 2_000
 /** Period of the memory-reclaiming sweep. */
 export const DEFAULT_SWEEP_MS = 30_000
 

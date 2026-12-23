@@ -7,7 +7,7 @@
 //
 // Environment:
 //   WEIR_EDITLOCKD_SOCKET    endpoint address (default: defaultSocketPath())
-//   WEIR_EDITLOCKD_IDLE_MS   idle window before self-exit (default 60000)
+//   WEIR_EDITLOCKD_IDLE_MS   idle window before self-exit (default 2000)
 //   WEIR_EDITLOCKD_SWEEP_MS  memory-reclaim period (default 30000)
 //
 // The process ends in exactly two ways: SIGTERM/SIGINT (close, then exit 0), or

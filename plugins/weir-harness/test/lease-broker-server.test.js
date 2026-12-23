@@ -72,15 +72,16 @@ async function waitFor(predicate, label, ms = 4_000) {
  * @param {{ after: (fn: () => void) => void }} t node:test context (cleanup hook)
  * @param {{ idleMs?: number, sweepMs?: number, env?: Record<string, string>, dir?: string, socketPath?: string }} [options]
  */
-function startDaemon(t, { idleMs = 5_000, sweepMs = 100, env = {}, dir: givenDir, socketPath: givenSocket } = {}) {
+function startDaemon(t, { idleMs, sweepMs = 100, env = {}, dir: givenDir, socketPath: givenSocket } = {}) {
   const owned = givenDir === undefined && givenSocket === undefined
   const dir = givenDir ?? (givenSocket === undefined ? mkdtempSync(join(tmpdir(), 'weir-lease-broker-')) : dirname(givenSocket))
-  const socketPath = givenSocket ?? join(dir, 'broker.sock')
+  const socketPath = givenSocket ?? (process.platform === 'win32' ? defaultSocketPath({ homedir: dir }) : join(dir, 'broker.sock'))
   const child = spawn(process.execPath, [ENTRY], {
     env: {
       ...process.env,
       WEIR_EDITLOCKD_SOCKET: socketPath,
-      WEIR_EDITLOCKD_IDLE_MS: String(idleMs),
+      // Omit inherited overrides so the entry point uses its production default.
+      WEIR_EDITLOCKD_IDLE_MS: idleMs === undefined ? undefined : String(idleMs),
       WEIR_EDITLOCKD_SWEEP_MS: String(sweepMs),
       ...env,
     },
@@ -470,30 +471,61 @@ describe('lease broker server: release facts', () => {
 })
 
 describe('lease broker server: process lifetime', () => {
-  it('exits on its own after the idle window with no client', async (t) => {
-    const daemon = startDaemon(t, { idleMs: 250 })
+  it('exits by default before the Windows updater deadline after the last client leaves', async (t) => {
+    const daemon = startDaemon(t)
     await daemon.ready
     const client = await greet(t, daemon.socketPath)
     expect((await client.request({ op: 'acquire', owner: OWNER_A, scope: SCOPE, paths: [P('a')] })).ok).toBe(true)
     await client.close()
-    const { code } = await withTimeout(daemon.exited, 8_000, 'idle self-exit')
-    expect(code).toBe(0)
+    // Desktop runs this script with its own executable. The installer waits only 10s.
+    const exit = await withTimeout(daemon.exited, 6_000, 'default idle exit after disconnect')
+    expect(exit).toEqual({ code: 0, signal: null })
+    expect(existsSync(daemon.socketPath)).toBe(false)
   })
 
-  it('never exits while a client is connected, and keeps its leases', async (t) => {
+  it('also exits by default if the initiating client never connects', async (t) => {
+    const daemon = startDaemon(t)
+    await daemon.ready
+    const exit = await withTimeout(daemon.exited, 6_000, 'default idle exit after startup')
+    expect(exit).toEqual({ code: 0, signal: null })
+    expect(existsSync(daemon.socketPath)).toBe(false)
+  })
+
+  it('keeps the remaining client and its retained lease alive when the first client leaves', async (t) => {
     const daemon = startDaemon(t, { idleMs: 250 })
     await daemon.ready
+    const first = await greet(t, daemon.socketPath)
     const client = await greet(t, daemon.socketPath)
     expect((await client.request({ op: 'acquire', owner: OWNER_A, scope: SCOPE, paths: [P('a')] })).ok).toBe(true)
+    const hold = await client.request({ op: 'hold', owner: OWNER_A, paths: [P('a')], minutes: 5 })
+    expect(hold.ok).toBe(true)
+    expect(hold.held[0].holdUntil).toBeGreaterThan(0)
+    await first.close()
 
     // Several idle windows pass; the connection is the only thing keeping it up.
     await delay(900)
     expect(daemon.child.exitCode).toBeNull()
-    expect((await client.request({ op: 'status' })).leases).toHaveLength(1)
+    const status = await client.request({ op: 'status' })
+    expect(status.leases).toHaveLength(1)
+    expect(status.leases[0]).toMatchObject({ path: P('a'), owner: OWNER_A, holdUntil: hold.held[0].holdUntil })
 
     await client.close()
-    const { code } = await withTimeout(daemon.exited, 8_000, 'exit after the last client left')
-    expect(code).toBe(0)
+    // A short explicit override must still take precedence over the 2s default.
+    const exit = await withTimeout(daemon.exited, 1_500, 'exit after the last client left')
+    expect(exit).toEqual({ code: 0, signal: null })
+  })
+
+  it('cancels a pending idle exit when another client reconnects', async (t) => {
+    const daemon = startDaemon(t, { idleMs: 750 })
+    await daemon.ready
+    const first = await greet(t, daemon.socketPath)
+    await first.close()
+    const next = await greet(t, daemon.socketPath)
+    await delay(1_000)
+    expect((await next.request({ op: 'status' })).ok).toBe(true)
+    await next.close()
+    const exit = await withTimeout(daemon.exited, 6_000, 'idle exit after reconnect')
+    expect(exit).toEqual({ code: 0, signal: null })
   })
 
   it('shuts down on SIGTERM with exit code 0', async (t) => {
