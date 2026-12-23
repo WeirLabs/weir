@@ -2,7 +2,7 @@
 
 # Weir · DeepSeek Harness 的编程智能体预设
 
-[![版本 3.2.1](https://img.shields.io/badge/Weir-3.2.1-ccff00?labelColor=1c1d20)](https://www.npmjs.com/package/weir-harness) [![许可 MIT](https://img.shields.io/badge/License-MIT-ecece6?labelColor=1c1d20)](LICENSE)
+[![版本 3.2.2](https://img.shields.io/badge/Weir-3.2.2-ccff00?labelColor=1c1d20)](https://www.npmjs.com/package/weir-harness) [![许可 MIT](https://img.shields.io/badge/License-MIT-ecece6?labelColor=1c1d20)](LICENSE)
 
 你说清想改什么，Weir 负责排查问题、按需分工、跟进改动并核对结果。**你不用盯着每一步，重要的决定由你来做。**
 
@@ -13,10 +13,10 @@
 ### 安装
 
 1. 打开 DeepSeek Harness（DSH）桌面应用，进入**插件管理 → 添加插件**。
-2. 输入 `weir-harness@3.2.1`，点击**安装**。如果提示需要重启，完全退出并重新打开 DSH。
+2. 输入 `weir-harness@3.2.2`，点击**安装**。如果提示需要重启，完全退出并重新打开 DSH。
 3. 在预设选择器中选 **Weir**，新建会话。默认配置即可使用，无需克隆仓库或另外配置委派模型。
 
-Weir 3.2.1 的安装范围为 `>=0.3.0-rc.1 <0.4.0-0`，已在 macOS arm64 的 DSH `0.3.0-rc.4` CLI 上通过无界面集成测试。
+Weir 3.2.2 的安装范围为 `>=0.3.0-rc.1 <0.4.0-0`，已在 macOS arm64 的 DSH `0.3.0-rc.4` CLI 上通过无界面集成测试。
 
 **仍用 DSH 0.2.2？** 最后兼容版是 `weir-harness@2.7.6`（实测至 RC 5）。要用 Weir 3.x，请先升级 DSH。
 
@@ -26,7 +26,7 @@ Weir 3.2.1 的安装范围为 `>=0.3.0-rc.1 <0.4.0-0`，已在 macOS arm64 的 D
 将 `<profile>` 替换为你在 DSH 中使用的配置名称：
 
 ```sh
-dsh plugin --profile <profile> add weir-harness@3.2.1
+dsh plugin --profile <profile> add weir-harness@3.2.2
 ```
 
 DSH 0.2.1 和 0.2.0 的最后兼容版分别是 `weir-harness@2.1.3` 和 `weir-harness@1.2.1`。安装前请查[兼容矩阵](docs/compatibility.md)，将命令中的包名和版本一起替换。

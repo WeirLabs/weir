@@ -6,7 +6,7 @@ Weir 是 DeepSeek Harness（DSH）的编程智能体预设。你说清想改什�
 
 ## 安装
 
-1. 在 DSH 桌面应用的**插件管理 → 添加插件**中输入 `weir-harness@3.2.1`，点击**安装**。
+1. 在 DSH 桌面应用的**插件管理 → 添加插件**中输入 `weir-harness@3.2.2`，点击**安装**。
 2. 如提示重启，完全退出并重新打开 DSH。选择 **Weir** 预设，新建会话。
 3. 打开自己的项目，说说你遇到的问题。比如，做平台跳跃游戏时可以这样问：
 
@@ -17,7 +17,7 @@ Weir 是 DeepSeek Harness（DSH）的编程智能体预设。你说清想改什�
 也可用终端安装。先将 `<profile>` 换成实际使用的 DSH 配置名称：
 
 ```sh
-dsh plugin --profile <profile> add weir-harness@3.2.1
+dsh plugin --profile <profile> add weir-harness@3.2.2
 ```
 
 安装范围为 `>=0.3.0-rc.1 <0.4.0-0`。本版已在 macOS arm64 的 DSH `0.3.0-rc.4` CLI 上通过无界面集成测试。DSH 0.2.2 线最后兼容 `weir-harness@2.7.6`（实测至 RC 5）。要安装 Weir 3.x，请先升级 DSH。更早版本见[兼容矩阵](https://github.com/WeirLabs/weir/blob/main/docs/compatibility.md)。
