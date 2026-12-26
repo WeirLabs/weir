@@ -16,7 +16,8 @@
 //      happens before the fence release and before the step-6 response.
 //   6. Send the response: accepted revision, effective sets, unresolved
 //      warnings and a drain snapshot taken at send time (never awaited).
-// Audit and notification are scheduled best-effort after the response; their
+// The response waits for notice persistence, not for best-effort audit or
+// response-bus delivery. A side-effect
 // failure never rolls back accepted policy. Commands and audit logs are not
 // commit evidence: durable acceptance is only the store record.
 // Tasks 4.6 gate capability calls on the fence and the authority snapshot
@@ -63,8 +64,8 @@ export const APPLY_AUDIT_TYPE = AUDIT_TYPES.capabilityApply
  * - 'blocked': the record cannot vouch either way — blocking is maintained.
  * The query never claims a cancellation succeeded and never fabricates a
  * rollback: 'not-committed' describes proven absence, not a revert.
- * @typedef {{ status: 'found', revision: number, receipt: unknown, applied: { skills: unknown[], mcpServers: string[] }, recovery?: 'published'|'not-committed'|'blocked' }
- *   | { status: 'not-found', revision: number|null, recovery?: 'published'|'not-committed'|'blocked' }
+ * @typedef {{ status: 'found', revision: number, receipt: unknown, applied: { skills: unknown[], mcpServers: string[] }, warnings?: string[], recovery?: 'published'|'not-committed'|'blocked' }
+ *   | { status: 'not-found', revision: number|null, warnings?: string[], recovery?: 'published'|'not-committed'|'blocked' }
  *   | { status: 'rejected', reason: string }} ReceiptQueryResult
  */
 
@@ -200,7 +201,7 @@ export function digestApplyRequest(normalized) {
  *   verifyContent?: (candidate: unknown) => Promise<void> | void,
  *   audit?: (session: { id?: string }, type: string, data?: unknown) => void,
  *   notify?: (response: unknown) => unknown,
- *   onAccepted?: (sessionId: string, delta: { added: string[], removed: string[] }, info: { revision: number }) => void,
+ *   onAccepted?: (sessionId: string, delta: { added: string[], removed: string[] }, info: { revision: number }) => Promise<unknown>,
  *   invalidate?: (sessionId: string, presetId: string) => void,
  *   publishSnapshot?: (sessionId: string, snapshot: { revision: number, skills: unknown[], mcpServers: string[] }) => void,
  *   warn?: (message: string) => void,
@@ -232,7 +233,7 @@ export function createApplyEngine(options) {
    * write whose fence was lost before publication), otherwise the transaction-
    * start store read (the commit threw or its outcome is unknown: this process
    * never observed the locked record, so no committed-over proof exists).
-   * @type {Map<string, { lease: { release(): void }, requestId: string, prepared: { handles: unknown[], identities: unknown[], view: unknown }, payload: unknown, basisSets: { skills: unknown[], mcpServers: string[] }, drainHandle: { abort(): void } | null, viewOptions: unknown }>}
+   * @type {Map<string, { lease: { release(): void }, requestId: string, requestDigest: string, prepared: { handles: unknown[], identities: unknown[], view: unknown }, payload: unknown, basisSets: { skills: unknown[], mcpServers: string[] }, drainHandle: { abort(): void } | null, viewOptions: unknown }>}
    */
   const blocked = new Map()
 
@@ -434,7 +435,7 @@ export function createApplyEngine(options) {
       // The write outcome is UNKNOWN: stay blocked (fence held, gates closed)
       // and let a receipt query confirm the authority; never roll back on a guess.
       trace('indeterminate', { sessionId })
-      blocked.set(sessionId, { lease, requestId: normalized.requestId, prepared, payload, basisSets: previousSets, drainHandle, viewOptions })
+      blocked.set(sessionId, { lease, requestId: normalized.requestId, requestDigest, prepared, payload, basisSets: previousSets, drainHandle, viewOptions })
       return { status: 'indeterminate', step: 5 }
     }
     trace('commit', { sessionId, status: result.status })
@@ -455,7 +456,7 @@ export function createApplyEngine(options) {
       const warnings = []
       const degraded = (code, error) => {
         warnings.push(code)
-        if (code === 'accepted-notification-degraded') warn(`apply onAccepted hook failed: ${message(error)}`)
+        if (code === 'accepted-notification-degraded') warn('apply notification could not be saved; the selection remains applied')
         else if (code === 'committed-over-unavailable') warn('apply commit result cannot prove the committed-over record: notice and drain basis fall back to the transaction-start read')
       }
       if (!proven) degraded('committed-over-unavailable')
@@ -485,7 +486,7 @@ export function createApplyEngine(options) {
         // authority from durable evidence. The entry carries the basis this
         // transaction would have published with (D4).
         trace('indeterminate', { sessionId, reason: 'fence-lost-before-publish' })
-        blocked.set(sessionId, { lease, requestId: normalized.requestId, prepared, payload, basisSets, drainHandle, viewOptions })
+        blocked.set(sessionId, { lease, requestId: normalized.requestId, requestDigest, prepared, payload, basisSets, drainHandle, viewOptions })
         return { status: 'indeterminate', step: 5 }
       }
       // Synchronous publication segment: no await between the snapshot swap,
@@ -494,7 +495,7 @@ export function createApplyEngine(options) {
       // a client that sees the new receipt never refetches a stale list. The
       // SAME segment runs on the recovery-'published' path (D4).
       trace('snapshot-swap', { sessionId, revision: result.revision })
-      publishAccepted({
+      await publishAccepted({
         sessionId,
         revision: result.revision,
         payload,
@@ -531,7 +532,7 @@ export function createApplyEngine(options) {
     const KNOWN_UNCOMMITTED = new Set(['duplicate', 'request-conflict', 'revision-conflict', 'locked', 'unreadable', 'unsupported', 'write-failed'])
     if (!KNOWN_UNCOMMITTED.has(result.status)) {
       trace('indeterminate', { sessionId, status: result.status })
-      blocked.set(sessionId, { lease, requestId: normalized.requestId, prepared, payload, basisSets: previousSets, drainHandle, viewOptions })
+      blocked.set(sessionId, { lease, requestId: normalized.requestId, requestDigest, prepared, payload, basisSets: previousSets, drainHandle, viewOptions })
       return { status: 'indeterminate', step: 5 }
     }
     drainHandle?.abort()
@@ -590,11 +591,10 @@ export function createApplyEngine(options) {
   /**
    * The ONE synchronous publication segment (apply-delta-durable-basis D4),
    * run by BOTH the committed branch and the recovery-'published' branch:
-   * net delta → notice queue → snapshot swap → lifecycle publication →
+   * register the notice obligation → snapshot swap → lifecycle publication →
    * provider invalidation → fence release (→ blocked settle on recovery).
-   * No await anywhere in the segment: the atomicity invariant the committed
-   * branch documents (a client that sees the new receipt never refetches a
-   * stale list) holds for a recovered publication too.
+   * Only THEN may the caller await notice persistence. Register before any
+   * invalidation callback can initiate the next request.
    *
    * The delta basis is the durable evidence only (D2): `basisSets` is the
    * accepted state this publication replaces — on the committed path the payload
@@ -603,7 +603,7 @@ export function createApplyEngine(options) {
    * in-memory snapshots map and never an unlocked re-read. A failed hook
    * degrades, never changes the accepted policy; per-branch surfacing travels
    * through `degraded` — the committed branch collects response warnings, the
-   * recovery branch warns only (it has no response payload).
+   * recovery branch reports degradation on the settling receipt query.
    *
    * @param {{ sessionId: string, revision: number, payload: unknown,
    *   prepared: { handles: unknown[], identities: unknown[], view: unknown },
@@ -625,17 +625,7 @@ export function createApplyEngine(options) {
         degraded('drain-reopen-degraded', error)
       }
     }
-    // Task 12.4: the net accepted delta is known only HERE (durable pre-write
-    // record vs the just-committed payload); notify consumers queue it for
-    // the next safe request. durable-pending-notice D2: the acceptance revision
-    // rides along as a third argument for diagnosis and audit — additive, so
-    // every two-argument collector keeps working.
-    try {
-      const delta = selectionDelta(basisSets, safeSets(payload))
-      if (delta.added.length > 0 || delta.removed.length > 0) onAccepted?.(sessionId, delta, { revision })
-    } catch (error) {
-      degraded('accepted-notification-degraded', error)
-    }
+    const notice = enqueueNotice(sessionId, revision, basisSets, payload, degraded)
     snapshots.set(sessionId, { revision, selection: structuredClone(payload), handles: prepared.handles, view: prepared.view })
     // Task 6.1: load the accepted selection into the shared lifecycle memory
     // snapshot inside the SAME non-async segment (committed or recovered), so
@@ -661,6 +651,16 @@ export function createApplyEngine(options) {
       trace('fence-release', { sessionId })
       lease.release()
       settle?.()
+    }
+    return notice
+  }
+
+  async function enqueueNotice(sessionId, revision, basisSets, payload, degraded) {
+    try {
+      const delta = selectionDelta(basisSets, safeSets(payload))
+      if (delta.added.length || delta.removed.length) await onAccepted?.(sessionId, delta, { revision })
+    } catch {
+      degraded('accepted-notification-degraded')
     }
   }
 
@@ -713,15 +713,23 @@ export function createApplyEngine(options) {
     const pending = blocked.get(sessionId) ?? null
     /** @type {'published'|'not-committed'|'blocked'|undefined} */
     let recovery
+    /** @type {string[]} */
+    const warnings = []
     if (pending) {
       const confirmed = record.kind === 'ok' ? record.receipts.find(entry => entry.requestId === pending.requestId) ?? null : null
-      if (confirmed) {
+      // Receipts survive later edits. A historical receipt proves neither
+      // the current selection nor a right to re-announce the old change.
+      if (confirmed && (confirmed.revision !== record.revision || confirmed.requestDigest !== pending.requestDigest
+        || digestOf(record.payload) !== digestOf(pending.payload))) {
+        trace('recovery-blocked', { sessionId, kind: 'stale-receipt' })
+        recovery = 'blocked'
+      } else if (confirmed) {
         // The indeterminate write LANDED: run the ONE publication segment the
         // lost response never ran (D4), delta against the basis the blocked
         // entry captured included, so the recovered acceptance notifies the
         // model exactly once (the segment settles the blocked entry).
         trace('recovery-publish', { sessionId, revision: confirmed.revision })
-        publishAccepted({
+        await publishAccepted({
           sessionId,
           revision: confirmed.revision,
           payload: pending.payload,
@@ -730,8 +738,8 @@ export function createApplyEngine(options) {
           basisSets: pending.basisSets,
           lease: pending.lease,
           settle: () => blocked.delete(sessionId),
-          // Recovery has no response payload: degradation is warn-only.
           degraded: (code, error) => {
+            warnings.push(code)
             if (code === 'snapshot-publication-degraded') warn(`snapshot publication failed: ${message(error)}`)
             else if (code === 'invalidate-failed') warn(`receipt-recovery invalidate failed: ${message(error)}`)
             else warn(`receipt-recovery publication degraded: ${code}${error instanceof Error ? `: ${message(error)}` : ''}`)
@@ -763,11 +771,12 @@ export function createApplyEngine(options) {
       }
     }
 
-    if (record.kind !== 'ok') return { status: 'not-found', revision: record.kind === 'absent' ? 0 : null, ...(recovery ? { recovery } : {}) }
+    const settlement = { ...(recovery ? { recovery } : {}), ...(warnings.length ? { warnings } : {}) }
+    if (record.kind !== 'ok') return { status: 'not-found', revision: record.kind === 'absent' ? 0 : null, ...settlement }
     const receipt = record.receipts.find(entry => entry.requestId === requestId)
     return receipt
-      ? { status: 'found', revision: record.revision, receipt, applied: safeSets(record.payload), ...(recovery ? { recovery } : {}) }
-      : { status: 'not-found', revision: record.revision, ...(recovery ? { recovery } : {}) }
+      ? { status: 'found', revision: record.revision, receipt, applied: safeSets(record.payload), ...settlement }
+      : { status: 'not-found', revision: record.revision, ...settlement }
   }
 
   return {

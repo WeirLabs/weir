@@ -77,7 +77,7 @@ export function createLockProtocol(options) {
   async function readDoc(path) {
     let text
     try {
-      text = await fs.readText(path)
+      text = await fs.readText(path, 16 * 1024)
     } catch (error) {
       if (hasCode(error, 'ENOENT')) return { kind: 'absent' }
       throw error
@@ -96,12 +96,15 @@ export function createLockProtocol(options) {
   }
 
   /** Atomic full-content exclusive publication. @param {string} file @param {OwnerDoc} doc */
-  async function publish(file, doc) {
+  async function publish(file, doc, check) {
     const candidate = `${file}.${doc.ownerToken}.cand`
     try {
+      check?.()
       await fs.createExclusive(candidate, JSON.stringify(doc))
+      check?.()
       await fs.fsyncFile(candidate)
-      await fs.link(candidate, file)
+      check?.()
+      await fs.link(candidate, file, check)
       return true
     } catch (error) {
       if (hasCode(error, 'EEXIST', 'ENOENT')) return false
@@ -128,10 +131,10 @@ export function createLockProtocol(options) {
    * @param {string} dir @param {string} name @param {OwnerDoc} observed @param {AcquireStats} stats
    * @returns {Promise<{ token: string } | { outcome: 'retry'|'recover-busy'|'recover-interrupted'|'recover-unreadable'|'aborted-recheck'|'lost-to-normal' }>}
    */
-  async function reclaim(dir, name, observed, stats) {
+  async function reclaim(dir, name, observed, stats, check) {
     const p = files(dir, name)
     const recoverToken = token()
-    if (!(await publish(p.recover, await ownerDoc(recoverToken)))) {
+    if (!(await publish(p.recover, await ownerDoc(recoverToken), check))) {
       const recover = await readDoc(p.recover)
       if (recover.kind === 'absent') return { outcome: 'retry' }
       if (recover.kind !== 'ok') return { outcome: 'recover-unreadable' }
@@ -146,11 +149,13 @@ export function createLockProtocol(options) {
         stats.recheckAborts++
         return { outcome: 'aborted-recheck' }
       }
-      await fs.rename(p.lock, `${p.lock}.stale.${recoverToken}`)
+      check?.()
+      await fs.rename(p.lock, `${p.lock}.stale.${recoverToken}`, check)
       stats.renames++
       await fs.fsyncDir(dir)
+      check?.()
       const next = token()
-      return (await publish(p.lock, await ownerDoc(next))) ? { token: next } : { outcome: 'lost-to-normal' }
+      return (await publish(p.lock, await ownerDoc(next), check)) ? { token: next } : { outcome: 'lost-to-normal' }
     } finally {
       await releaseOwned(p.recover, recoverToken).catch(() => {})
     }
@@ -160,18 +165,21 @@ export function createLockProtocol(options) {
    * Acquire `<dir>/<name>.lock` with bounded backoff. Never writes the unit record.
    * @param {string} dir @param {string} name @returns {Promise<AcquireResult>}
    */
-  async function acquire(dir, name) {
+  async function acquire(dir, name, check) {
     const p = files(dir, name)
-    const deadline = now() + deadlineMs
+    const deadline = performance.now() + deadlineMs
     /** @type {AcquireStats} */
     const stats = { renames: 0, recheckAborts: 0, attempts: 0 }
     /** @type {Extract<AcquireResult, { ok: false }>['reason']} */
     let reason = 'locked'
     let delay = 2
-    for (;;) {
+    for (let attempt = 0; attempt < 128; attempt++) {
+      check?.()
+      if (attempt && performance.now() >= deadline) break
       stats.attempts++
       const mine = token()
-      if (await publish(p.lock, await ownerDoc(mine))) return { ok: true, token: mine, reclaimed: false, stats }
+      if (await publish(p.lock, await ownerDoc(mine), check)) return { ok: true, token: mine, reclaimed: false, stats }
+      check?.()
       let retryNow = false
       const observed = await readDoc(p.lock)
       if (observed.kind === 'absent') retryNow = true
@@ -181,7 +189,7 @@ export function createLockProtocol(options) {
       else {
         const state = await liveness.state(observed.value)
         if (state === 'dead') {
-          const result = await reclaim(dir, name, observed.value, stats)
+          const result = await reclaim(dir, name, observed.value, stats, check)
           if ('token' in result) return { ok: true, token: result.token, reclaimed: true, stats }
           if (result.outcome === 'recover-interrupted') return { ok: false, reason: 'recover-interrupted', stats }
           if (result.outcome === 'recover-unreadable') reason = 'recover-unreadable'
@@ -189,11 +197,13 @@ export function createLockProtocol(options) {
           else retryNow = true
         } else reason = state === 'alive' ? 'locked' : 'owner-unknown'
       }
-      if (now() >= deadline) return { ok: false, reason, stats }
-      if (retryNow) continue
-      await sleep(delay + Math.random() * delay)
+      check?.()
+      const remaining = deadline - performance.now()
+      if (remaining <= 0) break
+      await sleep(Math.min(remaining, retryNow ? 1 : delay + Math.random() * delay))
       delay = Math.min(delay * 2, 40)
     }
+    return { ok: false, reason, stats }
   }
 
   /** @param {string} dir @param {string} name @param {string} ownerToken */
@@ -205,10 +215,11 @@ export function createLockProtocol(options) {
    * `<name>.` prefix never matches another unit in the same directory.
    * @param {string} dir @param {string} name @param {string} ownerToken
    */
-  async function cleanup(dir, name, ownerToken) {
+  async function cleanup(dir, name, ownerToken, check) {
     /** @type {string[]} */
     const removed = []
     for (const entry of await fs.readdir(dir)) {
+      check?.()
       const temp = entry.startsWith(`${name}.`) && entry.endsWith('.tmp') && entry !== `${name}.${ownerToken}.tmp`
       const candidate = entry.startsWith(`${name}.lock.`) && entry.endsWith('.cand')
       const stale = entry.startsWith(`${name}.lock.stale.`)
@@ -262,7 +273,12 @@ export function createLockProtocol(options) {
     return 'cleared'
   }
 
-  return { acquire, release, cleanup, inspect, clear }
+  async function owns(dir, name, ownerToken) {
+    const current = await readDoc(files(dir, name).lock)
+    return current.kind === 'ok' && current.value.ownerToken === ownerToken
+  }
+
+  return { acquire, release, cleanup, inspect, clear, owns }
 }
 
 // ---- Synchronous nominal-lease variant (capabilities-deepening D4) -----------

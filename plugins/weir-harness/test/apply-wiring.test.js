@@ -190,7 +190,7 @@ test('live visibility: committed Apply enable/disable syncs only the current ses
     locateSession: () => ({ sessionId: SESSION, cwd: '/server-workspace', presetId: 'weir' }),
     inventory: async () => ({ complete: true, candidates: [] }),
     provider: { acceptSelection: () => ({ accepted: true, conflicts: [] }) },
-    ...applyEngineHooks({ ctx, lifecycle, notifier: { queueSync() {} }, audit() {} }),
+    ...applyEngineHooks({ ctx, lifecycle, notifier: createSelectionNotifier({ store }), audit() {} }),
   })
 
   const enabled = await engine.apply(auth, { requestId: 'live-enable', expectedRevision: 0, selection: { skills: [], mcpServers: ['docs'] }, unresolved: [] })
@@ -243,7 +243,7 @@ test('live visibility: receipt recovery syncs after lifecycle publication and be
     locateSession: () => ({ sessionId: SESSION, cwd: '/server-workspace', presetId: 'weir' }),
     inventory: async () => ({ complete: true, candidates: [] }),
     provider: { acceptSelection: () => { order.push('provider'); return { accepted: true, conflicts: [] } } },
-    ...applyEngineHooks({ ctx, lifecycle, notifier: { queueSync() {} }, audit() {} }),
+    ...applyEngineHooks({ ctx, lifecycle, notifier: createSelectionNotifier({ store }), audit() {} }),
   })
 
   const pending = await engine.apply(auth, { requestId: 'live-recovery', expectedRevision: 0, selection: { skills: [], mcpServers: ['docs'] }, unresolved: [] })
@@ -272,7 +272,7 @@ test('live visibility: a sync failure keeps durable Apply acceptance and uses sn
     locateSession: () => ({ sessionId: SESSION, cwd: '/server-workspace', presetId: 'weir' }),
     inventory: async () => ({ complete: true, candidates: [] }),
     provider: { acceptSelection: () => { providerPublications++; return { accepted: true, conflicts: [] } } },
-    ...applyEngineHooks({ ctx, lifecycle, notifier: { queueSync() {} }, audit() {} }),
+    ...applyEngineHooks({ ctx, lifecycle, notifier: createSelectionNotifier({ store }), audit() {} }),
   })
   const result = await engine.apply(auth, { requestId: 'live-degraded', expectedRevision: 0, selection: { skills: [], mcpServers: ['docs'] }, unresolved: [] })
   expect(result.status).toBe('applied')
@@ -325,8 +325,17 @@ test('3.4 delivery seam: a pre-seeded obligation is injected once and cleared af
     // The obligation is pre-seeded exactly where the plugin's store resolves it.
     const store = openCapabilityStore({ root: join(root, 'weir', 'profiles', 'it', 'capabilities'), platform: 'darwin', liveness: createStubLiveness() })
     const notice = { kind: 'notice', sessionId: 'sess-deliver' }
-    assert.equal(store.commitSync(notice, 0, () => ({ added: ['alpha'], removed: ['beta'] })).status, 'committed')
+    assert.equal((await store.commit(notice, 0, () => ({ added: ['alpha'], removed: ['beta'] }))).status, 'committed')
     const stillPending = () => store.read(notice).then(record => record.payload)
+
+    // Cancellation after scheduling but before admission must leave the notice owed.
+    const controller = new AbortController()
+    const cancelled = []
+    const step = preStep({ agent: { id: 'sess-deliver' }, messages: cancelled, signal: controller.signal }, () => 'next')
+    controller.abort()
+    await step
+    assert.deepEqual(cancelled, [])
+    expect(await stillPending()).toEqual({ added: ['alpha'], removed: ['beta'] })
 
     // A throwing push leaves the obligation pending (deliver-then-clear).
     await preStep({ agent: { id: 'sess-deliver' }, messages: Object.freeze([]) }, () => 'next')
@@ -366,4 +375,39 @@ test('3.4 delivery seam: a pre-seeded obligation is injected once and cleared af
   } finally {
     host.restore()
   }
+})
+
+test('disposed agents and unmounted selection rows cannot inject into a late request', { skip }, async t => {
+  const base = await realpath(tmpdir())
+  const home = await mkdtemp(join(base, 'weir-notice-dispose-'))
+  t.after(async () => {
+    assert.equal(dirname(resolve(home)), base)
+    assert.ok(home.startsWith(join(base, 'weir-notice-dispose-')))
+    await rm(home, { recursive: true, force: true })
+  })
+  const profileContext = { home, name: 'it' }
+  const store = openCapabilityStore({ profileContext, liveness: createStubLiveness() })
+  const notice = { kind: 'notice', sessionId: SESSION }
+  assert.equal((await store.commit(notice, 0, () => ({ added: ['alpha'], removed: [] }))).status, 'committed')
+  const listeners = [], disposals = []
+  const ctx = {
+    skills: { registerProvider(create) { create({ invalidate() {} }) }, layers: { global: { providers: new Map() } } },
+    on(name, handler) { listeners.push({ name, handler }) },
+    effect(fn) { const dispose = fn(); if (typeof dispose === 'function') disposals.push(dispose) },
+    get(name) { if (name === 'profileContext') return profileContext },
+    emit() {}, logger: { warn() {}, debug() {} },
+  }
+  createSkillSelectionPlugin()(ctx, { machineId: 'weir-it-machine', includeDefaultRoots: false, customSkillDirs: [], dshHome: home })
+  const preStep = listeners.find(row => row.name === 'agent/pre-step').handler
+  const agent = { id: SESSION }, messages = []
+  const beforeDispose = preStep({ agent, messages }, () => 'next')
+  for (const row of listeners.filter(row => row.name === 'agent/disposed')) row.handler({ agent })
+  await beforeDispose
+  assert.deepEqual(messages, [])
+  const beforeUnmount = preStep({ agent: { id: SESSION }, messages }, () => 'next')
+  for (const dispose of disposals) dispose()
+  await beforeUnmount
+  await preStep({ agent: { id: SESSION }, messages }, () => 'next')
+  assert.deepEqual(messages, [])
+  assert.equal((await store.read(notice)).revision, 1)
 })

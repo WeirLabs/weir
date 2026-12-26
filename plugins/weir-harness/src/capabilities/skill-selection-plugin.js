@@ -356,6 +356,13 @@ export function createSkillSelectionPlugin(dependencies = {}) {
       return sharedStore
     }
     const notifier = createSelectionNotifier({ store: storeFor(), audit })
+    const noticeAgents = new WeakMap()
+    function lifetime(agent) {
+      if (!noticeAgents.has(agent)) noticeAgents.set(agent, new AbortController())
+      return noticeAgents.get(agent)
+    }
+    ctx.on?.('agent/disposed', ({ agent }) => { if (agent) lifetime(agent).abort() })
+    ctx.effect?.(() => () => notifier.close(), 'weir-selection-notices')
     let sharedEngine = null
     const engineFor = () => {
       if (sharedEngine) return sharedEngine
@@ -649,14 +656,21 @@ export function createSkillSelectionPlugin(dependencies = {}) {
       ctx.logger?.warn?.(`capabilities command registration failed: ${cause instanceof Error ? cause.message : String(cause)}`)
     }
     try {
-      ctx.on('agent/pre-step', async ({ agent, messages }, next) => {
+      ctx.on('agent/pre-step', async ({ agent, messages, signal }, next) => {
         // durable-pending-notice D4: read → build → inject → clear. The
         // obligation is cleared only AFTER the message landed in this request,
         // so a failed injection (a non-array `messages`, a throwing push)
         // leaves it pending for the next safe boundary instead of dropping it.
         // Delivery is advisory: it never throws into the request and never
         // affects an accepted commit.
-        const outcome = await notifier.deliver(agent?.id, messages)
+        if (!agent?.id) return next()
+        const session = agent.session
+        const owner = lifetime(agent).signal
+        const current = () => {
+          const agents = ctx.get?.('agents')
+          return agent.session === session && (!agents?.get || agents.get(agent.id) === agent)
+        }
+        const outcome = await notifier.deliver(agent.id, messages, signal ? AbortSignal.any([signal, owner]) : owner, current)
         if (outcome === 'injection-failed' || outcome === 'clear-failed') {
           ctx.logger?.warn?.(`selection notification delivery: ${outcome}`)
         }
@@ -733,7 +747,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
       /** Shared Apply entry (group 12 manager UI commits here). */
       applySelection: (session, request, options) => engineFor().apply(session, request, options),
       mcpOperations,
-      /** 12.4 diagnostics: whether a removal notice is queued for a session. */
+      /** 12.4 diagnostics: whether the local mirror has a queued notice. */
       hasPendingNotification: sessionId => notifier.has(sessionId),
     }
     mounted.set(ctx, face)
@@ -829,9 +843,9 @@ function syncMcpSession(ctx, sessionId, connectorsGate) {
  * (the manager reads the Apply response from its own call), and the wiring
  * pin says so explicitly. The notice hook queues the DURABLE obligation
  * (durable-pending-notice D2): `onAccepted` receives the accepted revision and
- * `queueSync` throws on a failed write, which the engine degrades — never an
+ * `queue` rejects on a failed write, which the engine degrades — never an
  * exception into the Apply result.
- * @param {{ ctx: any, lifecycle: any, connectorsGate?: { notifyChange: () => void }, audit?: (session: { id?: string } | null, type: string, data?: unknown) => void, notifier: { queueSync(sessionId: string, delta: { added: string[], removed: string[] }, info?: { revision?: number }): unknown } }} deps
+ * @param {{ ctx: any, lifecycle: any, connectorsGate?: { notifyChange: () => void }, audit?: (session: { id?: string } | null, type: string, data?: unknown) => void, notifier: { queue(sessionId: string, delta: { added: string[], removed: string[] }, info?: { revision?: number }): Promise<unknown> } }} deps
  */
 export function applyEngineHooks({ ctx, lifecycle, notifier, connectorsGate, audit = createAudit(ctx) }) {
   return {
@@ -850,7 +864,7 @@ export function applyEngineHooks({ ctx, lifecycle, notifier, connectorsGate, aud
       // engine's existing snapshot-publication-degraded semantics.
       syncMcpSession(ctx, sessionId, connectorsGate)
     },
-    onAccepted: (sessionId, delta, info) => notifier.queueSync(sessionId, delta, info),
+    onAccepted: (sessionId, delta, info) => notifier.queue(sessionId, delta, info),
     // The Apply-path convergence emission (5.2 parity with agent/created):
     // an accepted Apply re-emits the preset invalidation event so every
     // connected client drops cached capability state and refetches —

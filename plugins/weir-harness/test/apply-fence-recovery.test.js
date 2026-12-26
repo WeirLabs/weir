@@ -408,6 +408,25 @@ test('recovery-published queues exactly one notice computed against the captured
   assert.deepEqual(deltas, [{ sessionId: SESSION, delta: { added: ['beta'], removed: ['alpha', 'mcp-a'] } }])
 })
 
+test('recovered publication reports an asynchronous notice failure once, without revoking the landed policy', async t => {
+  const { store } = await fixture(t)
+  const warnings = []
+  const { state, engine } = lossyEngine(store, [], {
+    onAccepted: async () => { throw new Error('private path') },
+    warn: text => warnings.push(text),
+  })
+  state.lose = true
+  assert.equal((await engine.apply(auth, request())).status, 'indeterminate')
+  const recovered = await engine.queryReceipt(auth, 'req-1')
+  assert.equal(recovered.recovery, 'published')
+  assert.deepEqual(recovered.warnings, ['accepted-notification-degraded'])
+  assert.deepEqual(engine.authority(SESSION).selection.skills, [alpha])
+  assert.equal(engine.fence.admit(SESSION), true)
+  assert.equal((await engine.queryReceipt(auth, 'req-1')).recovery, undefined)
+  assert.equal(warnings.length, 1)
+  assert.doesNotMatch(warnings[0], /private path/)
+})
+
 test('recovery-not-committed queues nothing (proven absence stays silent)', async t => {
   const deltas = []
   const { store } = await fixture(t)
@@ -524,7 +543,7 @@ test('recovery-published from a fence lost after the commit computes the notice 
 test('notice pin B (fixed in 5.3): a duplicate replay after a restart delivers the durable notice and queues no second one', async t => {
   let notifier = null
   const { root, store, engine } = await fixture(t, {
-    engineOptions: { onAccepted: (sessionId, delta, info) => notifier.queueSync(sessionId, delta, info) },
+    engineOptions: { onAccepted: (sessionId, delta, info) => notifier.queue(sessionId, delta, info) },
   })
   notifier = createSelectionNotifier({ store })
   const first = await engine.apply(auth, request())
@@ -542,7 +561,7 @@ test('notice pin B (fixed in 5.3): a duplicate replay after a restart delivers t
     locateSession: async session => session?.id === SESSION ? { sessionId: SESSION, cwd: '/server-workspace' } : null,
     inventory: async () => ({ complete: true, candidates: [alpha, beta].map(candidateOf) }),
     provider: { acceptSelection: () => ({ accepted: true, conflicts: [] }) },
-    onAccepted: (sessionId, delta, info) => restarted.queueSync(sessionId, delta, info),
+    onAccepted: (sessionId, delta, info) => restarted.queue(sessionId, delta, info),
   })
   const replay = await replayed.apply(auth, request())
   assert.equal(replay.status, 'duplicate')
@@ -566,7 +585,7 @@ function noticeEngine(store, notifier) {
     locateSession: async session => session?.id === SESSION ? { sessionId: SESSION, cwd: '/server-workspace' } : null,
     inventory: async () => ({ complete: true, candidates: [alpha, beta].map(candidateOf) }),
     provider: { acceptSelection: () => ({ accepted: true, conflicts: [] }) },
-    onAccepted: (sessionId, delta, info) => notifier.queueSync(sessionId, delta, info),
+    onAccepted: (sessionId, delta, info) => notifier.queue(sessionId, delta, info),
   })
 }
 
@@ -652,4 +671,22 @@ test('3.3b recovery-not-committed and recovery-blocked write no durable obligati
     assert.equal((await engine.queryReceipt(auth, 'req-2')).recovery, 'blocked')
     assert.equal(await noticeRevision(store), before)
   }
+})
+
+test('a historical receipt cannot republish an already superseded selection or its notice', async t => {
+  const { store, root } = await fixture(t)
+  const deltas = []
+  const { state, engine } = lossyEngine(store, deltas)
+  state.lose = true
+  assert.equal((await engine.apply(auth, request())).status, 'indeterminate')
+  const other = openCapabilityStore({ root, platform: 'darwin', liveness: createStubLiveness() })
+  assert.equal((await other.commit(unit, 1, () => ({ skills: [], mcpServers: [] }))).revision, 2)
+  const result = await engine.queryReceipt(auth, 'req-1')
+  assert.equal(result.status, 'found')
+  assert.equal(result.revision, 2)
+  assert.deepEqual(result.applied.skills, [])
+  assert.deepEqual(deltas, [])
+  assert.equal(engine.authority(SESSION), null)
+  assert.equal(result.recovery, 'blocked')
+  assert.equal(engine.fence.admit(SESSION), false)
 })

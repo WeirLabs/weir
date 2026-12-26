@@ -2,15 +2,15 @@
 // commit protocol and the real filesystem. Every protocol step is one call
 // here, so a test Adapter can wrap these calls to inject faults, block at an
 // exact step, or force an interleaving between two contenders.
-import { link, mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises'
+import { constants, link, lstat, mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises'
 
 /**
  * @typedef {{
- *   readText(path: string): Promise<string>,
+ *   readText(path: string, maxBytes?: number): Promise<string>,
  *   createExclusive(path: string, text: string): Promise<void>,
  *   fsyncFile(path: string): Promise<void>,
- *   link(from: string, to: string): Promise<void>,
- *   rename(from: string, to: string): Promise<void>,
+ *   link(from: string, to: string, check?: () => void): Promise<void>,
+ *   rename(from: string, to: string, check?: () => void): Promise<void>,
  *   unlink(path: string): Promise<void>,
  *   readdir(path: string): Promise<string[]>,
  *   mkdirp(path: string): Promise<void>,
@@ -34,8 +34,9 @@ const WINDOWS = process.platform === 'win32'
 const TRANSIENT_LOCK = new Set(['EPERM', 'EACCES', 'EBUSY'])
 
 /** @param {() => Promise<unknown>} op @returns {Promise<void>} */
-async function retryTransientLock(op) {
-  for (let attempt = 0; ; attempt++) {
+async function retryTransientLock(op, check) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    check?.()
     try {
       await op()
       return
@@ -49,7 +50,26 @@ async function retryTransientLock(op) {
 /** @returns {StoreFs} */
 export function createNodeFs() {
   return {
-    readText: path => readFile(path, 'utf8'),
+    async readText(path, maxBytes) {
+      if (maxBytes === undefined) return readFile(path, 'utf8')
+      // A FIFO with no writer can pin both a libuv thread and process exit.
+      // Reject links/devices, including substitution between lstat and open.
+      if (!(await lstat(path)).isFile()) throw new Error('not a capability file')
+      const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW)
+      try {
+        const stat = await handle.stat()
+        if (!stat.isFile()) throw new Error('not a capability file')
+        if (stat.size > maxBytes) throw new Error('capability file exceeds limit')
+        // An extra byte detects growth. Never parse a truncated prefix or
+        // retry unbounded short reads, even on an apparently regular file.
+        const bytes = Buffer.alloc(stat.size + 1)
+        const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0)
+        if (bytesRead !== stat.size) throw new Error('incomplete capability file')
+        return new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, bytesRead))
+      } finally {
+        await handle.close()
+      }
+    },
     async createExclusive(path, text) {
       const handle = await open(path, 'wx', 0o600)
       try {
@@ -66,8 +86,8 @@ export function createNodeFs() {
         await handle.close()
       }
     },
-    link: (from, to) => retryTransientLock(() => link(from, to)),
-    rename: (from, to) => retryTransientLock(() => rename(from, to)),
+    link: (from, to, check) => retryTransientLock(() => link(from, to), check),
+    rename: (from, to, check) => retryTransientLock(() => rename(from, to), check),
     unlink: path => retryTransientLock(() => unlink(path)),
     readdir: path => readdir(path),
     async mkdirp(path) {

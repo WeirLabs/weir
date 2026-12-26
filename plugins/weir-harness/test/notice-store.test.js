@@ -13,6 +13,7 @@ import { unitLayout } from '../src/capabilities/store/paths.js'
 import { RECORD_SCHEMA_VERSION } from '../src/capabilities/store/record.js'
 import { openCapabilityStore } from '../src/capabilities/store/store.js'
 import { createStubLiveness } from './helpers/stub-liveness.js'
+import { runFaultProbe } from './helpers/fault-probe.js'
 
 const SESSION = 'session-4c7e1a90-5555-4b6c-9d2e-000000000004'
 const notice = { kind: 'notice', sessionId: SESSION }
@@ -41,8 +42,8 @@ test('the notice unit is an independent record beside the selection unit, on the
   const root = await fixture(t)
   const store = openCapabilityStore({ root, platform: 'darwin', liveness: createStubLiveness() })
   assert.deepEqual(await store.read(notice), { kind: 'absent', revision: 0 })
-  assert.equal(store.commitSync(selection, 0, () => ({ skills: [], mcpServers: [], origin: 'apply' })).revision, 1)
-  assert.equal(store.commitSync(notice, 0, () => ({ added: ['alpha'], removed: [] })).revision, 1)
+  assert.equal((await store.commit(selection, 0, () => ({ skills: [], mcpServers: [], origin: 'apply' }))).revision, 1)
+  assert.equal((await store.commit(notice, 0, () => ({ added: ['alpha'], removed: [] }))).revision, 1)
   // Two files, two revisions: notice bookkeeping never bumps the accepted
   // selection record (its revision is the client's CAS token).
   expect((await readdir(join(root, 'sessions', SESSION))).sort()).toEqual(['notice.json', 'selection.json'])
@@ -54,15 +55,32 @@ test('the notice unit is an independent record beside the selection unit, on the
   // Same record envelope, unchanged schema version, payload opaque to the store.
   expect(RECORD_SCHEMA_VERSION).toBe(1)
   // The per-unit CAS is independent: the notice unit's stale revision conflicts.
-  assert.equal(store.commitSync(notice, 0, () => ({ added: [], removed: [] })).status, 'revision-conflict')
+  assert.equal((await store.commit(notice, 0, () => ({ added: [], removed: [] }))).status, 'revision-conflict')
 })
 
 test('a damaged notice record fails closed instead of being repaired', { skip: storePlatformSkip }, async t => {
   const root = await fixture(t)
   const store = openCapabilityStore({ root, platform: 'darwin', liveness: createStubLiveness() })
-  assert.equal(store.commitSync(notice, 0, () => ({ added: ['alpha'], removed: [] })).status, 'committed')
+  assert.equal((await store.commit(notice, 0, () => ({ added: ['alpha'], removed: [] }))).status, 'committed')
   await writeFile(join(root, 'sessions', SESSION, 'notice.json'), '{')
   assert.deepEqual(await store.read(notice), { kind: 'corrupt' })
-  assert.deepEqual(store.readSync(notice), { kind: 'corrupt' })
-  assert.deepEqual(store.commitSync(notice, 0, () => ({ added: [], removed: [] })), { status: 'unreadable', kind: 'corrupt' })
+  assert.deepEqual(await store.commit(notice, 0, () => ({ added: [], removed: [] })), { status: 'unreadable', kind: 'corrupt' })
+})
+
+test('a notice FIFO without a writer is unreadable and cannot keep the process alive', { skip: process.platform !== 'darwin' }, async () => {
+  const probe = await runFaultProbe(new URL('./fixtures/notice-fifo.js', import.meta.url))
+  assert.deepEqual(probe.result, { outcome: 'unreadable', messages: [], fifo: true })
+})
+
+test('oversized notices cannot become authoritative, even with a valid digest', { skip: storePlatformSkip }, async t => {
+  const root = await fixture(t)
+  const store = openCapabilityStore({ root, platform: 'darwin', liveness: createStubLiveness() })
+  const huge = { added: ['界'.repeat(100_000)], removed: [] }
+  assert.equal((await store.commit(notice, 0, () => huge)).status, 'write-failed')
+  assert.equal((await store.read(notice)).kind, 'absent')
+  const { encodeRecord } = await import('../src/capabilities/store/record.js')
+  await writeFile(join(root, 'sessions', SESSION, 'notice.json'), JSON.stringify(encodeRecord(1, huge, [])))
+  await assert.rejects(store.read(notice), /limit/)
+  const { createSelectionNotifier } = await import('../src/capabilities/selection-notify.js')
+  assert.equal(await createSelectionNotifier({ store }).deliver(SESSION, []), 'unreadable')
 })
