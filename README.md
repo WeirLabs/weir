@@ -90,7 +90,7 @@ DSH 0.2.1 和 0.2.0 的最后兼容版分别是 `weir-harness@2.1.3` 和 `weir-h
 
 </details>
 
-Weir 不会接管其他预设的对话。[系统通知](docs/features/notify.md)对整个 DSH 配置（profile）生效，可在设置中关闭。
+Weir 不会接管其他预设的对话。[系统通知](docs/features/notify.md)对整个 DSH 配置（profile）生效，可在设置中关闭。Windows 通知图标尚未就绪时，先发送不带自定义图标的通知，不会在图标就绪后重发。
 
 ## 了解更多
 
