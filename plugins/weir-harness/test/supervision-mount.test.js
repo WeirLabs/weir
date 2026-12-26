@@ -10,7 +10,7 @@ const flush = async () => { for (let i = 0; i < 8; i += 1) await Promise.resolve
 
 // Duck ctx: only the four faces the mount consumes (on / subagents / get /
 // logger), plus the audit sink as a plain recorder.
-function makeMount({ settings, supervisionNow, subagents = {}, onChildSettled, onColdTerminal, sessionQuery, live = [] } = {}) {
+function makeMount({ receipt, settings, supervisionNow, subagents = {}, onChildSettled, onColdTerminal, sessionQuery, live = [] } = {}) {
   const handlers = new Map()
   const warnings = []
   const audits = []
@@ -31,7 +31,7 @@ function makeMount({ settings, supervisionNow, subagents = {}, onChildSettled, o
     get: (name) => name === 'agents' ? { list: () => live, get: id => live.find(agent => agent.id === id) } : name === 'sessionQuery' ? sessionQuery : undefined,
     logger: { warn: (message) => warnings.push(message) },
   }
-  const audit = (session, type, payload) => audits.push({ session, type, payload })
+  const audit = (session, type, payload) => { audits.push({ session, type, payload }); return receipt?.(type) ?? { ok: true } }
   const mount = mountSupervision({ ctx, audit, settings, supervisionNow: supervisionNow ?? (() => ({})), onChildSettled, onColdTerminal })
   const feed = (session, event) => handlers.get('session/event')(session, event)
   return { mount, handlers, warnings, audits, sent, interrupts, feed }
@@ -603,5 +603,67 @@ it('bounds cold child reads, preserves untracked activity and ignores late evide
   log.resolve({ session: { id: 'c', parentSession: 'p1' }, inheritedEventCount: 0, events: [] })
   await flush()
   assert.deepEqual(audits, [])
+  mount.dispose()
+})
+
+it('does not wake ahead of group confirmation or after a failed member mirror', async () => {
+  for (const ok of [false, true]) {
+    const parent = fakeParent()
+    const group = Promise.withResolvers()
+    const { mount, feed } = makeMount({ receipt: type => type === 'supervision/group-settled' ? group.promise : Promise.resolve({ ok }) })
+    const coordinator = await mount.coordinatorFor(parent)
+    coordinator.registerMember({ id: 'c', name: 'worker', group: 'g' })
+    coordinator.sealGroup('g')
+    coordinator.terminate('c')
+    feed(parent.session, { type: 'user/message', data: { source: { kind: 'subagent-settled', senderSessionId: 'c' } } })
+    await sleep(30)
+    assert.equal(parent.followedUp.length, 0)
+    group.resolve({ ok: true })
+    await sleep(30)
+    assert.equal(parent.followedUp.length, Number(ok))
+    mount.dispose()
+  }
+})
+
+it('does not reuse ended-run quiescence for a later run on the same agent', async () => {
+  const settled = []
+  const parent = fakeParent()
+  const { mount, handlers } = makeMount({ onChildSettled: id => settled.push(id) })
+  const coordinator = await mount.coordinatorFor(parent)
+  coordinator.registerMember({ id: 'c', name: 'worker', group: 'g' })
+  handlers.get('subagent/start')({ id: 'c', runId: 'a' })
+  handlers.get('subagent/end')({ id: 'c', runId: 'a' })
+  handlers.get('subagent/start')({ id: 'c', runId: 'b' })
+  coordinator.terminate('c')
+  handlers.get('subagent/end')({ id: 'c', runId: 'a' })
+  await flush()
+  assert.deepEqual(settled, [])
+  handlers.get('subagent/end')({ id: 'c', runId: 'b' })
+  await flush()
+  assert.deepEqual(settled, ['c'])
+  mount.dispose()
+})
+
+it('does not resurrect an already-settled orphan from truncated history', async t => {
+  const parent = fakeParent()
+  const cwd = mkdtempSync(join(tmpdir(), 'weir-truncated-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  mkdirSync(join(cwd, '.weir'))
+  parent.session.header.cwd = cwd
+  const rows = [{ kind: 'settle', childId: 'c', status: 'completed' }, { kind: 'group-settled', group: 'g' }]
+  writeFileSync(join(cwd, '.weir', 'audit.jsonl'), 'x'.repeat(300000) + '\n' + rows.map(data => JSON.stringify({ session: parent.id, type: `weir/supervision/${data.kind}`, data })).join('\n'))
+  const { mount, audits } = makeMount({
+    live: [parent], subagents: { listDescendants: async () => [{ kind: 'child', parentId: 'p1', id: 'c', activity: 'inactive' }] },
+    sessionQuery: { readSession: async () => ({ session: { id: 'c', parentSession: 'p1', origin: 'subagent' }, inheritedEventCount: 0, events: [
+      { type: 'turn/start', data: { turn: 1 } },
+      { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: 'STATUS: completed' }] } } },
+      { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    ] }) },
+  })
+  const c = await mount.coordinatorFor(parent)
+  assert.equal(c.snapshot().meta.confidence, 'partial')
+  await sleep(30)
+  assert.deepEqual(audits, [])
+  assert.equal(parent.followedUp.length, 0)
   mount.dispose()
 })

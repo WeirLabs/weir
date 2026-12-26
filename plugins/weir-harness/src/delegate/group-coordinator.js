@@ -247,19 +247,19 @@ export function createGroupCoordinator(deps, config = {}) {
     if (!entry.memberIds.every((id) => isTerminalStatus(children.get(id)?.status))) return
     entry.settled = true
     if (replay?.alreadyRecorded) return
-    deps.onFact?.({ kind: 'group-settled', group: entry.name })
+    const confirmation = deps.onFact?.({ kind: 'group-settled', group: entry.name })
 
     // Only live batches wait for actual terminal notices. A cold batch enters
     // the same queue ready, without consuming (or pretending to have seen) any.
     const missing = new Set(replay ? [] : entry.memberIds.filter(id => !noticesSeen.delete(id)))
-    queueSignal(entry.name, renderGroupSettled(entry.name, entry.memberIds.length), missing)
+    queueSignal(entry.name, renderGroupSettled(entry.name, entry.memberIds.length), missing, confirmation)
   }
 
   /** Preserve same-name order even when an earlier batch needs the fallback. */
-  function queueSignal(name, text, missing) {
+  function queueSignal(name, text, missing, confirmation) {
     const queue = pendingSignals.get(name) ?? []
     pendingSignals.set(name, queue)
-    const delivery = { name, text, missing, ready: missing.size === 0 }
+    const delivery = { name, text, missing, confirmation, ready: missing.size === 0 }
     queue.push(delivery)
     for (const id of missing) pendingByMember.set(id, delivery)
     if (!delivery.ready) deps.schedule(SIGNAL_FALLBACK_MS, () => readySignal(delivery))
@@ -277,8 +277,8 @@ export function createGroupCoordinator(deps, config = {}) {
   function flushSignals(name) {
     const queue = pendingSignals.get(name)
     while (queue?.[0]?.ready) {
-      const { text } = queue.shift()
-      deps.notifyParent?.(text, name)
+      const { text, confirmation } = queue.shift()
+      deps.notifyParent?.(text, name, confirmation)
     }
     if (queue?.length === 0) pendingSignals.delete(name)
   }
