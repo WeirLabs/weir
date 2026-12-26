@@ -91,6 +91,7 @@ export function renderStatus(value) {
   const confidence = value.meta?.confidence
   lines.push(`Supervised registry of this session${confidence ? ` (rehydration confidence: ${confidence})` : ''}:`)
   lines.push('')
+  if (value.meta?.persistencePending) lines.push('Supervision persistence is pending. Lane release and signal delivery are not confirmed.')
   if (value.meta?.persistenceUncertain) lines.push('Supervision persistence is uncertain. A terminal status does not confirm lane release or signal delivery.')
 
   const byId = new Map(value.children.map((child) => [child.id, child]))
@@ -98,7 +99,7 @@ export function renderStatus(value) {
     lines.push(`${indent}- ${child.name} (${child.id}) — ${child.status} — group "${child.group}" — retries ${child.retries}`)
     if (child.report) lines.push(`${indent}  report: ${child.report}`)
   }
-  if (value.meta?.unavailable || (!value.children.length && (value.untracked?.length || value.untracked === null))) {
+  if (value.meta?.unavailable || value.meta?.incompleteTail || (!value.children.length && (value.untracked?.length || value.untracked === null))) {
     lines.push('Supervision is uncertain; membership may be incomplete. Retry after recovery.')
   } else {
     if (value.children.length === 0) lines.push('No supervised children in this registry.')
@@ -128,11 +129,11 @@ export function renderStatus(value) {
   } else if (value.untracked.length === 0) {
     lines.push('No untracked delegated children in the DSH catalog.')
   } else {
-    lines.push('Untracked delegated children in the DSH catalog (not supervised by this registry and not spawned by this session):')
+    lines.push('Untracked delegated children in the DSH catalog (supervision unknown):')
     for (const entry of value.untracked) {
       // The catalog mode is reported verbatim: DSH 0.2.1 reports every local
       // child as 'continuable' and may also report 'external'.
-      lines.push(`- ${entry.id} — label "${entry.label}" — mode ${entry.mode ?? 'unknown'}`)
+      lines.push(`- ${entry.id} — label "${entry.label}" — mode ${entry.mode ?? 'unknown'} — activity ${entry.activity ?? 'unknown'}`)
     }
   }
   return lines.join('\n')

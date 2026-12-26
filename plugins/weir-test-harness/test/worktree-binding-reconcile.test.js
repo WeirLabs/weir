@@ -513,6 +513,9 @@ describe('restart rebuild (D3): cold terminal facts do not prove runtime quiesce
       await h.service.childSettled('c2', h.session, { silent: true })
       const control = await laneOf(h, controlId)
 
+      // Prove the catalog orphan really has no spawn in a complete mirror.
+      // Missing history or unknown activity cannot establish a cold terminal.
+      appendFileSync(join(h.repo, '.weir', 'audit.jsonl'), '')
       const audits = []
       const handlers = new Map()
       const ctx = {
@@ -520,9 +523,10 @@ describe('restart rebuild (D3): cold terminal facts do not prove runtime quiesce
         subagents: {
           sendMessage: async () => {},
           interrupt: () => {},
-          listDescendants: async (parentId) => [{ kind: 'child', parentId, id: 'c1', label: 'zombie', mode: 'continuable' }],
+          listDescendants: async (parentId) => [{ kind: 'child', parentId, id: 'c1', label: 'zombie', mode: 'continuable', activity: 'inactive' }],
         },
         get: (name) => ({
+          agents: { get: id => id === 'main-1' ? parent : undefined },
           sessionQuery: {
             readSession: async () => ({ session: { id: 'c1', parentSession: 'main-1', origin: 'subagent' }, inheritedEventCount: 0, events: [
               { type: 'turn/start', data: { turn: 1 } },
@@ -536,7 +540,7 @@ describe('restart rebuild (D3): cold terminal facts do not prove runtime quiesce
       const parent = { id: 'main-1', session: h.session, status: 'idle', steer: () => {}, followup: () => {} }
       const mount = mountSupervision({
         ctx,
-        audit: (session, type, payload) => audits.push({ session, type, payload }),
+        audit: (session, type, payload) => { audits.push({ session, type, payload }); return { ok: true } },
         supervisionNow: () => ({}),
         onChildSettled: (childId, p) => {
           void h.service.childSettled(childId, p?.session, { silent: true })?.catch?.(() => {})

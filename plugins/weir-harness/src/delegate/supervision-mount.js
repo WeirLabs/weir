@@ -16,6 +16,22 @@ import { emitSupervisionSettled } from '../status/bridge.js'
 /** DSH's catalog includes transitive descendants and diagnostic rows. */
 export async function listDirectChildren(subagents, parentId) {
   const entries = await subagents.listDescendants(parentId)
+  return directChildren(entries, parentId)
+}
+
+// Never discard a conflicting diagnostic or descendant before checking uniqueness.
+function inactiveChildren(entries, parentId) {
+  const seen = new Set(), inactive = new Map()
+  for (const row of entries ?? []) {
+    if (typeof row?.id !== 'string') continue
+    if (seen.has(row.id)) inactive.delete(row.id)
+    else if (row.kind === 'child' && row.parentId === parentId && row.activity === 'inactive') inactive.set(row.id, row)
+    seen.add(row.id)
+  }
+  return inactive
+}
+
+function directChildren(entries, parentId) {
   return entries.filter((entry) => entry?.kind === 'child' && entry.parentId === parentId)
     .map(({ id, label, mode, name, activity }) => ({ id, label: label ?? '', mode, ...(typeof name === 'string' ? { name } : {}),
       ...(typeof activity === 'string' ? { activity } : {}) }))
@@ -179,7 +195,8 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
     build.disposeDelivery = delivery.dispose
     const confirmations = new Map()
     const terminals = build.terminals = new Map()
-    build.record = (fact, name = fact.group ?? coordinator.memberOf(fact.childId)?.group) => {
+    let pendingFacts = 0
+    build.record = (fact, name = fact.group ?? coordinator.memberOf(fact.childId)?.group, coldIds = fact.recovered ? [fact.childId] : []) => {
       const receipt = audit(parent.session, `${AUDIT_TYPES.supervision}/${fact.kind}`, fact)
       // One prefix per batch. Capture the prefix at group settlement: a later
       // reuse of the name must neither unblock nor suppress this delivery.
@@ -188,16 +205,19 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
           if (!previous || result?.ok !== true || !currentParent()) return false
           // A cold report can become obsolete during the append itself. Use a
           // fresh host view, not the old catalog snapshot, before publication.
-          if (!fact.recovered) return true
+          if (!coldIds.length) return true
           const entries = await recoveryRead(() => ctx.subagents.listDescendants(parent.id), {
-            signal: build.abort.signal, until: build.until,
+            signal: build.abort.signal, until: fact.recovered ? build.until : undefined,
           })
-          const matches = entries?.filter(row => row?.id === fact.childId)
-          const entry = matches?.[0]
-          return matches?.length === 1 && entry.kind === 'child' && entry.parentId === parent.id &&
-            entry.activity === 'inactive' && currentParent() && !quiescence.has(fact.childId)
+          const inactive = inactiveChildren(entries, parent.id)
+          return currentParent() && coldIds.every(id => inactive.has(id) &&
+            !quiescence.has(id) && ctx.get?.('agents')?.get?.(id) == null)
         }).catch(() => false)
-      void prefix.then(ok => { if (!ok) build.uncertain = true })
+      pendingFacts++
+      void prefix.then(ok => {
+        pendingFacts--
+        if (!ok) build.uncertain = true
+      })
       if (fact.kind === 'group-settled' || fact.kind === 'group-released') confirmations.delete(name)
       else confirmations.set(name, prefix)
       return prefix
@@ -205,6 +225,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
     const coordinator = createGroupCoordinator(
       {
         persistenceUncertain: () => build.uncertain === true,
+        persistencePending: () => pendingFacts > 0,
         holdReason: childId => timeline?.reason(parent, childId),
         prepareResume: (childId, step) => timeline?.prepareResume(parent, childId, step),
         sendTo: async (childId, text, signal) => {
@@ -224,6 +245,12 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
           audit(parent.session, AUDIT_TYPES.supervision, { note })
         },
         onFact: (fact) => {
+          if (fact.kind === 'group-settled') {
+            const ids = coordinator.snapshot().groups.find(group => group.name === fact.group)?.memberIds ?? []
+            const guards = ids.map(id => terminals.get(id)?.current).filter(Boolean)
+            const confirmed = build.record(fact, fact.group, ids.filter(id => terminals.get(id)?.cold))
+            return { confirmed, current: () => guards.every(check => check()) }
+          }
           const terminal = fact.kind === 'terminate' || (fact.kind === 'settle' && isTerminalStatus(fact.status))
           const runtime = terminal && !fact.recovered ? runtimeFor(fact.childId) : quiescence.get(fact.childId)
           const current = () => {
@@ -237,7 +264,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
             const notify = () => { if (current()) emitSupervisionSettled(parent.id, fact.childId) }
             void confirmed.then(ok => { if (ok) notify() }).catch(() => ctx.logger?.warn?.('weir-delegate: settlement notification unavailable'))
           }
-          if (terminal) terminals.set(fact.childId, { confirmed, current })
+          if (terminal) terminals.set(fact.childId, { confirmed, current, cold: fact.recovered })
           if (terminal && !fact.recovered && !handoffs.has(fact.childId)) {
             handoffs.add(fact.childId)
             // Neither an end alone nor an audit receipt alone proves handoff.
@@ -249,11 +276,6 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
                 audit(parent.session, AUDIT_TYPES.supervision, { note })
               })
           }
-          if (fact.kind === 'group-settled') {
-            const guards = coordinator.snapshot().groups.find(group => group.name === fact.group)?.memberIds
-              .map(id => terminals.get(id)?.current).filter(Boolean) ?? []
-            return { confirmed, current: () => guards.every(check => check()) }
-          }
           return confirmed
         },
         notifyParent: delivery.enqueue,
@@ -263,7 +285,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
       },
       supervisionNow(),
     )
-    const { state, readChild } = await rehydrateForParent(build)
+    const { state, coldTurns } = await rehydrateForParent(build)
     if (!isCurrent()) throw new Error('supervision parent disposed during recovery')
     if (build.overflow) {
       state.unavailable = true
@@ -280,7 +302,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
       delivery.dispose()
       return coordinator
     }
-    if (onColdTerminal && !state.incompleteTail) await reconcileColdChildren(state, parent, isCurrent, readChild, true, build)
+    if (onColdTerminal && coldTurns.size) await reconcileColdChildren(state, parent, isCurrent, coldTurns, true, build)
     if (pendingCoordinators.get(parent.id) !== build) throw new Error('supervision parent disposed during recovery')
     for (const fact of state.spawnFacts ?? []) {
       const facts = spawnFactsFor(parent.id)
@@ -293,29 +315,22 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
     for (const [session, event] of events) onSessionEvent(session, event)
     events.length = 0
     // Audit deduplication must not suppress outstanding ledger reconciliation.
-    if (onColdTerminal) await reconcileColdChildren(state, parent, isCurrent, readChild, false, build)
+    if (onColdTerminal && coldTurns.size) await reconcileColdChildren(state, parent, isCurrent, coldTurns, false, build)
     return coordinator
   }
 
-  async function reconcileColdChildren(state, parent, isCurrent, readChild, discoverAbort, build) {
+  async function reconcileColdChildren(state, parent, isCurrent, coldTurns, discoverAbort, build) {
     const agents = ctx.get?.('agents')
     if (typeof agents?.get !== 'function') return
-    const children = state.children.filter(child => discoverAbort ? child.status === 'running' : isTerminalStatus(child.status) && !child.recoveredParentAbort)
-    if (children.length === 0) return
-    const entries = await recoveryRead(() => ctx.subagents.listDescendants(parent.id), { signal: build.abort.signal, until: build.until })
-    if (!Array.isArray(entries)) return
-    for (const child of children) {
+    for (const child of state.children) {
+      if (discoverAbort ? child.status !== 'running' : !isTerminalStatus(child.status) || child.recoveredParentAbort) continue
+      const turn = coldTurns.get(child.id)
+      if (!turn) continue
       const stillCold = () => performance.now() < build.until && isCurrent() && agents.get(parent.id) === parent &&
         agents.get(child.id) === undefined && !quiescence.has(child.id) && !timeline?.reason(parent, child.id) &&
         !build.events.some(([session]) => session.id === child.id) && !build.overflow
-      const matches = entries.filter(row => row?.id === child.id)
-      const entry = matches[0]
-      if (!stillCold() || matches.length !== 1 || entry.kind !== 'child' || entry.parentId !== parent.id || entry.mode !== 'continuable' || entry.activity !== 'inactive') continue
+      if (!stillCold()) continue
       try {
-        const read = await readChild(child.id)
-        if (read?.session?.id !== child.id || read.session.parentSession !== parent.id || read.session.origin !== 'subagent') continue
-        const turn = latestCommittedTurn(read)
-        if (!turn || turn.laterInput || !stillCold()) continue
         const parentAborted = turn.reason?.kind === 'aborted' && turn.reason.reason?.kind === 'parent'
         if (discoverAbort) {
           if (!parentAborted) continue
@@ -332,15 +347,14 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
               build.uncertain = true
               return false
             }
-            build.terminals.set(child.id, { confirmed, current: stillCold })
+            build.terminals.set(child.id, { confirmed, current: stillCold, cold: true })
             state.persistedTerminalChildren.add(child.id)
             Object.assign(child, terminated, { recoveredParentAbort: true })
             return true
           })
-        } else if (child.status === 'terminated' ? parentAborted :
-          turn.reason?.kind === 'completed' && turn.terminal?.status === 'completed' && turn.terminal.report === child.report) {
+        } else {
           const proof = build.terminals.get(child.id)
-          if (!state.persistedTerminalChildren.has(child.id) && !(await proof?.confirmed && proof.current())) continue
+          if (!await proof?.confirmed || !proof.current()) continue
           if (stillCold()) await onColdTerminal(child, parent, stillCold)
         }
       } catch (error) {
@@ -351,48 +365,80 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
   }
 
   /** Best-effort rehydration inputs for one parent: audit tail + catalog. */
-  async function rehydrateForParent({ parent, abort, events, until }) {
+  async function rehydrateForParent(build) {
+    const { parent, abort, events, until } = build
     const budget = { signal: abort.signal, until }
     // Sessions without a workspace can track live activity in memory only.
     // Never pass a missing path to the reader or infer orphans from it.
     const file = auditFilePathOf(parent.session)
-    const [tail, catalog] = await Promise.all([
+    const [tail, entries] = await Promise.all([
       file ? readAuditTail(file, undefined, abort.signal) : { records: [], partial: true },
-      recoveryRead(() => listDirectChildren(ctx.subagents, parent.id), budget),
+      recoveryRead(() => ctx.subagents.listDescendants(parent.id), budget),
     ])
+    const catalog = Array.isArray(entries) ? directChildren(entries, parent.id) : null
     const records = tail.records.filter(row => row?.session === parent.id)
     const state = rehydrateSupervision({ parentId: parent.id, records, catalogChildren: catalog ?? [] })
     if (!catalog || tail.partial) state.confidence = 'partial'
     // A gap can hide the group marker or a newer resume. Preserve what was
     // read, but do not synthesize missing settlements or an extra wake.
-    state.incompleteTail = tail.partial
-    if (tail.code || (!file && parent.session.header?.cwd !== undefined)) {
+    state.incompleteTail = tail.partial || tail.missing
+    if (tail.code || (!file && parent.session.header?.cwd !== undefined) || (file && !catalog)) {
       state.unavailable = true
       return { state }
     }
     const sessionQuery = ctx.get?.('sessionQuery')
-    const reads = new Map()
-    const readChild = (childId) => {
-      if (!reads.has(childId)) reads.set(childId, recoveryRead(() => sessionQuery?.readSession?.(childId), {
-        ...budget, onTimeout() { state.unavailable = true; state.confidence = 'partial' },
-      }))
-      return reads.get(childId)
-    }
+    const failed = () => { state.unavailable = true; state.confidence = 'partial' }
+    const inactive = inactiveChildren(entries, parent.id)
     const claimed = new Set(records.filter(row => row?.type?.startsWith?.('weir/supervision/')).map(row => row.data?.childId))
     const registered = new Set(state.children.map(child => child.id))
-    const active = new Set(catalog?.filter(row => row.activity && row.activity !== 'inactive').map(row => row.id))
+    const cold = id => !abort.signal.aborted && !events.some(([session]) => session.id === id) &&
+      !quiescence.has(id) && ctx.get?.('agents')?.get?.(id) == null
+    // Gather child turns before publishing anything. A failed read remains
+    // retryable; once we emit a new fact we cannot assume it wasn't written.
+    const turns = new Map()
+    state.unverified = new Set()
+    if (!state.incompleteTail) {
+      for (const child of [...state.children, ...state.untracked]) {
+        const { id } = child
+        if (state.unavailable) break
+        if (child.status === 'blocked' || !cold(id) || spawnFacts.get(parent.id)?.has(id) || !inactive.has(id) ||
+            (!registered.has(id) && claimed.has(id))) continue
+        const read = await recoveryRead(() => sessionQuery?.readSession?.(id), { ...budget, onTimeout: failed, onError: failed })
+        if (read?.session?.id !== id || read.session.parentSession !== parent.id || read.session.origin !== 'subagent') continue
+        const turn = latestCommittedTurn(read)
+        if (turn && !turn.laterInput) turns.set(id, turn)
+      }
+    }
+    const fresh = turns.size && !state.unavailable ? await recoveryRead(() => ctx.subagents.listDescendants(parent.id), budget) : entries
+    if (turns.size && !Array.isArray(fresh)) failed()
+    if (state.unavailable) return { state }
+    const verified = inactiveChildren(fresh, parent.id)
+    const currentTurn = id => cold(id) && !spawnFacts.get(parent.id)?.has(id) && verified.has(id) ? turns.get(id) : null
+    const running = new Set(fresh?.filter(row => row?.kind === 'child' && row.parentId === parent.id && row.activity === 'running').map(row => row.id))
+    for (const child of state.children) {
+      if (!state.persistedTerminalChildren.has(child.id)) continue
+      const turn = currentTurn(child.id)
+      const matches = child.status === 'terminated' ? turn?.reason?.kind === 'aborted' && turn.reason.reason?.kind === 'parent' :
+        turn?.reason?.kind === 'completed' && turn.terminal?.status === 'completed' && turn.terminal.report === child.report
+      if (!matches) {
+        if (running.has(child.id) ||
+            events.some(([session, event]) => session.id === child.id && event.type === 'turn/start')) child.status = 'running'
+        state.confidence = 'partial'
+        build.uncertain = true
+        state.unverified.add(child.id)
+      } else {
+        build.terminals.set(child.id, { confirmed: true, current: () => cold(child.id), cold: true })
+      }
+    }
     await applyChildLogRecovery(state, async (childId) => {
-      // A missing spawn in a truncated window is not evidence of an orphan.
-      if (tail.partial || (!registered.has(childId) && claimed.has(childId))) return null
-      const live = () => abort.signal.aborted || events.some(([session]) => session.id === childId) || quiescence.has(childId) ||
-        active.has(childId) || ctx.get?.('agents')?.get?.(childId) != null
-      if (live() || spawnFacts.get(parent.id)?.has(childId)) return null
-      const read = await readChild(childId)
-      if (live() || read?.session?.id !== childId || read.session.parentSession !== parent.id || read.session.origin !== 'subagent') return null
-      const turn = latestCommittedTurn(read)
-      return turn?.reason?.kind === 'completed' && !turn.laterInput ? turn.text : null
+      const turn = currentTurn(childId)
+      return turn?.reason?.kind === 'completed' ? turn.text : null
     })
-    return { state, readChild }
+    const coldTurns = new Map()
+    for (const [id, turn] of turns) {
+      if (verified.get(id)?.mode === 'continuable' && currentTurn(id)) coldTurns.set(id, turn)
+    }
+    return { state, coldTurns }
   }
 
   /** Find the entry owning a given child session id (event filter). */
