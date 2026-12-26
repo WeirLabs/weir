@@ -190,15 +190,8 @@ function observeOwner(dependencies, bridgeFor) {
     } finally { lease?.[Symbol.dispose]?.() }
   }
 }
-/** Create the host read service. Observations are caller-owned leases, always disposed. */
-export function createCapabilityReadService(dependencies = {}) {
-  const bridgeFor = feedResolver(dependencies)
-  const storeFor = dependencies.store ?? (profileContext => openCapabilityStore({ profileContext }))
-  const skillPathRegistryFor = dependencies.skillPathRegistry ?? (profileContext => createSkillScanPathRegistry({ store: storeFor(profileContext) }))
-  const ensure = dependencies.ensureRegistered ?? (() => true)
-  const onDegraded = dependencies.onDegraded ?? (() => {})
-  const observe = observeOwner(dependencies, bridgeFor)
-  const run = observationRounds(dependencies, unavailable, id => {
+function ownerRounds(dependencies, bridgeFor) {
+  return observationRounds(dependencies, unavailable, id => {
     const agent = dependencies.agents?.()?.get?.(id)
     const candidates = new Map()
     // Snapshot eligible revisions, not an owner decision. Only the two
@@ -218,6 +211,17 @@ export function createCapabilityReadService(dependencies = {}) {
       }
     }
   })
+}
+
+/** Create the host read service. Observations are caller-owned leases, always disposed. */
+export function createCapabilityReadService(dependencies = {}) {
+  const bridgeFor = feedResolver(dependencies)
+  const storeFor = dependencies.store ?? (profileContext => openCapabilityStore({ profileContext }))
+  const skillPathRegistryFor = dependencies.skillPathRegistry ?? (profileContext => createSkillScanPathRegistry({ store: storeFor(profileContext) }))
+  const ensure = dependencies.ensureRegistered ?? (() => true)
+  const onDegraded = dependencies.onDegraded ?? (() => {})
+  const observe = observeOwner(dependencies, bridgeFor)
+  const run = ownerRounds(dependencies, bridgeFor)
   const read = (sessionId, method, build, signal) => run(sessionId, method, signal, async round => {
     if (!ensure()) throw new CapabilityReadError('channel-unavailable', 'capability read channel is not registered with the gateway')
     const first = await observe(sessionId, round)
@@ -348,9 +352,14 @@ function boundedRequest(request) {
   return request && typeof request === 'object' && visit(request, 0)
 }
 export function captureCapabilityOwner(dependencies) {
-  const sample = observeOwner(dependencies, feedResolver(dependencies))
-  const run = observationRounds(dependencies, unavailable)
-  return (id, signal) => run(id, null, signal, round => sample(id, round))
+  const bridgeFor = feedResolver(dependencies)
+  const sample = observeOwner(dependencies, bridgeFor)
+  const run = ownerRounds(dependencies, bridgeFor)
+  return (id, signal) => run(id, null, signal, async round => {
+    const first = await sample(id, round)
+    round.authorize(first)
+    return first
+  })
 }
 /** Session-preset/profile/feed ownership for mutations; selectionSeq is not compared. */
 export function createCapabilityMutationService(dependencies = {}) {
@@ -368,7 +377,7 @@ export function createCapabilityMutationService(dependencies = {}) {
   const mutate = (sessionId, request, batch, signal) => run(sessionId, null, signal, async round => {
     if (!ensure()) throw unavailable()
     const first = await sample(sessionId, round)
-    round.check()
+    round.authorize(first)
     if (dependencies.expectedOwner && !sameMutationOwner(dependencies.expectedOwner, first)) throw new CapabilityReadError('owner-changed', 'Approved MCP owner changed')
     const explicit = batch || !['setDefault', 'preview', 'migratePreview'].includes(request.action)
     let observing = 0
@@ -420,7 +429,7 @@ export function createCapabilityMutationService(dependencies = {}) {
     }
   })
 
-  const run = observationRounds(dependencies, unavailable)
+  const run = ownerRounds(dependencies, bridgeFor)
   const sample = observeOwner(dependencies, bridgeFor)
   const mutatePath = (sessionId, request, kind, signal) => run(sessionId, null, signal, async round => {
     if (!ensure()) throw unavailable()
@@ -429,7 +438,7 @@ export function createCapabilityMutationService(dependencies = {}) {
     if (typeof request.path !== 'string' || request.path.length > 32768 || request.path.includes('\0')) return invalid('path-invalid', 'Invalid Skill scan path')
     if (!request.path.trim()) return invalid('path-empty', 'Skill scan path cannot be empty')
     const first = await sample(sessionId, round)
-    round.check()
+    round.authorize(first)
     if (storeFor(first.profile).isPublishing?.(SKILL_SCAN_PATH_UNIT)) return pendingPath()
     {
       const assertOwner = async () => {

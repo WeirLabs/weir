@@ -85,6 +85,36 @@ function pathRemoteFixture(t) {
   return { root, profiles, presets, invalidations, appends, resumes, deps, openStore, read, mutations, mount, bind }
 }
 
+for (const change of ['Agent', 'Profile', 'Profile during observation', 'equivalent Profile']) {
+  test(`path admission binds the original owner before first sampling: ${change}`, { skip: storePlatformSkip }, async t => {
+    const f = pathRemoteFixture(t)
+    let profile = { ...f.profiles.one }
+    const feed = f.mount('owner', 'weir', () => profile)
+    f.bind('s', feed)
+    const gate = Promise.withResolvers()
+    const entered = Promise.withResolvers()
+    const writer = createCapabilityMutationService({ ...f.deps, async observeSession(id) {
+      entered.resolve()
+      await gate.promise
+      return f.deps.observeSession(id)
+    } })
+    const attempt = writer.skillPathAdd('s', { path: f.root, expectedRevision: 0 })
+    if (change === 'Profile during observation') await entered.promise
+    if (change === 'Agent') f.bind('s', feed)
+    else if (change === 'equivalent Profile') profile = { ...profile }
+    else profile.name = f.profiles.two.name
+    gate.resolve()
+    const result = await attempt.catch(error => error)
+    const equivalent = change === 'equivalent Profile'
+    for (profile of [f.profiles.two, f.profiles.one]) {
+      assert.equal((await f.read.skillPaths('s')).revision, equivalent && profile === f.profiles.one ? 1 : 0)
+    }
+    if (equivalent) assert.equal(result.saved, true)
+    else assert.equal(result.code, 'owner-changed')
+    assert.deepEqual(f.resumes, [])
+    assert.deepEqual(f.appends, [])
+  })
+}
 test('cross-turn path refreshes leave room for conditions and sample queued reads after a peer write', { skip: storePlatformSkip }, async t => {
   const f = pathRemoteFixture(t)
   const feed = f.mount('normal', 'weir', f.profiles.one)

@@ -81,6 +81,23 @@ function remoteFixture(hook, observe = () => {}) {
   return { ...f, release, remote, profile }
 }
 
+test('MCP default cannot follow a Profile switch during the first observation', async () => {
+  const gate = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  const f = remoteFixture(() => {}, () => { entered.resolve(); return gate.promise })
+  try {
+    await f.operations.add({ config: config('docs') })
+    const prior = await f.registry.read()
+    assert.equal(prior.revision, 1)
+    const attempt = f.remote.mutate('s', { action: 'setDefault', identity: 'docs', enabled: true, expectedRevision: 1 })
+    await entered.promise
+    f.profile.name = 'replacement'
+    gate.resolve()
+    const result = await attempt.catch(error => error)
+    assert.deepEqual(await f.registry.read(), prior)
+    assert.equal(result.code, 'owner-changed')
+  } finally { gate.resolve(); f.release() }
+})
 test('cancelling before mount retains the committed item and revision, including batches', async () => {
   for (const action of ['add', 'remove', 'batch']) {
     const controller = new AbortController()

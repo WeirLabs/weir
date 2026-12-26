@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate as turn } from 'node:timers/promises'
-import { createCapabilityMutationService, createCapabilityReadService, feedCapabilityReadBridge } from '../src/capabilities/capability-remote.js'
+import { captureCapabilityOwner, createCapabilityMutationService, createCapabilityReadService, feedCapabilityReadBridge } from '../src/capabilities/capability-remote.js'
 
 function lease(id, release) {
   return { header: { id, cwd: '/workspace' }, events: [], projections: { values: { agentPreset: 'weir' } }, [Symbol.dispose]: release }
@@ -22,6 +22,18 @@ test('replacing the same Agent ID during observation revokes publication', async
     return lease(id, () => {})
   } })
   await assert.rejects(service.conditions('a'), { code: 'owner-changed' })
+})
+test('install ownership capture rejects a replacement mount before dispatch', async t => {
+  const faces = { readPresetId: 'weir' }
+  const release = feedCapabilityReadBridge(faces)
+  let releases = 0
+  const capture = captureCapabilityOwner({ observeSession: id => lease(id, () => releases++) })
+  const pending = capture('a')
+  release()
+  t.after(feedCapabilityReadBridge(faces))
+  await assert.rejects(pending, { code: 'owner-changed' })
+  assert.equal((await capture('a')).faces, faces)
+  assert.equal(releases, 2)
 })
 test('cancelled MCP ownership never proceeds from a late lease', async () => {
   const gate = Promise.withResolvers()
