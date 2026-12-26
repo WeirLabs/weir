@@ -21,7 +21,19 @@ export function observationRounds(dependencies, unavailable) {
         if (performance.now() >= until) abort()
         controller.signal.throwIfAborted()
       }
-      const round = { signal: controller.signal, until, check }
+      // Detach a lock holder from a cancelled Host observation, but keep its
+      // capacity charged until the real observation (including disposal) ends.
+      const draining = new Set()
+      const wait = async promise => {
+        draining.add(promise)
+        const stopped = Promise.withResolvers()
+        const stop = () => stopped.reject(unavailable())
+        controller.signal.addEventListener('abort', stop, { once: true })
+        if (controller.signal.aborted) stop()
+        try { return await Promise.race([promise, stopped.promise]) }
+        finally { controller.signal.removeEventListener('abort', stop) }
+      }
+      const round = { signal: controller.signal, until, check, wait, interrupted: undefined }
       const cleanup = () => {
         clearTimeout(timer)
         dependencies.signal?.removeEventListener('abort', abort)
@@ -29,7 +41,10 @@ export function observationRounds(dependencies, unavailable) {
       dependencies.signal?.addEventListener('abort', abort, { once: true })
       controller.signal.addEventListener('abort', () => {
         cleanup()
-        for (const listener of subscribers) listener.reject(unavailable())
+        for (const listener of subscribers) {
+          if (round.interrupted) listener.resolve(round.interrupted)
+          else listener.reject(unavailable())
+        }
         subscribers.clear()
       }, { once: true })
       task = { id, subscribers, controller }
@@ -46,6 +61,7 @@ export function observationRounds(dependencies, unavailable) {
           for (const listener of subscribers) listener.reject(cause)
         } finally {
           cleanup()
+          if (draining.size) await Promise.allSettled(draining)
           active.delete(task)
         }
       })
@@ -55,9 +71,9 @@ export function observationRounds(dependencies, unavailable) {
     const listener = Promise.withResolvers()
     subscribers.add(listener)
     const cancel = () => {
+      if (subscribers.size === 1) return controller.abort(unavailable())
       subscribers.delete(listener)
       listener.reject(unavailable())
-      if (!subscribers.size) controller.abort()
     }
     signal?.addEventListener('abort', cancel, { once: true })
     try { return await listener.promise }

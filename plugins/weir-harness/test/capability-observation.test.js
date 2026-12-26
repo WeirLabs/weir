@@ -36,7 +36,7 @@ test('one burst shares two independent observations; cancelling a subscriber doe
     },
   }) })
   const controller = new AbortController()
-  const results = Promise.allSettled([service.conditions('a', { signal: controller.signal }), ...Array.from({ length: 47 }, () => service.conditions('a'))])
+  const results = Promise.allSettled([service.conditions('a', controller.signal), ...Array.from({ length: 47 }, () => service.conditions('a'))])
   controller.abort()
   await turn()
   const peak = signals.length

@@ -158,6 +158,9 @@ export function capabilityOwnership(observation, sessionId) {
   return { presetId, headerPreset: observation.header.agentPreset ?? null, cwd: observation.header.cwd, selectionSeq }
 }
 
+const pendingRegistries = new Set()
+const pendingPath = () => ({ status: 'indeterminate', saved: false, paths: null, revision: null,
+  error: { code: 'indeterminate', message: 'Verify the registry before retrying' } })
 function observeOwner(dependencies, bridgeFor) {
   const query = dependencies.observeSession ?? ((id, options) => dependencies.sessionQuery?.()?.observeSession(id, options))
   return async (id, round) => {
@@ -231,7 +234,7 @@ export function createCapabilityReadService(dependencies = {}) {
       return payload
     }
   })
-  const endpoint = (method, build) => (id, options = undefined) => read(id, method, build, options?.signal)
+  const endpoint = (method, build) => (id, signal = undefined) => read(id, method, build, signal)
   return {
     receipt: endpoint('receipt', (faces, options) => buildReceiptPayload({
       provider: faces.provider,
@@ -369,17 +372,35 @@ export function createCapabilityMutationService(dependencies = {}) {
     }
   }
 
-  async function mutatePath(sessionId, request, kind) {
-    if (!ensure()) throw new CapabilityReadError('channel-unavailable', 'capability mutation channel is not registered')
-    const first = await observe(sessionId)
-    try {
-      const assertOwner = ownershipAssertion(sessionId, first)
+  const run = observationRounds(dependencies, unavailable)
+  const sample = observeOwner(dependencies, bridgeFor)
+  const mutatePath = (sessionId, request, kind, signal) => run(sessionId, null, signal, async round => {
+    if (!ensure()) throw unavailable()
+    const first = await sample(sessionId, round)
+    round.check()
+    const key = JSON.stringify([first.profile?.home, first.profile?.name])
+    if (pendingRegistries.has(key)) return pendingPath()
+    {
+      const assertOwner = async () => {
+        const current = await round.wait(sample(sessionId, round))
+        if (!sameMutationOwner(first, current)) throw new CapabilityReadError('owner-changed', 'Registry owner changed')
+      }
       const check = () => {
+        round.check()
         const feed = bridgeFor(first.owner.presetId, sessionId)
         if (!sameMutationOwner(first, { owner: first.owner, feed, profile: first.faces.profileContext?.() })) throw new CapabilityReadError('owner-changed', 'Registry owner changed')
+        round.check()
       }
       let result
+      const pending = () => {
+        pendingRegistries.add(key)
+        invalidateSkillScanPathProviders(first.profile)
+      }
       try {
+        check.handoff = () => {
+          round.interrupted = pendingPath()
+          round.signal.addEventListener('abort', pending, { once: true })
+        }
         const registry = skillPathRegistryFor(first.profile)
         result = kind === 'add'
           ? await registry.add(request?.path, request?.expectedRevision, { assertOwner, check })
@@ -395,7 +416,10 @@ export function createCapabilityMutationService(dependencies = {}) {
       // A known or possibly landed registry write may already have changed the
       // durable discovery scope. Invalidate every same-Profile mount before the
       // response, without converting an ambiguous outcome into a definite one.
+      round.signal.removeEventListener('abort', pending)
+      if (round.interrupted) pendingRegistries.delete(key)
       const indeterminate = result.status === 'indeterminate'
+      round.interrupted = { ...result, status: indeterminate ? 'indeterminate' : 'owner-changed', ownerChanged: true, error: pathDiagnostic(unavailable(), 'owner-changed') }
       let invalidationFailure = null
       if (result.saved === true || indeterminate) {
         const failures = invalidateSkillScanPathProviders(first.profile)
@@ -418,16 +442,14 @@ export function createCapabilityMutationService(dependencies = {}) {
         }
       }
       return result
-    } finally {
-      first.lease[Symbol.dispose]()
     }
-  }
+  })
 
   return {
     mutate: (sessionId, request) => mutate(sessionId, request, false),
     batch: (sessionId, request) => mutate(sessionId, request, true),
-    skillPathAdd: (sessionId, request) => mutatePath(sessionId, request, 'add'),
-    skillPathRemove: (sessionId, request) => mutatePath(sessionId, request, 'remove'),
+    skillPathAdd: (sessionId, request, signal = undefined) => mutatePath(sessionId, request, 'add', signal),
+    skillPathRemove: (sessionId, request, signal = undefined) => mutatePath(sessionId, request, 'remove', signal),
   }
 }
 
@@ -469,6 +491,7 @@ export function capabilityContribution() {
         namespace: CAPABILITY_READ_NAMESPACE,
         method,
         invocation: { kind: 'direct' },
+        cancellation: { parameter: 'signal' },
         parameters: [{ name: 'sessionId', wire: 'sessionId', source: 'json', codec: { mode: 'src-json' } }],
         result: { mode: 'src-json' },
       })),
@@ -478,6 +501,7 @@ export function capabilityContribution() {
         namespace: CAPABILITY_MUTATION_NAMESPACE,
         method,
         invocation: { kind: 'direct' },
+        cancellation: { parameter: 'signal' },
         parameters: [
           { name: 'sessionId', wire: 'sessionId', source: 'json', codec: { mode: 'src-json' } },
           { name: 'request', wire: 'request', source: 'json', codec: { mode: 'src-json' } },

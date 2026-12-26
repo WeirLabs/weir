@@ -240,6 +240,68 @@ test('ambiguous post-rename add and remove invalidate their Profile and stay ind
   assert.deepEqual(f.resumes, [])
 })
 
+test('a rename awaiting acknowledgement fences conflicting intentions until settlement', { skip: storePlatformSkip }, async t => {
+  const f = pathRemoteFixture(t)
+  f.bind('s', f.mount('owner', 'weir', f.profiles.one))
+  const controller = new AbortController()
+  const gate = Promise.withResolvers()
+  const fs = instrumentFs(createNodeFs(), async (op, args, phase) => {
+    if (op === 'rename' && phase === 'after' && args[1].endsWith('scan-paths.json')) {
+      controller.abort()
+      await gate.promise
+    }
+  })
+  const service = createCapabilityMutationService({ ...f.deps,
+    store: profileContext => openCapabilityStore({ profileContext, platform, fs, liveness: createStubLiveness() }),
+  })
+  const remove = () => f.mutations.skillPathRemove('s', { path: f.root, expectedRevision: 1 })
+  const timer = setTimeout(gate.resolve, 2000)
+  try {
+    const result = await service.skillPathAdd('s', { path: f.root, expectedRevision: 0 }, controller.signal)
+    assert.equal(result.status, 'indeterminate')
+    assert.equal((await remove()).status, 'indeterminate')
+  } finally { clearTimeout(timer); gate.resolve() }
+  for (let i = 0; i < 100 && f.invalidations.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal((await f.read.skillPaths('s')).revision, 1)
+  assert.equal((await remove()).saved, true)
+})
+test('cancellation during final observation preserves the durable path result', { skip: storePlatformSkip }, async t => {
+  const f = pathRemoteFixture(t)
+  f.bind('s', f.mount('owner', 'weir', f.profiles.one))
+  const controller = new AbortController()
+  let count = 0
+  const service = createCapabilityMutationService({ ...f.deps, async observeSession(id) {
+    if (++count === 3) controller.abort()
+    return f.deps.observeSession(id)
+  } })
+  const result = await service.skillPathAdd('s', { path: f.root, expectedRevision: 0 }, controller.signal)
+  assert.equal(result.saved, true)
+  assert.equal(result.ownerChanged, true)
+  assert.equal(result.revision, 1)
+  assert.deepEqual(result.paths, [realpathSync(f.root)])
+})
+test('cancelling an uncooperative locked observation releases the writer before the lease arrives', { skip: storePlatformSkip }, async t => {
+  const f = pathRemoteFixture(t)
+  f.bind('s', f.mount('owner', 'weir', f.profiles.one))
+  const controller = new AbortController()
+  const gate = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  let count = 0
+  const service = createCapabilityMutationService({ ...f.deps, async observeSession(id, options) {
+    if (++count === 2) { entered.resolve(options?.signal); await gate.promise }
+    return f.deps.observeSession(id)
+  } })
+  const request = { path: f.root, expectedRevision: 0 }
+  const attempt = service.skillPathAdd('s', request, controller.signal).catch(error => error)
+  const signal = await entered.promise
+  controller.abort()
+  try {
+    assert.equal(signal?.aborted, true)
+    assert.notEqual((await attempt).saved, true)
+    assert.equal((await f.mutations.skillPathAdd('s', request)).saved, true)
+  } finally { gate.resolve(); await attempt }
+  assert.equal((await f.read.skillPaths('s')).revision, 1)
+})
 test('Profile replacement after temporary file sync prevents delivery to the old registry', { skip: storePlatformSkip }, async t => {
   const f = pathRemoteFixture(t)
   let profile = f.profiles.one
