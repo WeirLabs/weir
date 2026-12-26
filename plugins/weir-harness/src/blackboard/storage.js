@@ -158,7 +158,7 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
     const fd = await fs.open(candidate, 'wx', 0o600)
     let identity
     async function check(target = path) {
-      const stat = await trusted(target, 'file', false, true)
+      const stat = await trusted(target, 'file', false, target === recover)
       if (identity.dev !== stat.dev || identity.ino !== stat.ino || await safeRead(target) !== owner) throw new Error('blackboard: writer lock changed')
     }
     let acquired = false
@@ -182,6 +182,7 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
         try { doc = JSON.parse(previous) } catch { throw new Error('blackboard: unreadable writer lock; manual recovery required') }
         if (doc.schemaVersion !== 1) throw new Error('blackboard: unknown writer lock schema')
         if (!dead(doc)) continue
+        if (prior.nlink !== 1) throw new Error('blackboard: untrusted writer lock links')
         // Recovery is never stolen: interruption requires offline inspection.
         await trusted(recover, 'file', true)
         try { await fs.link(candidate, recover) } catch (error) {
@@ -191,7 +192,7 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
         try {
           await check(recover)
           const same = await safeRead(path) === previous
-          const current = await trusted(path, 'file', false, true)
+          const current = await trusted(path)
           if (current.dev !== prior.dev || current.ino !== prior.ino || !same || !dead(doc)) throw new Error('blackboard: writer lock changed')
           if (performance.now() < deadline) await fs.unlink(path)
         } finally { await check(recover); await fs.unlink(recover) }

@@ -74,3 +74,30 @@ for (const compressed of [false, true]) test(`reject malformed, incomplete and o
     assert.equal(await fs.readFile(side, 'utf8'), original)
   }
 })
+
+test('a hard-linked lock is not proof of a reclaimable owner', async t => {
+  const { home, dir, log, storage, header } = await fixture(t, false)
+  const { hostname } = await import('node:os')
+  await fs.writeFile(log, JSON.stringify(header) + '\n')
+  const lock = join(dir, 'weir-blackboard.lock')
+  const bytes = JSON.stringify({ schemaVersion: 1, host: hostname(), pid: 2147483647, token: 'stale' })
+  await fs.writeFile(lock, bytes)
+  await fs.link(lock, join(home, 'alias'))
+  await assert.rejects(storage.transact('root', home, entries => ({ entries, publish: () => true })))
+  assert.equal(await fs.readFile(lock, 'utf8'), bytes)
+  await assert.rejects(fs.stat(log + '_bb'), { code: 'ENOENT' })
+})
+
+test('zstd input cap rejects a header after a large skippable frame', async t => {
+  const { home, log, storage, header } = await fixture(t, true)
+  const data = frame(JSON.stringify(header) + '\n')
+  for (const size of [8192, 512 * 1024]) {
+    const skip = Buffer.alloc(8 + size)
+    skip.writeUInt32LE(0x184d2a50, 0)
+    skip.writeUInt32LE(size, 4)
+    await fs.writeFile(log, Buffer.concat([skip, data]))
+    const reading = storage.locate('root', home)
+    if (size === 8192) assert.equal((await reading).bytesRead, data.length + 8200)
+    else await assert.rejects(reading)
+  }
+})
