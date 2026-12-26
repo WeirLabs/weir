@@ -65,8 +65,8 @@ test('an idle update restores fresh capability reads after the released definiti
   const signal = new AbortController().signal
   const peer = { principal: { kind: 'owner' }, interactions: 'none', signal }
   const receipt = () => ctx.get('typertGateway').dispatchRpc('weirCapabilities/receipt', { args: { sessionId } }, signal, peer)
-  const mount = async remote => {
-    const fiber = ctx.plugin(remote)
+  const mount = async (remote, scope = ctx) => {
+    const fiber = scope.plugin(remote)
     t.after(() => fiber.dispose())
     await fiber
     return fiber
@@ -74,7 +74,9 @@ test('an idle update restores fresh capability reads after the released definiti
 
   const published = await releasedRemote()
   const current = await import('../src/capabilities/capability-remote.js')
-  const old = await mount(published)
+  // RC5 no longer exposes ctx.root. Supply the real root only to the
+  // released plugin to reproduce its already-installed, root-owned receiver.
+  const old = await mount(published, ctx.extend({ root: ctx }))
   const rootReceiver = ctx.get(published.CAPABILITY_READ_SERVICE_KEY)
   const releaseOld = addFeed(published, 'published')
   try {
