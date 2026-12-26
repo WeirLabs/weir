@@ -138,6 +138,7 @@
 - 前置条件不满足时 `worktree_open` 不创建任何东西：`NOT_A_REPO`、`GIT_TOO_OLD`（需要 git ≥ 2.38，`merge-tree --write-tree` 的门槛；低于它整个能力不可用而不是降级跳过预检）、`DETACHED_HEAD`、`MAX_ACTIVE`、`SCOPE_OVERLAP`、`BRANCH_EXISTS`、`ROOT_OUTSIDE_REPO`、`WORKTREE_DISABLED`。
 - **区分非仓库与探测失败**：有工作目录时，只有 Git 明确报告找不到仓库才返回 `NOT_A_REPO`。Git 无法启动、配置无效、拒绝访问、所有权检查失败、超时或关键路径不完整会返回 `GIT_FAILED`；无法取得工作树列表时不猜测主仓位置，不创建车道。`GIT_TOO_OLD` 仅表示已读到不支持的版本。解决对应问题后可以重试。
 - DSH 会过滤名称含 `KEY` 的环境变量，可能仅留下 `GIT_CONFIG_COUNT` 和 `GIT_CONFIG_VALUE_n`。Weir 仅在车道自己启动的 Git 子进程设置 `GIT_CONFIG_COUNT=0` 和 `LC_ALL=C`，忽略这组编号的临时覆盖并稳定解析诊断，不恢复被过滤的环境变量，不修改 Git 配置文件、宿主环境或用户终端。普通 Shell、setup 和验证命令不经过此 Git 执行器。
+- 查找 Git、解析 Windows 命令包装和准备 PATH 均计入命令总限时。读取 nvm 目录、常见安装位置和 DSH 捆绑工具的工作在独立只读进程完成，单次探测不超过 5 秒。工作树的 Git 命令仍由宿主进程服务启动，stdout 与 stderr 合计最多 2 MiB、4096 块。退出码、两路输出结束和可用的进程退出证明都要核对；输出超限、格式残缺或状态警告不证明文件干净、分支不存在或可以继续清理。合并超时后先核对仓库，不盲目执行 `merge --abort`。
 - 绑定 commit 拒绝（`LANE_RESERVATION_LOST`）：预留在子代理 spawn 期间被回收（force-reclaim / `reconcile --rebuild`），或车道在对账中离开 `working`（如外部 `git worktree remove` 后转 `abandoned`）时，`delegate` 的绑定 commit 以该码拒绝——结构化 `{ code, message, lane, next }`，`next` 指向恢复方向（车道仍在可派发状态时是重新 `delegate`，车道消失/放弃时提示用户开新车道）；已被 spawn 的子代理在错误上浮前拆除（一次性 `dispose` / 受监督 `terminate`），账本绝不写入该 childId；拒绝与成功均写 `worktree/bind` 审计。
 - `worktree_open` 与 `worktree_scope` 的输入与预约拒绝保留结构化错误 `{ code, message, lane?, next?, data? }`：
   - `MAX_ACTIVE`：`message` 逐条列出活跃车道的 `id · state · 建议`；`data.lanes` 为 `{ id, state, hint }[]`。`next` 为 `{ waitFor: 'user', hint }`，优先点名一条 `landable` 车道并建议 `worktree_land`；没有可合并车道时点名一条活跃车道，建议等待或 `worktree_abandon`。每条非 `landable` 车道的 `hint` 也提供等待/放弃方向。
@@ -158,6 +159,8 @@
 - **已知限制**：守卫解析的是命令文本，不是进程级隔离——子代理仍可能用非 git 手段（如 `cd` 后用相对路径、或任意程序）写到车道外的仓库内路径；沙箱保证不写出仓库。车道必须位于仓库内（沙箱约束），跨盘隔离不在范围内。Edit Lock 采用"路径即身份"，不同车道是不同文件，跨车道冲突由合并预检和 `scope` 重叠拦截覆盖。
 
 ## 测试
+
+- `worktree-runner.test.js`、`process-path-lifetime.test.js` 和 `worktree-core.test.js` 覆盖慢查找、路径探测进程断连、先退出后收完输出、跨块字符和不完整 Git 证据。编辑锁转交集成 `filelease-wake` 另从目标真实出现时计时；已运行的仲裁器完成握手不代表文件已写入。
 
 - [账本故障回归](../../plugins/weir-harness/test/worktree-ledger-faults.test.js)：[独立进程保护](../contributing/testing.md#宿主故障探针)下验证拒绝访问、反复消失、时钟停滞、竞争、锁身份变化、初始化失败释放句柄及损坏原件保护。
 - [Git 探测回归](../../plugins/weir-harness/test/worktree-git-probe.test.js)：在临时仓库中模拟 Git 环境变量缺失，执行 `worktree_open`，检查分支、关联工作树、主仓身份、配置和面板；通过错误注入核对失败分类、脱敏与重试。macOS 从仓库根另跑安装版子进程服务，使用独立的临时 HOME 和 DSH_HOME，不挂载用户的 profile：

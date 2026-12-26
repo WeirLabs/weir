@@ -188,7 +188,7 @@ Intent 的 Skill 资格要求显式 `verdict.invocable === true`；未选择、�
 
 Remove 与 public namespace change 使用键盘可操作的确认交互；Cancel/Escape 恢复来源按钮焦点，Tab 在确认按钮间循环。批量确认说明逐项、非原子结果。新 chunk 由 `scripts/build-client.js` 校验并写入 `lib/client.js` 的 sha256 manifest。
 
-GUI 启动环境 PATH 通过既有 `resolveExecutable`/`spawnArgv`/`childEnvironment` 处理，保留 Node 与 Windows SystemRoot/ComSpec；LSP 旧错误文本默认不变，MCP 使用自己的 subject/setting。
+标准输入输出模式在启动前依次核对可执行文件、Windows 包装脚本和 PATH，整段准备共用最多 5 秒，且不超过本轮剩余时间。扩展目录与脚本的读取在只读辅助进程中完成，不将 MCP 的参数清单、完整命令环境或密钥交给它。真正的启动仍使用原有宿主通道，保留 Node 与 Windows 的 `SystemRoot`、`ComSpec`。准备超时不会在稍后自行启动服务；非受管连接不借此改变归属。
 
 ## 边界与失败语义
 
