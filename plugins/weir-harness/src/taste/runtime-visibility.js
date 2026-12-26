@@ -8,7 +8,8 @@ export function createRuntimeTasteView(store, effectiveOwnerId) {
     list: filters => store.list({ ...filters, ...ownership, includeDeleted: false }),
     get(entryId) {
       const entry = store.get(entryId)
-      return entry?.deletedAt === null && (entry.ownerId === null || entry.ownerId === ownerId) ? entry : null
+      const visible = entry => entry?.deletedAt === null && (entry.ownerId === null || entry.ownerId === ownerId) ? entry : null
+      return entry?.then ? entry.then(visible) : visible(entry)
     },
     listSuppressions: () => store.listSuppressions(ownership),
     listDocSuggestions: () => store.listDocSuggestions(ownership),

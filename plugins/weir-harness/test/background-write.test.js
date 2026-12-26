@@ -93,3 +93,23 @@ test('authority revoked while awaiting the helper prevents publication', async t
   assert.equal((await pending).code, 'DENIED')
   assert.equal((await host.run('tasteTier', { entryId: input.entryId, ownerId: null })).value.revision, 1)
 })
+
+test('a lost switch receipt does not freeze another session and a switch read permits a new intent', async t => {
+  const { host } = await setup(t)
+  const drop = ({ process: child }) => child.once('spawn', () => {
+    const emit = child.stdout.emit
+    child.stdout.emit = function (event, ...args) {
+      if (event === 'data' && args[0].includes('"enabled":false')) return true
+      return emit.call(this, event, ...args)
+    }
+  })
+  const change = { rootSessionId: 'first', enabled: false }
+  channel('child_process').subscribe(drop)
+  try {
+    assert.equal((await host.run('tasteSetToggle', change, { ...allowed, timeoutMs: 1000 })).code, 'UNKNOWN')
+  } finally { channel('child_process').unsubscribe(drop) }
+  assert.equal((await host.run('tasteDefault', { ...change, rootSessionId: 'second' }, allowed)).value.data.enabled, false)
+  assert.equal((await host.run('tasteDefault', change, allowed)).code, 'PENDING')
+  assert.equal((await host.run('tasteToggle', { rootSessionId: 'first' })).value.data.enabled, false)
+  assert.equal((await host.run('tasteSetToggle', { ...change, enabled: true }, allowed)).value.data.enabled, true)
+})

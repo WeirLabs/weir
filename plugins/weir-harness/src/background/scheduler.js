@@ -121,7 +121,7 @@ function pool(lane, limit) {
             signal?.removeEventListener('abort', abort)
             if (!write && result.ok && !check()) result = fail('STALE')
             if (!write && result.ok && performance.now() >= deadline) result = fail('TIMEOUT')
-            if (job.message.op === 'tasteTier' && result.ok) uncertain.delete(job.target)
+            if (lane === 'store' && !write && result.ok && !result.value?.error) uncertain.delete(job.target)
             resolve(result)
           },
         }

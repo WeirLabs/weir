@@ -1,6 +1,6 @@
 /// <reference path="./node-contracts.d.ts" />
 import { start, fail } from './process.js'
-import { validProfile } from './validation.js'
+import { validProfile, validRoot } from './validation.js'
 import { operation } from './contract.js'
 import { pools } from './scheduler.js'
 
@@ -13,11 +13,11 @@ function current(check) {
   } catch { return false }
 }
 
-/** @param {{profileContext?: { home: string, name: string }, ownsWorkspace?: (root: string) => boolean}} [options] */
-export function createBackground({ profileContext, ownsWorkspace } = {}) {
+/** @param {{profileContext?: { home: string, name: string }, tasteDirectory?: string, ownsWorkspace?: (root: string) => boolean}} [options] */
+export function createBackground({ profileContext, ownsWorkspace, tasteDirectory } = {}) {
   const owner = {}
   const { home, name } = profileContext ?? {}
-  const profile = validProfile(home, name) ? JSON.stringify([home, name]) : null
+  const profile = validProfile(home, name) && (tasteDirectory === undefined || validRoot(tasteDirectory)) ? JSON.stringify([home, name, tasteDirectory]) : null
   let closing, checking = false
   return {
     async run(op, input = {}, options = {}) {
@@ -32,6 +32,10 @@ export function createBackground({ profileContext, ownsWorkspace } = {}) {
         if (spec.write && typeof isCurrent !== 'function') return fail('DENIED')
         const message = { op, input: structuredClone(input) }
         if (spec.taste || spec.board) message.profile = { home, name }
+        if (spec.taste && tasteDirectory !== undefined) {
+          if (!spec.domain) return fail('DENIED')
+          message.tasteDirectory = tasteDirectory
+        }
         const workspace = spec.lane === 'probe' ? message.input.root : undefined
         const check = () => {
           if (checking || closing) return false

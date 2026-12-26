@@ -5,7 +5,7 @@ import { legacyOwnerFields } from './legacy-owner.js'
 
 // Caller owns the schema transaction. Read the legacy authority before dropping
 // any columns, and never update an immutable revision's serialized bytes.
-export function migrateOwners(db) {
+export function migrateOwners(db, evidence) {
   db.exec(`CREATE TABLE taste_owners (owner_id TEXT PRIMARY KEY, name TEXT NOT NULL, git_hint TEXT);
     CREATE INDEX taste_owners_hint ON taste_owners(git_hint) WHERE git_hint IS NOT NULL;
     ALTER TABLE workspace_bindings RENAME TO old_workspace_bindings;
@@ -19,12 +19,12 @@ export function migrateOwners(db) {
   }
   const bindings = db.prepare('SELECT * FROM old_workspace_bindings ORDER BY workspace_key').all()
   const byOwner = Map.groupBy(bindings, row => row.repo_key)
-  const paths = bindings.map(row => canonicalWorkspace(row.workspace_key))
+  const paths = bindings.map((row, i) => evidence ? evidence[i]?.path : canonicalWorkspace(row.workspace_key))
   const pathCounts = Map.groupBy(paths, path => path)
   const bind = db.prepare('INSERT INTO workspace_bindings VALUES (?, NULL, ?, ?)')
   for (const [i, row] of bindings.entries()) {
     const path = paths[i]
-    const result = path && probeGit(path)
+    const result = evidence ? evidence[i]?.git : path && probeGit(path)
     const fromOrigin = result?.hint === row.repo_key
     note(row.repo_key, row.repo_label, fromOrigin ? result.hint : null)
     // Unreadable metadata does not prove this was a path-based legacy key.

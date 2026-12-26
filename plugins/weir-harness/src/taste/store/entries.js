@@ -1,4 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { tasteFingerprint, counterfactualText } from '../capture/similarity.js'
+import { randomUUID } from 'node:crypto'
 import {
   TASTE_SCOPES, TASTE_TIERS, TASTE_STATUSES, TASTE_ACTORS, TASTE_TARGET_DOCS, TasteContractError, TUPLE_LIMITS,
   canonicalEnum, canonicalText, portableText, normalizeTasteText, validateTasteTuple, validateCategories,
@@ -67,11 +68,7 @@ function suppress(db, previous, entry, summary) {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(randomUUID(), entry.entryId, tasteFingerprint(entry), summary ?? counterfactualText(entry), entry.scope, entry.ownerId, entry.originDeviceId, now, now)
 }
 
-export function tasteFingerprint(entry) {
-  return createHash('sha256').update(JSON.stringify([entry.when, entry.prefer, entry.over].map(normalizeTasteText))).digest('hex')
-}
-
-export const counterfactualText = entry => `${entry.when} ${entry.prefer} ${entry.over}`
+export { tasteFingerprint, counterfactualText } from '../capture/similarity.js'
 
 function optionalSeq(value, name) {
   if (value == null) return null
