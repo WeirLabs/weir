@@ -413,19 +413,19 @@ describe('worktree ledger', () => {
 })
 
 describe('worktree local exclude (real git)', () => {
-  it('ignores the whole .weir scratch directory in the common exclude, idempotently, without touching .gitignore', () => {
+  it('ignores the whole .weir scratch directory in the common exclude, idempotently, without touching .gitignore', async () => {
     const { repo, cleanup } = makeRepo()
     try {
       const commonDir = join(repo, '.git')
-      expect(ensureExclude(commonDir, '.weir/worktrees')).toEqual({ file: join(commonDir, 'info', 'exclude'), written: true })
-      expect(ensureExclude(commonDir, '.weir/worktrees').written).toBe(false)
+      expect((await ensureExclude(commonDir, '.weir/worktrees'))).toEqual({ file: join(commonDir, 'info', 'exclude'), written: true })
+      expect((await ensureExclude(commonDir, '.weir/worktrees')).written).toBe(false)
       const text = readFileSync(join(commonDir, 'info', 'exclude'), 'utf8')
       expect(text.split('\n').filter((line) => line === '/.weir/')).toHaveLength(1)
       expect(text).toContain('# weir-harness: runtime scratch and worktree lanes (local only)')
       // audit / Edit Lock scratch written at the repository root is ignored too
       mkdirSync(join(repo, '.weir'), { recursive: true })
       writeFileSync(join(repo, '.weir', 'audit.jsonl'), '{}\n')
-      expect(hasExclude(commonDir, '.weir/worktrees')).toBe(true)
+      expect((await hasExclude(commonDir, '.weir/worktrees'))).toBe(true)
       sh(repo, 'worktree', 'add', '-q', '-b', 'weir/t-001', '.weir/worktrees/t-001')
       expect(sh(repo, 'status', '--porcelain')).toBe('')
       expect(existsSync(join(repo, '.gitignore'))).toBe(false)
@@ -457,18 +457,18 @@ describe('worktree git wrapper', () => {
     expect(calls).toContain('git branch -D weir/y')
   })
 
-  it('adds the lane-root rule only when the root lies outside .weir, and keeps a legacy rule', () => {
+  it('adds the lane-root rule only when the root lies outside .weir, and keeps a legacy rule', async () => {
     const { repo, cleanup } = makeRepo()
     try {
       const commonDir = join(repo, '.git')
       mkdirSync(join(commonDir, 'info'), { recursive: true })
       writeFileSync(join(commonDir, 'info', 'exclude'), '# weir-harness: git-worktree lanes (local only)\n/.weir/worktrees/\n')
-      expect(ensureExclude(commonDir, '.weir/worktrees').written).toBe(true)
-      expect(ensureExclude(commonDir, 'lanes').written).toBe(true)
+      expect((await ensureExclude(commonDir, '.weir/worktrees')).written).toBe(true)
+      expect((await ensureExclude(commonDir, 'lanes')).written).toBe(true)
       const lines = readFileSync(join(commonDir, 'info', 'exclude'), 'utf8').split('\n')
       expect(lines.filter((line) => line === '/.weir/')).toHaveLength(1)
       expect(lines.filter((line) => line === '/lanes/')).toHaveLength(1)
-      expect(hasExclude(commonDir, 'lanes')).toBe(true)
+      expect((await hasExclude(commonDir, 'lanes'))).toBe(true)
     } finally {
       cleanup()
     }
@@ -528,7 +528,7 @@ describe('worktree git wrapper', () => {
       expect(realpathSync.native(info.mainRoot)).toBe(repo)
       expect(await git.currentBranch(repo)).toBe('main')
       const path = join(repo, '.weir', 'worktrees', 'x-001')
-      ensureExclude(info.commonDir, '.weir/worktrees')
+      await ensureExclude(info.commonDir, '.weir/worktrees')
       await git.worktreeAdd(repo, path, 'weir/x-001', 'main')
       expect(await git.branchExists(repo, 'weir/x-001')).toBe(true)
       writeFileSync(join(path, 'b.txt'), 'b\n')
@@ -571,4 +571,16 @@ describe('worktree git wrapper', () => {
       cleanup()
     }
   })
+})
+
+
+it('never appends exclude rules through a redirected info directory', async t => {
+  const { root, cleanup } = makeRepo()
+  t.after(cleanup)
+  const { symlinkSync } = await import('node:fs')
+  const common = join(root, 'common')
+  mkdirSync(common)
+  symlinkSync(root, join(common, 'info'), 'junction')
+  await assert.rejects(async () => ensureExclude(common, '.weir/worktrees'))
+  assert.equal(existsSync(join(root, 'exclude')), false)
 })

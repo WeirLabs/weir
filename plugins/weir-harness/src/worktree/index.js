@@ -202,7 +202,8 @@ const apply = (ctx, config = {}) => {
         if (isDelegatedChild(context)) return
         const session = context.agent?.session
         const cwd = session?.header?.cwd
-        if (cwd) void service.repoFor(cwd).then(repo => {
+        if (cwd) void service.repoFor(cwd).then(async repo => {
+          await repo.ledger.read({ verify: true })
           if (context.agent.session === session && session.header.cwd === cwd) statusRepos.set(session, repo)
         }).catch(() => {})
       }))

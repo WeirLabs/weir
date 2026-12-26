@@ -7,8 +7,8 @@
 // Workflows and views build on this module; it never imports them.
 // ctx-free by construction: git, shell, questions, notifications, audit and
 // the session-mode reader are injected (src/worktree/index.js wires them).
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, sep } from 'node:path'
+import { io, checkCurrent, operation } from './io.js'
+import { dirname, isAbsolute, join, sep, basename } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { WORKTREE_CODES, WorktreeError } from './errors.js'
 import { CHECKABLE, LANDABLE_FROM, nextFor, transition } from './state.js'
@@ -57,26 +57,18 @@ function sameLaneConclusion(current, observed) {
  * @param {string} path
  * @param {string} [platform]
  */
-export function pathKey(path, platform = process.platform) {
-  let real = path
-  try {
-    real = realpathSync.native(path)
-  } catch {
-    // a path that does not exist yet keeps its lexical form
-    let parent = dirname(path)
-    const tail = [path.slice(parent.length + 1)]
-    while (parent !== dirname(parent)) {
-      try {
-        real = join(realpathSync.native(parent), ...tail.reverse())
-        break
-      } catch {
-        tail.push(parent.slice(dirname(parent).length + 1))
-        parent = dirname(parent)
-      }
-    }
-  }
-  const slashed = real.split(sep).join('/').replace(/\/+$/, '')
+export async function pathKey(path, platform = process.platform) {
+  const { real } = await io('path', path)
+  const slashed = real.split(sep).join('/')
   return platform === 'win32' ? slashed.toLowerCase() : slashed
+}
+export async function exists(path) {
+  const info = await io('path', path)
+  if (info.exists && (!info.directory || info.real !== path)) throw new Error('Unsafe worktree directory')
+  return info.exists
+}
+export async function saveLog(repo, lane, log, text) {
+  await io('log', repo.rootPath, { lane, name: basename(log), text })
 }
 
 /**
@@ -121,12 +113,15 @@ export function createLaneCore(deps) {
       return 'global'
     }
   }
-  /** @type {Map<string, Promise<any>>} cwd+root → repo */
-  const pending = new Map()
-  /** @type {Map<string, any>} cwd+root → resolved repo (sync access for the prompt board) */
   const resolved = new Map()
-  /** @type {Promise<number[]> | null} */
-  let versionProbe = null
+  const ledgers = new Map()
+  const generation = new Map()
+  let next = 0
+  function remember(map, key, value) {
+    map.delete(key)
+    map.set(key, value)
+    if (map.size > 128) map.delete(map.keys().next().value)
+  }
   const pid = deps.pid ?? process.pid
   const hostStopped = deps.bindingHostStopped ?? ((/** @type {number} */ otherPid) => {
     try { process.kill(otherPid, 0); return false } catch (error) {
@@ -234,35 +229,37 @@ export function createLaneCore(deps) {
   async function repoFor(cwd) {
     const root = normalizeRoot(config().root)
     const key = `${cwd}\0${root}`
-    if (!pending.has(key)) {
-      const promise = resolveRepo(cwd, root).then(async (repo) => {
-        await repo.ledger.read({ verify: true }).catch(() => {})
-        resolved.set(key, repo)
-        return repo
-      })
-      promise.catch(() => pending.delete(key))
-      pending.set(key, promise)
-    }
-    return pending.get(key)
-  }
-
-  /** @param {string} cwd @param {string} root */
-  async function resolveRepo(cwd, root) {
-    versionProbe ??= git.version(cwd).then(version => {
-      if (!git.supported(version)) {
-        throw new WorktreeError(WORKTREE_CODES.GIT_TOO_OLD, `git ${version.join('.')} is too old; worktree lanes need git 2.38 or newer`)
+    const ticket = ++next
+    const valid = () => (generation.get(key) ?? 0) < ticket && normalizeRoot(config().root) === root
+    try {
+      checkCurrent()
+      const version = await git.version(cwd)
+      if (!git.supported(version)) throw new WorktreeError(WORKTREE_CODES.GIT_TOO_OLD, `git ${version.join('.')} is too old; worktree lanes need git 2.38 or newer`)
+      const info = await git.repoOf(cwd)
+      if (!info) throw new WorktreeError(WORKTREE_CODES.NOT_A_REPO, `${cwd} is not inside a git repository`)
+      const main = await io('path', info.mainRoot)
+      if (!main.directory) throw new WorktreeError('GIT_FAILED', 'Cannot verify Git main root')
+      const mainRoot = main.real, commonDir = info.commonDir
+      const rootPath = join(mainRoot, ...root.split('/'))
+      const identity = JSON.stringify([rootPath, commonDir, main.identity])
+      const ledger = ledgers.get(identity) ?? createLedger(rootPath, { now })
+      remember(ledgers, identity, ledger)
+      const prior = resolved.get(key)
+      const repo = prior?.ledger === ledger ? prior : { cwd, mainRoot, commonDir, root, rootPath, ledger, version, unmanaged: [] }
+      checkCurrent()
+      if (valid()) {
+        remember(generation, key, ticket)
+        remember(resolved, key, repo)
       }
-      return version
-    }).catch(error => {
-      versionProbe = null // A transient launch failure must not poison subsequent attempts.
+      else if (resolved.get(key)?.ledger !== ledger) throw new Error('Repository changed during discovery')
+      return repo
+    } catch (error) {
+      if ((generation.get(key) ?? 0) < ticket && !operation.getStore()?.signal?.aborted) {
+        remember(generation, key, ticket)
+        resolved.delete(key)
+      }
       throw error
-    })
-    const version = await versionProbe
-    const info = await git.repoOf(cwd)
-    if (!info) throw new WorktreeError(WORKTREE_CODES.NOT_A_REPO, `${cwd} is not inside a git repository`)
-    const mainRoot = realpathSync.native(info.mainRoot)
-    const rootPath = join(mainRoot, ...root.split('/'))
-    return { cwd, mainRoot, commonDir: info.commonDir, root, rootPath, ledger: createLedger(rootPath, { now }), version, unmanaged: /** @type {string[]} */ ([]) }
+    }
   }
 
   /** Resolved repo for sync callers (prompt board), or null. @param {any} session */
@@ -415,26 +412,14 @@ export function createLaneCore(deps) {
   }
 
   /** @param {any} repo */
-  function readConfig(repo) {
-    const file = join(repo.rootPath, CONFIG_FILE)
-    if (!existsSync(file)) return parseRepoConfig(undefined)
-    let raw
-    try {
-      raw = JSON.parse(readFileSync(file, 'utf8'))
-    } catch (error) {
-      throw new Error(`invalid ${file}: ${/** @type {any} */ (error)?.message ?? error}`)
-    }
-    try {
-      return parseRepoConfig(raw)
-    } catch (error) {
-      throw new Error(`invalid ${file}: ${/** @type {any} */ (error)?.message ?? error}`)
-    }
+  async function readConfig(repo) {
+    const raw = await io('config', repo.rootPath)
+    return parseRepoConfig(raw ?? undefined)
   }
 
   /** @param {any} repo @param {string} laneId @param {string} name */
   function logFile(repo, laneId, name) {
     const dir = join(repo.rootPath, '.logs', laneId)
-    mkdirSync(dir, { recursive: true })
     return join(dir, `${name}.log`)
   }
 
@@ -452,9 +437,13 @@ export function createLaneCore(deps) {
     /** @type {Map<string, string | null>} */
     const trees = new Map()
     for (const lane of ledger.lanes) {
-      if (LANDABLE_FROM.includes(lane.state) && lane.landableTree && existsSync(lane.path)) trees.set(lane.id, await git.tree(lane.path))
+      if (LANDABLE_FROM.includes(lane.state) && lane.landableTree && await exists(lane.path)) trees.set(lane.id, await git.tree(lane.path))
     }
-    const outcome = reconcile({ lanes: ledger.lanes, worktrees, rootPath: repo.rootPath, mainBranch, trees, normalize: (path) => pathKey(path) })
+    const keys = new Map()
+    for (const path of new Set([repo.rootPath, ...worktrees.map(row => row.path), ...ledger.lanes.map(lane => lane.path)])) {
+      keys.set(path, await pathKey(path))
+    }
+    const outcome = reconcile({ lanes: ledger.lanes, worktrees, rootPath: repo.rootPath, mainBranch, trees, normalize: path => keys.get(path) })
     for (const event of outcome.events) {
       const observed = ledger.lanes.find((/** @type {any} */ lane) => lane.id === event.id)
       await apply(repo, event.id, { type: event.type, reason: event.reason }, undefined, { lane: observed }).catch(() => {})
@@ -566,7 +555,7 @@ export function createLaneCore(deps) {
       bound.boundChild = null
       delete bound.boundHostPid
       bound.updatedAt = now()
-      return { ledger, result: bound }
+      return { ledger, result: bound, authorize: () => !options.supervised || (repoCached(parentSession) === repo && options.supervised() === true) }
     })
     if (!lane) return null
     const checked = await runChecks(repo, lane.id, parentSession, { trigger: 'settle', silent: options.silent })
@@ -582,7 +571,7 @@ export function createLaneCore(deps) {
     if (!isAbsolute(cwd) || !childId) return 'unknown'
     const info = await git.repoOf(cwd)
     if (!info) return 'unbound'
-    const main = realpathSync.native(info.mainRoot)
+    const main = (await io('path', info.mainRoot)).real
     const roots = new Set([join(main, normalizeRoot(settings().root)), join(main, DEFAULT_ROOT)])
     // The configured root can change across boots. Registered Weir worktrees
     // still identify previous ledger locations; don't treat a missing ledger
@@ -598,15 +587,16 @@ export function createLaneCore(deps) {
       for (const lane of ledger.lanes) {
         if (lane.boundChild === childId) return 'bound'
         if (lane.boundChild != null && typeof lane.boundChild !== 'string') return 'unknown'
-        recordedPaths.add(pathKey(lane.path))
+        recordedPaths.add(await pathKey(lane.path))
       }
     }
-    return registered.every(row => recordedPaths.has(pathKey(row.path))) ? 'unbound' : 'unknown'
+    for (const row of registered) if (!recordedPaths.has(await pathKey(row.path))) return 'unknown'
+    return 'unbound'
   }
   /** @param {any} lane @param {any} guard @param {string} childId @param {string} ownerId */
-  function matchesWriter(lane, guard, childId, ownerId) {
+  async function matchesWriter(lane, guard, childId, ownerId) {
     return guard?.readOnly === false && ownerId && lane.id === guard.laneId && lane.ownerSession === ownerId &&
-      lane.state === 'working' && lane.boundChild === childId && pathKey(lane.path) === guard.lanePath &&
+      lane.state === 'working' && lane.boundChild === childId && await pathKey(lane.path) === guard.lanePath &&
       JSON.stringify(lane.scope?.length ? lane.scope : null) === JSON.stringify(guard.scope)
   }
 
@@ -616,9 +606,9 @@ export function createLaneCore(deps) {
   /** @param {any} session @param {any} guard @param {string} childId @param {string} ownerId */
   async function claimChildBinding(session, guard, childId, ownerId) {
     const repo = await repoFor(cwdOf(session))
-    return repo.ledger.update((/** @type {any} */ ledger) => {
+    return repo.ledger.update(async (/** @type {any} */ ledger) => {
       const lane = ledger.lanes.find((/** @type {any} */ row) => row.id === guard?.laneId)
-      if (!lane || !matchesWriter(lane, guard, childId, ownerId)) return {}
+      if (!lane || !await matchesWriter(lane, guard, childId, ownerId)) return {}
       // A legacy unowned binding is not a death proof. It can be inspected, but
       // cannot be automatically claimed or released across hosts.
       if (lane.boundHostPid !== pid && !coldHostStopped(lane)) return {}
@@ -635,9 +625,11 @@ export function createLaneCore(deps) {
     const lane = await repo.ledger.update(async (/** @type {any} */ ledger) => {
       const matches = ledger.lanes.filter((/** @type {any} */ row) => row.boundChild === childId)
       const [bound] = matches
-      const authorized = () => matches.length === 1 && matchesWriter(bound, guard, childId, session?.id) &&
-        repoCached(session) === repo && coldHostStopped(bound) && stillCold() === true
-      if (!authorized() || !existsSync(bound.path)) return {}
+      if (matches.length !== 1 || !await matchesWriter(bound, guard, childId, session?.id)) return {}
+      const previous = { ...bound }
+      const authorized = () =>
+        repoCached(session) === repo && coldHostStopped(previous) && stillCold() === true
+      if (!await exists(bound.path) || !authorized()) return {}
       // The receipt is bounded by the audit pool. Retain the same ledger lock
       // across this proof; an activation cannot claim the writer in between.
       if (onProven && (await onProven() !== true || !authorized())) return {}
@@ -645,7 +637,7 @@ export function createLaneCore(deps) {
       bound.boundChild = null
       delete bound.boundHostPid
       bound.updatedAt = now()
-      return { ledger, result: bound }
+      return { ledger, result: bound, authorize: authorized }
     })
     if (!lane) return null
     deps.audit('reconcile-binding', { lane: lane.id, child: childId, ownerSession: session.id,
@@ -697,7 +689,7 @@ export function createLaneCore(deps) {
     /** @type {any} */
     let repoConfig
     try {
-      repoConfig = readConfig(repo)
+      repoConfig = await readConfig(repo)
     } catch (error) {
       const checking = await apply(repo, laneId, { type: 'checked', to: 'checking', patch: { check: { enabled: true, tree, results: [] } } }, undefined, observation)
       const failedLane = await apply(repo, checking.id, { type: 'check-fail', reason: /** @type {any} */ (error)?.message ?? String(error) }, undefined, { lane: checking, stale: checkChanged })
@@ -731,7 +723,7 @@ export function createLaneCore(deps) {
       const started = now()
       try {
         const run = await /** @type {any} */ (deps.shellRun)({ command: command.run, cwd: lanePath, timeoutMs: command.timeoutSec * 1000, session })
-        writeFileSync(log, run.output)
+        await saveLog(repo, laneId, log, run.output)
         results.push({ name: command.name, run: command.run, exit: run.code, ms: now() - started, log, denied: run.denied })
         if (run.code !== 0) {
           failure = `${command.name} ${run.timedOut ? 'timed out' : `exited ${run.code}`}${run.denied ? ' (sandbox denied)' : ''}`
@@ -769,7 +761,7 @@ export function createLaneCore(deps) {
     const repo = await repoFor(cwdOf(session))
     await refresh(repo)
     const current = await laneOf(repo, laneId)
-    if (options.verificationOnly && readConfig(repo).check.length === 0) {
+    if (options.verificationOnly && (await readConfig(repo)).check.length === 0) {
       throw new WorktreeError(WORKTREE_CODES.VERIFICATION_DISABLED, 'verification is not enabled for this repository (no "check" in the worktree config)', { lane: laneId, next: nextFor(current) })
     }
     if (!CHECKABLE.includes(current.state)) {

@@ -6,7 +6,7 @@
 // ledger writes here are non-transition writes only (open's append, the
 // subscribe check-vs-insert, the reconcile command's rebuild). ctx-free:
 // all effects reach the injected deps through the core context.
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync } from 'node:fs'
 import { isAbsolute, join, resolve as resolvePath } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { WORKTREE_CODES, WorktreeError } from './errors.js'
@@ -17,7 +17,8 @@ import { bareSetupCommand, setupMissingReason } from './pkgmgr.js'
 import { ensureExclude } from './exclude.js'
 import { renderChildContract, renderWatchHit } from './prompts.js'
 import { cardCopy, cardLocale, hasDirtyContent } from './cards.js'
-import { CONFIG_FILE, approvalKey, pathKey } from './lane-core.js'
+import { io } from './io.js'
+import { CONFIG_FILE, approvalKey, pathKey, exists, saveLog } from './lane-core.js'
 
 const SETUP_TIMEOUT_MS = 600_000
 
@@ -58,7 +59,7 @@ export function createLaneWorkflows(core) {
     if (!base) throw new WorktreeError(WORKTREE_CODES.DETACHED_HEAD, 'the main worktree is on a detached HEAD; check out a branch first', { next: { waitFor: 'user', hint: 'the user checks out a base branch' } })
     const baseCommit = await git.revParse(repo.mainRoot, 'HEAD')
     await refresh(repo)
-    ensureExclude(repo.commonDir, repo.root)
+    await ensureExclude(repo.commonDir, repo.root)
     const at = now()
     const lane = await repo.ledger.update(async (/** @type {any} */ ledger) => {
       const active = ledger.lanes.filter(isActive)
@@ -101,7 +102,6 @@ export function createLaneWorkflows(core) {
       // Publish the worktree before the reservation can be observed. A
       // concurrent refresh must not mark a just-admitted scope as missing.
       if (await git.branchExists(repo.mainRoot, record.branch)) throw new WorktreeError(WORKTREE_CODES.BRANCH_EXISTS, `branch ${record.branch} already exists`)
-      mkdirSync(repo.rootPath, { recursive: true })
       await git.worktreeAdd(repo.mainRoot, record.path, record.branch, baseCommit)
       return { ledger: { ...ledger, seq, lanes: [...ledger.lanes, record] }, result: record }
     })
@@ -113,12 +113,12 @@ export function createLaneWorkflows(core) {
     let configError = null
     if (settingsNow.autoSetup) {
       try {
-        const configured = readConfig(repo).setup ?? null
+        const configured = (await readConfig(repo)).setup ?? null
         if (configured) {
           command = display = configured
           provenance = { kind: 'configured' }
         } else {
-          const manager = setupManagerFor(readdirSync(lane.path))
+          const manager = setupManagerFor(await io('files', lane.path))
           if (manager) {
             provenance = { kind: 'derived', manager }
             const derived = await deriveSetup(manager)
@@ -153,7 +153,7 @@ export function createLaneWorkflows(core) {
     } else {
       try {
         const run = await deps.shellRun({ command, cwd: (await laneOf(repo, laneId)).path, timeoutMs: SETUP_TIMEOUT_MS, session })
-        writeFileSync(log, `$ ${display}\n\n${run.output}`)
+        await saveLog(repo, laneId, log, `$ ${display}\n\n${run.output}`)
         outcome = run.code === 0
           ? { ok: true }
           : { ok: false, reason: run.denied ? `sandbox denied the setup (exit ${run.code}); switch the session permission and retry with /worktree setup ${laneId}, or skip with /worktree setup ${laneId} --skip` : run.timedOut ? 'setup timed out' : `setup exited ${run.code}` }
@@ -189,11 +189,11 @@ export function createLaneWorkflows(core) {
     /** @type {string | null} */
     let manager = null
     try {
-      const configured = readConfig(repo).setup ?? null
+      const configured = (await readConfig(repo)).setup ?? null
       if (configured) {
         command = display = configured
       } else {
-        manager = setupManagerFor(readdirSync(current.path)) ?? current.setup?.provenance?.manager ?? null
+        manager = setupManagerFor(await io('files', current.path)) ?? current.setup?.provenance?.manager ?? null
         if (manager) {
           const derived = await deriveSetup(manager)
           if ('error' in derived) {
@@ -298,8 +298,8 @@ export function createLaneWorkflows(core) {
     return answer?.answers?.find((/** @type {any} */ entry) => entry.id === 'abandon')?.selected?.[0] === copy.forceReclaim
   }
 
-  const bindingSpec = (/** @type {any} */ lane, /** @type {boolean} */ readOnly) => ({
-    laneId: lane.id, lanePath: pathKey(lane.path), scope: lane.scope?.length ? lane.scope : null, readOnly,
+  const bindingSpec = async (/** @type {any} */ lane, /** @type {boolean} */ readOnly) => ({
+    laneId: lane.id, lanePath: await pathKey(lane.path), scope: lane.scope?.length ? lane.scope : null, readOnly,
   })
 
   /** Read the current guard spec without refreshing or mutating the lane ledger.
@@ -312,9 +312,9 @@ export function createLaneWorkflows(core) {
     try {
       const repo = await repoFor(cwd)
       const lane = await laneOf(repo, laneId)
-      if (!isActive(lane) || !existsSync(lane.path)) return null
+      if (!isActive(lane) || !await exists(lane.path)) return null
       if (!readOnly && (!childId || lane.state !== 'working' || lane.boundChild !== childId)) return null
-      return { ...bindingSpec(lane, readOnly), resolve: (path) => resolveArgPath(cwd, path) }
+      return { ...await bindingSpec(lane, readOnly), resolve: (path) => resolveArgPath(cwd, path) }
     } catch (error) {
       const code = /** @type {any} */ (error)?.code
       if ([WORKTREE_CODES.UNKNOWN_LANE, WORKTREE_CODES.NOT_A_REPO, WORKTREE_CODES.WORKTREE_DISABLED].includes(code)) return null
@@ -332,7 +332,7 @@ export function createLaneWorkflows(core) {
     if (readOnly) {
       const lane = await laneOf(repo, laneId)
       if (!isActive(lane) && lane.state !== 'kept') throw new WorktreeError(WORKTREE_CODES.LANE_NOT_DISPATCHABLE, `lane ${laneId} is ${lane.state}`, { lane: laneId })
-      return { lane, repo, spec: bindingSpec(lane, true), contract: renderChildContract(lane, { readOnly: true }), commit: async () => {}, rollback: async () => {} }
+      return { lane, repo, spec: await bindingSpec(lane, true), contract: renderChildContract(lane, { readOnly: true }), commit: async () => {}, rollback: async () => {} }
     }
     const nonce = `pending:${randomUUID()}`
     /** @type {any} */
@@ -349,7 +349,7 @@ export function createLaneWorkflows(core) {
     return {
       lane,
       repo,
-      spec: bindingSpec(lane, false),
+      spec: await bindingSpec(lane, false),
       transfer: (/** @type {string} */ fromChildId, /** @type {string} */ toChildId) => transferBinding(repo, laneId, fromChildId, toChildId),
       contract: renderChildContract(lane, { readOnly: false }),
       /**
@@ -553,7 +553,7 @@ export function createLaneWorkflows(core) {
     const copy = cardCopy(cardLocale(deps.localeOf?.(agent.session?.id)))
     // Read-only dirty probe BEFORE the card: the card discloses the counts and
     // a destructive choice is then the user's informed explicit force removal.
-    const dirty = existsSync(lane.path) ? await git.dirtyCounts(lane.path) : null
+    const dirty = await exists(lane.path) ? await git.dirtyCounts(lane.path) : null
     const dirtyCard = hasDirtyContent(dirty)
     /** @type {any} */
     let answer
@@ -599,7 +599,7 @@ export function createLaneWorkflows(core) {
    * @param {any} lane @param {string} mode
    */
   async function blockedRemovalError(lane, mode) {
-    const dirty = existsSync(lane.path) ? await git.dirtyCounts(lane.path) : { modified: 0, untracked: 0 }
+    const dirty = await exists(lane.path) ? await git.dirtyCounts(lane.path) : { modified: 0, untracked: 0 }
     const reason = dirty.modified + dirty.untracked > 0
       ? `removal blocked: the worktree contains modified or untracked files (${dirty.modified} modified, ${dirty.untracked} untracked)`
       : 'removal blocked: git refused to remove the worktree (it may be locked)'
@@ -630,12 +630,12 @@ export function createLaneWorkflows(core) {
       const kept = await apply(repo, laneId, { type: 'keep', by, patch: { cleanup: { mode: 'keep', at: now(), by } } })
       return result(kept, `kept ${kept.path}`)
     }
-    const scratch = existsSync(lane.path) ? syncScratch(repo, lane) : null
+    const scratch = await exists(lane.path) ? syncScratch(repo, lane) : null
     // `force` reaches git only from an informed explicit user choice (a
     // disclosed card choice via askCleanup, or the typed `--force`); auto and
     // model paths never force.
     const force = options.force === true && options.auto !== true
-    if (existsSync(lane.path)) {
+    if (await exists(lane.path)) {
       try {
         await git.worktreeRemove(repo.mainRoot, lane.path, { force })
       } catch (error) {
@@ -718,7 +718,7 @@ export function createLaneWorkflows(core) {
       }
       // Read-only dirty probe BEFORE the card: the card discloses the counts
       // and the destructive options name the permanent destruction.
-      const dirty = existsSync(lane.path) ? await git.dirtyCounts(lane.path) : null
+      const dirty = await exists(lane.path) ? await git.dirtyCounts(lane.path) : null
       dirtyCard = hasDirtyContent(dirty)
       /** @type {any} */
       let answer
@@ -764,8 +764,8 @@ export function createLaneWorkflows(core) {
       const cleanup = { mode: 'keep', at: now(), by }
       if (mode !== 'keep') {
         try {
-          cleanup.scratch = existsSync(current.path) ? syncScratch(repo, current) : null
-          if (existsSync(current.path)) await git.worktreeRemove(repo.mainRoot, current.path, { force })
+          cleanup.scratch = await exists(current.path) ? syncScratch(repo, current) : null
+          if (await exists(current.path)) await git.worktreeRemove(repo.mainRoot, current.path, { force })
           cleanup.mode = 'worktree'
           if (mode === 'all' && (await git.branchExists(repo.mainRoot, current.branch))) {
             await git.branchDelete(repo.mainRoot, current.branch, { force: unmerged > 0 })
@@ -853,14 +853,14 @@ export function createLaneWorkflows(core) {
     let current = null
     let error = null
     try {
-      current = readConfig(repo)
+      current = await readConfig(repo)
     } catch (caught) {
       error = String(/** @type {any} */ (caught)?.message ?? caught)
     }
-    const files = readdirSync(repo.mainRoot)
+    const files = await io('files', repo.mainRoot)
     let packageJson
     try {
-      packageJson = JSON.parse(readFileSync(join(repo.mainRoot, 'package.json'), 'utf8'))
+      packageJson = await io('package', repo.mainRoot)
     } catch {
       packageJson = undefined
     }
@@ -886,10 +886,9 @@ export function createLaneWorkflows(core) {
   async function writeConfig(session, value) {
     const repo = await repoFor(cwdOf(session))
     const parsed = parseRepoConfig(value)
-    ensureExclude(repo.commonDir, repo.root)
-    mkdirSync(repo.rootPath, { recursive: true })
+    await ensureExclude(repo.commonDir, repo.root)
     const file = join(repo.rootPath, CONFIG_FILE)
-    writeFileSync(file, `${JSON.stringify({ ...(parsed.setup ? { setup: parsed.setup } : {}), check: parsed.check }, null, 2)}\n`)
+    await io('config', repo.rootPath, { value })
     return { file, config: parsed }
   }
 
@@ -902,10 +901,13 @@ export function createLaneWorkflows(core) {
         // publisher that may still be adding or removing these worktrees.
         const worktrees = await git.worktreeList(repo.mainRoot)
         const mainBranch = await git.currentBranch(repo.mainRoot)
-        const prefix = `${pathKey(repo.rootPath)}/`
+        const prefix = `${await pathKey(repo.rootPath)}/`
         const at = now()
-        const lanes = worktrees
-          .filter((entry) => pathKey(entry.path).startsWith(prefix) && entry.branch?.startsWith('weir/'))
+        const eligible = []
+        for (const entry of worktrees) {
+          if (entry.branch?.startsWith('weir/') && (await pathKey(entry.path)).startsWith(prefix)) eligible.push(entry)
+        }
+        const lanes = eligible
           .map((entry) => {
             const id = /** @type {string} */ (entry.branch).slice('weir/'.length)
             return {

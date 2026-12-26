@@ -126,7 +126,7 @@ describe('lane binding commit authority', () => {
       const spec = await h.service.guardSpecOf(h.session, lane, writer)
       assert.equal(spec.lanePath, binding.spec.lanePath)
       assert.deepEqual(spec.scope, ['src/**'])
-      assert.equal(spec.resolve('src/test.js'), `${spec.lanePath}/src/test.js`)
+      assert.equal(await spec.resolve('src/test.js'), `${spec.lanePath}/src/test.js`)
       assert.equal(await h.service.guardSpecOf(h.session, lane, { ...writer, childId: 'other' }), null)
       assert.equal(await h.service.guardSpecOf(h.session, 'unknown', reader), null)
       assert.deepEqual(await laneOf(h, lane), before)

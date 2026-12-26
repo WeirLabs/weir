@@ -582,7 +582,7 @@ describe('worktree observed decisions (real git)', () => {
         return nodeGitRun(argv, options)
       } }).service
       const session = { ...h.session, id: 'rival-session' }
-      await rival.repoFor(h.repo) // warm repo discovery; measure only the rebuild read
+      // Both callers rediscover the repository; neither discovery is rebuild evidence.
       order.length = 0
 
       abandoning = h.service.abandon(h.agent, id)
@@ -602,7 +602,9 @@ describe('worktree observed decisions (real git)', () => {
       const [abandoned, rebuilt, attempted] = await Promise.all([abandoning, rebuilding, binding])
       assert.deepEqual(rebuilt.rebuilt, [surviving.lane], 'a removed worktree must not reappear in the ledger')
       assert.equal(abandoned.state, 'abandoned')
-      assert.deepEqual(order, ['remove started', 'delete started', 'delete finished', 'topology read'])
+      assert.deepEqual(order.filter(event => event !== 'topology read'), ['remove started', 'delete started', 'delete finished'])
+      assert.equal(order.filter(event => event === 'topology read').length, 3)
+      assert.equal(order.at(-1), 'topology read')
       assert.equal(attempted.admitted, false, 'a writer cannot reserve a lane during abandon publication')
       assert.ok(['LANE_NOT_DISPATCHABLE', 'UNKNOWN_LANE'].includes(attempted.code))
       await assert.rejects(rival.prepareBind(session, id, writer), { code: 'UNKNOWN_LANE' })

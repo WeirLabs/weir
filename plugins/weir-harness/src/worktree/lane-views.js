@@ -3,13 +3,12 @@
 // core, so the read path keeps its existing reconciliation side effects
 // (expired-watch pruning and orphan-card declines still audit there). This
 // module itself adds no writes.
-import { existsSync } from 'node:fs'
 import { WorktreeError } from './errors.js'
 import { CHECKABLE, LANDABLE_FROM, TRANSIENT, isActive, nextFor } from './state.js'
 import { watchFacts } from './watches.js'
 import { hasExclude } from './exclude.js'
 import { renderBoard } from './prompts.js'
-import { pathKey } from './lane-core.js'
+import { exists, pathKey } from './lane-core.js'
 import { probeTree } from './lane-delivery.js'
 
 /** @param {ReturnType<typeof import('./lane-core.js').createLaneCore>} core */
@@ -60,14 +59,14 @@ export function createLaneViews(core) {
       /** @type {any} */
       let verification
       try {
-        const repoConfig = readConfig(repo)
+        const repoConfig = await readConfig(repo)
         verification = { enabled: repoConfig.check.length > 0, commands: repoConfig.check.map((entry) => entry.name), setup: repoConfig.setup }
       } catch (error) {
         verification = { enabled: true, commands: [], error: String(/** @type {any} */ (error)?.message ?? error) }
       }
       const lanes = []
       for (const lane of [...ledger.lanes].reverse()) {
-        const exists = existsSync(lane.path)
+        const present = await exists(lane.path)
         let counts = null
         let stat = null
         if ((await git.branchExists(repo.mainRoot, lane.branch).catch(() => false))) {
@@ -77,7 +76,7 @@ export function createLaneViews(core) {
         lanes.push({
           ...lane,
           history: (lane.history ?? []).slice(-12),
-          exists,
+          exists: present,
           ahead: counts?.ahead ?? null,
           behind: counts?.behind ?? null,
           stat,
@@ -93,7 +92,7 @@ export function createLaneViews(core) {
         approveMode: viewApproveMode(),
         approveModeSource: viewApproveModeSource(),
         ownedBySession: lanes.filter((lane) => lane.ownerSession === session?.id).map((lane) => lane.id),
-        repo: { mainRoot: repo.mainRoot, root: repo.root, rootPath: repo.rootPath, branch: mainBranch, gitVersion: repo.version?.join('.') ?? null, exclude: hasExclude(repo.commonDir, repo.root), verification },
+        repo: { mainRoot: repo.mainRoot, root: repo.root, rootPath: repo.rootPath, branch: mainBranch, gitVersion: repo.version?.join('.') ?? null, exclude: await hasExclude(repo.commonDir, repo.root), verification },
         lanes,
         unmanaged,
       }
@@ -164,7 +163,7 @@ export function createLaneViews(core) {
       if (!lanes.length) return []
       // repoFor caches discovery; a moved cwd must not select a stale ledger.
       const location = await git.repoOf(cwd)
-      if (signal?.aborted || !location || pathKey(location.commonDir) !== pathKey(repo.commonDir)) return []
+      if (signal?.aborted || !location || await pathKey(location.commonDir) !== await pathKey(repo.commonDir)) return []
       const snapshots = await Promise.all(lanes.map(async (lane) => {
         const { id, ownerSession, state, scope, branch, landableTree, check } = lane
         const row = { id, ownerSession, state, scope, branch, landableTree }

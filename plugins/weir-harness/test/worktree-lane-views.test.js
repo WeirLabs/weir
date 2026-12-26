@@ -434,3 +434,15 @@ test('writer identity, checked revision, actual conflict and merge survive check
   assert.deepEqual(await probe(), read())
   assert.equal(read().merge, sh(f.repo, 'rev-parse', 'HEAD'))
 })
+
+
+test('same cwd remapped to another repository does not retain the previous board', async t => {
+  const world = makeWorld(), other = makeWorld()
+  t.after(world.cleanup); t.after(other.cleanup)
+  await seedLane(world, 'old', 'ready')
+  assert.match(world.views.board(world.session), /old · ready/)
+  world.git.repoOf = other.git.repoOf
+  const view = await world.views.view(world.session)
+  assert.equal(view.repo.mainRoot, other.dir)
+  assert.equal(world.views.board(world.session), '')
+})

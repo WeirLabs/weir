@@ -4,6 +4,7 @@ import { Worker } from 'node:worker_threads'
 import { once } from 'node:events'
 import { encode, frames } from '../background/frame.js'
 import { validRoot } from '../background/validation.js'
+import { metadata } from './repo-io.js'
 import { ledgerIO } from './ledger-io.js'
 
 const stop = () => process.exit(1)
@@ -25,7 +26,7 @@ frames(process.stdin, request => {
       value = commit()
     } else {
       if (!validRoot(directory) || !input) return stop()
-      value = ledgerIO(op, directory, input)
+      value = ['acquire', 'release', 'read', 'publish'].includes(op) ? ledgerIO(op, directory, input) : metadata(op, directory, input)
       if (typeof value === 'function') {
         pending = { id, commit: value }
         process.stdout.write(encode({ id, ready: true }))
