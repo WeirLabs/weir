@@ -174,3 +174,19 @@ for (const id of ['planned-compaction-handoff', 'native-auto-handoff']) {
     })
   }
 }
+
+for (const [fault, mutate] of [
+  ['root counted as child', view => { view.created.find(c => c.origin === 'subagent').origin = 'root' }],
+  ['body absent from first request', view => { view.requests.find(r => r.oneShotResultSeen).skillBodyPrepended = false }],
+  ['marker echoed on an error', view => { view.requests.at(-1).sawPassMarker = [] }],
+  ['duplicate denial instead of batch result', view => { view.requests.at(-1).preflightRejection.splice(-1, 1, 'FAIL_ONE') }],
+]) {
+  it(`delegate-preflight: replay rejects ${fault}`, () => {
+    const { dir, run } = loadRun('delegate-preflight')
+    const failed = []
+    const view = makeRunView(run, { ws: join(dir, 'ws'), check: (label, ok) => { if (!ok) failed.push(label) } })
+    mutate(view)
+    REPLAY_SCENARIOS.find(entry => entry.id === run.scenario).assert(view)
+    assert.ok(failed.length > 0)
+  })
+}
