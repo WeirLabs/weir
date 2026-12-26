@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { copyFileSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { TasteBroker } from '../../src/taste/broker.js'
@@ -496,4 +496,66 @@ test('late registry drops provisional Git ownership and counts occupied clones b
   f.registry.delete('b')
   await broker.reconcileWorkspaces()
   assert.deepEqual(ids(await broker.recall({}, session)), [entry.entryId])
+})
+
+async function pendingMatch(t) {
+  const f = fixture(t)
+  const origin = 'https://example.test/org/project.git'
+  f.register('hit', f.dir('hit', origin))
+  const source = f.broker('source')
+  await source.createEntry({ entry: tuple, target: target('hit') })
+  const other = f.dir('other', origin)
+  f.register('other', other)
+  const broker = f.broker('destination')
+  return { f, other, async match() {
+    await broker.importSyncOps(source.exportSyncOps({ writeFile: false }))
+    await broker.reconcileWorkspaces()
+    const { owners } = await broker.listWorkspaces()
+    assert.equal(owners.length, 1)
+    return owners[0].workspaceId
+  } }
+}
+
+test('an unreadable second clone vetoes automatic binding until the registry is complete',
+  { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async t => {
+    const { f, other, match } = await pendingMatch(t)
+    const config = join(other, '.git', 'config')
+    chmodSync(config, 0)
+    try {
+      assert.throws(() => readFileSync(config), { code: 'EACCES' })
+      assert.equal(await match(), null)
+    } finally { chmodSync(config, 0o600) }
+    assert.equal(await match(), null)
+    f.register('other', f.dir('plain'))
+    assert.equal(await match(), 'hit')
+  })
+
+test('a different origin at the byte limit is conclusive, one extra byte vetoes the round', async t => {
+  const { other, match } = await pendingMatch(t)
+  const path = join(other, '.git', 'config')
+  const config = '[remote "origin"]\nurl=https://example.test/different\n#'.padEnd(2 * 1024 * 1024, 'x')
+  writeFileSync(path, config + 'x')
+  assert.equal(await match(), null)
+  writeFileSync(path, config)
+  assert.equal(await match(), 'hit')
+})
+
+test('a cyclic commondir cannot provide evidence for another workspace', async t => {
+  const { other, match } = await pendingMatch(t)
+  writeFileSync(join(other, '.git', 'config'), '[core]\nbare=false\n')
+  writeFileSync(join(other, '.git', 'commondir'), '.\n')
+  assert.equal(await match(), null)
+})
+
+test('an unavailable registration is not an ordinary non-Git directory', async t => {
+  const { f, match } = await pendingMatch(t)
+  f.registry.get('other').path = join(f.home, 'offline')
+  assert.equal(await match(), null)
+})
+
+test('a directory instead of commondir is not evidence of absence', async t => {
+  const { other, match } = await pendingMatch(t)
+  mkdirSync(join(other, '.git', 'commondir'))
+  writeFileSync(join(other, '.git', 'config'), '[core]\nbare=false\n')
+  assert.equal(await match(), null)
 })

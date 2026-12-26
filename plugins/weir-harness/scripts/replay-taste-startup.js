@@ -34,7 +34,7 @@ async function exercise(mode) {
     if (mode === 'uuid' && i === 0) fs.mkdirSync(path)
     else {
       fs.mkdirSync(join(path, '.git'), { recursive: true })
-      const clone = (mode === 'duplicate' && i === 1) || (['late', 'manual'].includes(mode) && i === 3)
+      const clone = (mode === 'duplicate' && i === 1) || (['late', 'manual', 'fifo', 'denied'].includes(mode) && i === 3)
       fs.writeFileSync(join(path, '.git', 'config'), `[remote "origin"]\n url = https://example.test/team/${clone ? 0 : i}.git\n`)
     }
     return { path, title: `Test ${i}`, id: `w${i}`, sessionIds: [] }
@@ -44,7 +44,10 @@ async function exercise(mode) {
   const events = {}
   let dispose, warnings = 0
   const mount = () => apply({ get: key => services[key], reflect: { provide() {} },
-    on: (key, fn) => { events[key] = fn }, effect: setup => { dispose = setup() }, logger: { warn() { warnings++ } } })
+    on: (key, fn) => { events[key] = fn }, effect: setup => { dispose = setup() }, logger: { warn(...args) {
+      assert.doesNotMatch(JSON.stringify(args), /private-token|example\.test|repo-9/)
+      warnings++
+    } } })
   const seed = mount()
   for (const row of rows.slice(0, 3)) await seed.createEntry({ target: { scope: 'workspace', workspaceId: row.id },
     entry: { when: 'Drafting', prefer: 'Plain', over: 'Jargon', because: 'Clarity', tier: 'hot' } })
@@ -68,7 +71,7 @@ async function exercise(mode) {
     }
   }
   const fifo = join(rows.at(-1).path, '.git', 'config')
-  if (mode === 'fifo' || mode === 'slow') {
+  if (['fifo', 'slow', 'denied'].includes(mode)) {
     // Leave a real candidate after the fast path lands.
     rows.shift()
     if (mode === 'fifo') {
@@ -78,8 +81,10 @@ async function exercise(mode) {
   }
   let manual
   let scans = 0, reads = 0
-  const { statSync, readFileSync } = fs
-  fs.statSync = (path, ...rest) => {
+  const { lstatSync, openSync } = fs
+  let visitedFault = false, denied = false
+  fs.lstatSync = (path, ...rest) => {
+    if (path === fifo) visitedFault = true
     if (rows.some(r => path === join(r.path, '.git'))) {
       scans++
       if (mode === 'manual' && scans === 1) {
@@ -87,12 +92,16 @@ async function exercise(mode) {
       } else if (removed && scans === 1) rows.push({ ...removed, id: 'replacement' })
       if (mode === 'slow' && scans === 1) { log('slow stat'); wait(400) }
     }
-    return statSync(path, ...rest)
+    return lstatSync(path, ...rest)
   }
-  fs.readFileSync = (path, ...rest) => {
+  fs.openSync = (path, ...rest) => {
     if (rows.some(r => String(path).startsWith(join(r.path, '.git')))) reads++
     if (path === fifo && mode === 'fifo') log('reading FIFO')
-    return readFileSync(path, ...rest)
+    if (path === fifo && mode === 'denied') {
+      denied = true
+      throw Object.assign(new Error(`private-token ${path}`), { code: 'EPERM' })
+    }
+    return openSync(path, ...rest)
   }
   syncBuiltinESMExports()
   const broker = mount()
@@ -105,6 +114,7 @@ async function exercise(mode) {
     log(JSON.stringify({ scans, reads }))
   }
   await create()
+  if (['fifo', 'slow', 'late', 'manual', 'denied'].includes(mode)) assert.ok(visitedFault && scans && reads)
   if (mode === 'recover') await create()
   if (mode === 'manual') {
     await manual
@@ -115,7 +125,11 @@ async function exercise(mode) {
     const { workspaces } = await broker.listWorkspaces()
     assert.equal(workspaces.length, 10)
     assert.equal(workspaces.find(w => w.workspaceId === 'w3').ownerId, null)
-  } else if (!['slow', 'fifo'].includes(mode)) assert.deepEqual(await broker.listWorkspaces(), before)
+  } else if (mode === 'fifo' || mode === 'denied') {
+    if (mode === 'denied') assert.ok(denied)
+    const { owners } = await broker.listWorkspaces()
+    assert.deepEqual(owners.map(o => o.workspaceId), [null, 'w1', 'w2'])
+  } else if (mode !== 'slow') assert.deepEqual(await broker.listWorkspaces(), before)
   await dispose()
   log(JSON.stringify({ scans, reads, warnings, heartbeatMs: await heartbeat, closed: true }))
 }

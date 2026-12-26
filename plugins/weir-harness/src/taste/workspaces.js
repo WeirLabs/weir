@@ -3,6 +3,7 @@ import { basename } from 'node:path'
 import { TasteContractError, canonicalText, validateOwnerId } from './store/contracts.js'
 import { createOwner, listOwners, putOwner } from './store/owners.js'
 import { canonicalWorkspace, gitMatchHint } from './store/repo-key.js'
+import { probeGit } from './store/git-probe.js'
 
 const globalTarget = Object.freeze({ scope: 'global' })
 const sessionIdOf = session => session?.id ?? session?.header?.id
@@ -230,7 +231,14 @@ export class TasteWorkspaces {
       hint.startsWith('repo_') && group.length === 1 && !active.has(group[0].ownerId))
     if (!candidates.length) return []
     const matches = []
-    const hintedTargets = Map.groupBy(targets, target => gitMatchHint(target.path))
+    const hintedTargets = new Map()
+    for (const target of targets) {
+      const result = probeGit(target.path)
+      if (result.status === 'unknown') return []
+      if (result.status !== 'match') continue
+      if (!hintedTargets.has(result.hint)) hintedTargets.set(result.hint, [])
+      hintedTargets.get(result.hint).push(target)
+    }
     for (const [hint, owners] of candidates) {
       const matching = hintedTargets.get(hint)
       if (matching?.length !== 1) continue
