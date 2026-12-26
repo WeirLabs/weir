@@ -5,7 +5,8 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { encode, frames } from '../background/frame.js'
-import { validRoot } from '../background/validation.js'
+import { validateLedger } from './ledger-schema.js'
+import { exact, validRoot } from '../background/validation.js'
 import { WorktreeError } from './errors.js'
 
 const entry = fileURLToPath(new URL('./io-entry.js', import.meta.url))
@@ -24,6 +25,25 @@ function failure(code) {
     ? 'Invalid ledger; preserve the original and use /worktree reconcile --rebuild only after inspection'
     : `Worktree IO ${code}; verify repository and lock state before retrying`)
 }
+const errors = new Set(['LOCK_FAILED', 'LOCK_TIMEOUT', 'LEDGER_CORRUPT', 'CONFLICT', 'PUBLICATION_UNKNOWN', 'IO_FAILED'])
+const version = key => typeof key === 'string' && /^-?\d+(?::-?\d+){5}$/.test(key)
+const identity = key => typeof key === 'string' && /^-?\d+(?::-?\d+){2}$/.test(key)
+function validReply({ op, input, committed, write }, value) {
+  if (write) return committed ? value === true : op === 'exclude' && value === false
+  switch (op) {
+    case 'read': return exact(value, ['value', 'version']) && (value.version === null || version(value.version)) &&
+      (value.value === null ? input.rebuild === true && value.version !== null : !validateLedger(value.value) && Array.isArray(value.value.watches))
+    case 'acquire': return value === null || (exact(value, ['record', 'directory', 'version']) &&
+      identity(value.directory) && version(value.version) && value.record === JSON.stringify({ pid: input.pid, at: input.at, token: input.token }))
+    case 'release': return value === true
+    case 'exclude': return typeof value === 'boolean'
+    case 'path': return exact(value, ['real', 'identity', 'exists', 'directory', 'link']) && validRoot(value.real) && identity(value.identity) &&
+      ['exists', 'directory', 'link'].every(key => typeof value[key] === 'boolean')
+    case 'files': return Array.isArray(value) && value.length <= 4096 && value.every(name => typeof name === 'string')
+    case 'config': case 'package': return value === null || (typeof value === 'object' && !Array.isArray(value))
+    default: return false
+  }
+}
 function start() {
   const child = spawn(process.execPath, [entry], {
     env: { ELECTRON_RUN_AS_NODE: '1' }, stdio: ['pipe', 'pipe', 'ignore', 'pipe'], windowsHide: true,
@@ -38,16 +58,21 @@ function start() {
     unit.task = task
     try { child.stdin.write(task.frame) } catch { stop() }
   }
-  function stop() {
+  function retire() {
     if (unit.dead) return
     unit.dead = true
     clearTimeout(idle)
     for (const stream of child.stdio) stream?.destroy()
-    try { child.kill('SIGKILL') } catch { /* charge until confirmed exit */ }
     unit.task?.finish('UNAVAILABLE')
+    unit.task = null
+  }
+  function stop() {
+    if (unit.dead) return
+    retire()
+    try { child.kill('SIGKILL') } catch { /* charge until confirmed exit */ }
   }
   function exited() {
-    stop()
+    retire()
     if (units.delete(unit)) capacity.active--
     schedule()
   }
@@ -58,11 +83,14 @@ function start() {
     const task = unit.task
     if (!task || reply?.id !== task.id) return stop()
     if (reply.ready === true) {
-      if (task.committed || !task.authorized()) return stop()
+      if (!exact(reply, ['id', 'ready']) || !task.write || task.committed || !task.authorized()) return stop()
       task.committed = true
       child.stdin.write(encode({ id: task.id, commit: true }))
       return
     }
+    if (reply.ok === true) {
+      if (!exact(reply, ['id', 'ok', 'value']) || !validReply(task, reply.value)) return stop()
+    } else if (reply.ok !== false || !exact(reply, ['id', 'ok', 'code']) || !errors.has(reply.code)) return stop()
     unit.task = null
     idle = setTimeout(stop, 500).unref()
     task.finish(reply.ok === true ? null : reply.code || 'UNAVAILABLE', reply.value)
@@ -101,7 +129,8 @@ export async function io(op, directory, input = {}, options = {}) {
       task.finish('TIMEOUT')
       task.unit?.stop()
     }, Math.ceil(until - performance.now()))
-    const task = { id, frame, committed: false, unit: null,
+    const write = op === 'publish' || op === 'log' || (op === 'exclude' && input.write === true) || (op === 'config' && !!input.value)
+    const task = { id, frame, op, input, write, committed: false, unit: null,
       authorized: () => performance.now() < until && (options.cleanup || (current(context) && (!options.authorize || options.authorize() === true))),
       finish(code, value) {
         if (settled) return
