@@ -51,6 +51,9 @@ window.__ModuleLoader__.load({
 			en: {
 				lspManager: "Manage LSP services",
 				lspManagerHint: "Check which language servers are installed and install the missing ones from the community catalog.",
+				lspManagerUnknown: "Installation outcome unknown. Check the server before installing again.",
+				lspManagerVerify: "Check current status",
+				lspManagerEmpty: "No language servers",
 				lspManagerLoading: "Loading…",
 				lspManagerFailed: "The LSP manager failed; check the runtime log.",
 				lspManagerUnavailable: "LSP management endpoints unavailable in this deployment:",
@@ -91,6 +94,9 @@ window.__ModuleLoader__.load({
 			zh: {
 				lspManager: "管理 LSP 服务",
 				lspManagerHint: "查看各语言服务器安装状态，一键安装缺失的社区服务器。",
+				lspManagerUnknown: "安装结果未知。请先核实服务器状态，再决定是否安装。",
+				lspManagerVerify: "核实当前状态",
+				lspManagerEmpty: "暂无语言服务器",
 				lspManagerLoading: "加载中…",
 				lspManagerFailed: "LSP 管理面板异常，请查看运行时日志。",
 				lspManagerUnavailable: "此部署不提供 LSP 管理端点：",
