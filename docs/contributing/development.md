@@ -5,7 +5,8 @@
 
 ## 1. 环境上下文
 
-- **运行时**：DSH（宿主为 Electron 应用）。当前开发 profile：`desktop`（`$DSH_PROFILE_DIR` 下），bundle 以 link 方式安装并启用。
+- **运行时**：DSH（桌面端为 Electron 应用）。开发时可用独立 profile 以 `link:` 挂载 bundle。先核对当前 profile 和包的实际位置，不要假定正在使用的 `desktop` 就是测试环境。
+- **开发软链接与目录访问**：`link:` 不复制插件。若链接目标位于 macOS 保护的「文稿」「桌面」「下载」或暂不可达的卷，DSH 解析插件、加载代码或读取技能时仍要访问原目录。加载发生在插件能处理错误之前，偏好后台初始化无法消除这一步的等待。排查时用新建的隔离 profile 对照本地包和开发链接，分别记录模块加载、技能读取与系统授权提示；不要通过放宽权限、清空日志、删锁或替换正在使用的插件来验证。
 - **捆绑 Node/pnpm 不在 PATH**：用 Harness 会话的 `load_workspace_dependencies` 工具取绝对路径；兜底路径 `~/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies/{node/bin/node,pnpm/bin/pnpm.mjs}`。调用 pnpm 的方式：`node <pnpm.mjs 绝对路径> <args>`。
 - **OpenSpec CLI**：`node_modules/.bin/openspec`（需先把捆绑 node 的 bin 目录加进 PATH）。
 - **bundle 改动重应用**：`plugin_manager` 的 `set_bundle` 先禁用再启用（DSH ≥ 0.2.1 起，对已就位包的重复 `install_bundle` 在安装前即以 `already-installed` 拒绝；旧码 `ambiguous-install` 仍存在于安装后路径）。**0.2.1 实况注意**：对带宿主层行的 link bundle（如 weir-harness），off→on 循环现在可能回 `restart-required`（`unmanaged-plugin`——行运行在插件列表之外，热重载覆盖不到）——此时 profile 状态已翻转，代码改动在**下一次 App 重启**生效。
@@ -117,8 +118,8 @@ parameters: {
 
 [有限基线](../../plugins/weir-harness/test/fixtures/host-blocking/)按 `src` 下第一层目录分文件，文件名必须与每条记录的目录一致。每项限定模块、所属函数、操作和去注释/空白后的调用或循环 token，同项重复按次数消费。以下是保留旧项的原因及复核点，不是目录豁免：
 
-- Taste 开库、迁移、查询、导出和工作区身份仍待单写存储及探测隔离；审计与终态证据待有界镜像和尾读；工作树、进程查找待异步账本、配置、复制和命令准备。核对实际读写者及提示词是否仍会触盘。
-- 能力选择、委派回执、白名单和技能身份待拆分持久准备与同步准入；通知图标、黑板解压和锁、LSP 帧待后台化或加预算。检查权限不扩大、坏路径与超限恢复。适配器同名调用也保守记录。
+- 偏好库读写和 Git 目录探测已转到[有界后台通道](background.md)。`taste.json` 为空只表示正式宿主入口不再命中已登记的同步操作，不证明异步调用一定返回。仍须以真实锁竞争、损坏库和迟到结果验证。
+- 审计与终态证据、工作树账本与命令查找须核对实际读写者和同步回调；黑板须分别检查解压量、锁内复验与关闭时限。能力选择、委派回执、白名单和技能身份还要验证准备失败时不扩权。通知图标不可读不得影响基础投递。LSP 的帧处理已有上限，重命名中的文本扫描仍需按输入和游标检查。
 - `server.js` 因客户端引用 `defaultSocketPath` 可达，`recoverStaleSocket` 清理实际在租约进程；`persistedSessionCwd` 在共享模块中，未确认有调用。复核导入和调用者，不能因此放过整个文件。
 - 开放循环是审查点，不都表示无限重试。仅靠标志位控制的 `while` 即使有 `await`、没有 `catch` 也会被报告，除非循环体直接给该变量赋值，或在单条必求值表达式中将它递减一次（如回溯时读取 `a[--x]`）。分支、短路、可选链和回调内的递减不算。游标更新也不证明有界：祖先遍历查环及父目录终点，锚点和文本扫描查剩余输入递减，编辑重试和瞬态锁查次数，黑板和能力锁逐个检查截止与让出分支。修改循环须重审这些证据。
 
