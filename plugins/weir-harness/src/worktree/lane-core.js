@@ -125,7 +125,7 @@ export function createLaneCore(deps) {
   const pending = new Map()
   /** @type {Map<string, any>} cwd+root → resolved repo (sync access for the prompt board) */
   const resolved = new Map()
-  /** @type {Promise<number[] | null> | null} */
+  /** @type {Promise<number[]> | null} */
   let versionProbe = null
   const pid = deps.pid ?? process.pid
   const hostStopped = deps.bindingHostStopped ?? ((/** @type {number} */ otherPid) => {
@@ -247,14 +247,16 @@ export function createLaneCore(deps) {
 
   /** @param {string} cwd @param {string} root */
   async function resolveRepo(cwd, root) {
-    versionProbe ??= git.version(cwd)
+    versionProbe ??= git.version(cwd).then(version => {
+      if (!git.supported(version)) {
+        throw new WorktreeError(WORKTREE_CODES.GIT_TOO_OLD, `git ${version.join('.')} is too old; worktree lanes need git 2.38 or newer`)
+      }
+      return version
+    }).catch(error => {
+      versionProbe = null // A transient launch failure must not poison subsequent attempts.
+      throw error
+    })
     const version = await versionProbe
-    if (!git.supported(version)) {
-      versionProbe = null
-      throw new WorktreeError(WORKTREE_CODES.GIT_TOO_OLD, version
-        ? `git ${version.join('.')} is too old; worktree lanes need git 2.38 or newer`
-        : `git could not be run (${git.lastVersionError ?? 'unknown error'}); worktree lanes need git 2.38 or newer`)
-    }
     const info = await git.repoOf(cwd)
     if (!info) throw new WorktreeError(WORKTREE_CODES.NOT_A_REPO, `${cwd} is not inside a git repository`)
     const mainRoot = realpathSync.native(info.mainRoot)
@@ -575,7 +577,7 @@ export function createLaneCore(deps) {
   async function writerBindingOf(session, childId) {
     const cwd = cwdOf(session)
     if (!isAbsolute(cwd) || !childId) return 'unknown'
-    const info = await git.repoOf(cwd, { strict: true })
+    const info = await git.repoOf(cwd)
     if (!info) return 'unbound'
     const main = realpathSync.native(info.mainRoot)
     const roots = new Set([join(main, normalizeRoot(settings().root)), join(main, DEFAULT_ROOT)])

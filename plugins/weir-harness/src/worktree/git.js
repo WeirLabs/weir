@@ -4,12 +4,33 @@
 // Nothing here ever passes --force silently: `worktree remove --force` and
 // `branch -D` exist only behind an explicit `force: true` that the lane flows
 // set after the user's informed choice (a disclosed card or a typed --force).
+import { isAbsolute } from 'node:path'
 import { WORKTREE_CODES, WorktreeError } from './errors.js'
 import { gitAtLeast, parseGitVersion, parseMergeTree, parseStatus, parseWorktreeList } from './rules.js'
 
 /**
  * @typedef {(argv: string[], options: { cwd: string, timeoutMs?: number }) => Promise<{ code: number, stdout: string, stderr: string }>} GitRun
  */
+
+// Parse only Git's C-locale discovery miss. "not a git repository: <path>"
+// also occurs for a broken linked worktree and proves no such absence.
+const NOT_IN_WORKTREE = /^fatal: not a git repository(?: \(or any of the parent directories\): \.git)?$/i
+
+/** @param {string} operation @param {{ code: number, stderr: string }} result */
+function probeFailure(operation, { code, stderr }) {
+  // A probe can surface config values or private paths in stderr. Classify
+  // the cause, but never copy the raw diagnostic to the panel or tool.
+  const detail = code === 0 ? 'invalid or incomplete output'
+    : code === 124 ? 'timed out'
+    : code === 127 ? 'could not launch the Git executable'
+    : /dubious ownership/i.test(stderr) ? 'repository ownership check failed'
+    : /permission denied|operation not permitted/i.test(stderr) ? 'permission denied'
+    : /missing config (?:key|value)|command-line config|bad config|GIT_CONFIG_/i.test(stderr) ? 'invalid Git configuration'
+    : `exit ${code}`
+  return new WorktreeError(WORKTREE_CODES.GIT_FAILED, `git ${operation}: ${detail}`, {
+    next: { hint: 'Check Git configuration and repository access, then retry.' },
+  })
+}
 
 /** @param {GitRun} run */
 export function createGit(run) {
@@ -24,38 +45,47 @@ export function createGit(run) {
   }
   const out = (/** @type {{ stdout: string }} */ result) => result.stdout.trim()
 
+  /** @param {string} cwd @param {string[]} args */
+  async function probe(cwd, args) {
+    try { return await run(['git', ...args], { cwd }) }
+    catch { throw probeFailure(args[0], { code: 127, stderr: '' }) }
+  }
+
+  /** @param {string} cwd */
+  async function worktreeList(cwd) {
+    const result = await probe(cwd, ['worktree', 'list', '--porcelain'])
+    const entries = result.code === 0 ? parseWorktreeList(result.stdout) : []
+    if (!entries.length || entries.some(row => !isAbsolute(row.path))) throw probeFailure('worktree list', result)
+    return entries
+  }
+
   return {
-    /** @type {string | null} why the last version probe failed */
-    lastVersionError: /** @type {string | null} */ (null),
     raw: git,
     /** @param {string} cwd - an absolute, existing directory (the subprocess service refuses relative cwds) */
     async version(cwd) {
-      const result = await run(['git', '--version'], { cwd })
-      this.lastVersionError = result.code === 0 ? null : `exit ${result.code}: ${(result.stderr || result.stdout).trim().slice(0, 300)}`
-      return result.code === 0 ? parseGitVersion(result.stdout) : null
+      const result = await probe(cwd, ['--version'])
+      const version = result.code === 0 ? parseGitVersion(result.stdout) : null
+      if (!version) throw probeFailure('--version', result)
+      return version
     },
     /** @param {number[] | null} version */
     supported: (version) => gitAtLeast(version),
-    /** Main worktree root + common dir, or null outside a repository.
-     * @param {string} cwd @param {{ strict?: boolean }} [options]
-     */
-    async repoOf(cwd, { strict = false } = {}) {
-      const top = await run(['git', 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], { cwd })
-      if (top.code !== 0) {
-        if (!strict || (top.code === 128 && /^fatal: not a git repository\b/i.test(top.stderr))) return null
-        throw new WorktreeError(WORKTREE_CODES.GIT_FAILED, 'could not verify the repository for lane bindings')
-      }
-      const [toplevel, commonDir] = top.stdout.trim().split(/\r?\n/)
-      const list = await run(['git', 'worktree', 'list', '--porcelain'], { cwd })
-      const worktrees = list.code === 0 ? parseWorktreeList(list.stdout) : []
-      const main = worktrees[0]?.path
-      if (strict && (!toplevel || !commonDir || !main)) throw new WorktreeError(WORKTREE_CODES.GIT_FAILED, 'could not verify the repository worktree list')
-      return { toplevel, commonDir, mainRoot: main ?? toplevel, worktrees }
+    /** Main worktree root + common dir, or null only on confirmed absence. @param {string} cwd */
+    async repoOf(cwd) {
+      const top = await probe(cwd, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'])
+      if (top.code === 128 && !top.stdout && NOT_IN_WORKTREE.test(top.stderr.trim())) return null
+      const paths = top.stdout.replace(/\r?\n$/, '').split(/\r?\n/)
+      if (top.code !== 0 || paths.length !== 2 || !paths.every(isAbsolute)) throw probeFailure('rev-parse', top)
+      const [toplevel, commonDir] = paths
+      const worktrees = await worktreeList(cwd)
+      return { toplevel, commonDir, mainRoot: worktrees[0].path, worktrees }
     },
     /** @param {string} cwd @returns {Promise<string | null>} null when detached */
     async currentBranch(cwd) {
-      const result = await run(['git', 'symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd })
-      return result.code === 0 ? result.stdout.trim() : null
+      const result = await probe(cwd, ['symbolic-ref', '--quiet', '--short', 'HEAD'])
+      if (result.code === 1) return null
+      if (result.code !== 0 || !out(result)) throw probeFailure('symbolic-ref', result)
+      return out(result)
     },
     /** @param {string} cwd @param {string} [rev] */
     async revParse(cwd, rev = 'HEAD') {
@@ -68,17 +98,15 @@ export function createGit(run) {
     },
     /** @param {string} cwd @param {string} branch */
     async branchExists(cwd, branch) {
-      const result = await run(['git', 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`], { cwd })
+      const result = await probe(cwd, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`])
+      if (result.code !== 0 && result.code !== 1) throw probeFailure('show-ref', result)
       return result.code === 0
     },
     /** @param {string} cwd @param {string} path @param {string} branch @param {string} base */
     async worktreeAdd(cwd, path, branch, base) {
       await git(cwd, ['worktree', 'add', '-b', branch, path, base])
     },
-    /** @param {string} cwd */
-    async worktreeList(cwd) {
-      return parseWorktreeList(out(await git(cwd, ['worktree', 'list', '--porcelain'])))
-    },
+    worktreeList,
     /**
      * Never forced silently: `--force` is appended only on an explicit
      * `force: true` (same contract as branchDelete). A blocked removal throws

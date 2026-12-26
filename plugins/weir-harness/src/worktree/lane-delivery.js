@@ -23,7 +23,7 @@ export function deliveryEvidence(repo, session, laneId) {
 }
 
 export async function probeTree(git, repo, lane, tree, signal) {
-  const worktree = await git.repoOf(lane.path, { strict: true })
+  const worktree = await git.repoOf(lane.path)
   if (signal?.aborted || !worktree || pathKey(worktree.toplevel) !== pathKey(lane.path) || pathKey(worktree.commonDir) !== pathKey(repo.commonDir)) return null
   const currentBranch = await git.currentBranch(lane.path)
   const currentTree = await git.tree(lane.path)
@@ -44,7 +44,7 @@ export async function probeDelivery(git, repo, session, id, signal) {
   const lane = read()
   const conclusion = deliveryEvidence(repo, session, id)
   if (!lane || !conclusion?.tree || lane.boundChild || conclusion.state === 'checking') return null
-  const location = await git.repoOf(session.header.cwd, { strict: true })
+  const location = await git.repoOf(session.header.cwd)
   if (signal?.aborted || !location || pathKey(location.commonDir) !== pathKey(repo.commonDir)) return null
   let valid
   if (conclusion.merge) {

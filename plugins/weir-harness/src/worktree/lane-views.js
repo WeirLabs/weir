@@ -162,7 +162,7 @@ export function createLaneViews(core) {
       const lanes = owned()
       if (!lanes.length) return []
       // repoFor caches discovery; a moved cwd must not select a stale ledger.
-      const location = await git.repoOf(cwd, { strict: true })
+      const location = await git.repoOf(cwd)
       if (signal?.aborted || !location || pathKey(location.commonDir) !== pathKey(repo.commonDir)) return []
       const snapshots = await Promise.all(lanes.map(async (lane) => {
         const { id, ownerSession, state, scope, branch, landableTree, check } = lane
