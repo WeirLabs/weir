@@ -4,13 +4,13 @@
 // into live coordinators. This module is a ctx adapter — per the jsconfig
 // purity curation it stays out of include (same precedent as index.js and
 // group-coordinator.js).
+import { recoveryRead } from './recovery-budget.js'
 import { createGroupCoordinator } from './group-coordinator.js'
 import { rehydrateSupervision, applyChildLogRecovery, recomputeGroupSettle } from './rehydrate.js'
 import { auditFilePathOf, isTerminalStatus, parseTerminalStatus, readAuditTail } from '../shared/terminal-evidence.js'
 import { AUDIT_TYPES } from '../shared/audit.js'
 import { userTextMessage } from '../shared/user-message.js'
 import { contentText } from '../shared/content-text.js'
-import { SPAWN_FACT_RECORD_TYPE } from './child-composition.js'
 import { emitSupervisionSettled } from '../status/bridge.js'
 
 /** DSH's catalog includes transitive descendants and diagnostic rows. */
@@ -21,10 +21,6 @@ export async function listDirectChildren(subagents, parentId) {
 }
 
 const isRoot = (agent) => agent?.session && (agent.session.header?.delegationDepth ?? 0) === 0
-const isSupervisionFact = (record, id) => record?.session === id && (
-  record.type?.startsWith?.('weir/supervision/') || (record.type === SPAWN_FACT_RECORD_TYPE && record.data?.lane === 'supervised')
-)
-
 /**
  * Mount the supervision subsystem on the plugin ctx.
  * @param {object} deps
@@ -39,6 +35,8 @@ const isSupervisionFact = (record, id) => record?.session === id && (
 export function mountSupervision({ ctx, audit, settings, supervisionNow, onChildSettled, onColdTerminal, timeline }) {
   // Supervised group coordinators, one per parent session.
   /** @type {Map<string, { coordinator: object, parent: object }>} */
+  let closed = false
+  const retired = new WeakSet()
   const coordinators = new Map()
   const pendingCoordinators = new Map()
   // Durable delegate/spawn facts per parent session (childId → { lane }): the
@@ -106,6 +104,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
   })
 
   function dropRoot(parent) {
+    retired.add(parent)
     const { id } = parent
     const entry = coordinators.get(id)
     const pending = pendingCoordinators.get(id)
@@ -117,6 +116,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
     ])
     entry?.disposeDelivery()
     entry?.coordinator.dispose()
+    pending?.abort.abort()
     pending?.disposeDelivery?.()
     coordinators.delete(id)
     pendingCoordinators.delete(id)
@@ -132,33 +132,31 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
   }
 
   function eagerRehydrate(parent) {
-    if (coordinators.has(parent.id)) return
-    const pending = pendingCoordinators.get(parent.id)
-    if (pending) return pending.promise.then(() => undefined, warnRehydrate)
-    const records = readAuditTail(auditFilePathOf(parent.session))
-    if (records.some((record) => isSupervisionFact(record, parent.id))) {
-      return coordinatorFor(parent, records).then(() => undefined, warnRehydrate)
-    }
+    void coordinatorFor(parent).catch(() => {
+      if (!closed && !retired.has(parent)) ctx.logger?.warn?.('weir-delegate: supervision recovery unavailable')
+    })
   }
 
-  function warnRehydrate(error) {
-    ctx.logger?.warn?.(`weir-delegate: eager supervision recovery failed: ${error?.message ?? error}`)
-  }
-
-  function coordinatorFor(parent, records) {
+  function coordinatorFor(parent) {
+    if (closed || retired.has(parent)) return Promise.reject(new Error('supervision parent disposed during recovery'))
+    const previous = coordinators.get(parent.id) ?? pendingCoordinators.get(parent.id)
+    if (previous && previous.parent !== parent) dropRoot(previous.parent)
     const entry = coordinators.get(parent.id)
     if (entry) return Promise.resolve(entry.coordinator)
     const pending = pendingCoordinators.get(parent.id)
-    if (pending) return pending.promise
-    const build = { parent, events: [], promise: undefined }
+    if (pending?.promise) return pending.promise
+    const build = { parent, events: pending?.events ?? [], abort: new AbortController(), until: performance.now() + 1600 }
     pendingCoordinators.set(parent.id, build)
-    build.promise = Promise.resolve().then(() => rebuild(build, records)).finally(() => {
-      if (pendingCoordinators.get(parent.id) === build) pendingCoordinators.delete(parent.id)
+    build.promise = Promise.resolve().then(() => rebuild(build)).finally(() => {
+      if (pendingCoordinators.get(parent.id) === build) {
+        if (build.retry) build.promise = undefined
+        else pendingCoordinators.delete(parent.id)
+      }
     })
     return build.promise
   }
 
-  async function rebuild(build, records) {
+  async function rebuild(build) {
     const { parent, events } = build
     const isCurrent = () => pendingCoordinators.get(parent.id) === build || coordinators.get(parent.id)?.coordinator === coordinator
     const delivery = createParentDelivery(parent, isCurrent, ctx.logger, audit)
@@ -220,8 +218,15 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
       },
       supervisionNow(),
     )
-    const { state, readChild } = await rehydrateForParent(parent, records)
-    if (onColdTerminal) await reconcileColdChildren(state, parent, isCurrent, readChild, true)
+    const { state, readChild } = await rehydrateForParent(build)
+    if (!isCurrent()) throw new Error('supervision parent disposed during recovery')
+    if (state.unavailable) {
+      build.retry = true
+      coordinator.hydrate(state)
+      delivery.dispose()
+      return coordinator
+    }
+    if (onColdTerminal) await reconcileColdChildren(state, parent, isCurrent, readChild, true, build)
     if (pendingCoordinators.get(parent.id) !== build) throw new Error('supervision parent disposed during recovery')
     for (const fact of state.spawnFacts ?? []) {
       const facts = spawnFactsFor(parent.id)
@@ -232,20 +237,21 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
     coordinator.hydrate(state)
     coordinators.set(parent.id, { coordinator, parent, disposeDelivery: delivery.dispose })
     for (const [session, event] of events) onSessionEvent(session, event)
+    events.length = 0
     // Audit deduplication must not suppress outstanding ledger reconciliation.
-    if (onColdTerminal) await reconcileColdChildren(state, parent, isCurrent, readChild, false)
+    if (onColdTerminal) await reconcileColdChildren(state, parent, isCurrent, readChild, false, build)
     return coordinator
   }
 
-  async function reconcileColdChildren(state, parent, isCurrent, readChild, discoverAbort) {
+  async function reconcileColdChildren(state, parent, isCurrent, readChild, discoverAbort, build) {
     const agents = ctx.get?.('agents')
     if (typeof agents?.get !== 'function') return
     const children = state.children.filter(child => discoverAbort ? child.status === 'running' : isTerminalStatus(child.status) && !child.recoveredParentAbort)
     if (children.length === 0) return
-    let entries
-    try { entries = await ctx.subagents.listDescendants(parent.id) } catch { return }
+    const entries = await recoveryRead(() => ctx.subagents.listDescendants(parent.id), { signal: build.abort.signal, until: build.until })
+    if (!Array.isArray(entries)) return
     for (const child of children) {
-      const stillCold = () => isCurrent() && agents.get(parent.id) === parent && agents.get(child.id) === undefined && !quiescence.has(child.id)
+      const stillCold = () => performance.now() < build.until && isCurrent() && agents.get(parent.id) === parent && agents.get(child.id) === undefined && !quiescence.has(child.id)
       const matches = entries.filter(row => row?.id === child.id)
       const entry = matches[0]
       if (!stillCold() || matches.length !== 1 || entry.kind !== 'child' || entry.parentId !== parent.id || entry.mode !== 'continuable' || entry.activity !== 'inactive') continue
@@ -279,22 +285,31 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
   }
 
   /** Best-effort rehydration inputs for one parent: audit tail + catalog. */
-  async function rehydrateForParent(parent, records = readAuditTail(auditFilePathOf(parent.session))) {
-    let catalogChildren = []
-    try {
-      catalogChildren = await listDirectChildren(ctx.subagents, parent.id)
-    } catch {
-      // catalog unavailable: partial-confidence rebuild still proceeds
+  async function rehydrateForParent({ parent, abort, events, until }) {
+    const budget = { signal: abort.signal, until }
+    const [tail, catalog] = await Promise.all([
+      readAuditTail(auditFilePathOf(parent.session), undefined, abort.signal),
+      recoveryRead(() => listDirectChildren(ctx.subagents, parent.id), budget),
+    ])
+    const records = tail.records.filter(row => row?.session === parent.id)
+    const state = rehydrateSupervision({ parentId: parent.id, records, catalogChildren: catalog ?? [] })
+    if (!catalog || tail.partial) state.confidence = 'partial'
+    if (tail.code && tail.code !== 'INVALID') {
+      state.unavailable = true
+      return { state }
     }
-    const state = rehydrateSupervision({ parentId: parent.id, records, catalogChildren })
     const sessionQuery = ctx.get?.('sessionQuery')
     const reads = new Map()
     const readChild = (childId) => {
-      if (!reads.has(childId)) reads.set(childId, sessionQuery?.readSession?.(childId))
+      if (!reads.has(childId)) reads.set(childId, recoveryRead(() => sessionQuery?.readSession?.(childId), budget))
       return reads.get(childId)
     }
     await applyChildLogRecovery(state, async (childId) => {
-      const turn = latestCommittedTurn(await readChild(childId))
+      const live = () => abort.signal.aborted || events.some(([session]) => session.id === childId) || quiescence.has(childId)
+      if (live() || spawnFacts.get(parent.id)?.has(childId)) return null
+      const read = await readChild(childId)
+      if (live() || read?.session?.id !== childId || read.session.parentSession !== parent.id) return null
+      const turn = latestCommittedTurn(read)
       return turn?.reason?.kind === 'completed' && !turn.laterInput ? turn.text : null
     })
     return { state, readChild }
@@ -315,6 +330,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
   function onSessionEvent(session, event) {
     const parentEntry = coordinators.get(session.id)
     if (parentEntry) {
+      if (session.header && parentEntry.parent.session !== session) return
       // Strict ordering: the group-settled signal must follow every member's
       // built-in settlement notice, so observe them as they land in the parent log.
       if (event?.type === 'user/message' && event.data?.source?.kind === 'subagent-settled') {
@@ -329,12 +345,13 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
     if (!entry) {
       const parentId = session.header?.parentSession ?? session.id
       const build = pendingCoordinators.get(parentId)
-      if (build && !coordinators.has(parentId) && ['assistant/message', 'turn/end', 'user/message'].includes(event?.type)) {
+      if (build && !coordinators.has(parentId) && ['turn/start', 'assistant/message', 'turn/end', 'user/message'].includes(event?.type)) {
         build.events.push([session, event])
       }
       return
     }
-    const runtime = quiescence.get(session.id)
+    if (session.header?.parentSession && session.header.parentSession !== entry.parent.id) return
+    const runtime = runtimeFor(session.id)
     if (runtime?.agent?.session?.id && runtime.agent.session !== session) return
     const turn = event?.data?.turn
     if (runtime && Number.isSafeInteger(turn)) {
@@ -376,10 +393,11 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
   })
 
   const dispose = () => {
+    closed = true
     offSettings?.()
     for (const off of [offCreated, offDisposed, offStart, offEnd, offSession]) if (typeof off === 'function') off()
     for (const entry of coordinators.values()) { entry.coordinator.dispose(); entry.disposeDelivery() }
-    for (const build of pendingCoordinators.values()) build.disposeDelivery?.()
+    for (const build of pendingCoordinators.values()) { build.abort.abort(); build.disposeDelivery?.() }
     coordinators.clear()
     pendingCoordinators.clear()
     spawnFacts.clear()

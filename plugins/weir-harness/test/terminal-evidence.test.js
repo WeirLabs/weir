@@ -1,5 +1,5 @@
 import { describe, expect, it } from './helpers.js'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { auditFilePathOf, readAuditTail, readChildFinalText } from '../src/shared/terminal-evidence.js'
@@ -25,44 +25,42 @@ describe('auditFilePathOf', () => {
 describe('readAuditTail', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'terminal-evidence-'))
 
-  it('returns [] when the file is missing', () => {
-    expect(readAuditTail(join(tmp, 'nope.jsonl'))).toEqual([])
+  mkdirSync(join(tmp, '.weir'))
+  const file = join(tmp, '.weir', 'audit.jsonl')
+  it('returns [] when the file is missing', async () => {
+    expect((await readAuditTail(file)).records).toEqual([])
   })
 
-  it('returns [] for null/empty paths', () => {
-    expect(readAuditTail(null)).toEqual([])
-    expect(readAuditTail('')).toEqual([])
+  it('returns [] for null/empty paths', async () => {
+    expect((await readAuditTail(null)).records).toEqual([])
+    expect((await readAuditTail('')).records).toEqual([])
   })
 
-  it('returns [] for an empty file', () => {
-    const file = join(tmp, 'empty.jsonl')
+  it('returns [] for an empty file', async () => {
     writeFileSync(file, '')
-    expect(readAuditTail(file)).toEqual([])
+    expect((await readAuditTail(file)).records).toEqual([])
   })
 
-  it('parses records and skips blank and malformed lines', () => {
-    const file = join(tmp, 'mixed.jsonl')
+  it('parses records and skips blank and malformed lines', async () => {
     writeFileSync(file, `${JSON.stringify({ a: 1 })}\n\nnot-json\n${JSON.stringify({ b: 2 })}\n`)
-    expect(readAuditTail(file)).toEqual([{ a: 1 }, { b: 2 }])
+    expect((await readAuditTail(file)).records).toEqual([{ a: 1 }, { b: 2 }])
   })
 
-  it('drops a partial first line inside the tail window', () => {
+  it('drops a partial first line inside the tail window', async () => {
     // A record larger than the maxBytes window: the read starts mid-record, so
     // the leading partial line must be discarded rather than surfaced.
     const big = 'x'.repeat(400)
-    const file = join(tmp, 'partial.jsonl')
     writeFileSync(file, `${JSON.stringify({ big })}\n${JSON.stringify({ tail: true })}\n`)
-    const records = readAuditTail(file, 64)
+    const records = (await readAuditTail(file, 64)).records
     expect(records).toEqual([{ tail: true }])
   })
 
-  it('truncates to the maxBytes window', () => {
-    const file = join(tmp, 'window.jsonl')
+  it('truncates to the maxBytes window', async () => {
     writeFileSync(file, `${JSON.stringify({ n: 1 })}\n${JSON.stringify({ n: 2 })}\n${JSON.stringify({ n: 3 })}\n`)
     const lineBytes = Buffer.byteLength(`${JSON.stringify({ n: 3 })}\n`)
     // Window starts 3 bytes into the middle record, so its partial head is
     // dropped and only the last record survives.
-    const records = readAuditTail(file, lineBytes + 3)
+    const records = (await readAuditTail(file, lineBytes + 3)).records
     expect(records).toEqual([{ n: 3 }])
   })
 })

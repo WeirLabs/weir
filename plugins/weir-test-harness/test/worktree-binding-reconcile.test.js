@@ -490,7 +490,7 @@ describe('restart rebuild (D3): cold terminal facts do not prove runtime quiesce
         },
         get: (name) => ({
           sessionQuery: {
-            readSession: async () => ({ inheritedEventCount: 0, events: [
+            readSession: async () => ({ session: { id: 'c1', parentSession: 'main-1', origin: 'subagent' }, inheritedEventCount: 0, events: [
               { type: 'turn/start', data: { turn: 1 } },
               { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: 'STATUS: completed\nREPORT: done before the restart' }] } } },
               { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },

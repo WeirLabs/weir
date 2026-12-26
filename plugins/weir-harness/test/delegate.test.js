@@ -1214,7 +1214,8 @@ describe('delegate plugin apply', () => {
 })
 
 describe('supervised groups (mount layer)', () => {
-  const execStub = () => ({ agent: { id: 'parent-session', session: { id: 'parent-session', header: { delegationDepth: 0 } } }, signal: new AbortController().signal })
+  const rootAgent = { id: 'parent-session', session: { id: 'parent-session', header: { delegationDepth: 0 } } }
+  const execStub = () => ({ agent: rootAgent, signal: new AbortController().signal })
 
   function groupHarness(config = {}, settingsService = undefined) {
     const registered = []
@@ -1395,7 +1396,8 @@ describe('supervised groups (mount layer)', () => {
   it('delivers one group-settled signal via deferred followup after every settlement notice', async () => {
     const followedUp = []
     const { tools, handlers, childIds } = groupHarness()
-    const parentExec = () => ({ agent: { id: 'parent-session', status: 'idle', session: { id: 'parent-session', header: { delegationDepth: 0 }, requestContext: () => undefined }, followup: (message) => followedUp.push(message) }, signal: new AbortController().signal })
+    const agent = { id: 'parent-session', status: 'idle', session: { id: 'parent-session', header: { delegationDepth: 0 }, requestContext: () => undefined }, followup: (message) => followedUp.push(message) }
+    const parentExec = () => ({ agent, signal: new AbortController().signal })
     const notice = (childId) => handlers['session/event']({ id: 'parent-session' }, { type: 'user/message', data: { source: { kind: 'subagent-settled', senderSessionId: childId }, message: { content: [] } } })
     await tools.delegate.execute(
       { group: 'scan', tasks: [
@@ -1455,7 +1457,8 @@ describe('supervised groups (mount layer)', () => {
   it('emits no parent signal while the group is still open (blocked member)', async () => {
     const followedUp = []
     const { tools, handlers, childIds } = groupHarness()
-    const parentExec = () => ({ agent: { id: 'parent-session', status: 'idle', session: { id: 'parent-session', header: { delegationDepth: 0 }, requestContext: () => undefined }, followup: (message) => followedUp.push(message) }, signal: new AbortController().signal })
+    const agent = { id: 'parent-session', status: 'idle', session: { id: 'parent-session', header: { delegationDepth: 0 }, requestContext: () => undefined }, followup: (message) => followedUp.push(message) }
+    const parentExec = () => ({ agent, signal: new AbortController().signal })
     await tools.delegate.execute(
       { group: 'scan', tasks: [
         { category: 'quick', prompt: 'TASK: a', name: 'alpha' },
@@ -1474,7 +1477,8 @@ describe('supervised groups (mount layer)', () => {
   it('group-settled signal fires after termination once both notices are observed', async () => {
     const followedUp = []
     const { tools, handlers, childIds } = groupHarness()
-    const parentExec = () => ({ agent: { id: 'parent-session', status: 'idle', session: { id: 'parent-session', header: { delegationDepth: 0 }, requestContext: () => undefined }, followup: (message) => followedUp.push(message) }, signal: new AbortController().signal })
+    const agent = { id: 'parent-session', status: 'idle', session: { id: 'parent-session', header: { delegationDepth: 0 }, requestContext: () => undefined }, followup: (message) => followedUp.push(message) }
+    const parentExec = () => ({ agent, signal: new AbortController().signal })
     const notice = (childId) => handlers['session/event']({ id: 'parent-session' }, { type: 'user/message', data: { source: { kind: 'subagent-settled', senderSessionId: childId }, message: { content: [] } } })
     await tools.delegate.execute(
       { group: 'scan', tasks: [

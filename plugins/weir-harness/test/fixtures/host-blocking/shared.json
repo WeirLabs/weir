@@ -1,8 +1,4 @@
 [
   "src/shared/audit.js audit fs.appendFileSync appendFileSync ( file , `  ${ JSON . stringify ( record ) } \\n ` )",
-  "src/shared/audit.js audit fs.mkdirSync mkdirSync ( dirname ( file ) , { recursive : true } )",
-  "src/shared/terminal-evidence.js readAuditTail fs.closeSync closeSync ( fd )",
-  "src/shared/terminal-evidence.js readAuditTail fs.openSync openSync ( filePath , 'r' )",
-  "src/shared/terminal-evidence.js readAuditTail fs.readSync readSync ( fd , buffer , 0 , length , start )",
-  "src/shared/terminal-evidence.js readAuditTail fs.statSync statSync ( filePath )"
+  "src/shared/audit.js audit fs.mkdirSync mkdirSync ( dirname ( file ) , { recursive : true } )"
 ]

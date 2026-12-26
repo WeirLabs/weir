@@ -70,12 +70,12 @@ function liveSettings(initial = {}) {
 }
 
 describe('mountSupervision coordinator registry', () => {
-  it('caches one coordinator per parent id', async () => {
+  it('caches one coordinator per parent instance', async () => {
     const { mount } = makeMount()
     const parent = fakeParent()
     const first = await mount.coordinatorFor(parent)
     expect(await mount.coordinatorFor(parent)).toBe(first)
-    expect(await mount.coordinatorFor(fakeParent({ id: 'p1', status: 'streaming' }))).toBe(first)
+    expect(await mount.coordinatorFor(fakeParent({ id: 'p1', status: 'streaming' }))).not.toBe(first)
     expect(await mount.coordinatorFor(fakeParent({ id: 'p2' }))).not.toBe(first)
   })
 
@@ -230,9 +230,9 @@ describe('mountSupervision eager lifecycle', () => {
       // event on drain rather than adding it back to the queue.
       feed({ ...session, id: 'untracked' }, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
       catalog.resolve([])
-      await created
-      assert.ok(audits.some(({ type, payload }) => type === 'supervision/settle' && payload.status === 'completed' && !payload.recovered))
+      assert.equal(created, undefined)
       const coordinator = await mount.coordinatorFor(parent)
+      assert.ok(audits.some(({ type, payload }) => type === 'supervision/settle' && payload.status === 'completed' && !payload.recovered))
       assert.equal(coordinator.memberOf('c1').status, 'completed')
       handlers.get('agent/disposed')({ agent: parent })
       const replacement = fakeParent()
@@ -587,4 +587,21 @@ describe('supervision without the retired Edit Lock lifecycle bridge', () => {
     await expect(() => strict.resume('c', 'continue')).rejects.toThrow(/delivery rejected/)
     expect(strict.snapshot().children[0].status).toBe('blocked')
   })
+})
+
+it('bounds cold child reads, preserves untracked activity and ignores late evidence', async () => {
+  const parent = fakeParent()
+  const log = Promise.withResolvers()
+  const { mount, audits } = makeMount({
+    live: [parent],
+    subagents: { listDescendants: async () => [{ kind: 'child', parentId: 'p1', id: 'c', activity: 'running' }] },
+    sessionQuery: { readSession: () => log.promise },
+  })
+  const coordinator = await Promise.race([mount.coordinatorFor(parent), sleep(1800).then(() => null)])
+  assert.ok(coordinator)
+  assert.equal(coordinator.snapshot().meta.untracked[0].id, 'c')
+  log.resolve({ session: { id: 'c', parentSession: 'p1' }, inheritedEventCount: 0, events: [] })
+  await flush()
+  assert.deepEqual(audits, [])
+  mount.dispose()
 })

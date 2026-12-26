@@ -135,6 +135,7 @@ export function createGroupCoordinator(deps, config = {}) {
    * A settled group's name is reusable (a new group, not an insertion).
    */
   function assertGroupAvailable(name) {
+    if (meta?.unavailable) throw new Error('Supervision recovery unavailable; retry later.')
     if (groupLive(name)) {
       throw new Error(`delegate: group "${name}" is already live and does not accept insertion`)
     }
@@ -210,6 +211,7 @@ export function createGroupCoordinator(deps, config = {}) {
         ? null
         : {
             confidence: meta.confidence,
+            ...(meta.unavailable ? { unavailable: true } : {}),
             untracked: [...(meta.untracked ?? [])],
             hydrated: meta.hydrated,
           },
@@ -476,7 +478,7 @@ export function createGroupCoordinator(deps, config = {}) {
         memberIds: group.memberIds ?? [],
       }))
     }
-    meta = { confidence: state.confidence ?? 'partial', untracked: state.untracked ?? [], hydrated: true }
+    meta = { unavailable: state.unavailable, confidence: state.confidence ?? 'partial', untracked: state.untracked ?? [], hydrated: true }
     // A catalog orphan has no durable membership yet. Record the synthetic
     // group before its settle facts so a later replay can attach those facts.
     if (state.recoveredGroup) {

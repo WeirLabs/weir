@@ -1,3 +1,4 @@
+import { recoveryRead } from './recovery-budget.js'
 // supervised_status: render the supervision registry (children/groups/untracked
 // catalog entries) for the main agent. Depth-0 only, like resume_agent and
 // terminate_agent. Pure-object ToolDefinition (no @deepseek-ai imports).
@@ -76,7 +77,7 @@ export function collectStatus(coordinator) {
 export async function catalogUntracked(coordinator, parentId, listDirectChildren) {
   let catalog
   try {
-    catalog = await listDirectChildren(parentId)
+    catalog = await recoveryRead(() => listDirectChildren(parentId))
   } catch {
     return null
   }
@@ -96,8 +97,12 @@ export function renderStatus(value) {
     lines.push(`${indent}- ${child.name} (${child.id}) — ${child.status} — group "${child.group}" — retries ${child.retries}`)
     if (child.report) lines.push(`${indent}  report: ${child.report}`)
   }
-  if (value.children.length === 0) lines.push('No supervised children in this registry.')
-  if (value.groups.length === 0) lines.push('No supervised groups in this registry.')
+  if (value.meta?.unavailable || (!value.children.length && (value.untracked?.length || value.untracked === null))) {
+    lines.push('Supervision is uncertain; membership may be incomplete. Retry after recovery.')
+  } else {
+    if (value.children.length === 0) lines.push('No supervised children in this registry.')
+    if (value.groups.length === 0) lines.push('No supervised groups in this registry.')
+  }
   for (const group of value.groups) {
     const members = group.memberIds.map((id) => byId.get(id)).filter(Boolean)
     const state = group.settled ? 'settled' : group.sealed ? 'sealed, not settled' : 'not sealed'

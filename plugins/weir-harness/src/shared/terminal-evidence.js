@@ -7,15 +7,16 @@
 // reaches into the other for this concept.
 //
 // Load-bearing tolerance semantics (zombie-lane safety): readAuditTail's 256KB
-// bounded window and error tolerance (missing/unreadable → [], a partial first
+// bounded window and error tolerance (missing/unreadable → no evidence, a partial first
 // line dropped, malformed lines skipped) make an aged-out fact degrade to "no
 // evidence", never to a wrong release. Keep them byte-exact.
 //
 // Ports & adapters: the readers take their services as parameters (never ctx).
 // node: imports are the src/shared precedent (audit.js);
 // the node:-free constraint guards the delegate composition root, not shared.
-import { openSync, readSync, closeSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { submitAudit } from '../background/audit-pool.js'
+import { TAIL_BYTES } from '../background/audit-contract.js'
+import { dirname, join } from 'node:path'
 import { contentText } from './content-text.js'
 
 /** Parse a child's final assistant text into a terminal status, or null. */
@@ -42,49 +43,12 @@ export function auditFilePathOf(session) {
   return join(cwd, '.weir', 'audit.jsonl')
 }
 
-/**
- * Tail-read the audit JSONL (best-effort): returns parsed records, or [] when
- * the file is missing/unreadable. A partial first line is dropped.
- * @param {string | null} filePath
- * @param {number} [maxBytes]
- * @returns {object[]}
- */
-export function readAuditTail(filePath, maxBytes = 256 * 1024) {
-  if (typeof filePath !== 'string' || filePath.length === 0) return []
-  let size
-  try {
-    size = statSync(filePath).size
-  } catch {
-    return []
-  }
-  if (size === 0) return []
-  const start = Math.max(0, size - maxBytes)
-  const length = size - start
-  let buffer
-  try {
-    buffer = Buffer.alloc(length)
-    const fd = openSync(filePath, 'r')
-    try {
-      readSync(fd, buffer, 0, length, start)
-    } finally {
-      closeSync(fd)
-    }
-  } catch {
-    return []
-  }
-  const lines = buffer.toString('utf8').split('\n')
-  if (start > 0 && lines.length > 0) lines.shift()
-  const records = []
-  for (const line of lines) {
-    const trimmed = line.trim()
-    if (trimmed.length === 0) continue
-    try {
-      records.push(JSON.parse(trimmed))
-    } catch {
-      // tolerate malformed lines (best-effort tail)
-    }
-  }
-  return records
+/** Only the fixed mirror is addressable. Failure is not a successful empty read. */
+export async function readAuditTail(filePath, maxBytes = TAIL_BYTES, signal = undefined) {
+  const root = typeof filePath === 'string' ? dirname(dirname(filePath)) : ''
+  if (!root || filePath !== join(root, '.weir', 'audit.jsonl')) return { records: [], code: 'INVALID', partial: true }
+  const result = await submitAudit({ op: 'tail', root, maxBytes: Math.min(maxBytes, TAIL_BYTES) }, signal)
+  return result.ok ? result.value : { records: [], code: result.code, partial: true }
 }
 
 /**
