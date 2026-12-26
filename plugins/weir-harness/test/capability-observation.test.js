@@ -7,6 +7,15 @@ function lease(id, release) {
   return { header: { id, cwd: '/workspace' }, events: [], projections: { values: { agentPreset: 'weir' } }, [Symbol.dispose]: release }
 }
 
+test('replacing the same Agent ID during observation revokes publication', async t => {
+  t.after(feedCapabilityReadBridge({ readPresetId: 'weir' }))
+  let agent = { id: 'a' }
+  const service = createCapabilityReadService({ agents: () => new Map([['a', agent]]), async observeSession(id) {
+    agent = { id }
+    return lease(id, () => {})
+  } })
+  await assert.rejects(service.conditions('a'), { code: 'owner-changed' })
+})
 test('cancelled MCP ownership never proceeds from a late lease', async () => {
   const gate = Promise.withResolvers()
   const controller = new AbortController()

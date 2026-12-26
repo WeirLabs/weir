@@ -165,6 +165,8 @@ function observeOwner(dependencies, bridgeFor) {
   const query = dependencies.observeSession ?? ((id, options) => dependencies.sessionQuery?.()?.observeSession(id, options))
   return async (id, round) => {
     round.check()
+    const agent = dependencies.agents?.()?.get?.(id)
+    const mounts = new Set([...bridgeFeeds.values()].flatMap(feeds => [...feeds]))
     let lease
     try {
       lease = await query(id, { signal: round.signal })
@@ -172,11 +174,14 @@ function observeOwner(dependencies, bridgeFor) {
       if (typeof lease?.[Symbol.dispose] !== 'function') throw new CapabilityReadError('owner-unavailable', 'Session observation unavailable')
       const owner = capabilityOwnership(lease, id)
       const feed = bridgeFor(owner.presetId, id)
+      if (agent !== dependencies.agents?.()?.get?.(id) || (!dependencies.bridge && !mounts.has(feed))) {
+        throw new CapabilityReadError('owner-changed', 'Agent or mount changed during observation')
+      }
       if (!feed) throw new CapabilityReadError('bridge-absent', 'No capability feed for current preset')
       const faces = feed.faces ?? feed
       const context = faces.profileContext?.()
       const profile = typeof context === 'object' && context ? { home: context.home, name: context.name } : context
-      return { owner, feed, faces, profile, header: { ...lease.header }, source: lease.source }
+      return { agent, owner, feed, faces, profile, header: { ...lease.header }, source: lease.source }
     } catch (cause) {
       if (cause instanceof CapabilityReadError) throw cause
       throw new CapabilityReadError('unknown-session', `Cannot observe session ${JSON.stringify(id)}`, { cause })
@@ -266,10 +271,11 @@ export const CAPABILITY_MUTATION_NAMESPACE = 'weirCapabilityMutations'
 export const CAPABILITY_MUTATION_METHODS = ['mutate', 'batch', 'skillPathAdd', 'skillPathRemove']
 
 export function sameMutationOwner(first, second) {
-  const profile = value => value ? `${value.home ?? ''}\0${value.name ?? ''}` : ''
+  const profile = value => value && typeof value === 'object' ? JSON.stringify([value.home, value.name]) : value
   return first.owner.presetId === second.owner.presetId
     && first.owner.cwd === second.owner.cwd
     && first.feed === second.feed
+    && first.agent === second.agent
     && profile(first.profile) === profile(second.profile)
 }
 
@@ -397,7 +403,8 @@ export function createCapabilityMutationService(dependencies = {}) {
       const check = () => {
         round.check()
         const feed = bridgeFor(first.owner.presetId, sessionId)
-        if (!sameMutationOwner(first, { owner: first.owner, feed, profile: first.faces.profileContext?.() })) throw new CapabilityReadError('owner-changed', 'Registry owner changed')
+        const agent = dependencies.agents?.()?.get?.(sessionId)
+        if (!sameMutationOwner(first, { agent, owner: first.owner, feed, profile: first.faces.profileContext?.() })) throw new CapabilityReadError('owner-changed', 'Registry owner changed')
         round.check()
       }
       let result
