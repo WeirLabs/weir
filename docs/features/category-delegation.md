@@ -93,7 +93,7 @@
 - `quick` 的注册表 `guidance` 只描述“已决定委派之后”的机械单文件任务适用范围，明确可拆本身不是委派或 fan-out 理由；其 `description`、`promptAppend`、低推理档与空模型链不变，九个类别、三个精选只读代理及既有路由/continuable/group/worktree 语义均不变。
 - 可见性三处收口：指引清单过滤 `disabled`；派发路径复用既有 unavailable 错误；`unknown_target` 的 available 名单只列启用目标。
 - 后台道一律走 one-shot job（拉取语义），保证报告全文不自动入上下文。
-- **`load_skills` 批量预检**（会话能力管理器）：所有 Skill 消费者（模型目录、`skill` 工具、slash、委派、意图门）共享预设层选择 provider 的同一份「已选 + 可用 + 调用权限」视图；委派在派发前把整批 `load_skills` 对父会话该视图一次性预检（单一快照 revision），任一未选/不可模型调用即**整批零 spawn**——监督组名在预检失败时根本不被注册，可立即重用；`maxDepth: 1` 与精选只读契约不变。
+- **`load_skills` 批量预检**（会话能力管理器）：所有 Skill 消费者（模型目录、`skill` 工具、slash、委派、意图门）共享预设层选择 provider 的同一份「已选 + 可用 + 调用权限」视图；委派在派发前把整批 `load_skills` 对父会话该视图一次性预检（单一快照 revision），只用父会话选中的候选身份读取正文，不按名称回退到全局目录。同批同名只读一次，正文按 UTF-8 每项最多 256 KiB，整批含重复插入最多 1 MiB，预检与读取合计等待上限 15 秒。任一未选、不可模型调用、正文不可用、超限或读取期间授权失效即**整批零 spawn**——监督组名在预检失败时根本不被注册，可立即重用；`maxDepth: 1` 与精选只读契约不变。
 - 生效的类别与非空 `model` 互斥。空白 `name` 不会遮住可用的 `task_summary` 或默认标签。
 - 多 Agent 协作全部自研，不依赖 DSH 官方 experimental Agent Team 插件。
 - 只读 bash 守卫：派生只读子代理（精选代理或 `readOnly` 类别）时，在 `agent/created` 内将 `tools.guard` 注册到其作用域，逐命令校验——管道/序列/命令替换逐段解析（含 `$(...)`/反引号递归）、basename 归一、git 子命令门控（`-c alias.*` 注入显式拒绝）、写重定向仅放行 `/dev/null` 与 fd 复制、heredoc/进程替换/子 shell 分组 fail-closed；守卫挂载失败则销毁子代理并报错（只读代理绝不无守卫运行）。**参数维度的危险 flag 表**（`DANGEROUS_FLAGS`）：白名单只决定「哪个二进制可以跑」，而**参数**可能把一个只读命令变成写盘或任意执行原语，故逐命令声明危险参数——`find` 的 `-delete`/`-exec` 家族、`sort` 的 `-o`/`--output`（含 `-ofile` 粘连与 `--output=` 等号形式）、`rg` 的 `--pre`/`--pre-glob`/`--hostname-bin`（在每个文件上执行任意命令）与 `--sort`/`--sort-files`、`date` 的 `-s`/`--set`/`-f`/`--file`；另有 `positionalWrite` 规则用于**第二个位置参数即输出文件**的命令（`uniq in.txt out.txt`；守卫场景下 stdin 不可用，故单个文件参数是读、第二个必然是写）。新增二进制只需在表里加一行。
