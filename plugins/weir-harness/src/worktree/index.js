@@ -6,7 +6,8 @@
 // @deepseek-ai imports). The service is a preset service, so the row sits in
 // the `delegation` group with `weirWorktreeLanes` isolated (S24 / S26 S-A).
 import { join } from 'node:path'
-import { readFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { lstat, open } from 'node:fs/promises'
 import { emitWorktreeQuestionSettled, registerStatusProbe } from '../status/bridge.js'
 import { LEDGER_FILE, validateLedger } from './ledger.js'
 import { isActive } from './state.js'
@@ -20,7 +21,7 @@ import { deliveryEvidence, probeDelivery } from './lane-delivery.js'
 import { createLaneService } from './lanes.js'
 import { createWorktreeTools } from './tools.js'
 import { createWorktreeCommand } from './command.js'
-import { DEFAULT_ROOT } from './rules.js'
+import { DEFAULT_ROOT, normalizeRoot } from './rules.js'
 import { LANES_CONTEXT_NAME, LANES_CONTEXT_ORDER, LANES_SECTION_NAME, LANES_SECTION_TEXT, LANES_VARIABLE_NAME } from './prompts.js'
 import { DEFAULT_WATCH_TIMEOUT_MINUTES } from './watches.js'
 import { APPROVE_MODES, WORKTREE_PROJECTION_KEY, foldWorktreeState, initialWorktreeState, worktreeStateSchema, worktreeView, worktreeViewSchema } from './projection.js'
@@ -72,6 +73,42 @@ export function worktreeSettings(config, section) {
   }
 }
 
+// Refuse large snapshots instead of scanning unbounded history. Never use
+// the authoritative reader here: it can write corruption backups.
+const STATUS_LEDGER_BYTES = 1024 * 1024
+async function statusLanes(repo, signal) {
+  let directory = repo.mainRoot
+  if (!(await lstat(directory)).isDirectory()) return null
+  const path = join(repo.rootPath, LEDGER_FILE)
+  let entry
+  try {
+    // Missing before first open is normal; a dangling link is not.
+    for (const part of repo.root.split('/')) {
+      signal?.throwIfAborted()
+      directory = join(directory, part)
+      if (!(await lstat(directory)).isDirectory()) return null
+    }
+    signal?.throwIfAborted()
+    entry = await lstat(path)
+  } catch (error) { return error?.code === 'ENOENT' ? [] : null }
+  if (!entry.isFile() || entry.size > STATUS_LEDGER_BYTES) return null
+  signal?.throwIfAborted()
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW)
+  try {
+    const same = stat => stat.isFile() && stat.dev === entry.dev && stat.ino === entry.ino &&
+      stat.size === entry.size && stat.ctimeMs === entry.ctimeMs
+    signal?.throwIfAborted()
+    if (!same(await file.stat())) return null
+    signal?.throwIfAborted()
+    const bytes = Buffer.alloc(entry.size + 1)
+    if ((await file.read(bytes)).bytesRead !== entry.size) return null
+    signal?.throwIfAborted()
+    if (!same(await lstat(path))) return null
+    signal?.throwIfAborted()
+    const ledger = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, entry.size)))
+    return validateLedger(ledger) ? null : ledger.lanes
+  } finally { await file.close() }
+}
 /** @param {any} ctx @param {any} [config] */
 const apply = (ctx, config = {}) => {
   const audit = createAudit(ctx)
@@ -328,20 +365,22 @@ const apply = (ctx, config = {}) => {
     return offEndpoints
   })
 
-  const offStatusProbe = registerStatusProbe('worktree', async ({ session, sessionId }) => {
-    const { enabled } = settingsNow()
-    const counts = { enabled, activeCount: 0, landableCount: 0, dirtyCount: 0 }
-    if (!enabled) return counts
+  const offStatusProbe = registerStatusProbe('worktree', async ({ session, sessionId, signal }) => {
+    // Sibling preset mounts race here. No evidence for this exact Session
+    // means unavailable, never a successful zero ahead of the owning mount.
     const repo = statusRepos.get(session)
-    if (!repo) return counts
-    // Read the atomically published ledger without discovery, locks, Git,
-    // reconciliation, or the normal reader's corruption backup writes.
-    let text
-    try { text = await readFile(join(repo.rootPath, LEDGER_FILE), 'utf8') }
-    catch (error) { if (error?.code === 'ENOENT') return counts; throw error }
-    const ledger = JSON.parse(text)
-    if (validateLedger(ledger)) return null
-    for (const lane of ledger.lanes) {
+    const current = () => {
+      if (signal?.aborted || !repo || repo !== statusRepos.get(session) ||
+          session?.id !== sessionId || session.header?.cwd !== repo.cwd) return false
+      const settings = settingsNow()
+      return settings.enabled && normalizeRoot(settings.root) === repo.root
+    }
+    if (!current()) return null
+    const lanes = await statusLanes(repo, signal)
+    if (!lanes || !current()) return null
+    const counts = { enabled: true, activeCount: 0, landableCount: 0, dirtyCount: 0 }
+    for (const lane of lanes) {
+      if (typeof lane.ownerSession !== 'string' || !lane.ownerSession) return null
       if (lane.ownerSession !== sessionId) continue
       if (isActive(lane)) counts.activeCount++
       if (lane.state === 'landable') counts.landableCount++
