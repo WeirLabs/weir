@@ -9,7 +9,7 @@ import { TASTE_VARIABLE_NAME } from '../../src/taste/injection/prompt.js'
 import { renderChildTasteSlice } from '../../src/taste/injection/slice.js'
 import { apply } from '../../src/taste/index.js'
 import { parseRememberInput } from '../../src/taste/injection/tools.js'
-import { createAudit } from '../../src/shared/audit.js'
+import { createAudit, flushAudit } from '../../src/shared/audit.js'
 import { createChildComposition } from '../../src/delegate/child-composition.js'
 import { createChildReplayStore } from '../../src/delegate/child-replay-store.js'
 import { createDelegateTool } from '../../src/delegate/tool.js'
@@ -27,7 +27,11 @@ function createFixture(t) {
   const options = { tasteLearningEnabled: true, tasteAutoAnswerDefault: true }
   const makeBroker = () => new TasteBroker({ profileContext, config: () => options })
   const broker = makeBroker()
-  t.after(async () => { await broker.close(); rmSync(home, { recursive: true, force: true }) })
+  t.after(async () => {
+    await broker.close()
+    await flushAudit(cwd)
+    rmSync(home, { recursive: true, force: true })
+  })
   return { broker, cwd, other, options, makeBroker, profileContext }
 }
 
@@ -410,6 +414,7 @@ test('delegate applies the private slice and cold replay uses the exact spawn sn
   const irrelevant = await spawn('custom')
   assert.equal(freshPersonas.get(without), freshPersonas.get(irrelevant))
   assert.equal(freshPersonas.get(without), fresh.slice(0, fresh.indexOf('\n\n<User_Taste_Slice>')))
+  await flushAudit(cwd)
   const auditBytes = readFileSync(join(cwd, '.weir', 'audit.jsonl'), 'utf8')
   const facts = auditBytes.trim().split('\n').map(line => JSON.parse(line))
   assert.equal(facts[0].data.tasteSliceId, first)
