@@ -1,5 +1,6 @@
 import * as nodeFs from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { skillSource } from './skill-source-probe.js'
+import { join, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { createSkillIdentity } from './skill-identity.js'
 import { parseSkillText } from './frontmatter.js'
@@ -9,23 +10,18 @@ import { requireSkillScanPaths } from './skill-scan-path-registry.js'
 export const SKILL_ROOT_RANKS = Object.freeze({ 'project-dsh': 100, 'project-agents': 200, custom: 300, 'user-dsh': 400, 'user-agents': 500, bundled: 600 })
 
 /** Find the nearest .git ancestor, including worktree .git files; otherwise use cwd. */
-export async function findProjectRoot(cwd, fs = nodeFs) {
-  const initial = resolve(cwd)
-  let current = initial
-  while (true) {
-    try { await fs.access(join(current, '.git')); return current } catch {}
-    const parent = dirname(current)
-    if (parent === current) return initial
-    current = parent
-  }
+export async function findProjectRoot(cwd, options = {}) {
+  try { return await skillSource({ op: 'project', root: resolve(cwd) }, options) }
+  catch (cause) { throw new Error('Skill project root cannot be verified', { cause }) }
 }
 
 /** Homes are supplied by the host adapter, not inferred from the process profile. */
-export async function resolveSkillRoots({ cwd, dshHome, agentsHome, customSkillDirs = [], bundledSkillDir, weirBuiltinDir, includeDefaultRoots = true, skillScanPathRegistry }, fs = nodeFs) {
+export async function resolveSkillRoots({ cwd, dshHome, agentsHome, customSkillDirs = [], bundledSkillDir, weirBuiltinDir, includeDefaultRoots = true, skillScanPathRegistry }, options = {}) {
+  options = { until: performance.now() + 5000, ...options }
   const roots = []
   const add = (path, source, scope, extra = {}) => roots.push({ path: resolve(path), source, scope, rank: SKILL_ROOT_RANKS[source], ...extra })
   if (includeDefaultRoots && cwd !== undefined) {
-    const projectRoot = await findProjectRoot(cwd, fs)
+    const projectRoot = await findProjectRoot(cwd, options)
     add(join(projectRoot, '.dsh/skills'), 'project-dsh', 'project', { projectRoot })
     add(join(projectRoot, '.agents/skills'), 'project-agents', 'project', { projectRoot })
   }
@@ -48,12 +44,15 @@ export async function resolveSkillRoots({ cwd, dshHome, agentsHome, customSkillD
   // canonical key cannot be proven stays independent so discovery's established
   // partial-failure path reports its real unreadable/missing outcome.
   const seen = new Set()
-  return roots.filter((root, index) => {
-    const key = canonicalPathKey(root.path) ?? `unresolved:${index}`
-    if (seen.has(key)) return false
+  const unique = []
+  if (roots.length > 128) throw new Error('Too many Skill roots')
+  for (const root of roots) {
+    const key = await canonicalPathKey(root.path, process.platform, options)
+    if (key === null) throw new Error('Skill directory identity unavailable')
+    if (!seen.has(key)) unique.push(root)
     seen.add(key)
-    return true
-  })
+  }
+  return unique
 }
 
 const rootKey = root => JSON.stringify([resolve(root.path), root.source, root.scope, root.rank])

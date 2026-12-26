@@ -4,9 +4,9 @@ import { exact } from '../background/validation.js'
 const path = value => typeof value === 'string' && value.length <= 4096 && isAbsolute(value) && !value.includes('\0')
 
 export function validRequest(input) {
-  return exact(input, ['op', 'root']) && input.op === 'workspace' && path(input.root)
+  return exact(input, ['op', 'root']) && ['workspace', 'project', 'alias'].includes(input.op) && path(input.root)
 }
 
 export function validReply(input, value) {
-  return input.op === 'workspace' && path(value)
+  return ['workspace', 'project', 'alias'].includes(input.op) && path(value)
 }

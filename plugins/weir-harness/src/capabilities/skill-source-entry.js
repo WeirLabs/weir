@@ -1,13 +1,13 @@
 import { validRequest, validReply } from './skill-source-contract.js'
-import { lstat, realpath, stat } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { access, lstat, realpath, stat } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { once } from 'node:events'
 import { encode, frames } from '../background/frame.js'
 
 // Only a genuinely missing suffix can establish absence. In particular, a
 // dangling symlink exists but does not prove what directory it represents.
-async function workspace(root) {
+async function workspace(root, alias = false) {
   let current = root
   for (let depth = 0; depth < 128; depth++) {
     try {
@@ -19,12 +19,36 @@ async function workspace(root) {
     }
     const canonical = await realpath(current)
     if (!(await stat(canonical)).isDirectory() || await realpath(current) !== canonical) throw new Error('unverified')
-    return current === root ? canonical : root
+    if (current === root) return canonical
+    return alias && dirname(current) !== current ? join(canonical, root.slice(current.length)) : root
+  }
+  throw new Error('depth')
+}
+
+async function project(root) {
+  const initial = await workspace(root)
+  let current = initial
+  for (let depth = 0; depth < 128; depth++) {
+    const marker = join(current, '.git')
+    let info
+    try { info = await lstat(marker) }
+    catch (error) { if (error.code !== 'ENOENT') throw error }
+    if (info) {
+      if (!info.isFile() && !info.isDirectory()) throw new Error('invalid marker')
+      await access(marker)
+      if (await workspace(root) !== initial) throw new Error('project changed')
+      return current
+    }
+    const parent = dirname(current)
+    if (current === parent) return initial
+    current = parent
   }
   throw new Error('depth')
 }
 
 function probe(input) {
+  if (input.op === 'alias') return workspace(input.root, true)
+  if (input.op === 'project') return project(input.root)
   if (input.op === 'workspace') return workspace(input.root)
   throw new Error('invalid')
 }

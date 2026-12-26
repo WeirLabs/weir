@@ -514,15 +514,17 @@ export function createSkillSelectionPlugin(dependencies = {}) {
             //   an unresolvable current-workspace root set authorizes no skip).
             // Records are never rewritten for applicability, so a preset
             // round-trip stays lossless.
-            const { skipped, unknown } = partitionUnresolvedSkills(missing, {
+            const until = performance.now() + 5000
+            const { skipped, unknown } = missing.length ? await partitionUnresolvedSkills(missing, {
+              until, signal,
               roots: inventoryResult?.roots,
               complete: inventoryResult?.complete,
               knownSupplemental: name => supplementalSkillKnown(config.supplementalSkillDirs, name),
-              hostSkillRoots: hostBundleSkillRoots([
+              hostSkillRoots: await hostBundleSkillRoots([
                 config.bundledSkillDir ?? process.env.DSH_BUNDLED_SKILL_DIR,
                 ...(Array.isArray(config.supplementalSkillDirs) ? config.supplementalSkillDirs : []),
-              ]),
-            })
+              ], { until, signal }),
+            }) : { skipped: [], unknown: [] }
             if (unknown.length > 0) return { kind: 'error', text: JSON.stringify({ status: 'missing', missing: unknown, ...(skipped.length > 0 ? { skipped } : {}) }) }
             const response = await face.applySelection(
               { sessionId: agent.id, cwd: agent.session?.header?.cwd, presetId: config.readPresetId ?? 'weir' },

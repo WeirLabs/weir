@@ -125,7 +125,7 @@ export function createSkillScanPathRegistry(options) {
       // Removal must remain possible after a directory disappears. The shared
       // platform key canonicalizes the deepest surviving ancestor without
       // requiring the removed directory itself to exist.
-      const key = canonicalPathKey(value, platform)
+      const key = await canonicalPathKey(value, platform)
       if (key === null) throw new SkillPathFailure('path-canonicalization-failed', `Cannot canonicalize Skill scan path: ${value}`)
       return key
     }
