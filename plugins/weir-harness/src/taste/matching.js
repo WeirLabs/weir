@@ -11,6 +11,7 @@ export class Matching {
   #generation = 0
   #flight
   #hints = new Set()
+  #disputed = new Set()
   #state = 'idle'
   constructor(storage, workspaces) {
     this.storage = storage
@@ -45,7 +46,8 @@ export class Matching {
       const options = { isCurrent, deadline, refresh: true }
       const snapshot = await this.storage.run('tastePrepare', { targets }, options)
       const local = session && !targets ? await this.workspaces.resolve(session) : null
-      if (!candidates(snapshot, targets).length) return true
+      const pending = candidates(snapshot, targets)
+      if (!pending.length) { this.#disputed.clear(); return true }
       const roots = targets ?? (local ? [local] : [])
       if (!roots.length) return !session
       const results = []
@@ -57,6 +59,9 @@ export class Matching {
         results.push({ target, ...result })
       }
       await this.storage.run('tasteMatch', { snapshot, targets, results }, options)
+      if (!isCurrent()) return false
+      const requested = new Set(pending.map(owner => owner.gitHint ?? owner.ownerId))
+      this.#disputed = new Set(results.filter(row => requested.has(row.hint)).map(row => row.target.path))
       return true
     })().then(ok => {
       if (generation === this.#generation) this.#state = ok && isCurrent() ? 'ready' : 'unavailable'
@@ -71,7 +76,7 @@ export class Matching {
   uncertain(target) {
     const snapshot = this.storage.snapshot
     return !snapshot || (!snapshot.bindings.some(b => b.path === target?.path && b.workspaceId === target?.workspaceId) &&
-      candidates(snapshot, this.workspaces.registered()).length > 0 && this.#state !== 'ready')
+      candidates(snapshot, this.workspaces.registered()).length > 0 && (this.#state !== 'ready' || this.#disputed.has(target?.path)))
   }
 
   async confirm(target, session) {
@@ -80,6 +85,6 @@ export class Matching {
     await this.storage.ready()
     if (!candidates(this.storage.snapshot, this.workspaces.registered()).length) return
     await this.run(session)
-    if (this.#state !== 'ready') throw new TasteContractError('WORKSPACE_NOT_FOUND', 'Workspace association is not confirmed.')
+    if (this.uncertain(target)) throw new TasteContractError('WORKSPACE_NOT_FOUND', 'Workspace association is not confirmed.')
   }
 }

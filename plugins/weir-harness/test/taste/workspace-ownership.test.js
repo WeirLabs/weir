@@ -561,3 +561,15 @@ test('a directory instead of commondir is not evidence of absence', async t => {
   writeFileSync(join(other, '.git', 'config'), '[core]\nbare=false\n')
   assert.equal(await match(), null)
 })
+
+test('ambiguous Git ownership defers a first save while unrelated ordinary directories remain writable', async t => {
+  const { f, match } = await pendingMatch(t)
+  assert.equal(await match(), null)
+  const broker = f.broker('destination')
+  f.register('plain', f.dir('plain'))
+  await broker.reconcileWorkspaces()
+  await assert.rejects(broker.createEntry({ entry: tuple, target: target('hit') }), { code: 'WORKSPACE_NOT_FOUND' })
+  const saved = await broker.createEntry({ entry: tuple, target: target('plain') })
+  assert.equal(saved.scope, 'workspace')
+  assert.equal((await broker.listWorkspaces()).owners.length, 2)
+})
