@@ -32,6 +32,7 @@ LICENSE                   # MIT 开源协议（入库）
 | 改任何代码前（事件、服务、持久化、压缩、续推、委派） | `docs/spikes.md`（本地硬契约，**必读**） |
 | 环境与工具链、OpenSpec 流程、纪律细节、提交、DoD | [development.md](docs/contributing/development.md) |
 | 跑测试、新增测试、测试矩阵与命令 | [testing.md](docs/contributing/testing.md) |
+| 接入后台探测、受控计算或单写存储，调整任务预算或退出行为 | [background.md](docs/contributing/background.md) |
 | 改 README / CHANGELOG / docs、新增或修订特性文档 | [documentation.md](docs/contributing/documentation.md) |
 | 打版、README 版本同步、兼容性矩阵、npm / GitHub / tag | [releasing.md](docs/contributing/releasing.md) |
 | 行为变更走 worktree 车道 | [git-worktree.md](docs/features/git-worktree.md) |
