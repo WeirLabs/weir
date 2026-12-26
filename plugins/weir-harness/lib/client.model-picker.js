@@ -27,7 +27,11 @@ window.__ModuleLoader__.load({
 			let inflight;
 			function loadCatalog() {
 				if (!inflight) {
-					inflight = Promise.resolve().then(() => readCatalog()).then(response => {
+					const round = inflight = { users: 0 };
+					const deadline = new Promise((_, reject) => {
+						round.timer = setTimeout(() => reject(new Error("Catalog unavailable")), 10000);
+					});
+					round.result = Promise.race([deadline, Promise.resolve().then(() => readCatalog())]).then(response => {
 						const groups = response?.value?.groups;
 						const hasId = item => typeof item?.id === "string" && item.id.trim();
 						if (!response?.ok || !Array.isArray(groups) || !groups.every(group =>
@@ -36,8 +40,12 @@ window.__ModuleLoader__.load({
 						const available = groups.filter(group => group.models.length);
 						if (!available.length && response.value.failures?.length) throw new Error("No provider responded");
 						return available;
-					}).finally(() => { inflight = undefined; });
+					}).finally(() => {
+						clearTimeout(round.timer);
+						if (inflight === round) inflight = undefined;
+					});
 				}
+				inflight.users++;
 				return inflight;
 			}
 			return { ModelPickerField, ModelPickerBoundary: class extends react.Component {
@@ -70,12 +78,19 @@ window.__ModuleLoader__.load({
 					}
 					if (catalog.status !== "idle") return;
 					let active = true;
-					loadCatalog().then(groups => {
+					const round = loadCatalog();
+					round.result.then(groups => {
 						if (active) setCatalog({ status: "ready", groups });
 					}, () => {
 						if (active) setCatalog({ status: "error", groups: [] });
 					});
-					return () => { active = false; };
+					return () => {
+						active = false;
+						if (--round.users === 0 && inflight === round) {
+							clearTimeout(round.timer);
+							inflight = undefined;
+						}
+					};
 				}, [catalog.status]);
 				const close = () => {
 					setOpen(false);
@@ -134,7 +149,7 @@ window.__ModuleLoader__.load({
 							setOpen(true);
 						},
 						children: [
-							react_jsx_runtime.jsx("span", { className: "weir-ui-picker-label", children: label }),
+							react_jsx_runtime.jsx("span", { className: "weir-ui-picker-label", "aria-live": "polite", children: label }),
 							canOpen ? react_jsx_runtime.jsx("svg", { className: "weir-ui-picker-chevron", "aria-hidden": true, width: 12, height: 12, viewBox: "0 0 12 12", fill: "none", children: react_jsx_runtime.jsx("path", { d: "M3 4.5L6 7.5L9 4.5", stroke: "currentColor", strokeWidth: 1.5, strokeLinecap: "round", strokeLinejoin: "round" }) })
 								: label !== status && react_jsx_runtime.jsx("span", { className: "weir-ui-caption", role: "status", children: status })
 						]
