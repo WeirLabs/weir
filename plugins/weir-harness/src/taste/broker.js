@@ -189,7 +189,7 @@ export class TasteBroker {
     if (typeof writeFile !== 'boolean') throw new TasteContractError('INVALID_INPUT', 'writeFile must be a boolean.')
     await this.matching.flushHints()
     const transfer = randomUUID(), deadline = performance.now() + 5000
-    const { pages, ...result } = await this.#storage.run('tasteExport', { format, writeFile, sinceUpdatedAt, transfer }, { deadline })
+    const { pages, ...result } = await this.#storage.run('tasteExport', { format, writeFile, sinceUpdatedAt, transfer, stamp: Date.now() }, { deadline })
     for (let page = 1; page < pages; page++) {
       result[format] += await this.#storage.run('tastePage', { transfer, page }, { deadline })
     }

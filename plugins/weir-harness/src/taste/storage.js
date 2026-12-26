@@ -189,6 +189,7 @@ export function caseOperations(storage) {
 
 function readback(op, input) {
   if (['tasteDefault', 'tasteSetToggle'].includes(op)) return ['tasteToggle', { rootSessionId: input.rootSessionId }]
+  if (op === 'tasteExport') return ['tasteExportReceipt', { format: input.format, transfer: input.transfer, stamp: input.stamp }]
   if (op === 'tasteAdvance') return ['tasteCursor', { sessionId: input.sessionId }]
   if (op === 'tasteTransition') return ['tasteCase', { caseId: input.caseId }]
   if (op === 'tasteSaveSlice') return ['tasteSlice', { childId: input.childId }]

@@ -11,6 +11,7 @@ export function tasteOperation(op, input) {
     const [write, keys] = operations[op]
     if (!exact(input, keys) || (keys.includes('target') && !target(input.target))) return
     if (keys.includes('transfer') && !(typeof input.transfer === 'string' && UUID_PATTERN.test(input.transfer))) return
+    if (keys.includes('stamp') && (!Number.isSafeInteger(input.stamp) || input.stamp < 0)) return
     if (keys.includes('page') && (!Number.isSafeInteger(input.page) || input.page < 0 || input.page > 128)) return
     if (keys.includes('chunk') && (typeof input.chunk !== 'string' || input.chunk.length > PAGE)) return
     if (keys.includes('childId') && !identifier(input.childId)) return
@@ -78,7 +79,8 @@ const operations = {
   tasteBind: [true, ['targets', 'binding'], value => typeof value?.confirmation === 'string'],
   tasteUpload: [false, ['transfer', 'page', 'chunk'], (value, input) => value === input.page],
   tastePage: [false, ['transfer', 'page'], value => typeof value === 'string' && value.length <= PAGE],
-  tasteExport: [true, ['format', 'writeFile', 'sinceUpdatedAt', 'transfer'], (value, input) =>
+  tasteExportReceipt: [false, ['format', 'transfer', 'stamp'], value => typeof value?.saved === 'boolean'],
+  tasteExport: [true, ['format', 'writeFile', 'sinceUpdatedAt', 'transfer', 'stamp'], (value, input) =>
     typeof value?.[input.format] === 'string' && value.saved === input.writeFile && digest(value.sha256) && Number.isSafeInteger(value.pages)],
   tasteImport: [true, ['transfer', 'page', 'chunk'], value => Number.isSafeInteger(value?.totalOps)],
   tasteCreate: [true, ['target', 'fields'], entry],
@@ -122,6 +124,7 @@ function resource(op, input, write) {
   if (['tasteInspect', 'tasteOpen'].includes(op)) return ['schema']
   if (['tasteSlice', 'tasteSaveSlice'].includes(op)) return ['slice', input.childId]
   if (['tasteCase', 'tasteTransition'].includes(op)) return ['case', input.caseId]
+  if (op === 'tasteExport' || op === 'tasteExportReceipt') return ['export', input.format, input.stamp, input.transfer]
   if (op === 'tasteGet' || (write && input.entryId)) return input.entryId
   if (write || op === 'tasteReadback') return ['preferences']
   return [op, input]

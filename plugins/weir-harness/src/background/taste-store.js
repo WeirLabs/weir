@@ -3,7 +3,7 @@ import { TasteAutoAnswerStore } from '../taste/store/auto-answer.js'
 import { retrieveRelevantTaste } from '../taste/auto-answer/evaluator.js'
 import { readLegacy } from '../taste/migration/legacy-decision.js'
 import { DatabaseSync } from 'node:sqlite'
-import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
+import { lstatSync, mkdirSync, realpathSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { validProfile, validRoot } from './validation.js'
 import { PAGE, errors, tasteResult } from './taste-contract.js'
@@ -65,19 +65,35 @@ function overview(store, workspace, config) {
     return { workspace, counts, hotCard, decayHints: computeDecayHints(entries), storeVersion: store.storeVersion(), tasteLearningEnabled, tasteAutoAnswerDefault }
  }
 
-function prepareExport(entries, { format, writeFile, sinceUpdatedAt, transfer }) {
-  let output, prefix
+function fileIdentity({ format, stamp, transfer }) {
+  const prefix = { markdown: 'taste-preferences', json: 'taste-backup', jsonl: 'taste-ops' }[format]
+  return { prefix, extension: format === 'markdown' ? 'md' : format, stamp, nonce: transfer.slice(0, 8) }
+}
+
+function exportReceipt(root, input) {
+  const { prefix, extension, stamp, nonce } = fileIdentity(input)
+  const fileName = `${prefix}-${stamp}-${nonce}.${extension}`
+  const directory = join(root, TASTE_EXPORT_DIR)
+  const dir = lstatSync(directory, { throwIfNoEntry: false })
+  if (!dir) return { saved: false }
+  if (!dir.isDirectory()) throw new Error('INVALID')
+  const path = join(directory, fileName)
+  const stat = lstatSync(path, { throwIfNoEntry: false })
+  if (!stat) return { saved: false }
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > 32 * 1024 * 1024) throw new Error('INVALID')
+  return { saved: true, fileName, ...tasteExportMetadata(readFileSync(path)) }
+}
+
+function prepareExport(entries, { format, writeFile, sinceUpdatedAt, transfer, stamp }) {
+  let output
   if (format === 'json') {
     const backup = exportJsonBackup(entries)
     output = { json: JSON.stringify(backup, null, 2) + '\n', counts: backup.counts }
-    prefix = 'taste-backup'
   } else if (format === 'markdown') {
     output = exportMarkdown(entries)
-    prefix = 'taste-preferences'
   } else {
     const { jsonl, opCount, latestUpdatedAt } = exportSyncOps(entries, { sinceUpdatedAt })
     output = { jsonl, opCount, latestUpdatedAt }
-    prefix = 'taste-ops'
   }
   const content = output[format]
   const metadata = tasteExportMetadata(content)
@@ -88,7 +104,7 @@ function prepareExport(entries, { format, writeFile, sinceUpdatedAt, transfer })
     output[format] = content.slice(0, PAGE)
   }
   return { output: { ...output, ...metadata, pages, fileName: null, saved: writeFile },
-    file: writeFile && { content, prefix, extension: format === 'markdown' ? 'md' : format } }
+    file: writeFile && { content, ...fileIdentity({ format, stamp, transfer }) } }
 }
 
 const digest = data => createHash('sha256').update(JSON.stringify(data)).digest('hex')
@@ -270,6 +286,8 @@ export async function domainStore(message, { write }, authorize) {
     if (!exists) mkdirSync(root, { recursive: true, mode: 0o700 })
     const canonical = realpathSync.native(root)
     if (canonical !== (tasteDirectory ? root : join(realpathSync.native(profile.home), 'weir', 'profiles', profile.name, 'taste'))) throw new Error('INVALID')
+    if (op === 'tasteExportReceipt') return { data: exportReceipt(root, input) }
+    if (op === 'tasteExport' && input.writeFile && exportReceipt(root, input).saved) throw new TasteContractError('EXPORT_WRITE_FAILED')
     if (write && !(lstatSync(root).mode & 0o200)) throw new Error('INVALID')
     if (write && exists) {
       const check = new DatabaseSync(path, { readOnly: true })

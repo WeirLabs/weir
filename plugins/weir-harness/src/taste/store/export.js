@@ -120,13 +120,13 @@ export function tasteExportMetadata(content) {
 }
 
 /** @param {{fs?: Partial<{chmodSync: typeof chmodSync, lstatSync: typeof lstatSync, mkdirSync: typeof mkdirSync, renameSync: typeof renameSync, unlinkSync: typeof unlinkSync, writeFileSync: typeof writeFileSync}>}} [options] */
-export function writeTasteExportFile(exportsDir, { prefix, extension, content }, options = {}) {
+export function writeTasteExportFile(exportsDir, { prefix, extension, content, stamp = Date.now(), nonce = randomUUID().slice(0, 8) }, options = {}) {
   const metadata = tasteExportMetadata(content)
   const fs = { chmodSync, lstatSync, mkdirSync, renameSync, unlinkSync, writeFileSync, ...options.fs }
-  if (!/^[a-z0-9-]+$/.test(prefix) || !/^[a-z0-9]+$/.test(extension)) {
+  if (!Number.isSafeInteger(stamp) || !/^[a-f0-9]{8}$/.test(nonce) || !/^[a-z0-9-]+$/.test(prefix) || !/^[a-z0-9]+$/.test(extension)) {
     throw new TasteContractError('EXPORT_WRITE_FAILED', 'Invalid taste export filename.')
   }
-  const name = `${prefix}-${Date.now()}-${randomUUID().slice(0, 8)}.${extension}`
+  const name = `${prefix}-${stamp}-${nonce}.${extension}`
   const file = join(exportsDir, name)
   const temporary = join(exportsDir, `.tmp-${randomUUID()}`)
   let attemptedWrite = false
