@@ -649,14 +649,14 @@ export function createSkillSelectionPlugin(dependencies = {}) {
       ctx.logger?.warn?.(`capabilities command registration failed: ${cause instanceof Error ? cause.message : String(cause)}`)
     }
     try {
-      ctx.on('agent/pre-step', async ({ agent, messages }, next) => {
+      ctx.on('agent/pre-step', async ({ agent, messages, signal }, next) => {
         // durable-pending-notice D4: read → build → inject → clear. The
         // obligation is cleared only AFTER the message landed in this request,
         // so a failed injection (a non-array `messages`, a throwing push)
         // leaves it pending for the next safe boundary instead of dropping it.
         // Delivery is advisory: it never throws into the request and never
         // affects an accepted commit.
-        const outcome = await notifier.deliver(agent?.id, messages)
+        const outcome = await notifier.deliver(agent?.id, messages, signal)
         if (outcome === 'injection-failed' || outcome === 'clear-failed') {
           ctx.logger?.warn?.(`selection notification delivery: ${outcome}`)
         }

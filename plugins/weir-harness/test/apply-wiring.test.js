@@ -328,6 +328,15 @@ test('3.4 delivery seam: a pre-seeded obligation is injected once and cleared af
     assert.equal((await store.commit(notice, 0, () => ({ added: ['alpha'], removed: ['beta'] }))).status, 'committed')
     const stillPending = () => store.read(notice).then(record => record.payload)
 
+    // Cancellation after scheduling but before admission must leave the notice owed.
+    const controller = new AbortController()
+    const cancelled = []
+    const step = preStep({ agent: { id: 'sess-deliver' }, messages: cancelled, signal: controller.signal }, () => 'next')
+    controller.abort()
+    await step
+    assert.deepEqual(cancelled, [])
+    expect(await stillPending()).toEqual({ added: ['alpha'], removed: ['beta'] })
+
     // A throwing push leaves the obligation pending (deliver-then-clear).
     await preStep({ agent: { id: 'sess-deliver' }, messages: Object.freeze([]) }, () => 'next')
     expect(await stillPending()).toEqual({ added: ['alpha'], removed: ['beta'] })

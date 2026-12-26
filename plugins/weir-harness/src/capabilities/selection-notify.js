@@ -354,9 +354,11 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
    * message landed, so a failed injection leaves it for the next boundary — the
    * old consume-before-push lost it silently.
    * @param {string} sessionId @param {unknown[] | unknown} messages
-   * @returns {Promise<'absent'|'delivered'|'injection-failed'|'clear-failed'|'unreadable'>}
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<'cancelled'|'absent'|'delivered'|'injection-failed'|'clear-failed'|'unreadable'>}
    */
-  async function deliver(sessionId, messages) {
+  async function deliver(sessionId, messages, signal) {
+    if (signal?.aborted) return 'cancelled'
     if (!store) return 'absent'
     for (let attempt = 0; attempt < 2; attempt++) {
       const state = await loadPending(sessionId)
@@ -369,6 +371,7 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
       let result
       try {
         result = await store.commit(unitOf(sessionId), state.revision, () => {
+          signal?.throwIfAborted()
           injecting = true
           if (!Array.isArray(messages)) throw new TypeError('messages is not an array')
           messages.push(userTextMessage(notificationText(state.net), NOTIFY_SOURCE))
@@ -376,6 +379,7 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
           return NO_CHANGES
         })
       } catch {
+        if (signal?.aborted && !injected) return 'cancelled'
         if (injecting && !injected) {
           note(sessionId, 'injection-failed', counts)
           return 'injection-failed'
@@ -401,7 +405,7 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
 
   return {
     queue: (id, delta, info) => ordered(id, () => queue(id, delta, info)),
-    deliver: (id, messages) => ordered(id, () => deliver(id, messages)),
+    deliver: (id, messages, signal) => ordered(id, () => deliver(id, messages, signal)),
     clearDelivered: (id, delivered, info) => ordered(id, () => clearDelivered(id, delivered, info)),
     pending, has,
   }
