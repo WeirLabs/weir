@@ -1150,7 +1150,9 @@ test('resume incarnation: a depth-0 fork blocked by a failed capture never falls
     // every listener must return undefined.
     const dispatch = payload => { for (const listener of listeners.get('agent/created') ?? []) expect(listener(payload)).toBeUndefined() }
 
-    dispatch({ agent: { session: forkAgent.session } })
+    dispatch({ agent: forkAgent })
+    expect(face.lifecycle.snapshotFor(forkId, forkAgent)).toBeNull()
+    await face.lifecycle.ready(forkId)
     expect(face.lifecycle.peek(forkId)?.state).toBe('blocked')
     // Creation wrote nothing: no empty inheritance, no initialized baseline.
     expect((await store.read({ kind: 'selection', sessionId: forkId })).kind).toBe('absent')
@@ -1176,8 +1178,8 @@ test('resume incarnation: a depth-0 fork blocked by a failed capture never falls
 
     // An explicit accepted Apply (the manager's recovery gesture) heals it: the
     // accepted snapshot replaces the blocked marker and the view resolves again.
-    const seedAgent = { id: 'sess-seed', session: { id: 'sess-seed', header: { cwd: root } } }
-    const alphaIdentity = JSON.parse((await command.handler({ agent: seedAgent, rawInput: 'list' })).text).skills.find(row => row.name === 'alpha').identity
+    expect(blockedPayload.selectionError.hint).toContain('Apply')
+    const alphaIdentity = blockedPayload.skills.find(row => row.name === 'alpha').identity
     const healed = JSON.parse((await command.handler({
       agent: forkAgent,
       rawInput: `apply ${JSON.stringify({ requestId: 'fork-heal', expectedRevision: 0, skills: [alphaIdentity], mcpServers: [] })}`,
@@ -1194,8 +1196,10 @@ test('resume incarnation: a depth-0 fork blocked by a failed capture never falls
     // still persists no empty inheritance.
     const cleanId = 'sess-fork-clean'
     const cleanAgent = { id: cleanId, session: { id: cleanId, header: { cwd: root, delegationDepth: 0, parentSession: 'sess-parent-clean' } } }
-    dispatch({ agent: { session: cleanAgent.session } })
+    dispatch({ agent: cleanAgent })
     expect(face.lifecycle.peek(cleanId)).toBeNull()
+    await face.lifecycle.ready(cleanId)
+    expect(face.lifecycle.snapshotFor(cleanId, cleanAgent)?.state).toBe('ready')
     const cleanPayload = JSON.parse((await command.handler({ agent: cleanAgent, rawInput: 'list' })).text)
     expect(cleanPayload.selectionError).toBeUndefined()
     expect(cleanPayload.skills.filter(row => row.selected === true).length > 0).toBe(true)

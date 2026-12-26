@@ -36,13 +36,17 @@ function apply(ctx, config = {}) {
     includeDefaultRoots: true,
     customSkillDirs: [CUSTOM_DIR],
   })
+  const incarnations = new Map()
   ctx.tools.register({
     name: 'surface_probe',
     description: 'Integration probe: drive the shipped /capabilities preset/defaults/package surface with file-landing evidence.',
     parameters: {
       type: 'object',
       properties: {
-        op: { type: 'string', enum: ['seedParent', 'corruptRecord', 'agentCreated', 'incarnationView', 'saveTravel', 'cap', 'presetsSummary', 'receiptSummary', 'loadSummary', 'exportPack', 'craftRename', 'importPack', 'fileState', 'mutateAppend'] },
+        op: { type: 'string', enum: ['seedParent', 'applyIncarnation', 'corruptRecord', 'agentCreated', 'incarnationView', 'saveTravel', 'cap', 'presetsSummary', 'receiptSummary', 'loadSummary', 'exportPack', 'craftRename', 'importPack', 'fileState', 'mutateAppend'] },
+        sessionId: { type: 'string' },
+        parentSession: { type: 'string' },
+        names: { type: 'array', items: { type: 'string' } },
         line: { type: 'string' },
         scope: { type: 'string' },
         presetId: { type: 'string' },
@@ -77,26 +81,35 @@ function apply(ctx, config = {}) {
           return { kind: value?.kind ?? null, payload }
         }
 
-        if (args.op === 'seedParent') {
-          // Commit the accepted record DIRECTLY through the real store: the
-          // six-step Apply engine rejects synthetic sessions at step 1
-          // (unauthenticated) by design — a hand-built incarnation id is not
-          // a real host session. The record layout is exactly what the
-          // engine's durable write produces.
+        if (args.op === 'seedParent' || args.op === 'applyIncarnation') {
           const face = selectionPlugin.skillSelectionFor(ctx)
           if (!face) throw new Error('skill selection plugin not mounted')
-          const inventoryResult = await face.inventory({ cwd: WS, scope: { session: { id: sessionId } } })
-          const identities = (Array.isArray(args.names) ? args.names : []).map(name => inventoryResult.candidates.find(c => c.name === name && c.status === 'parsed')?.identity).filter(Boolean)
-          if (identities.length !== (Array.isArray(args.names) ? args.names.length : 0)) throw new Error('parent fixture identities missing from inventory')
-          const store = (await import('../../weir-harness/src/capabilities/store/store.js')).openCapabilityStore({ profileContext: ctx.get('profileContext') })
-          const committed = await store.commit({ kind: 'selection', scope: 'session', sessionId: String(args.sessionId) }, 0, () => ({ skills: identities, mcpServers: [] }))
-          report.apply = { status: committed?.status ?? null, revision: committed?.revision ?? null }
-          report.completed = report.apply.status === 'committed'
-          if (!report.completed) report.error = `seedParent commit failed: ${JSON.stringify(report.apply).slice(0, 240)}`
+          const target = String(args.sessionId)
+          const scope = incarnations.get(target)
+          const inventoryResult = await face.inventory({ cwd: WS, scope: scope ?? exec.agent })
+          const skills = args.names.map(name => inventoryResult.candidates.find(c => c.name === name && c.status === 'parsed')?.identity)
+          if (!skills.length || skills.some(identity => !identity)) throw new Error('fixture identities missing from inventory')
+          const selection = { skills, mcpServers: [] }
+          if (args.op === 'applyIncarnation') {
+            if (!scope || face.lifecycle.snapshotFor(target, scope)?.state !== 'blocked') throw new Error('expected a blocked incarnation')
+            const result = await face.applySelection({ sessionId: target, cwd: WS }, {
+              requestId: 'recover-incarnation', expectedRevision: 0, selection,
+            })
+            report.apply = { status: result.status, revision: result.revision }
+            if (result.status !== 'applied' || face.lifecycle.snapshotFor(target, scope)?.revision !== result.revision) throw new Error(`recovery failed: ${result.reason ?? result.status}`)
+          } else {
+            // Cold fixture only. A store write cannot publish into a live mount.
+            if (scope) throw new Error('cannot seed a live incarnation')
+            const store = (await import('../../weir-harness/src/capabilities/store/store.js')).openCapabilityStore({ profileContext: ctx.get('profileContext') })
+            const committed = await store.commit({ kind: 'selection', scope: 'session', sessionId: target }, 0, () => selection)
+            report.seed = { status: committed.status, revision: committed.revision }
+            if (committed.status !== 'committed') throw new Error(`seed failed: ${committed.status}`)
+          }
+          report.completed = true
           return report
         }
         if (args.op === 'corruptRecord') {
-          // Write a torn selection unit for the named session: snapshotFor
+          // Write a torn selection unit for the named session: preparation
           // classifies the parent as blocked-unreadable, exercising the D1
           // capture-failure path (root rule: markBlocked, never throw).
           const dir = join(HOME, 'weir', 'profiles', 'weir-it', 'capabilities', 'sessions', String(args.sessionId))
@@ -109,23 +122,26 @@ function apply(ctx, config = {}) {
           const face = selectionPlugin.skillSelectionFor(ctx)
           if (!face) throw new Error('skill selection plugin not mounted')
           const incId = String(args.sessionId)
+          const agent = { session: { id: incId, header: { cwd: WS, delegationDepth: 0, parentSession: args.parentSession } } }
+          incarnations.set(incId, agent)
           let thrown = null
           try {
-            face.lifecycle.agentCreated({ agent: { session: { id: incId, header: { cwd: WS, delegationDepth: 0, ...(typeof args.parentSession === 'string' ? { parentSession: args.parentSession } : {}) } } } })
+            const result = face.lifecycle.agentCreated({ agent })
+            if (result !== undefined || face.lifecycle.snapshotFor(incId, agent) !== null) throw new Error('creation did not return synchronously under denial')
           } catch (cause) {
             thrown = cause instanceof Error ? cause.message : String(cause)
           }
-          const inherited = await face.lifecycle ? (async () => {
-            const store = (await import('../../weir-harness/src/capabilities/store/store.js')).openCapabilityStore({ profileContext: ctx.get('profileContext') })
-            return store.read({ kind: 'inherited', sessionId: incId })
-          })() : { kind: 'unavailable' }
-          const inheritedRecord = await inherited
+          await face.lifecycle.ready(incId)
+          const store = (await import('../../weir-harness/src/capabilities/store/store.js')).openCapabilityStore({ profileContext: ctx.get('profileContext') })
+          const inheritedRecord = await store.read({ kind: 'inherited', sessionId: incId })
+          const own = await store.read({ kind: 'selection', sessionId: incId })
           report.agentCreated = {
             thrown,
             inherited: inheritedRecord.kind === 'ok'
               ? { kind: 'ok', skills: (inheritedRecord.payload?.skills ?? []).map(identity => identity?.name ?? null), origin: inheritedRecord.payload?.origin ?? null }
               : { kind: inheritedRecord.kind },
-            blocked: face.lifecycle.snapshotFor(incId)?.state === 'blocked',
+            blocked: face.lifecycle.snapshotFor(incId, agent)?.state === 'blocked',
+            own: own.kind === 'ok' ? own.payload.skills.map(skill => skill.name) : own.kind,
           }
           report.completed = true
           return report
@@ -133,7 +149,9 @@ function apply(ctx, config = {}) {
         if (args.op === 'incarnationView') {
           const face = selectionPlugin.skillSelectionFor(ctx)
           if (!face) throw new Error('skill selection plugin not mounted')
-          const view = { cwd: WS, scope: { session: { id: String(args.sessionId), header: { cwd: WS, delegationDepth: 0, ...(typeof args.parentSession === 'string' ? { parentSession: args.parentSession } : {}) } } } }
+          const scope = incarnations.get(args.sessionId)
+          if (!scope) throw new Error('incarnation not created')
+          const view = { cwd: WS, scope }
           // Force the lazy collect FIRST (the list drives readSelection), then
           // read the status — the provider only carries the classified error
           // after a collect has run.
@@ -141,7 +159,8 @@ function apply(ctx, config = {}) {
           const providerView = face.status(view)
           report.view = {
             status: providerView?.error ? { error: true, reason: providerView.reason ?? null } : { error: false },
-            selected: Array.isArray(skills) ? skills.map(skill => skill.name).sort() : skills,
+            // Office can remain as an inert shadow. Count anything not explicitly denied on both surfaces.
+            selected: Array.isArray(skills) ? skills.filter(skill => skill.invocation?.modelInvocable !== false || skill.invocation?.userInvocable !== false).map(skill => skill.name).sort() : skills,
           }
           report.completed = true
           return report
