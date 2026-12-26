@@ -536,6 +536,7 @@ export function createGroupCoordinator(deps, config = {}) {
     ownsChild,
     memberOf,
     snapshot,
+    observedReports: catalog => deps.observedReports?.(catalog) ?? [],
     untrackedAgainstCatalog,
   }
 }

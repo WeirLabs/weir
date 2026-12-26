@@ -35,7 +35,12 @@ export function createStatusTool(deps) {
       if (depth >= 1) throw new Error('supervised_status: only the main agent may inspect supervised children')
       const coordinator = await deps.coordinatorFor(exec.agent)
       const value = collectStatus(coordinator)
-      value.untracked = await catalogUntracked(coordinator, exec.agent.id, deps.listDirectChildren)
+      const catalog = await recoveryRead(() => deps.listDirectChildren(exec.agent.id))
+      if (Array.isArray(catalog)) {
+        value.untracked = coordinator.untrackedAgainstCatalog(catalog)
+        const reports = coordinator.observedReports?.(catalog)
+        if (reports?.length) value.observations = reports
+      }
       return value
     },
   }
@@ -66,23 +71,6 @@ export function collectStatus(coordinator) {
     })
   }
   return { children, groups, untracked: null, meta: snap.meta ?? {} }
-}
-
-/**
- * Cross-check the DSH catalog: delegated children not tracked by the
- * coordinator (and not claimed by a spawn fact) are supervision orphans and
- * must be surfaced, never hidden.
- * @returns {Promise<object[] | null>} untracked rows, or null when the catalog is unavailable
- */
-export async function catalogUntracked(coordinator, parentId, listDirectChildren) {
-  let catalog
-  try {
-    catalog = await recoveryRead(() => listDirectChildren(parentId))
-  } catch {
-    return null
-  }
-  if (!Array.isArray(catalog)) return null
-  return coordinator.untrackedAgainstCatalog(catalog)
 }
 
 /** Model-facing text rendering of the registry value. */
@@ -135,6 +123,10 @@ export function renderStatus(value) {
       // child as 'continuable' and may also report 'external'.
       lines.push(`- ${entry.id} — label "${entry.label}" — mode ${entry.mode ?? 'unknown'} — activity ${entry.activity ?? 'unknown'}`)
     }
+  }
+  if (value.observations?.length) {
+    lines.push('Read-only child log observations (supervision uncertain; not proof of membership or settlement):')
+    for (const { id, status, report } of value.observations) lines.push(`- ${id} — STATUS: ${status} — REPORT: ${report}`)
   }
   return lines.join('\n')
 }

@@ -181,6 +181,90 @@ describe('mountSupervision eager lifecycle', () => {
     { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
   ] })
 
+  it('shows a read-only child report across audit gaps without settling or inventing membership', async t => {
+    for (const gap of ['torn', 'missing', 'truncated', 'unreadable']) {
+      const parent = durableParent(t)
+      const file = join(parent.session.header.cwd, '.weir', 'audit.jsonl')
+      if (gap === 'torn') appendFileSync(file, '{broken')
+      if (gap === 'truncated') appendFileSync(file, JSON.stringify({ padding: 'x'.repeat(300000) }) + '\n')
+      if (gap === 'missing' || gap === 'unreadable') {
+        parent.session.header.cwd = mkdtempSync(join(parent.session.header.cwd, 'empty-'))
+        if (gap === 'unreadable') mkdirSync(join(parent.session.header.cwd, '.weir', 'audit.jsonl'), { recursive: true })
+      }
+      const catalog = () => [inactive]
+      const releases = []
+      const { mount, audits } = makeMount({ live: [parent], subagents: { listDescendants: catalog },
+        sessionQuery: { readSession: committed }, onColdTerminal: child => releases.push(child.id) })
+      t.after(() => mount.dispose())
+      const text = await show(mount, parent, catalog)
+      assert.match(text, /Read-only.*uncertain/i, gap)
+      assert.match(text, /c1.*STATUS: completed.*REPORT: ok/, gap)
+      const c = await mount.coordinatorFor(parent)
+      assert.equal(c.memberOf('c1')?.status, gap === 'torn' ? 'running' : undefined)
+      assert.deepEqual([...audits, ...releases, ...parent.followedUp], [])
+    }
+  })
+  it('withdraws an observation on ambiguous ownership or newer child input', async t => {
+    const parent = durableParent(t)
+    appendFileSync(join(parent.session.header.cwd, '.weir', 'audit.jsonl'), '{')
+    let rows = [inactive]
+    const subagents = { listDescendants: () => rows }
+    const { mount, feed } = makeMount({ live: [parent], subagents, sessionQuery: { readSession: committed } })
+    t.after(() => mount.dispose())
+    const status = () => show(mount, parent, id => listDirectChildren(subagents, id))
+    assert.match(await status(), /REPORT: ok/)
+    rows = [inactive, { ...inactive, kind: 'diagnostic' }]
+    assert.doesNotMatch(await status(), /REPORT: ok/)
+    rows = [inactive]
+    feed({ id: 'c1', header: { parentSession: parent.id } }, { type: 'user/message' })
+    assert.doesNotMatch(await status(), /REPORT: ok/)
+  })
+  it('rejects a stale report even if input arrives during the child read', async t => {
+    const parent = durableParent(t)
+    writeFileSync(join(parent.session.header.cwd, '.weir', 'audit.jsonl'), '{')
+    const catalog = () => [inactive]
+    const { mount, feed } = makeMount({ subagents: { listDescendants: catalog }, sessionQuery: { readSession() {
+      feed({ id: 'c1', header: { parentSession: parent.id } }, { type: 'agent/inbox/inserted' })
+      return committed()
+    } } })
+    t.after(() => mount.dispose())
+    assert.doesNotMatch(await show(mount, parent, catalog), /REPORT: ok/)
+  })
+  it('only shows matching direct subagent logs with no later input or unfinished turn', async t => {
+    const parent = durableParent(t)
+    writeFileSync(join(parent.session.header.cwd, '.weir', 'audit.jsonl'), '{')
+    const catalog = () => ['valid', 'foreign', 'wrong', 'fork', 'input', 'next', 'queued'].map(id => ({ ...inactive, id }))
+    const { mount } = makeMount({ subagents: { listDescendants: catalog }, sessionQuery: { readSession(id) {
+      const log = committed()
+      log.session.id = id === 'wrong' ? 'other' : id
+      if (id === 'foreign') log.session.parentSession = 'other'
+      if (id === 'fork') log.session.origin = 'fork'
+      if (id === 'input') log.events.push({ type: 'user/message' })
+      if (id === 'next') log.events.push({ type: 'turn/start', data: { turn: 2 } })
+      if (id === 'queued') log.events.push({ type: 'agent/inbox/spliced', data: { inserted: [{}] } })
+      return log
+    } } })
+    t.after(() => mount.dispose())
+    const text = await show(mount, parent, catalog)
+    assert.match(text, /valid.*REPORT: ok/)
+    assert.equal(text.match(/REPORT: ok/g)?.length, 1)
+  })
+  it('keeps a supervised dispatch visible but skips both ordinary spawn lanes on a torn tail', async t => {
+    const parent = durableParent(t)
+    const lanes = ['supervised', 'one-shot', 'continuable']
+    const catalog = () => lanes.map((_, i) => ({ ...inactive, id: `c${i + 1}` }))
+    const file = join(parent.session.header.cwd, '.weir', 'audit.jsonl')
+    lanes.forEach((lane, i) => appendFileSync(file, JSON.stringify({ session: parent.id,
+      type: 'weir/delegate/spawn', data: { lane, childId: `c${i + 1}` } }) + '\n'))
+    appendFileSync(file, '{')
+    const reads = []
+    const { mount } = makeMount({ subagents: { listDescendants: catalog }, sessionQuery: {
+      readSession(id) { reads.push(id); return committed() },
+    } })
+    t.after(() => mount.dispose())
+    assert.match(await show(mount, parent, catalog), /c1.*REPORT: ok/)
+    assert.deepEqual(reads, ['c1'])
+  })
   it('reports known activity when untracked membership is uncertain', async t => {
     const parent = durableParent(t)
     writeFileSync(join(parent.session.header.cwd, '.weir', 'audit.jsonl'), '{broken')
