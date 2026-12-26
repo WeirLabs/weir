@@ -17,6 +17,8 @@
 - **Fork 会话带上黑板快照**：通过 GUI 的「Fork」或 `session/fork` 创建新会话时，黑板以源会话持久根黑板的一次性快照开局，复制条目、`supersedes`、read/subscribe 计数与晋升只读标记，不复制写入权令牌、订阅或晋升工具的武装状态。快照之后两块板独立，互不传播修改。不经宿主 fork 通道创建或无法捕获来源的 seeded 会话按普通空板开局。
 
 - **黑板面板**：从右栏向导或[会话面板 › Weir › 黑板](session-status.md)打开。列表显示 key、类型和摘要，支持按类型分组/过滤；搜索与 `blackboard_list` 使用相同的多词匹配规则。面板区分「黑板为空」和「没有匹配的条目」。点击条目查看正文与读/订阅计数；被取代的条目在列表中以弱化样式和徽标标出，详情中的关联 key 可点击跳转到新结论或旧基线。新建与编辑时可在 `Supersedes` 字段填写旧条目的 key，用逗号或空白分隔。面板在提交前检查 key 格式和自指；目标是否存在、是否成环由宿主校验。
+- **慢读取与重试**：页面可见时默认每 10 秒刷新列表。同一网关下，指向同一根会话的可见面板共用当轮列表，包括手动刷新与轮询。若观察者已全部离开或超时，或写操作返回后需要核对，则等旧请求结束再合并补读。同一键的写入权申请也只发一次，包括争用时每 5 秒一次的检查；令牌不转交其他面板。等待 10 秒未收到答复时在面板内提示，已读列表保留并标为旧结果，可重试或离开。页面隐藏、卸载或切换会话会停止观察，恢复可见后补读列表，不自动恢复旧申请。同一页面隐藏再显示不清空筛选和草稿。换键或取消后，迟到的申请不能触发保存，也不能给新条目显示持权；已在服务端授出的写入权仍服从原会话和有效期。
+- **保存或删除已送达时**：离开面板不代表撤销。回执缺失时显示待确认，不自动重交；同键请求仍在途时不能再提交。失联后用新发起的列表读取核对现状，原草稿保留供比对，请重新打开条目核对正文后再操作。列表不证明历史提交结果。晋升请求失联后，列表不能证明主 Agent 收到了请求，本次客户端不再重投。
 - **精选只读子代理**（`finder`、`scholar`、`advisor`）可以对同一根会话的黑板调用 `blackboard_list` 和 `blackboard_read`。它们不获得申请写入权、写入、删除或晋升工具；需要写入的发现放在交付报告中，由有权限的会话处理。读取保留既有计量语义。
 - **子 Agent 会话页显示父会话黑板**：在子 Agent（委派会话）的会话页打开黑板面板时，面板先把浏览会话 id 交给 `resolve` 解析出**会话根**，再绑定根会话的黑板——子 Agent 回合间或结束后，网关的 agent lookup 会拒绝 subagent 身份的会话（`owned by subagent routing`，此前面板显示「黑板不可用」），resolve 以裸 JSON 参数绕开该 lookup。绑定根黑板时列表顶部显示一条 muted 提示条「正在显示父会话的黑板。」；resolve 失败（桥缺失、通道不可用等）时回退浏览会话自身，保持原有行为。
 - **会话面板快捷行**：显示本会话状态快照中的条目数，空板只显示名称，未知时标明未知。点整行打开或聚焦右栏 `weir-blackboard`，空板也能直达并创建首条；无匹配右栏时只读。计数不拉正文、不计使用次数、不申请写入权、不触发晋升；保存或删除成功后刷新摘要，不为计数启动独立轮询。
@@ -190,6 +192,7 @@ Agent 工具和面板 remote 共用同一可等待事务。Agent 批量 read 的
 ## 测试
 
 - 单元测试：[`test/blackboard/`](../../plugins/weir-harness/test/blackboard/) 覆盖检索与工具文本、写入权与订阅、晋升门控、取代校验及持久化。内核与面板检索、编辑校验的一致性见 [client-blackboard-parity.test.js](../../plugins/weir-harness/test/client-blackboard-parity.test.js)。
+- [面板生命周期回归](../../plugins/weir-harness/test/client-board-lifecycle.test.js) 加载真实模型和面板分块，以模拟载体控制慢响应、隐藏、切换、卸载、失联与过期顺序。载体未提供撤销确认，客户端只取消观察：每个通道分别限制为 32 个读取或申请、32 个写类记录。未返回的调用继续占位，重开或重试不绕开限制；写后补读最多保留一次，以免写前的列表覆盖新结果。
 - [首行回归](../../plugins/weir-harness/test/blackboard/header.test.js) 通过公开定位接口核对实际读取和展开字节、跨块及跨帧 UTF-8、坏头、超限与计数零写入。安装版四场合跑 `node plugins/weir-test-harness/run.mjs blackboard blackboard-promotion blackboard-fork blackboard-persistence` 时使用仓库外新建且确认空、没有 `.git` 祖先的 `WEIR_IT_ROOT`，隔离环境见[测试说明](../contributing/testing.md)。仅装置在首次工具前有界等待旁置发布，不能用产品工具触发建板来代替观察。
 - 集成测试：[blackboard](../../plugins/weir-test-harness/src/scenarios/blackboard.js) 覆盖子 Agent 写入、父 Agent 复用、筛选未命中、多词搜索与取代提示；[blackboard-promotion](../../plugins/weir-test-harness/src/scenarios/blackboard-promotion.js) 检查点击前后的实际模型工具清单、用户裁决与落盘，以及后续检索的晋升去向。
 
