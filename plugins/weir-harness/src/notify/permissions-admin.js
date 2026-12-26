@@ -38,19 +38,19 @@ export function registerNotifyPermissionEndpoints(scope, { platform = process.pl
   }
   const mac = platform === 'darwin'
   const routes = adminRoutes(connection, 'weir-notify')
-  routes.post(STATUS_PATH, async () => {
+  routes.post(STATUS_PATH, async (_, signal) => {
     if (!mac) return jsonResponse({ ok: true, value: { supported: false, platform } })
-    const permission = await readNotificationPermission({ execFile })
+    const permission = await readNotificationPermission({ execFile, signal })
     return jsonResponse({ ok: true, value: { supported: true, platform, sender: SENDER, ...permission } })
   }, 9000)
-  routes.post(ACTION_PATH, async body => {
+  routes.post(ACTION_PATH, async (body, signal) => {
     if (!mac) return failure('unsupported', `permission actions are only available on macOS (host is ${platform})`, 400)
     const action = body?.action
     if (typeof action !== 'string' || !ACTIONS.includes(action)) {
       return failure('invalid', `body needs { action } with one of: ${ACTIONS.join(', ')}`, 400)
     }
     try {
-      await runPermissionAction(action, { execFile, sendTest })
+      await runPermissionAction(action, { execFile, sendTest, signal })
       return jsonResponse({ ok: true, value: { action } })
     } catch (/** @type {any} */ error) {
       return failure('failed', error?.message ?? String(error), 500)

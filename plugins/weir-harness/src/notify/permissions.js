@@ -10,6 +10,7 @@
 // Plain ESM, ctx-free: the process spawner and the platform are injected, so
 // tests never touch the real system.
 
+import { startCommand } from './command-budget.js'
 /**
  * Notifications are delivered by the DeepSeek Harness page, so macOS attributes
  * them to DSH itself — that is the sender whose permission matters. (The
@@ -114,18 +115,15 @@ export function classifyNotificationPermission(probe) {
  * @param {ExecFile} execFile
  * @param {string} file
  * @param {string[]} args
+ * @param {AbortSignal} [signal]
  * @returns {Promise<{ stdout: string, stderr: string }>}
  */
-function run(execFile, file, args) {
+function run(execFile, file, args, signal) {
   return new Promise((resolve, reject) => {
-    try {
-      execFile(file, args, { timeout: COMMAND_TIMEOUT_MS, windowsHide: true }, (error, stdout, stderr) => {
-        if (error) reject(error)
-        else resolve({ stdout: String(stdout ?? ''), stderr: String(stderr ?? '') })
-      })
-    } catch (error) {
-      reject(error)
-    }
+    startCommand('permission', execFile, { file, args, timeout: COMMAND_TIMEOUT_MS }, signal, (error, stdout, stderr) => {
+      if (error) reject(error)
+      else resolve({ stdout, stderr })
+    })
   })
 }
 
@@ -135,11 +133,12 @@ function run(execFile, file, args) {
  *
  * @param {object} deps
  * @param {ExecFile} deps.execFile
+ * @param {AbortSignal} [deps.signal]
  * @returns {Promise<Permission>}
  */
-export async function readNotificationPermission({ execFile }) {
+export async function readNotificationPermission({ execFile, signal }) {
   try {
-    const { stdout, stderr } = await run(execFile, OSASCRIPT, ['-l', 'JavaScript', '-e', PROBE_SCRIPT])
+    const { stdout, stderr } = await run(execFile, OSASCRIPT, ['-l', 'JavaScript', '-e', PROBE_SCRIPT], signal)
     return classifyNotificationPermission(parseProbeOutput(stdout.trim() ? stdout : stderr))
   } catch {
     return classifyNotificationPermission({ ok: false })
@@ -157,13 +156,15 @@ export async function readNotificationPermission({ execFile }) {
  * @param {string} action - one of {@link ACTIONS}
  * @param {object} deps
  * @param {ExecFile} deps.execFile
+ * @param {AbortSignal} [deps.signal]
  * @param {() => unknown} [deps.sendTest]
  * @returns {Promise<void>}
  */
-export async function runPermissionAction(action, { execFile, sendTest }) {
+export async function runPermissionAction(action, { execFile, sendTest, signal }) {
+  signal?.throwIfAborted()
   if (!ACTIONS.includes(action)) throw new Error(`unknown permission action "${action}"`)
   if (action === 'open-settings') {
-    await run(execFile, OPEN, [SETTINGS_URL])
+    await run(execFile, OPEN, [SETTINGS_URL], signal)
     return
   }
   if (typeof sendTest !== 'function') throw new Error('test notifications are not available in this composition')

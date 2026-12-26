@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events'
 import { describe, expect, it } from './helpers.js'
 import { tagFor, RENOTIFY } from '../src/notify/tags.js'
 import { ACK_TIMEOUT_MS, createWebChannel, FALLBACK_RESULTS, FINAL_RESULTS, PULL_HOLD_MS, PULLER_FRESH_MS } from '../src/notify/web-channel.js'
@@ -43,6 +44,24 @@ describe('web channel', () => {
   }
   const note = (extra = {}) => ({ title: 'Approval needed', body: 'x', urgent: true, tag: 'weir:s1:approval', renotify: true, sound: true, foreground: 'skip', ...extra })
 
+  it('bounds parked polls and outstanding notes, releasing abort listeners on every exit', async () => {
+    const h = harness()
+    const signals = Array.from({ length: 32 }, () => new AbortController().signal)
+    const pulls = signals.map(signal => h.channel.pull(20, signal))
+    expect(h.timers.size).toBe(16)
+    h.channel.send(note())
+    expect(getEventListeners(signals[0], 'abort')).toHaveLength(0)
+    h.fire(20)
+    await Promise.all(pulls)
+    for (const signal of signals) expect(getEventListeners(signal, 'abort')).toHaveLength(0)
+    for (let i = 0; i < 64; i++) h.channel.send(note())
+    expect(h.timers.size).toBe(64)
+    expect(h.fell).toHaveLength(1)
+    expect(await h.channel.pull(20, AbortSignal.abort())).toBeNull()
+    h.channel.close()
+    expect(h.timers.size).toBe(0)
+    expect(h.channel.hasPuller()).toBe(false)
+  })
   it('falls back at once when no page is polling', () => {
     const h = harness()
     expect(h.channel.send(note())).toBe('fallback')

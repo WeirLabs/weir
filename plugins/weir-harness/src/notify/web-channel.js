@@ -69,7 +69,7 @@ export function createWebChannel({ fallback, now = Date.now, setTimer, clearTime
   const inFlight = new Map()
   /** @type {{ resolve: (value: Pulled | null) => void, timer: unknown }[]} parked pulls */
   const waiters = []
-  let lastPullAt = 0
+  let lastPullAt = -Infinity
   let nextId = 1
   let closed = false
 
@@ -82,12 +82,13 @@ export function createWebChannel({ fallback, now = Date.now, setTimer, clearTime
     logger?.warn?.(`notify: ${cause}`)
   }
 
-  const hasPuller = () => waiters.length > 0 || now() - lastPullAt < PULLER_FRESH_MS
+  const hasPuller = () => !closed && (waiters.length > 0 || now() - lastPullAt < PULLER_FRESH_MS)
 
   /** @param {WebNote} note */
   function useFallback(note) {
     try {
-      fallback({ title: note.title, body: note.body, urgent: note.urgent }, { sound: note.sound })
+      Promise.resolve(fallback({ title: note.title, body: note.body, urgent: note.urgent }, { sound: note.sound }))
+        .catch(() => { if (!closed) warnOnce('fallback delivery failed') })
     } catch (/** @type {any} */ error) {
       logger?.warn?.(`notify: fallback delivery failed: ${error?.message ?? error}`)
     }
@@ -111,7 +112,7 @@ export function createWebChannel({ fallback, now = Date.now, setTimer, clearTime
      */
     send(note) {
       if (closed) return 'fallback'
-      if (!hasPuller()) {
+      if (!hasPuller() || queue.length + inFlight.size >= 64) {
         useFallback(note)
         return 'fallback'
       }
@@ -142,33 +143,31 @@ export function createWebChannel({ fallback, now = Date.now, setTimer, clearTime
      * @returns {Promise<Pulled | null>}
      */
     pull(holdMs = PULL_HOLD_MS, signal) {
+      if (closed || signal?.aborted || waiters.length >= 16) return Promise.resolve(null)
       lastPullAt = now()
-      if (closed) return Promise.resolve(null)
       const item = /** @type {any} */ (queue.shift())
       if (item) {
         if (item.timer !== undefined) stop(item.timer)
         return Promise.resolve(take(item))
       }
       return new Promise((resolve) => {
-        const waiter = {
-          resolve,
-          timer: start(() => {
-            const at = waiters.indexOf(waiter)
-            if (at >= 0) waiters.splice(at, 1)
-            // Still counts as a live puller: it polled just now.
-            lastPullAt = now()
-            resolve(null)
-          }, holdMs),
-        }
-        waiters.push(waiter)
-        // A page that went away must not be handed a note it can never show.
-        signal?.addEventListener?.('abort', () => {
+        function finish() {
           const at = waiters.indexOf(waiter)
           if (at < 0) return
           waiters.splice(at, 1)
           stop(waiter.timer)
-          resolve(null)
-        }, { once: true })
+          if (!signal?.aborted) lastPullAt = now()
+          waiter.resolve(null)
+        }
+        const waiter = {
+          resolve(/** @type {Pulled | null} */ value) {
+            signal?.removeEventListener('abort', finish)
+            resolve(value)
+          },
+          timer: start(finish, Math.min(holdMs, PULL_HOLD_MS)),
+        }
+        waiters.push(waiter)
+        signal?.addEventListener('abort', finish, { once: true })
       })
     },
 
