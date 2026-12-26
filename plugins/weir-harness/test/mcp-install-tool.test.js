@@ -102,7 +102,7 @@ function harness(options = {}) {
       calls.mutate += 1
       return options.mutate ? options.mutate(request) : baseOperations.installFromAgent(request)
     },
-    captureOwnership: async () => currentOwner,
+    captureOwnership: async () => { options.onCapture?.(); return currentOwner },
     sameOwnership: sameMutationOwner,
     describeExecution: async entry => ({ requestedCommand: entry.client.command, resolvedCommand: '/resolved/node', argumentCount: entry.client.args.length }),
     userQuestions: () => options.noProvider ? undefined : questionService,
@@ -287,6 +287,17 @@ test('five-minute combined timeout is the first settlement and cannot be overrid
   expect(h.calls.mutate).toBe(0)
 })
 
+test('abort during either ownership capture stops installation even after approval', async () => {
+  for (const phase of [1, 2]) {
+    const controller = new AbortController()
+    let captures = 0
+    const h = harness({ onCapture() { if (++captures === phase) controller.abort() } })
+    const result = await h.tool.execute({ action: 'install', plan: plan() }, { ...h.exec, signal: controller.signal })
+    expect(result.status).toBe('cancelled')
+    expect(h.calls.ask).toBe(phase - 1)
+    expectNoExecution(h)
+  }
+})
 test('tool-signal cancellation and confirmation close produce no execution', async () => {
   const controller = new AbortController()
   const h = harness({ ask: () => new Promise(() => {}) })

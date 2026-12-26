@@ -328,7 +328,7 @@ function boundedRequest(request) {
 export function captureCapabilityOwner(dependencies) {
   const sample = observeOwner(dependencies, feedResolver(dependencies))
   const run = observationRounds(dependencies, unavailable)
-  return id => run(id, null, undefined, round => sample(id, round))
+  return (id, signal) => run(id, null, signal, round => sample(id, round))
 }
 /** Session-preset/profile/feed ownership for mutations; selectionSeq is not compared. */
 export function createCapabilityMutationService(dependencies = {}) {
@@ -347,6 +347,7 @@ export function createCapabilityMutationService(dependencies = {}) {
     if (!ensure()) throw unavailable()
     const first = await sample(sessionId, round)
     round.check()
+    if (dependencies.expectedOwner && !sameMutationOwner(dependencies.expectedOwner, first)) throw new CapabilityReadError('owner-changed', 'Approved MCP owner changed')
     const explicit = batch || !['setDefault', 'preview', 'migratePreview'].includes(request.action)
     let observing = 0
     const assertOwner = async phase => {

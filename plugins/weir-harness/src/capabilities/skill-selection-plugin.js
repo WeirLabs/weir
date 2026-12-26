@@ -835,13 +835,12 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         const lifetime = new AbortController()
         ctx.effect?.(() => () => lifetime.abort())
         const runtime = { sessionQuery, signal: lifetime.signal, agents: () => ctx.get?.('agents'), agentPresets: () => ctx.get?.('agentPresets') }
-        const mutations = createCapabilityMutationService(runtime)
         const captureOwnership = captureCapabilityOwner(runtime)
         const visible = agent => agent?.session && (agent.session.header?.delegationDepth ?? 0) < 1
         const tool = createMcpInstallTool({
           isConnectorsMode,
           operationsFor: session => face.mcpOperations(session),
-          mutate: (sessionId, request) => mutations.mutate(sessionId, request),
+          mutate: (sessionId, request, signal, expectedOwner) => createCapabilityMutationService({ ...runtime, expectedOwner }).mutate(sessionId, request, signal),
           captureOwnership,
           sameOwnership: sameMutationOwner,
           describeExecution: entry => ctx.get?.('weirMcpManager')?.describeExecution?.(entry),
