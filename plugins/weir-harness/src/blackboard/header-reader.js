@@ -74,7 +74,8 @@ export async function inspectHeader(root, sessionId) {
       const { line, bytesRead, outputBytes } = await firstLine(fd, logName.endsWith('.zstd'))
       const raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(line))
       const header = { type: raw.type, id: raw.id, cwd: raw.cwd, version: raw.version,
-        parentSession: raw.parentSession ?? null, delegationDepth: raw.delegationDepth ?? 0, isSeeded: raw.isSeeded ?? false }
+        parentSession: raw.parentSession ?? null, delegationDepth: raw.delegationDepth === undefined ? 0 : raw.delegationDepth,
+        isSeeded: raw.isSeeded === undefined ? false : raw.isSeeded }
       const value = { sessionId, workspace, logName, identity: `${identity(stat)}:${identity(file)}`, header, bytesRead, outputBytes }
       if (!boardResult('boardInspect', value, { sessionId })) throw new Error('Session header identity/cwd mismatch')
       if (identity(owned(await trusted(dir, 'directory'))) !== identity(stat) || await canonical(dir) !== logName) throw new Error('changed')

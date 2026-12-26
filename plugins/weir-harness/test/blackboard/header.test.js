@@ -58,3 +58,19 @@ test('unrelated non-directory metadata in sessions does not break healthy roots'
   await fs.writeFile(join(home, 'sessions', '.DS_Store'), '')
   assert.equal((await storage.locate('root', home)).log, log)
 })
+
+for (const compressed of [false, true]) test(`reject malformed, incomplete and oversized identities without replacing a sidecar (zstd: ${compressed})`, async t => {
+  const { home, log, storage, header } = await fixture(t, compressed)
+  const encode = bytes => compressed ? frame(bytes) : bytes
+  const valid = JSON.stringify(header)
+  const side = log + '_bb'
+  const original = JSON.stringify({ schemaVersion: 1, rootSessionId: 'root', revision: 8, entries: [] })
+  await fs.writeFile(side, original)
+  for (const bytes of [encode(valid), encode(valid + ' '.repeat(300000) + '\n'), encode('{\n' + valid + '\n'),
+    encode(JSON.stringify({ ...header, version: 5 }) + '\n'), encode(JSON.stringify({ ...header, delegationDepth: null }) + '\n'),
+    encode(Buffer.concat([Buffer.from('{"private":"'), Buffer.from([0xff]), Buffer.from('",' + valid.slice(1) + '\n')]))]) {
+    await fs.writeFile(log, bytes)
+    await assert.rejects(storage.locate('root', home))
+    assert.equal(await fs.readFile(side, 'utf8'), original)
+  }
+})
