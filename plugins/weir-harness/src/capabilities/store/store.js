@@ -22,6 +22,8 @@ import { decodeRecord, digestOf, encodeRecord } from './record.js'
  */
 export const SUPPORTED_PLATFORMS = Object.freeze(['darwin', 'win32'])
 
+const NOTICE_BYTES = 256 * 1024
+
 /**
  * @typedef {import('./paths.js').Unit} Unit
  * @typedef {import('./record.js').Receipt} Receipt
@@ -91,11 +93,12 @@ export function openCapabilityStore(options) {
     return run
   }
 
-  /** @param {string} path @returns {Promise<RecordRead>} */
-  async function readRecord(path) {
+  /** @param {string} path @param {number} [maxBytes] @returns {Promise<RecordRead>} */
+  async function readRecord(path, maxBytes) {
     let text
     try {
-      text = await fs.readText(path)
+      text = await fs.readText(path, maxBytes)
+      if (maxBytes !== undefined && Buffer.byteLength(text) > maxBytes) throw new Error('capability file exceeds limit')
     } catch (error) {
       if (hasCode(error, 'ENOENT')) return { kind: 'absent', revision: 0 }
       throw error
@@ -110,7 +113,7 @@ export function openCapabilityStore(options) {
   async function read(unit) {
     const { record } = locate(unit)
     if (!support.supported) return { kind: 'unsupported', reason: support.reason }
-    return readRecord(record)
+    return readRecord(record, unit.kind === 'notice' ? NOTICE_BYTES : undefined)
   }
 
   /** Hold the accepted-selection unit lock during the preset CAS. Apply takes
@@ -218,7 +221,8 @@ export function openCapabilityStore(options) {
       if (!acquired.ok) return { status: 'locked', reason: acquired.reason }
       try {
         await lock.cleanup(dir, layout.name, acquired.token)
-        const current = await readRecord(record)
+        const maxBytes = unit.kind === 'notice' ? NOTICE_BYTES : undefined
+        const current = await readRecord(record, maxBytes)
         if (current.kind !== 'ok' && current.kind !== 'absent') return { status: 'unreadable', kind: current.kind }
         const receipts = current.kind === 'ok' ? current.receipts : []
         if (requestId !== undefined) {
@@ -237,7 +241,9 @@ export function openCapabilityStore(options) {
         const next = encodeRecord(revision, payload, receipt ? [...receipts, receipt] : receipts)
         const temp = join(dir, `${layout.name}.${acquired.token}.tmp`)
         try {
-          await fs.createExclusive(temp, JSON.stringify(next))
+          const text = JSON.stringify(next)
+          if (maxBytes !== undefined && Buffer.byteLength(text) > maxBytes) throw new Error('capability file exceeds limit')
+          await fs.createExclusive(temp, text)
           await fs.fsyncFile(temp)
         } catch (error) {
           await fs.unlink(temp).catch(() => {})
@@ -249,7 +255,7 @@ export function openCapabilityStore(options) {
         } catch (error) {
           await fs.unlink(temp).catch(() => {})
           if (hasCode(error, 'EXDEV')) return { status: 'unsupported', reason: 'cross-device' }
-          const settled = await readRecord(record).catch(() => null)
+          const settled = await readRecord(record, maxBytes).catch(() => null)
           if (settled?.kind !== 'ok' || settled.digest !== next.digest) return { status: 'write-failed', error }
         }
         // The payload the CAS replaced, read under this same lock — the only

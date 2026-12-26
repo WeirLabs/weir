@@ -77,7 +77,7 @@ export function createLockProtocol(options) {
   async function readDoc(path) {
     let text
     try {
-      text = await fs.readText(path)
+      text = await fs.readText(path, 16 * 1024)
     } catch (error) {
       if (hasCode(error, 'ENOENT')) return { kind: 'absent' }
       throw error
