@@ -303,11 +303,11 @@ test('view tolerates a throwing projection reader (safeMode fails closed)', asyn
   }
 })
 
-test('board is empty until the repo resolves, then renders the ledger', async () => {
+test('board reports uncertainty until the repo resolves, then renders the ledger', async () => {
   const world = makeWorld()
   try {
-    // Sync board before any resolution: empty string (mode off).
-    assert.equal(world.views.board(world.session), '')
+    // Sync board before any resolution: explicit uncertainty (mode off).
+    assert.match(world.views.board(world.session), /pending/)
     await seedLane(world, 'l1', 'working')
     const board = world.views.board(world.session)
     assert.match(board, /^Worktree lanes:/)
@@ -317,7 +317,7 @@ test('board is empty until the repo resolves, then renders the ledger', async ()
     try {
       const empty = modal.views.board(modal.session)
       assert.match(empty, /Worktree mode ON/)
-      assert.match(empty, /\(no active lanes\)/)
+      assert.doesNotMatch(empty, /no active lanes/)
     } finally {
       modal.cleanup()
     }

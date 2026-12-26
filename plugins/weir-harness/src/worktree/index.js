@@ -236,18 +236,14 @@ const apply = (ctx, config = {}) => {
     disposers.push(ctx.systemPrompt.variable(LANES_VARIABLE_NAME, (/** @type {any} */ context) => (isDelegatedChild(context) ? '' : LANES_SECTION_TEXT)))
     if (ctx.systemPrompt.context) {
       disposers.push(ctx.systemPrompt.context({ name: LANES_CONTEXT_NAME, order: LANES_CONTEXT_ORDER, text: (/** @type {any} */ context) => (isDelegatedChild(context) ? '' : service.board(context?.agent?.session)) }))
-      // DSH awaits agent/created before releasing queued input, including on
-      // resume. Warm only the repository identity (no refresh/reconciliation):
-      // the synchronous context callback must see the ledger on its first read.
-      // Worktree mode is a write guard, not whether an existing lane is visible.
-      disposers.push(ctx.on?.('agent/created', async (/** @type {any} */ context) => {
+      // The serial creation chain releases input without waiting for Git.
+      disposers.push(ctx.on?.('agent/created', context => {
         if (isDelegatedChild(context)) return
         const session = context.agent?.session
         const cwd = session?.header?.cwd
-        if (cwd) {
-          const repo = await service.repoFor(cwd).catch(() => null)
-          if (repo) statusRepos.set(session, repo)
-        }
+        if (cwd) void service.repoFor(cwd).then(repo => {
+          if (context.agent.session === session && session.header.cwd === cwd) statusRepos.set(session, repo)
+        }).catch(() => {})
       }))
     }
     const commands = ctx.get?.('commands')

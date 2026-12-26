@@ -271,7 +271,6 @@ export function createLaneCore(deps) {
       if (!value.enabled) return null
       const cwd = cwdOf(session)
       const key = `${cwd}\0${normalizeRoot(value.root)}`
-      if (!resolved.has(key) && !pending.has(key)) void repoFor(cwd).catch(() => {})
       return resolved.get(key) ?? null
     } catch {
       return null

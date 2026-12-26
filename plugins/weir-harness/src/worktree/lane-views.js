@@ -120,12 +120,12 @@ export function createLaneViews(core) {
     return git.diff(repo.mainRoot, lane.base.branch, lane.branch)
   }
 
-  /** Runtime-context board (sync; empty until the repo resolved once). @param {any} session */
+  /** Runtime-context board (sync; unverified is not empty). @param {any} session */
   function board(session) {
     const repo = repoCached(session)
     const mode = safeMode(session)
     const approveMode = approveModeSafe(session)
-    if (!repo) return mode ? renderBoard({ lanes: [], mode, approveMode }) : ''
+    if (!repo) return renderBoard({ lanes: [], mode, pending: true })
     try {
       const ledger = repo.ledger.read()
       return renderBoard({ lanes: ledger.lanes, watches: ledger.watches, mode, approveMode })

@@ -28,13 +28,16 @@ function fixture(t, agentPreset = 'weir') {
   }
   const host = { get: key => services[key] }
   function mount(config = {}) {
-    let created
+    let created, board
     const register = () => () => {}
-    const dispose = apply({ ...host, tools: { register }, systemPrompt: { section: register, variable: register, context: register },
+    const dispose = apply({ ...host, tools: { register }, systemPrompt: { section: register, variable: register, context({ text }) { board = text; return register() } },
       on(name, fn) { if (name === 'agent/created') created = fn; return register() },
     }, config)
     t.after(dispose)
-    return { warm: () => created({ agent, source: 'resume' }), dispose }
+    return { async warm() {
+      assert.equal(created({ agent, source: 'resume' }), undefined)
+      await t.waitFor(() => assert.doesNotMatch(board({ agent }), /pending/))
+    }, dispose }
   }
   const directory = join(repo, '.weir/worktrees')
   mkdirSync(directory, { recursive: true })

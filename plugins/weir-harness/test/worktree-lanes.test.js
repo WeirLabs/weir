@@ -154,6 +154,13 @@ it('refuses invalid scope arguments through the model tools without ledger, audi
     }
   } finally { h.cleanup() }
 })
+async function tWait(predicate) {
+  for (let i = 0; i < 300; i++) {
+    if (predicate()) return
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.fail('board did not become ready')
+}
 describe('first worktree board assembly after resume (real git)', () => {
   it('shows the checked lane and effective approval while mode is off', async () => {
     const h = harness()
@@ -202,7 +209,7 @@ describe('first worktree board assembly after resume (real git)', () => {
         }
         const dispose = await apply(ctx, {})
         try {
-          for (const listener of created) await listener({ agent, source: 'resume' })
+          for (const listener of created) assert.equal(listener({ agent, source: 'resume' }), undefined)
           const context = { agent, scope: agent }
           const board = contexts.get(LANES_CONTEXT_NAME)
           const beforeAssembly = gitCalls.length
@@ -210,7 +217,12 @@ describe('first worktree board assembly after resume (real git)', () => {
           assert.equal(typeof text, 'string')
           assert.equal(board(context), text)
           assert.equal(gitCalls.length, beforeAssembly, 'assembly must not start Git')
-          return { text, section: variables.get(LANES_VARIABLE_NAME)(context), gitCalls }
+          if (!delegationDepth) {
+            assert.match(text, /pending|unavailable/)
+            assert.doesNotMatch(text, /no active lanes/)
+            await tWait(() => !/pending|unavailable/.test(board(context)))
+          }
+          return { text: board(context), section: variables.get(LANES_VARIABLE_NAME)(context), gitCalls }
         } finally { await dispose() }
       }
 
