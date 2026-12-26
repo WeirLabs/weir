@@ -29,7 +29,7 @@ export function looksLikeVersion(line) {
 }
 
 // The process helper owns the execution deadline. Keep admission until the
-// actual child settles, even if cancellation already released the HTTP caller.
+// child and both pipes settle, even if the caller has already left.
 const active = { probe: 0, install: 0 }
 function adminProcess(subprocess, kind, signal) {
   return { spawn(spec) {
@@ -40,28 +40,63 @@ function adminProcess(subprocess, kind, signal) {
     let stopped = false
     const streams = [child.stdout, child.stderr].filter(Boolean)
     const listeners = []
+    let drainTimer
+    // Allow a short tail after successful exit; on failure, only drain errors.
+    function boundDrain() {
+      clearTimeout(drainTimer)
+      drainTimer = setTimeout(() => {
+        if (!stopped) return stop()
+        for (const stream of streams) {
+          if (!stream.readableEnded) stream.destroy()
+        }
+      }, stopped ? 250 : 1000)
+      drainTimer.unref()
+    }
     function stopCollecting() {
       signal?.removeEventListener('abort', stop)
       for (const [stream, listener] of listeners.splice(0)) stream.off('data', listener)
     }
     let rejectStop
     const cancelled = new Promise((_, reject) => { rejectStop = reject })
-    function stop() {
+    function interrupt(error) {
       if (stopped) return
       stopped = true
       stopCollecting()
-      rejectStop(new Error('LSP command interrupted; check current status'))
+      rejectStop(error)
+      boundDrain()
+    }
+    function stop() {
+      if (stopped) return
+      interrupt(new Error('LSP command interrupted; check current status'))
       try { Promise.resolve(child.terminate?.()).catch(() => {}) } catch { /* best effort */ }
     }
-    // Termination is only a request. Both pipes can still fail while it drains.
-    const done = Promise.resolve(child.done).finally(() => {
+    // DSH can settle done at its drain deadline while raw pipes still carry data.
+    const pipes = streams.map(stream => new Promise(resolve => {
+      function finish() {
+        stream.off('end', finish)
+        stream.off('close', finish)
+        stream.off('error', stop)
+        if (!stream.readableEnded) stop()
+        resolve(undefined)
+      }
+      stream.on('error', stop)
+      stream.once('end', finish)
+      stream.once('close', finish)
+      if (stream.readableEnded || stream.closed) setImmediate(finish).unref()
+    }))
+    const exit = Promise.resolve(child.done).then(result => {
+      if (!stopped) boundDrain()
+      return result
+    }, interrupt)
+    // Reject launch failures immediately; the admission slot still covers cleanup.
+    const done = Promise.all([exit, ...pipes]).then(([result]) => {
+      clearTimeout(drainTimer)
       active[kind]--
       stopCollecting()
-      for (const stream of streams) stream.off('error', stop)
+      return result
     })
-    for (const stream of streams) stream.on('error', stop)
-    signal?.addEventListener('abort', stop, { once: true })
-    if (signal?.aborted) stop()
+    if (!stopped) signal?.addEventListener('abort', stop, { once: true })
+    if (signal?.aborted || streams.length !== 2) stop()
     let bytes = 256 * 1024, chunks = 4096
     function output(stream) {
       return stream && { on(event, listener) {
