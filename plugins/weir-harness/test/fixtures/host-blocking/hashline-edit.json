@@ -1,0 +1,4 @@
+[
+  "src/hashline-edit/anchors.js formatAnchorWindow open-loop while ( true ) { const note = ` ... ( ${ total - rows . length }  more lines omitted) ` if ( bytes + note . length + ( rows . length > 0 ? 1 : 0 ) <= maxBytes ) { rows . push ( note ) break } if ( rows . length === 0 ) { if ( maxBytes >= 3 ) rows . push ( '...' ) break } rows . pop ( ) bytes -= sizes . pop ( ) ?? 0 }",
+  "src/hashline-edit/write-retry.js writeWithRetry open-loop for ( let attempt = 0 ; ; attempt ++ ) { signal ?. throwIfAborted ( ) try { return await fn ( ) } catch ( error ) { if ( attempt >= retries || ! isRetryable ( error ) ) throw error delay = Math . min ( backoffMs [ attempt ] ?? ( attempt === 0 ? delay : delay * 2 ) , 1000 ) await wait ( delay , signal , sleep ) } }"
+]
