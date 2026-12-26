@@ -43,7 +43,7 @@ const DELIVERY_TIMEOUT_MS = 10_000
  * @param {{ warn?: (message: string) => void } | undefined} [options.logger]
  * @param {Record<string, string | undefined>} [options.env] - base environment for the command
  * @param {ExecFile} [options.execBranding] - launches the fixed icon helper
- * @returns {{ supported: boolean, close():void, send(note: { title: string, body: string, urgent: boolean }, options: { sound: boolean }): boolean }}
+ * @returns {{ supported: boolean, close():void, drainAndClose():Promise<void>, send(note: { title: string, body: string, urgent: boolean }, options: { sound: boolean }): boolean }}
  */
 export function createNotifier({ platform = process.platform, execFile = /** @type {ExecFile} */ (nodeExecFile), logger, env = process.env, execBranding = nodeExecFile } = {}) {
   /** Distinct failure causes already reported (one warning per cause). */
@@ -55,6 +55,30 @@ export function createNotifier({ platform = process.platform, execFile = /** @ty
     logger?.warn?.(`notify: ${cause}`)
   }
   const lifetime = new AbortController()
+  const delivery = new AbortController()
+  let pending = 0, draining, finishDrain
+  function released() {
+    if (--pending === 0) finishDrain?.()
+  }
+  function close() {
+    lifetime.abort()
+    delivery.abort()
+    finishDrain?.()
+  }
+  // Cordis can tear down the mount before a one-shot command even starts
+  // executing. Seal immediately, then drain only already launched deliveries.
+  function drainAndClose() {
+    lifetime.abort()
+    if (!pending || delivery.signal.aborted) return Promise.resolve()
+    return draining ??= new Promise(resolve => {
+      const timer = setTimeout(close, 1000)
+      finishDrain = () => {
+        clearTimeout(timer)
+        finishDrain = undefined
+        resolve(undefined)
+      }
+    })
+  }
   let branding
   if (platform === 'win32') {
     try { prepareIcons(execBranding, env, lifetime.signal, value => { branding = value }) } catch { /* Optional. */ }
@@ -63,7 +87,8 @@ export function createNotifier({ platform = process.platform, execFile = /** @ty
 
   return {
     supported,
-    close() { lifetime.abort() },
+    close,
+    drainAndClose,
     /**
      * Fire one notification. Returns whether a command was started; the
      * outcome of the command itself is observed only through the warning.
@@ -75,9 +100,10 @@ export function createNotifier({ platform = process.platform, execFile = /** @ty
         warnOnce(`system notifications are not supported on platform "${platform}"`)
         return false
       }
+      pending++
       return startCommand('delivery', execFile, {
         ...command, timeout: DELIVERY_TIMEOUT_MS, env: { ...env, ...command.env },
-      }, lifetime.signal, (error, _stdout, stderr) => {
+      }, delivery.signal, (error, _stdout, stderr) => {
         if (lifetime.signal.aborted) return
         if (error) {
           if (error.code === 'ENOENT') warnOnce(`"${command.file}" is not installed, so system notifications are unavailable`)
@@ -88,7 +114,7 @@ export function createNotifier({ platform = process.platform, execFile = /** @ty
         } else if (platform === 'win32' && stderr.includes('Custom toast identity failed; using PowerShell:')) {
           warnOnce('Custom toast identity failed; using PowerShell')
         }
-      })
+      }, released)
     },
   }
 }

@@ -109,3 +109,38 @@ test('late child and pipe errors during disposal do not escape or retain listene
   assert.equal(child.listenerCount('error'), 0)
   assert.equal(child.stdout.listenerCount('error'), 0)
 })
+
+test('mount shutdown seals delivery immediately but drains launched commands until close or deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { calls, execFile } = mockCommands()
+  const notifier = createNotifier({ platform: 'darwin', execFile })
+  notifier.send(note, options)
+  notifier.send(note, options)
+  const draining = notifier.drainAndClose()
+  assert.equal(notifier.send(note, options), false)
+  assert.equal(calls.length, 2)
+  const [normal, stuck] = calls
+  assert.equal(normal.child.kills, 0)
+  normal.callback(null, '', '')
+  normal.child.emit('close')
+  t.mock.timers.tick(1000)
+  await draining
+  assert.equal(normal.child.kills, 0)
+  assert.equal(stuck.child.kills, 1)
+  stuck.child.emit('error', Error('late failure'))
+  stuck.child.emit('close')
+})
+
+test('an execFile callback before close cannot recycle a live slot or defeat termination', () => {
+  const { calls, execFile } = mockCommands()
+  const notifier = createNotifier({ platform: 'linux', execFile(...args) {
+    const child = execFile(...args)
+    args.at(-1)(Error('early failure'))
+    return child
+  } })
+  for (let i = 0; i < 9; i++) notifier.send(note, options)
+  notifier.close()
+  for (const { child } of calls) child.emit('close')
+  assert.equal(calls.length, 8)
+  assert.ok(calls.every(({ child }) => child.kills === 1))
+})
