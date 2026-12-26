@@ -70,6 +70,7 @@ export function createManagedWriteTool(ctx, lease, sandboxPolicy, shouldBlockAut
       const intent = await ctx.waterfall('fs/write-intent', target, exec, () => undefined)
       if (!intent || !OBSERVATION_GUARDS.includes(intent.kind)) throw new Error('managed write requires an explicit observation guard')
       const before = intent.kind === 'replaceIfVersion' ? await ctx.fs.readText(target, exec.signal) : null
+      const fragments = before === null ? [] : diffFragments(target.displayPath, before, args.content)
       const beforeLines = before === null ? null : splitLogicalLines(normalizeToLF(before)).lines
       const echo = findAnchorEcho(normalizeToLF(args.content).split('\n'), beforeLines)
       if (echo) throw new Error(`write: anchor echo (${echo}|) in content — supply bare file content without N#XX| prefixes`)
@@ -89,7 +90,6 @@ export function createManagedWriteTool(ctx, lease, sandboxPolicy, shouldBlockAut
       )
       if (!outcome || !('version' in outcome)) throw new Error('write publication not acknowledged')
       ctx.emit('fs/observed', target, {kind: 'present', version: outcome.version}, exec)
-      const fragments = before === null ? [] : diffFragments(target.displayPath, before, args.content)
       return {
         path: target.displayPath,
         // The guard is what decides create-vs-update: `createIfAbsent` can only

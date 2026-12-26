@@ -6,14 +6,34 @@ import { splitLogicalLines } from './line-endings.js'
 /** @typedef {import('./anchors.js').LineRange} LineRange */
 const CONTEXT_LINES = 3
 
+export function checkBudget(ok) {
+  if (!ok) throw new Error('diff budget exceeded; no files written')
+}
+
+// Charge before splitting, including for short lines and multi-byte text.
+export function diffBudget() {
+  return { bytes: 256 * 1024, lines: 20000, nodes: 16384, work: 262144 }
+}
+
+export function chargeText(budget, text) {
+  checkBudget(text.length <= budget.bytes)
+  budget.bytes -= Buffer.byteLength(text)
+  checkBudget(budget.bytes >= 0)
+  budget.lines--
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) budget.lines--
+  }
+  checkBudget(budget.lines >= 0)
+}
+
 /**
  * @param {string} path
  * @param {string} before
  * @param {string} after
  * @returns {string} unified-ish diff text (empty string when identical)
  */
-export function unifiedDiff(path, before, after) {
-  return renderUnified(path, hunksFor(before, after))
+export function unifiedDiff(path, before, after, budget = diffBudget()) {
+  return renderUnified(path, hunksFor(before, after, budget))
 }
 
 /**
@@ -36,10 +56,11 @@ export function diffFragments(path, before, after) {
  * @param {string} path
  * @param {string} before
  * @param {string} after
+ * @param {Array<{start:number, removed:number, added:number}>} [regions]
  * @returns {{ text: string, fragments: Array<{ path: string, oldText: string | null, newText: string }>, changedSpans: LineRange[] }}
  */
-export function diffResult(path, before, after) {
-  const hunks = hunksFor(before, after)
+export function diffResult(path, before, after, regions) {
+  const hunks = hunksFor(before, after, diffBudget(), regions)
   return { text: renderUnified(path, hunks), fragments: fragmentsFor(path, hunks), changedSpans: changedSpansFor(hunks, after) }
 }
 
@@ -88,9 +109,11 @@ function changedSpansFor(hunks, after) {
   }
 }
 
-/** @param {string} before @param {string} after */
-function hunksFor(before, after) {
-  return computeHunks(before.split('\n'), after.split('\n'))
+/** @param {Array<{start:number, removed:number, added:number}>} [regions] */
+function hunksFor(before, after, budget = diffBudget(), regions = undefined) {
+  chargeText(budget, before)
+  chargeText(budget, after)
+  return computeHunks(before.split('\n'), after.split('\n'), budget, regions)
 }
 
 /** @param {string} path @param {ReturnType<typeof computeHunks>} hunks */
@@ -117,49 +140,81 @@ function fragmentsFor(path, hunks) {
 }
 
 
-/**
- * Compute hunks with a longest-common-substring-free approach: walk both line
- * arrays, collapsing equal runs; each change region gets CONTEXT_LINES of
- * leading/trailing equal lines merged into one hunk when close.
- */
-function computeHunks(beforeLines, afterLines) {
-  // Simple LCS over lines (files here are bounded by the read/write caps).
-  const table = lcsTable(beforeLines, afterLines)
-  const ops = diffOps(beforeLines, afterLines, table)
-  return groupHunks(ops, CONTEXT_LINES)
-}
-
-function lcsTable(a, b) {
-  const rows = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0))
-  for (let i = a.length - 1; i >= 0; i--) {
-    for (let j = b.length - 1; j >= 0; j--) {
-      rows[i][j] = a[i] === b[j] ? rows[i + 1][j + 1] + 1 : Math.max(rows[i + 1][j], rows[i][j + 1])
-    }
-  }
-  return rows
-}
-
-/** Walk the LCS table into a flat op list: [' ', line] | ['-', line] | ['+', line]. */
-function diffOps(a, b, table) {
+// Known spans constrain matching: a deletion in repeated text cannot drift
+// to the last identical line. Compare any trailing newline sentinel separately.
+function computeHunks(beforeLines, afterLines, budget, regions) {
   const ops = []
-  let i = 0
-  let j = 0
-  while (i < a.length && j < b.length) {
-    if (a[i] === b[j]) {
-      ops.push({ tag: ' ', line: a[i] })
-      i++
-      j++
-    } else if (table[i + 1][j] >= table[i][j + 1]) {
-      ops.push({ tag: '-', line: a[i] })
-      i++
-    } else {
-      ops.push({ tag: '+', line: b[j] })
-      j++
+  let old = 0
+  let next = 0
+  for (const { start, removed, added } of regions ?? []) {
+    while (old < start) {
+      checkBudget(beforeLines[old] === afterLines[next++])
+      ops.push({ tag: ' ', line: beforeLines[old++] })
+    }
+    const changes = compareRegion(beforeLines.slice(old, old + removed), afterLines.slice(next, next + added), budget)
+    for (const op of changes) ops.push(op)
+    old += removed
+    next += added
+  }
+  const tail = compareRegion(beforeLines.slice(old), afterLines.slice(next), budget)
+  return groupHunks(ops.concat(tail), CONTEXT_LINES)
+}
+
+function compareRegion(beforeLines, afterLines, budget) {
+  let left = 0
+  let a = beforeLines.length
+  let b = afterLines.length
+  while (left < a && left < b && beforeLines[left] === afterLines[left]) left++
+  while (a > left && b > left && beforeLines[a - 1] === afterLines[b - 1]) { a--; b-- }
+  const old = beforeLines.slice(left, a)
+  const next = afterLines.slice(left, b)
+  const equal = line => ({ tag: ' ', line })
+  return beforeLines.slice(0, left).map(equal)
+    .concat(diffOps(old, next, budget), beforeLines.slice(a).map(equal))
+}
+
+// Myers frontier with linked edit steps only (no copied paths or saved rows).
+// Cap the entire search, including reconstruction nodes, independently of D².
+function diffOps(a, b, budget) {
+  const ops = []
+  if (!a.length || !b.length) {
+    for (const line of a) ops.push({ tag: '-', line })
+    for (const line of b) ops.push({ tag: '+', line })
+    return ops
+  }
+  /** @typedef {{x:number, y:number, insert:boolean, prev:Step|null}} Step */
+  /** @type {Map<number,{x:number, step:Step|null}>} */
+  const frontier = new Map([[1, { x: 0, step: null }]])
+  let nodes = 32 * (a.length + b.length)
+  for (let d = 0; d <= a.length + b.length; d++) {
+    for (let k = -d; k <= d; k += 2) {
+      checkBudget(--nodes >= 0 && --budget.nodes >= 0)
+      const remove = frontier.get(k - 1)
+      const add = frontier.get(k + 1)
+      const insert = k === -d || Boolean(k !== d && remove && add && remove.x < add.x)
+      const prev = insert ? add : remove
+      if (!prev) throw new Error('invalid diff frontier')
+      let x = prev.x + (insert ? 0 : 1)
+      let y = x - k
+      const step = d ? { x, y, insert, prev: prev.step } : null
+      while (x < a.length && y < b.length) {
+        budget.work -= 1 + Math.min(a[x].length, b[y].length)
+        checkBudget(budget.work >= 0)
+        if (a[x] !== b[y]) break
+        x++; y++
+      }
+      frontier.set(k, { x, step })
+      if (x !== a.length || y !== b.length) continue
+      for (let edit = step; edit; edit = edit.prev) {
+        while (x > edit.x) ops.push({ tag: ' ', line: a[--x] })
+        if (edit.insert) ops.push({ tag: '+', line: b[edit.y - 1] })
+        else ops.push({ tag: '-', line: a[--x] })
+      }
+      while (x) ops.push({ tag: ' ', line: a[--x] })
+      return ops.reverse()
     }
   }
-  while (i < a.length) ops.push({ tag: '-', line: a[i++] })
-  while (j < b.length) ops.push({ tag: '+', line: b[j++] })
-  return ops
+  throw new Error('diff could not be prepared; no files written')
 }
 
 /** Group ops into hunks, merging change regions separated by <= 2*context equals. */
