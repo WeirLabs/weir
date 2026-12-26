@@ -914,10 +914,7 @@ export function createMcpManager(dependencies = {}) {
     const authority = () => dependencies.gate ?? dependencies.lifecycle ?? lifecycleFeedRegistry.lifecycleFor(face)
     const gateFace = {
       async admit(agent, identity, generation) {
-        const round = epoch
-        const { operationId } = runtime.snapshot(identity)
-        return classic(round) && await gate.admit(agent, identity, generation) && classic(round)
-          && runtime.snapshot(identity).operationId === operationId && gate.enabledFor(agent, identity)
+        return gateFace.assertPermit(await gateFace.permit(agent, identity, generation))
       },
       async permit(agent, identity, generation) {
         const round = epoch

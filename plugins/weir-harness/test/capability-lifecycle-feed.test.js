@@ -117,7 +117,7 @@ test('manager arrival and accessor recovery are observed on every adjudication',
   } finally { release() }
 })
 
-function bareManager(registry = { read: async () => ({ kind: 'absent', revision: 0 }) }) {
+function bareManager(registry = { read: async () => ({ kind: 'absent', revision: 0 }) }, agents = new Map()) {
   const runtime = createMcpRuntime()
   const token = runtime.begin('docs', { generation: 1, incarnation: 'inc-docs', operationId: 'op-docs' })
   runtime.finish(token, 'mounted', { generation: 1, incarnation: 'inc-docs' })
@@ -136,14 +136,14 @@ function bareManager(registry = { read: async () => ({ kind: 'absent', revision:
       mounted: new Map([['docs', { generation: 1, state: 'mounted' }]]),
       sweepResidue: async () => [],
     },
-    agents: { list: () => [], get: () => null },
+    agents: { list: () => [...agents.values()], get: id => agents.get(id) ?? null },
     listRows: () => [],
     listEntryIds: () => [],
   })(ctx, {})
   return { face: services.get('weirMcpManager'), dispose }
 }
 
-async function mountedSession() {
+async function mountedSession(agents) {
   const root = mkdtempSync(join(tmpdir(), 'weir-feed-session-'))
   const id = 'same-session'
   const store = openCapabilityStore({ root, platform: 'darwin' })
@@ -155,7 +155,7 @@ async function mountedSession() {
     docs: { identity: 'docs', generation: 1, incarnation: 'inc-docs' },
   } }
   const registry = { read: async () => inventory }
-  const { face, dispose } = bareManager(registry)
+  const { face, dispose } = bareManager(registry, agents)
   const release = lifecycleFeedRegistry.register({ lifecycle, manager: () => face })
   return { root, id, face, registry, inventory, lifecycle, release, dispose }
 }
@@ -193,6 +193,54 @@ test('Classic manager refuses a retired agent even across a registry read and sa
     lifecycle.close()
   }
 })
+
+async function checkFeedReplacement(sameAgent) {
+  const agents = new Map()
+  const { root, id, face, registry, inventory, lifecycle, release, dispose } = await mountedSession(agents)
+  const { gate } = face
+  const old = { session: { id } }
+  const current = sameAgent ? old : { session: { id } }
+  const replacement = createLifecycleSnapshots({ root, platform: 'darwin' })
+  let detach
+  try {
+    agents.set(id, old)
+    lifecycle.agentCreated({ agent: old })
+    await lifecycle.ready(id)
+    const held = await gate.permit(old, 'docs', 1)
+    expect(gate.assertPermit(held)).toBe(true)
+    const read = Promise.withResolvers()
+    registry.read = () => read.promise
+    const admitted = gate.admit(old, 'docs', 1)
+    const pending = gate.permit(old, 'docs', 1)
+    release()
+    agents.set(id, current)
+    replacement.agentCreated({ agent: current })
+    await replacement.ready(id)
+    detach = lifecycleFeedRegistry.register({ lifecycle: replacement, manager: () => face })
+    read.resolve(inventory)
+    expect(replacement.snapshotFor(id).mcpServers).toEqual(['docs'])
+    expect(gate.enabledFor(current, 'docs')).toBe(true)
+    expect(await gate.admit(current, 'docs', 1)).toBe(true)
+    expect(gate.assertPermit(await gate.permit(current, 'docs', 1))).toBe(true)
+    expect({ held: gate.assertPermit(held), admitted: await admitted, pending: await pending })
+      .toEqual({ held: false, admitted: false, pending: null })
+    if (!sameAgent) {
+      const fresh = await gate.permit(old, 'docs', 1)
+      expect({ visible: gate.enabledFor(old, 'docs'), admitted: await gate.admit(old, 'docs', 1), fresh, valid: gate.assertPermit(fresh) })
+        .toEqual({ visible: false, admitted: false, fresh: null, valid: false })
+    }
+  } finally {
+    detach?.()
+    release()
+    dispose()
+    lifecycle.close()
+    replacement.close()
+  }
+}
+
+test('Classic feed replacement cannot lend the new same-ID owner selection to the old caller', () => checkFeedReplacement(false))
+
+test('Classic admission cannot cross a feed replacement even for the same agent', () => checkFeedReplacement(true))
 
 test('Classic permits require the issuing lifecycle and live caller at tool and resource handoff', async () => {
   const { root, id, face, lifecycle, release, dispose } = await mountedSession()

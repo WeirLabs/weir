@@ -333,7 +333,11 @@ export function createLifecycleSnapshots(options = {}) {
 
   return {
     support, publish, markBlocked, peek, captureInherited, prepareInherited, prepare, forget, close,
-    snapshotFor: (id, agent) => retired.has(agent) ? null : peek(id),
+    snapshotFor(id, agent) {
+      const owner = owners.get(id)
+      if (retired.has(agent) || (agent && owner && agent !== owner)) return null
+      return peek(id)
+    },
     active: agent => !disposed && !retired.has(agent),
     ready: id => pending.get(id)?.promise ?? Promise.resolve(peek(id)),
     agentCreated({ agent } = {}, preparation = {}) {
