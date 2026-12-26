@@ -23,6 +23,7 @@ import { PRESET_SELECTED_EVENT } from './preset-invalidation.js'
 import { createAudit } from '../shared/audit.js'
 import { mcpDiagnostic, sanitizeMcpPayload } from './mcp-diagnostics.js'
 import { createSkillScanPathRegistry } from './skill-scan-path-registry.js'
+import { observationRounds } from './capability-observation.js'
 
 // The released root-fiber keys cannot be reclaimed. These internal keys stay
 // stable across subsequent revisions; the namespaces below stay on the wire.
@@ -45,6 +46,8 @@ export class CapabilityReadError extends Error {
     this.code = code
   }
 }
+
+const unavailable = () => new CapabilityReadError('channel-unavailable', 'Capability request unavailable or expired')
 
 /** Explicit per-preset feeds. Overlapping generations are ambiguous, never last-writer-wins. */
 const bridgeFeeds = new Map()
@@ -155,6 +158,28 @@ export function capabilityOwnership(observation, sessionId) {
   return { presetId, headerPreset: observation.header.agentPreset ?? null, cwd: observation.header.cwd, selectionSeq }
 }
 
+function observeOwner(dependencies, bridgeFor) {
+  const query = dependencies.observeSession ?? ((id, options) => dependencies.sessionQuery?.()?.observeSession(id, options))
+  return async (id, round) => {
+    round.check()
+    let lease
+    try {
+      lease = await query(id, { signal: round.signal })
+      round.check()
+      if (typeof lease?.[Symbol.dispose] !== 'function') throw new CapabilityReadError('owner-unavailable', 'Session observation unavailable')
+      const owner = capabilityOwnership(lease, id)
+      const feed = bridgeFor(owner.presetId, id)
+      if (!feed) throw new CapabilityReadError('bridge-absent', 'No capability feed for current preset')
+      const faces = feed.faces ?? feed
+      const context = faces.profileContext?.()
+      const profile = typeof context === 'object' && context ? { home: context.home, name: context.name } : context
+      return { owner, feed, faces, profile, header: { ...lease.header }, source: lease.source }
+    } catch (cause) {
+      if (cause instanceof CapabilityReadError) throw cause
+      throw new CapabilityReadError('unknown-session', `Cannot observe session ${JSON.stringify(id)}`, { cause })
+    } finally { lease?.[Symbol.dispose]?.() }
+  }
+}
 /** Create the host read service. Observations are caller-owned leases, always disposed. */
 export function createCapabilityReadService(dependencies = {}) {
   const bridgeFor = feedResolver(dependencies)
@@ -162,31 +187,20 @@ export function createCapabilityReadService(dependencies = {}) {
   const skillPathRegistryFor = dependencies.skillPathRegistry ?? (profileContext => createSkillScanPathRegistry({ store: storeFor(profileContext) }))
   const ensure = dependencies.ensureRegistered ?? (() => true)
   const onDegraded = dependencies.onDegraded ?? (() => {})
-  const observeSession = dependencies.observeSession ?? (sessionId => dependencies.sessionQuery?.()?.observeSession(sessionId))
-  const observe = async sessionId => {
-    let lease
-    try {
-      lease = await observeSession(sessionId)
-      if (!lease || typeof lease[Symbol.dispose] !== 'function') throw new CapabilityReadError('owner-unavailable', 'capability read: session observation is unavailable')
-      return { lease, owner: capabilityOwnership(lease, sessionId) }
-    } catch (cause) {
-      lease?.[Symbol.dispose]?.()
-      if (cause instanceof CapabilityReadError) throw cause
-      throw new CapabilityReadError('unknown-session', `capability read: cannot observe session ${JSON.stringify(sessionId)}`, { cause })
-    }
-  }
-  const read = async (sessionId, method, build) => {
+  const observe = observeOwner(dependencies, bridgeFor)
+  const run = observationRounds(dependencies, unavailable)
+  const read = (sessionId, method, build, signal) => run(sessionId, method, signal, async round => {
     if (!ensure()) throw new CapabilityReadError('channel-unavailable', 'capability read channel is not registered with the gateway')
-    const first = await observe(sessionId)
-    try {
+    const first = await observe(sessionId, round)
+    round.check()
+    {
       const { presetId, cwd, selectionSeq } = first.owner
-      const feed = bridgeFor(presetId, sessionId)
-      if (!feed) throw new CapabilityReadError('bridge-absent', `capability read: no feed for preset ${presetId}`)
-      const faces = feed.faces ?? feed
-      const options = { cwd, scope: { session: { id: sessionId, header: first.lease.header } } }
+      const { faces } = first
+      const options = { cwd, ...round, scope: { session: { id: sessionId, header: first.header } } }
       let payload
       try {
         payload = await build(faces, options)
+        round.check()
       } catch (cause) {
         if (cause instanceof CapabilityReadError) throw cause
         throw new CapabilityReadError('payload-failed', `capability read failed: ${cause instanceof Error ? cause.message : String(cause)}`, { cause })
@@ -202,7 +216,7 @@ export function createCapabilityReadService(dependencies = {}) {
           const status = faces.provider?.status?.(options)
           onDegraded({
             method, sessionId, presetId, headerPreset: first.owner.headerPreset,
-            source: first.lease?.source ?? null, selectionSeq, cwd,
+            source: first.source ?? null, selectionSeq, cwd,
             warnings: [...payload.warnings],
             providerError: typeof status?.error === 'string' ? status.error : null,
             providerReason: typeof status?.reason === 'string' ? status.reason : null,
@@ -210,42 +224,37 @@ export function createCapabilityReadService(dependencies = {}) {
           })
         } catch { /* diagnostics never break a read */ }
       }
-      const second = await observe(sessionId)
-      try {
-        if (second.owner.presetId !== presetId || second.owner.cwd !== cwd || second.owner.selectionSeq !== selectionSeq || bridgeFor(presetId, sessionId) !== feed) {
-          throw new CapabilityReadError('owner-changed', 'capability read: owner or feed changed during read')
-        }
-        return payload
-      } finally {
-        second.lease[Symbol.dispose]()
+      const second = await observe(sessionId, round)
+      if (!sameMutationOwner(first, second) || second.owner.selectionSeq !== selectionSeq) {
+        throw new CapabilityReadError('owner-changed', 'capability read: owner or feed changed during read')
       }
-    } finally {
-      first.lease[Symbol.dispose]()
+      return payload
     }
-  }
+  })
+  const endpoint = (method, build) => (id, options = undefined) => read(id, method, build, options?.signal)
   return {
-    receipt: sessionId => read(sessionId, 'receipt', (faces, options) => buildReceiptPayload({
+    receipt: endpoint('receipt', (faces, options) => buildReceiptPayload({
       provider: faces.provider,
       lifecycle: faces.lifecycle,
       store: storeFor(faces.profileContext?.()),
     }, options)),
-    list: sessionId => read(sessionId, 'list', (faces, options) => buildListPayload({
+    list: endpoint('list', (faces, options) => buildListPayload({
       inventory: faces.inventory,
       provider: faces.provider,
       mcpManager: faces.mcpManager?.(),
     }, options)),
-    conditions: sessionId => read(sessionId, 'conditions', () => buildConditionsPayload()),
+    conditions: endpoint('conditions', () => buildConditionsPayload()),
     // Presets view reads (silent-preset-reads): the preset listing and the
     // workspace-default inspection. Domain statuses ({status:'no-workspace'},
     // a store-level listing failure) are VALUES the panel categorizes — only
     // infrastructure failures become CapabilityReadError.
-    presets: sessionId => read(sessionId, 'presets', (faces, options) => buildPresetsPayload({
+    presets: endpoint('presets', (faces, options) => buildPresetsPayload({
       store: storeFor(faces.profileContext?.()),
     }, options)),
-    defaultGet: sessionId => read(sessionId, 'defaultGet', (faces, options) => buildDefaultGetPayload({
+    defaultGet: endpoint('defaultGet', (faces, options) => buildDefaultGetPayload({
       store: storeFor(faces.profileContext?.()),
     }, options)),
-    skillPaths: sessionId => read(sessionId, 'skillPaths', faces => skillPathRegistryFor(faces.profileContext?.()).read()),
+    skillPaths: endpoint('skillPaths', faces => skillPathRegistryFor(faces.profileContext?.()).read()),
   }
 }
 
@@ -519,6 +528,7 @@ export function apply(ctx) {
   // Per-fiber lifecycle state. NEVER module-global: the previous incarnation's
   // listener and this one can both observe the same withdrawal.
   let disposed = false
+  const lifetime = new AbortController()
   let retryQueued = false
   let registrationWarned = false
   const contribution = capabilityContribution()
@@ -558,6 +568,7 @@ export function apply(ctx) {
         // A disposed fiber's rejection is terminal (the survivor owns the retry).
         if (cause?.code === 'INACTIVE_EFFECT') {
           disposed = true
+          lifetime.abort()
           return false
         }
         if (!registrationWarned) {
@@ -586,7 +597,7 @@ export function apply(ctx) {
   // against a fiber Cordis has already detached. A fiber that is already gone
   // needs no latch: its next register() is rejected with INACTIVE_EFFECT.
   try {
-    if (typeof ctx.effect === 'function') ctx.effect(() => () => { disposed = true })
+    if (typeof ctx.effect === 'function') ctx.effect(() => () => { disposed = true; lifetime.abort() })
   } catch { /* detached fiber: the effect rejection is the barrier */ }
   try {
     const audit = createAudit(ctx)
@@ -596,7 +607,7 @@ export function apply(ctx) {
     }
     // Per-session owner resolution reads the host agents registry and the
     // preset registry lazily (both host-root services; no mount-time inject).
-    const runtime = { agents: () => ctx.get?.('agents'), agentPresets: () => ctx.get?.('agentPresets') }
+    const runtime = { signal: lifetime.signal, agents: () => ctx.get?.('agents'), agentPresets: () => ctx.get?.('agentPresets') }
     readService = createCapabilityReadService({ ensureRegistered, sessionQuery: () => ctx.get?.('sessionQuery'), onDegraded, ...runtime })
     readService.typertRemote = Object.freeze({ service: readService, serviceKey: CAPABILITY_READ_SERVICE_KEY, namespace: CAPABILITY_READ_NAMESPACE })
     Object.freeze(readService)
