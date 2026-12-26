@@ -107,22 +107,24 @@ describe('createClassifier', () => {
     const classify = createClassifier({ mode: 'llm', llm: fakeLlm('hallucinated-intent'), routeOverride: OVERRIDE })
     const hit = await classify('do something', INTENTS, { agent: { id: 's1' }, onAudit: (e) => audits.push(e) })
     expect(hit).toBeNull()
-    expect(audits[0].fallback).toMatch(/^unknown-answer:hallucinated-intent/)
+    expect(audits[0].fallback).toBe('unknown-answer')
   })
 
   it('fails open on timeout', async () => {
     const audits = []
-    const classify = createClassifier({ mode: 'llm', llm: fakeLlm('', { hang: true }), routeOverride: OVERRIDE, timeoutMs: 20 })
+    const llm = fakeLlm('', { hang: true })
+    const classify = createClassifier({ mode: 'llm', llm, routeOverride: OVERRIDE, timeoutMs: 20 })
     const hit = await classify('slow prompt', INTENTS, { agent: { id: 's1' }, onAudit: (e) => audits.push(e) })
     expect(hit).toBeNull()
     expect(audits[0].fallback).toBe('timeout')
+    expect(llm.calls[0].signal?.aborted).toBe(true)
   })
 
   it('fails open on stream errors', async () => {
     const audits = []
     const classify = createClassifier({ mode: 'llm', llm: fakeLlm('', { error: 'provider down' }), routeOverride: OVERRIDE })
     expect(await classify('any prompt', INTENTS, { agent: { id: 's1' }, onAudit: (e) => audits.push(e) })).toBeNull()
-    expect(audits[0].fallback).toMatch(/^error:provider down/)
+    expect(audits[0].fallback).toBe('error')
   })
 
   it('fails open when no route resolves', async () => {
@@ -153,7 +155,7 @@ describe('createClassifier', () => {
     globalThis.fetch = async (url, init) => {
       expect(url).toBe('https://jev.example/decide')
       expect(JSON.parse(init.body).options).toContain('deep-work')
-      return { ok: true, json: async () => ({ option: 'research' }) }
+      return Response.json({ option: 'research' })
     }
     try {
       const classify = createClassifier({ mode: 'jev', llm: {}, jev: { endpoint: 'https://jev.example/decide' } })
@@ -266,4 +268,48 @@ describe('intent-gate with a semantic classifier', () => {
     )
     expect(llm.calls).toHaveLength(0)
   })
+})
+
+it('never uses a partial answer from a truncated or oversized model stream', async () => {
+  for (const kind of ['oversize', 'length', 'missing', 'endless']) {
+    let reads = 0
+    const llm = { async *stream() {
+      yield { type: 'text-delta', text: 'research ' }
+      if (kind === 'oversize') yield { type: 'text-delta', text: 'x'.repeat(8192) }
+      if (kind === 'endless') while (++reads < 10000) yield { type: 'usage' }
+      if (kind !== 'missing') yield { type: 'finish', reason: { kind: kind === 'length' ? kind : 'stop' } }
+    } }
+    const classify = createClassifier({ mode: 'llm', llm, routeOverride: OVERRIDE })
+    expect(await classify('hello', INTENTS)).toBeNull()
+    expect(reads < 10000).toBe(true)
+  }
+})
+
+it('aborts oversized Jev responses before accepting JSON', async () => {
+  const original = globalThis.fetch
+  let signal
+  globalThis.fetch = async (_, options) => {
+    signal = options.signal
+    return Response.json({ option: 'research', padding: 'x'.repeat(65536) })
+  }
+  try {
+    const classify = createClassifier({ mode: 'jev', jev: { endpoint: 'https://mock.invalid' } })
+    expect(await classify('hello', INTENTS)).toBeNull()
+    expect(signal.aborted).toBe(true)
+  } finally { globalThis.fetch = original }
+})
+
+it('rejects oversize routes without invoking either transport', async () => {
+  const original = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => { calls++; return Response.json({ option: 'research' }) }
+  try {
+    const llm = fakeLlm('research')
+    const model = 'x'.repeat(65536)
+    for (const mode of ['llm', 'jev']) {
+      const classify = createClassifier({ mode, llm, routeOverride: { provider: 'mock', model }, jev: { endpoint: 'https://mock.invalid', model } })
+      expect(await classify('hello', INTENTS)).toBeNull()
+    }
+    expect(llm.calls.length + calls).toBe(0)
+  } finally { globalThis.fetch = original }
 })

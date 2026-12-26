@@ -4,12 +4,21 @@
 
 /** Blank fenced code blocks, inline code spans, and blockquote lines. */
 export function stripQuotedRegions(text) {
+  // Never retry the entire suffix at each unclosed opener.
+  const open = /^[ \t]*(```|~~~)/gm
+  const backticks = /```[ \t]*(?=\r?\n|$)/g, tildes = /~~~[ \t]*(?=\r?\n|$)/g
+  const parts = []
+  let start = 0, match
+  while ((match = open.exec(text))) {
+    parts.push(text.slice(start, match.index))
+    const close = match[1] === '```' ? backticks : tildes
+    close.lastIndex = open.lastIndex
+    if (!close.exec(text)) { start = text.length; break }
+    start = open.lastIndex = close.lastIndex
+  }
+  parts.push(text.slice(start))
   return (
-    text
-      // fenced code blocks (``` or ~~~, optional info string)
-      .replace(/(^|\n)[ \t]*(```|~~~)[\s\S]*?\2[ \t]*(?=\n|$)/g, '$1')
-      // Any remaining opener starts an unclosed example: blank through EOF.
-      .replace(/(^|\n)[ \t]*(```|~~~)[\s\S]*$/g, '$1')
+    parts.join('')
       // inline code spans, including an unclosed trailing span
       .replace(/`[^`\n]*`/g, ' ')
       .replace(/`[^`\n]*$/gm, ' ')
@@ -37,37 +46,46 @@ export function stripQuotedRegions(text) {
  * @returns {IntentEntry[]}
  */
 export function compileIntentTable(raw) {
+  return prepareIntentTable(raw).map(({ matchers, suppressedMatchers, ...entry }) => {
+    function compile(patterns, label) {
+      try { return patterns.map(source => new RegExp(source, 'i')) }
+      catch { throw new Error(`intent-gate: intent "${entry.id}" has an invalid ${label}`) }
+    }
+    return {
+      ...entry, patterns: compile(matchers, 'matcher'),
+      ...(suppressedMatchers.length ? { suppressed: compile(suppressedMatchers, 'suppressed matcher') } : {}),
+    }
+  })
+}
+
+// The Host only snapshots configured sources. Syntax and execution are isolated together.
+export function prepareIntentTable(raw) {
   if (!Array.isArray(raw)) throw new Error('intent-gate: `intents` must be an array')
+  if (raw.length > 32) throw new RangeError('too many intents')
   const seen = new Set()
-  return raw.map((entry, index) => {
+  return Array.from(raw, (entry, index) => {
     const where = entry && typeof entry === 'object' && typeof entry.id === 'string' ? entry.id : `index ${index}`
     if (!entry || typeof entry !== 'object') throw new Error(`intent-gate: entry ${where} must be an object`)
     if (typeof entry.id !== 'string' || entry.id.length === 0) throw new Error(`intent-gate: entry at index ${index} needs a non-empty id`)
+    if (entry.id.length > 128 || entry.summary?.length > 1024) throw new RangeError('intent metadata too large')
     if (seen.has(entry.id)) throw new Error(`intent-gate: duplicate intent id "${entry.id}"`)
     seen.add(entry.id)
     if (!Array.isArray(entry.matchers) || entry.matchers.length === 0) {
       throw new Error(`intent-gate: intent "${entry.id}" needs a non-empty matchers array`)
     }
-    const patterns = entry.matchers.map((matcher) => {
-      if (typeof matcher !== 'string' || matcher.length === 0) {
-        throw new Error(`intent-gate: intent "${entry.id}" has a non-string matcher`)
+    for (const list of [entry.matchers, entry.suppressedMatchers ?? []]) {
+      if (!Array.isArray(list) || list.length > 32) throw new RangeError('invalid matcher list')
+      for (const source of list) {
+        if (typeof source !== 'string' || !source.length || source.length > 1024) throw new RangeError('invalid matcher')
       }
-      try {
-        return new RegExp(matcher, 'i')
-      } catch (error) {
-        throw new Error(`intent-gate: intent "${entry.id}" has an invalid matcher ${JSON.stringify(matcher)}: ${String(error)}`)
-      }
-    })
-    if (entry.suppressedMatchers !== undefined && !Array.isArray(entry.suppressedMatchers)) throw new Error(`intent-gate: intent "${entry.id}" suppressedMatchers must be an array`)
-    const suppressed = (entry.suppressedMatchers ?? []).map((matcher) => {
-      if (typeof matcher !== 'string' || matcher.length === 0) throw new Error(`intent-gate: intent "${entry.id}" has a non-string suppressed matcher`)
-      try { return new RegExp(matcher, 'i') }
-      catch (error) { throw new Error(`intent-gate: intent "${entry.id}" has an invalid suppressed matcher ${JSON.stringify(matcher)}: ${String(error)}`) }
-    })
+    }
+    const matchers = [...entry.matchers]
+    const suppressedMatchers = [...(entry.suppressedMatchers ?? [])]
     const injection = entry.injection
     if (!injection || typeof injection !== 'object') {
       throw new Error(`intent-gate: intent "${entry.id}" needs an injection object`)
     }
+    if (injection.text?.length > 8192 || injection.skill?.length > 256 || injection.reasoningEffort?.length > 128) throw new RangeError('oversize injection')
     if (injection.kind === 'skill-pointer') {
       if (typeof injection.skill !== 'string' || injection.skill.length === 0) {
         throw new Error(`intent-gate: intent "${entry.id}" skill-pointer needs a skill name`)
@@ -81,15 +99,16 @@ export function compileIntentTable(raw) {
         throw new Error(`intent-gate: intent "${entry.id}" effort injection needs reasoningEffort`)
       }
     } else {
-      throw new Error(`intent-gate: intent "${entry.id}" has unknown injection kind ${JSON.stringify(injection.kind)}`)
+      throw new Error(`intent-gate: intent "${entry.id}" has unknown injection kind`)
     }
     return {
       id: entry.id,
-      patterns,
+      matchers, suppressedMatchers,
       oncePerSession: entry.oncePerSession !== false,
       ...(typeof entry.summary === 'string' && entry.summary.length > 0 ? { summary: entry.summary } : {}),
-      ...(suppressed.length > 0 ? { suppressed } : {}),
-      injection,
+      injection: /** @type {IntentEntry['injection']} */ (injection.kind === 'message' ? { kind: 'message', text: injection.text }
+        : injection.kind === 'skill-pointer' ? { kind: 'skill-pointer', skill: injection.skill }
+          : { kind: 'effort', reasoningEffort: injection.reasoningEffort }),
     }
   })
 }
