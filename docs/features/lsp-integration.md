@@ -20,7 +20,7 @@ Weir 的 LSP 集成把五个语义工具带给单个会话：四个只读查询�
 - 设置关闭时正在启用的会话被立即清理（工具注销、服务器关停、开关消失）；重新开启后会话回到默认关。
 - 会话级状态持久化：会话重启/应用重启后，之前点亮 LSP 的会话自动恢复五个工具。
 - `lsp_definition`、`lsp_references` 和 `lsp_rename` 的 `line` 与 `character` 从 1 开始，只接受正整数。`lsp_references.includeDeclaration` 省略时包含声明，传 `false` 排除声明。字符串 `"false"`、非法坐标或去掉首尾空白后为空的 `new_name` 会在发请求、取得租约或写入前被拒绝。
-- **`lsp_rename` 语义重命名**：以 1-based 位置与 `new_name` 调用，语言服务器算出跨文件的全部改动位置（WorkspaceEdit），插件经 fs 版本护栏落盘——先对**每个**目标文件预检（解析/stat/读取/合成新全文），全部通过才逐文件原子写回；写盘后逐文件渲染 unified diff 与「N edit(s) across M file(s)」汇总。服务器不支持 rename、返回 `documentChanges`（文件移动/删除）、或符号无改动时，分别报错/拒绝/报空操作，均零写入。
+- **`lsp_rename` 语义重命名**：以 1-based 位置与 `new_name` 调用，语言服务器算出跨文件的全部改动位置（WorkspaceEdit），插件经 fs 版本护栏落盘——先对**每个**目标文件预检（解析/stat/读取/合成新全文），全部通过才逐文件原子写回；写前准备、全部写入确认后才返回逐文件 unified diff 与「N edit(s) across M file(s)」汇总。服务器不支持 rename、返回 `documentChanges`（文件移动/删除）、或符号无改动时，分别报错/拒绝/报空操作，均零写入。
 - 语言服务器二进制缺失时，工具返回含安装指引的可读错误（如 `npm install -g typescript-language-server typescript`），不崩溃、不毁回合。
 - **PATH 扩展解析与用户前缀**：GUI 进程 PATH 仅含系统目录（macOS 上由 LaunchServices 启动），nvm/Homebrew/cargo/go 的 bin 不在其中；服务器与安装器解析在服务失败后自动扫描常见安装目录（nvm 优先），子进程注入扩展 PATH（`env node` 脚本可用），npm 安装统一落用户可写前缀；安装完成后即刻可被识别。**Windows 走独立方言**：扫描 `%APPDATA%\npm`（npm 全局前缀，`.cmd`/`.ps1` shim 所在）与 `~/.npm-global`，裸名按 `PATHEXT` 探测，PATH 用 `;` 拼接，npm 安装前缀为 `%APPDATA%\npm`；`.cmd` 经 `cmd.exe` 启动（CreateProcess 不执行批处理）。
 - 服务器空闲 10 分钟自动关停（可配）；下次调用懒重启。
@@ -104,7 +104,13 @@ Weir 的 LSP 集成把五个语义工具带给单个会话：四个只读查询�
 - **整批拒绝路径（全部零写入、零新锁）**：批次内任一目标被其他会话持有（`resource owned`）；或多个 WorkspaceEdit 条目归一化到同一 canonical 资源（`duplicate canonical rename target`）——注意这把锁关闭时的同名隐患**前移**了：锁关闭时同一文件别名条目表现为写一半后 `FS_STALE_VERSION` 的部分失败（见 `lsp` 场景的 staleProbe 探针），锁开启时该形态在获取阶段即被整批拒绝，不可能造成部分写入。
 - **中途失败**：即停。已写文件**不回滚**，历史为 `updated`；从未派发的文件列入 `filesNotWritten`；结果无法确认的已派发文件列入 `filesUncertain`。整批临时锁保留（`ownership retained (no rollback)`）。已安装运行时的独立 QA 场景 `editlock-lsp-uncertain` 在第二目标真实后端写入完成之后、返回确认之前仅抛一次异常：工具如实报告第一目标已写、第二目标不确定、无目标未写；磁盘上第二目标实际也已写，durable 历史为 `unknown` 且资源 fence 与两把锁保留。此为**受控丢失确认模拟**，不是安装版进程崩溃或持久化失败实况。既有 `editlock-lsp-rename` 的 midbatch 则在第二次派发**之前**中止，故 `filesUncertain: []`。
 
+### 重命名差异预检
+
+整批最多 128 个文件、512 个编辑，共享[写前差异预算](hashline-edit.md#写前差异预算)，不按文件重置。原文与编辑正文、比较的前后文本分别累计；在已验证的 UTF-16 编辑范围内按行比较，同一行的编辑合并处理。超限在取得批次租约前拒绝，零写入。逐文件发布前再核对会话、沙箱策略与取消，继续使用预检版本；预计算不能替代确认。取消发生在两次派发之间时已确认目标仍列作已写，其余未派发目标列作未写；若后端已收到写请求而结果未知，按原合同保守列出不确定清单，不自动重试。
+
 ## 测试
+
+- `test/lsp-rename-lease.test.js` 覆盖批次合计超限、相隔重复行与混合换行、取消及部分写入报告。
 
 - 单元测试：`test/lsp-client.test.js`（帧编解码、握手、路由、通知、超时、关停；注册表语言映射、平台矩阵解析——cpp/lua 三平台配方、全族跨平台泄漏检查（win32 不出现 brew/apt-get/sudo 等）、未知平台中立提示、用户 `platforms` 行只覆盖声明字段、无 `platforms` 条目三平台一致）与 `test/lsp.test.js`（门闸开/关、settings 覆盖优先、命令 on/off/坏参/无 agent、投影折叠、agent/created 恢复、实时翻转、实时调参、五工具链路、安装指引按平台解析（win32 报 winget、不出现 brew）、类型拒绕、用后关停）；`test/lsp-admin.test.js`（status/install/版本探测/退出码归一化/超时终止/HTTP 接线/缺席降级；显式 `platform` 下的 win32 状态与安装 argv）与 `test/lsp-admin-probe.test.js`（探测超时结算后不留下已武装的定时器）；`test/settings.test.js` 钉住 `lspServers` 平台行的接受与拒绝语义。
 - 平台可移植语料：`test/process-executable-win32.test.js`（win32 绝对路径形态、`%APPDATA%\npm` 与 `~/.npm-global` 扫描、PATHEXT 探测、无扩展名同名文件不算可执行、PATH 分号拼接、npm 前缀、子环境变量；以及 LLVM／WinGet Links／WindowsApps 扫描目录与 `ProgramFiles`/`LOCALAPPDATA` 注入）与 `test/process-spawn-argv.test.js`（三类真实 shim 拆包（含 npm 自带的 `%NODE_EXE%`/`%NPM_CLI_JS%` 链与**无扩展名目标**）、含空格路径、拆包失败时 `cmd /d /c` 回退且**不含 `/s`**、不安全形状明确拒绝、`.ps1` → powershell、`.exe` 直启、POSIX 不变）。既有 POSIX 语料改为显式传平台（`{ platform: 'darwin' }`）并用跨平台可执行夹具（拷贝当前解释器），使其在 Windows 上同样可跑。已知语言限制：语料中的 corepack fixture 只建模 `IF EXIST "%~dp0\node.exe"` 那一支（真实 `pnpm.CMD` 最后一行 `%*` 属该支；`ELSE` 的裸 `node` 支未被覆盖，因测试的 `existsFile` 接缝使其不可达）。
