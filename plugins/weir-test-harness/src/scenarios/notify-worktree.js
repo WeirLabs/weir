@@ -20,6 +20,7 @@
 // emit (whitelist), which the trace assertion pins. On win32 the platform
 // command (powershell.exe) cannot be PATH-stubbed, so only the emit seam is
 // asserted there — the command construction itself is unit-tested.
+import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { IT_ROOT, lastOfRole, textChunks, toolCallChunks, transcript } from '../mock-kit.js'
@@ -95,6 +96,12 @@ async function run(ctx) {
       writeFileSync(join(STUB_BIN, command), stub)
       chmodSync(join(STUB_BIN, command), 0o755)
     }
+    // First execution of a freshly written script can outlast the entire
+    // host drain. Check the actual executable before boot, with no argv:
+    // the loop must not create evidence for the later production dispatch.
+    const executable = join(STUB_BIN, process.platform === 'darwin' ? 'osascript' : 'notify-send')
+    execFileSync(executable, [], { timeout: 10000, env: { PATH: STUB_BIN } })
+    if (existsSync(DELIVERY_LOG)) throw new Error('Notification fixture contaminated the delivery log')
     pathOverlay.PATH = `${STUB_BIN}${delimiter}${process.env.PATH ?? ''}`
   }
   const trace = join(ctx.IT_ROOT, `trace-${id}.jsonl`)
@@ -122,6 +129,11 @@ function assert(view) {
     const lines = delivery.split(/\r?\n/)
     view.check('the mounted notify module delivered "Question for you" to the platform command', lines.includes('Question for you'), delivery.slice(-400))
     view.check('the delivered body carries the merge question text', lines.some((line) => line.includes(`Merge lane "${TITLE}" into main?`)), delivery.slice(-400))
+    const titles = lines.filter(line => line === 'Question for you')
+    const bodies = lines.filter(line => line.includes(`Merge lane "${TITLE}" into main?`))
+    view.check('exactly one command carried the title immediately followed by the merge question',
+      titles.length === 1 && bodies.length === 1 && lines.indexOf(bodies[0]) === lines.indexOf(titles[0]) + 1,
+      delivery.slice(-400))
   }
   view.check('the parent finished after the merge', view.stdout.includes('NOTIFY_PROBE_DONE'), view.stdout.slice(-400))
   view.check('headless run exited cleanly', view.code === 0 || view.code === null, `code=${view.code} stderr=${view.stderr.slice(-400)}`)
