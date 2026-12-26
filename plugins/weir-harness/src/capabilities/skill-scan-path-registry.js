@@ -167,6 +167,13 @@ export function createSkillScanPathRegistry(options) {
     }
 
     let result
+    let handed = false
+    const check = () => options.check?.()
+    check.handoff = () => {
+      check()
+      options.check?.handoff?.()
+      handed = true
+    }
     try {
       result = await store.commit(unit, expectedRevision, async payload => {
         let paths
@@ -191,8 +198,10 @@ export function createSkillScanPathRegistry(options) {
         // payload is handed to the store's atomic write phase.
         await options.assertOwner?.()
         return { paths: kind === 'add' ? [...paths, candidate.path] : paths.filter((_, i) => i !== index) }
-      })
+      }, { check: options.check ? check : undefined })
+      if (result.error?.code === 'owner-changed') throw result.error
     } catch (error) {
+      if (handed) return { status: 'indeterminate', saved: false, revision: null, paths: null, error: { code: 'indeterminate', message: 'Verify the registry before retrying' } }
       if (error?.code === 'owner-changed') throw error
       if (error instanceof SkillPathFailure && error.result) return error.result
       return {

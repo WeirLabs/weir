@@ -240,6 +240,22 @@ test('ambiguous post-rename add and remove invalidate their Profile and stay ind
   assert.deepEqual(f.resumes, [])
 })
 
+test('Profile replacement after temporary file sync prevents delivery to the old registry', { skip: storePlatformSkip }, async t => {
+  const f = pathRemoteFixture(t)
+  let profile = f.profiles.one
+  f.bind('s', f.mount('owner', 'weir', () => profile))
+  const fs = instrumentFs(createNodeFs(), (op, args, phase) => {
+    if (op === 'fsyncFile' && phase === 'after' && args[0].includes('scan-paths.') && args[0].endsWith('.tmp')) profile = f.profiles.two
+  })
+  const service = createCapabilityMutationService({ ...f.deps,
+    store: profileContext => openCapabilityStore({ profileContext, platform, fs, liveness: createStubLiveness() }),
+  })
+  const result = await service.skillPathAdd('s', { path: f.root, expectedRevision: 0 })
+  assert.equal(result.status, 'owner-changed')
+  assert.equal(result.saved, false)
+  profile = f.profiles.one
+  assert.deepEqual(await f.read.skillPaths('s'), { status: 'ok', revision: 0, paths: [] })
+})
 test('an owner change before the CAS prevents the write and causes no invalidation', { skip: storePlatformSkip }, async t => {
   const f = pathRemoteFixture(t)
   const owner = f.mount('old-owner', 'weir', f.profiles.one)

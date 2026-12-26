@@ -374,12 +374,16 @@ export function createCapabilityMutationService(dependencies = {}) {
     const first = await observe(sessionId)
     try {
       const assertOwner = ownershipAssertion(sessionId, first)
+      const check = () => {
+        const feed = bridgeFor(first.owner.presetId, sessionId)
+        if (!sameMutationOwner(first, { owner: first.owner, feed, profile: first.faces.profileContext?.() })) throw new CapabilityReadError('owner-changed', 'Registry owner changed')
+      }
       let result
       try {
         const registry = skillPathRegistryFor(first.profile)
         result = kind === 'add'
-          ? await registry.add(request?.path, request?.expectedRevision, { assertOwner })
-          : await registry.remove(request?.path, request?.expectedRevision, { assertOwner })
+          ? await registry.add(request?.path, request?.expectedRevision, { assertOwner, check })
+          : await registry.remove(request?.path, request?.expectedRevision, { assertOwner, check })
       } catch (cause) {
         result = {
           status: cause?.code === 'owner-changed' ? 'owner-changed' : 'validation-failed',
