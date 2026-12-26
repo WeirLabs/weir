@@ -2,20 +2,35 @@
 // after sampling can never borrow an earlier observation or its result.
 const active = new Set()
 
-export function observationRounds(dependencies, unavailable) {
+export function observationRounds(dependencies, unavailable, capture = undefined) {
   const pending = new Map()
+  // One stalled sample still leaves a lane for a fresh read. Further calls
+  // share one unsampled round until either physical operation finishes.
+  function dispatch(key) {
+    const next = pending.get(key)
+    if (!next) return
+    const running = [...active].filter(item => item.scope === pending && item.key === key && item.started)
+    // One recovery attempt after both original waits expired. Early
+    // cancellation alone cannot open it; all stragglers still count in active.
+    if (running.length >= 3 || (running.length === 2 && running.some(item => item.deadline > next.admitted))) return
+    pending.delete(key)
+    next.start()
+  }
   return async function run(id, method, signal, work) {
     if (typeof id !== 'string' || !id.length || id.length > 512 || !id.trim() || /[\0\r\n]/.test(id)
       || signal?.aborted || dependencies.signal?.aborted) throw unavailable()
+    const admitted = performance.now()
+    const deadline = admitted + 5000
+    const validate = capture?.(id)
     const key = `${method}:${id}`
     let task = method && pending.get(key)
     if (!task) {
       if (active.size >= 24 || [...active].filter(item => item.id === id).length >= 8) throw unavailable()
       const subscribers = new Set()
       const controller = new AbortController()
-      let until = performance.now() + 5000
+      let until = deadline
       const abort = () => controller.abort(unavailable())
-      let timer = setTimeout(abort, 5000)
+      let timer = setTimeout(abort, Math.ceil(until - performance.now()))
       timer.unref?.()
       const check = () => {
         if (performance.now() >= until) abort()
@@ -50,7 +65,19 @@ export function observationRounds(dependencies, unavailable) {
         }
         check()
       }
-      const round = { signal: controller.signal, until, check, wait, suspend, resume, interrupted: undefined }
+      // The projected preset is only known after observation. Compare it to
+      // each caller's admission snapshot before touching the payload.
+      const authorize = first => {
+        for (const listener of subscribers) {
+          try { listener.validate(first) } catch (error) {
+            subscribers.delete(listener)
+            listener.reject(error)
+          }
+        }
+        if (!subscribers.size) abort()
+        check()
+      }
+      const round = { signal: controller.signal, until, check, authorize, wait, suspend, resume, interrupted: undefined }
       const cleanup = () => {
         clearTimeout(timer)
         dependencies.signal?.removeEventListener('abort', abort)
@@ -58,17 +85,20 @@ export function observationRounds(dependencies, unavailable) {
       dependencies.signal?.addEventListener('abort', abort, { once: true })
       controller.signal.addEventListener('abort', () => {
         cleanup()
+        if (pending.get(key) === task) {
+          pending.delete(key)
+          active.delete(task)
+        }
         for (const listener of subscribers) {
           if (round.interrupted) listener.resolve(round.interrupted)
           else listener.reject(unavailable())
         }
         subscribers.clear()
       }, { once: true })
-      task = { id, subscribers, controller }
+      task = { id, subscribers, controller, scope: pending, key, admitted, deadline, started: false }
       active.add(task)
-      if (method) pending.set(key, task)
-      queueMicrotask(async () => {
-        if (method) pending.delete(key)
+      task.start = async () => {
+        task.started = true
         try {
           check()
           const result = await work(round)
@@ -80,14 +110,27 @@ export function observationRounds(dependencies, unavailable) {
           cleanup()
           if (draining.size) await Promise.allSettled(draining)
           active.delete(task)
+          if (method) dispatch(key)
         }
-      })
+      }
+      if (method) {
+        pending.set(key, task)
+        queueMicrotask(() => dispatch(key))
+      } else queueMicrotask(task.start)
     }
     const { subscribers, controller } = task
-    if (subscribers.size >= 32 || controller.signal.aborted) throw unavailable()
+    if (controller.signal.aborted) throw unavailable()
+    if (subscribers.size >= 32) {
+      if (!method || ![...active].some(item => item.scope === pending && item.key === key && item.started)) throw unavailable()
+      const oldest = subscribers.values().next().value
+      subscribers.delete(oldest)
+      oldest.reject(unavailable())
+    }
     const listener = Promise.withResolvers()
+    listener.validate = validate
     subscribers.add(listener)
     const cancel = () => {
+      if (!subscribers.has(listener)) return
       if (subscribers.size === 1) return controller.abort(unavailable())
       subscribers.delete(listener)
       listener.reject(unavailable())

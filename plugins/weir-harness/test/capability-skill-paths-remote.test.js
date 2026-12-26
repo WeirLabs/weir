@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { access, realpath, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { setImmediate as turn } from 'node:timers/promises'
 import {
   createCapabilityMutationService,
   createCapabilityReadService,
@@ -83,6 +84,46 @@ function pathRemoteFixture(t) {
   })
   return { root, profiles, presets, invalidations, appends, resumes, deps, openStore, read, mutations, mount, bind }
 }
+
+test('cross-turn path refreshes leave room for conditions and sample queued reads after a peer write', { skip: storePlatformSkip }, async t => {
+  const f = pathRemoteFixture(t)
+  const feed = f.mount('normal', 'weir', f.profiles.one)
+  f.bind('a', feed)
+  f.bind('peer', feed)
+  const gate = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  const seen = new Set()
+  let finals = 0
+  const service = createCapabilityReadService({ ...f.deps, async observeSession(id, options) {
+    if (seen.has(options.signal)) {
+      finals++
+      entered.resolve()
+      if (finals === 2) second.resolve()
+      if (finals <= 2) await gate.promise
+    }
+    seen.add(options.signal)
+    return f.deps.observeSession(id)
+  } })
+  const reads = [service.skillPaths('a').catch(error => error)]
+  await entered.promise
+  try {
+    for (let i = 0; i < 47; i++) {
+      if (i === 46) assert.equal((await f.mutations.skillPathAdd('peer', { path: f.root, expectedRevision: 0 })).saved, true)
+      reads.push(service.skillPaths('a').catch(error => error))
+      await turn()
+      if (!i) await second.promise
+    }
+    assert.ok(seen.size <= 2, `started ${seen.size} reads`)
+    assert.equal(finals, 2)
+    await service.conditions('a')
+  } finally {
+    gate.resolve()
+    await Promise.all(reads)
+  }
+  assert.equal((await reads.at(-1)).revision, 1)
+  assert.equal(finals, 4)
+})
 
 test('path remotes preserve exact owners, CAS, same-Profile multi-revision invalidation and transcript silence', { skip: storePlatformSkip }, async t => {
   const f = pathRemoteFixture(t)

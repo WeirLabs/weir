@@ -93,3 +93,61 @@ test('one burst shares two independent observations; cancelling a subscriber doe
   assert.ok(settled.some(r => r.status === 'fulfilled'))
   assert.ok(settled.some(r => r.status === 'rejected' && r.reason.code === 'channel-unavailable'))
 })
+
+for (const change of ['Agent', 'Profile', 'feed']) {
+  test(`queued refresh cannot cross ${change} replacement with the same session ID`, async t => {
+    let agent = { id: 'a' }
+    let profile = 'one'
+    const faces = { readPresetId: 'weir', profileContext: () => ({ home: '/tmp', name: profile }) }
+    const release = feedCapabilityReadBridge(faces)
+    t.after(release)
+    const gate = Promise.withResolvers()
+    const service = createCapabilityReadService({ agents: () => new Map([['a', agent]]), async observeSession(id) {
+      await gate.promise
+      return lease(id, () => {})
+    } })
+    const reads = []
+    for (let i = 0; i < 3; i++) {
+      reads.push(service.conditions('a').catch(error => error))
+      await turn()
+    }
+    if (change === 'Agent') agent = { id: 'a' }
+    if (change === 'Profile') profile = 'two'
+    if (change === 'feed') {
+      release()
+      t.after(feedCapabilityReadBridge(faces))
+    }
+    const fresh = service.conditions('a')
+    gate.resolve()
+    await fresh
+    for (const result of await Promise.all(reads)) assert.equal(result.code, 'owner-changed')
+  })
+}
+
+test('queued waits expire from admission; a new attempt can recover before late leases arrive', async t => {
+  t.after(feedCapabilityReadBridge({ readPresetId: 'weir' }))
+  const gate = Promise.withResolvers()
+  let calls = 0
+  let releases = 0
+  const service = createCapabilityReadService({ async observeSession(id) {
+    if (++calls <= 2) await gate.promise
+    return lease(id, () => releases++)
+  } })
+  const guard = setTimeout(gate.resolve, 8000)
+  try {
+    const waits = []
+    for (let i = 0; i < 3; i++) {
+      waits.push(assert.rejects(service.conditions('a'), { code: 'channel-unavailable' }))
+      await turn()
+    }
+    await Promise.all(waits)
+    assert.equal(calls, 2)
+    await service.conditions('a')
+    assert.equal(releases, 2)
+  } finally {
+    clearTimeout(guard)
+    gate.resolve()
+    await turn()
+  }
+  assert.equal(releases, 4)
+})

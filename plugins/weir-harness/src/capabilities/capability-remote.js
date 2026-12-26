@@ -160,6 +160,10 @@ export function capabilityOwnership(observation, sessionId) {
 
 const pendingPath = () => ({ status: 'indeterminate', saved: false, paths: null, revision: null,
   error: { code: 'indeterminate', message: 'Verify the registry before retrying' } })
+function profileSnapshot(faces) {
+  const context = faces.profileContext?.()
+  return typeof context === 'object' && context ? { home: context.home, name: context.name } : context
+}
 function observeOwner(dependencies, bridgeFor) {
   const query = dependencies.observeSession ?? ((id, options) => dependencies.sessionQuery?.()?.observeSession(id, options))
   return async (id, round) => {
@@ -178,8 +182,7 @@ function observeOwner(dependencies, bridgeFor) {
       }
       if (!feed) throw new CapabilityReadError('bridge-absent', 'No capability feed for current preset')
       const faces = feed.faces ?? feed
-      const context = faces.profileContext?.()
-      const profile = typeof context === 'object' && context ? { home: context.home, name: context.name } : context
+      const profile = profileSnapshot(faces)
       return { agent, owner, feed, faces, profile, header: { ...lease.header }, source: lease.source }
     } catch (cause) {
       if (cause instanceof CapabilityReadError) throw cause
@@ -195,11 +198,30 @@ export function createCapabilityReadService(dependencies = {}) {
   const ensure = dependencies.ensureRegistered ?? (() => true)
   const onDegraded = dependencies.onDegraded ?? (() => {})
   const observe = observeOwner(dependencies, bridgeFor)
-  const run = observationRounds(dependencies, unavailable)
+  const run = observationRounds(dependencies, unavailable, id => {
+    const agent = dependencies.agents?.()?.get?.(id)
+    const candidates = new Map()
+    // Snapshot eligible revisions, not an owner decision. Only the two
+    // independent projected observations resolve the retained manager.
+    for (const preset of READ_PRESETS) {
+      const feeds = dependencies.bridge ? [bridgeFor(preset, id)] : bridgeFeeds.get(preset) ?? []
+      for (const feed of feeds) {
+        try {
+          if (feed) candidates.set(feed, profileSnapshot(feed.faces ?? feed))
+        } catch { /* An unconfirmed revision cannot later become eligible. */ }
+      }
+    }
+    return first => {
+      const { feed, owner } = first
+      if (!candidates.has(feed) || !sameMutationOwner(first, { agent, feed, owner, profile: candidates.get(feed) })) {
+        throw new CapabilityReadError('owner-changed', 'Capability owner changed since admission')
+      }
+    }
+  })
   const read = (sessionId, method, build, signal) => run(sessionId, method, signal, async round => {
     if (!ensure()) throw new CapabilityReadError('channel-unavailable', 'capability read channel is not registered with the gateway')
     const first = await observe(sessionId, round)
-    round.check()
+    round.authorize(first)
     {
       const { presetId, cwd, selectionSeq } = first.owner
       const { faces } = first

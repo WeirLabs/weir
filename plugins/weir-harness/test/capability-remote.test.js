@@ -253,13 +253,14 @@ test('unknown session and missing bridge are explicit typed errors', async () =>
 
   // A payload failure (here: a throwing provider face) chains its cause.
    const faces = capabilityReadBridge('weir')
+  const brokenFeed = {
+    ...faces,
+    sessionCwd: () => ({ found: true, cwd: '/tmp' }),
+    provider: { status: () => { throw new Error('provider down') } },
+  }
   const broken = createCapabilityReadService({
-    bridge: () => ({
-      ...faces,
-      sessionCwd: () => ({ found: true, cwd: '/tmp' }),
-       provider: { status: () => { throw new Error('provider down') } },
-    }),
-     sessionQuery: () => harness.ctx.get('sessionQuery'),
+    bridge: () => brokenFeed,
+    sessionQuery: () => harness.ctx.get('sessionQuery'),
   })
   const failed = await broken.receipt('sess-remote').then(() => null, cause => cause)
   expect(failed).toBeInstanceOf(CapabilityReadError)
