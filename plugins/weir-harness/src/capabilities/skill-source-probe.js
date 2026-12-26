@@ -13,6 +13,13 @@ const units = new Set()
 const capacity = globalThis[Symbol.for('weir.skills.sources.v1')] ??= { active: 0 }
 const pool = globalThis[Symbol.for('weir.skills.queue.v1')] ??= { active: 0, max: 32 }
 const requests = new Map()
+const owners = new WeakMap()
+let nextOwner = 0
+function ownerId(owner) {
+  if (!owner) return 0
+  if (!owners.has(owner)) owners.set(owner, ++nextOwner)
+  return owners.get(owner)
+}
 const unavailable = () => new Error('Skill source unavailable')
 
 function start() {
@@ -82,7 +89,7 @@ function schedule() {
 
 export function skillSource(request, options = {}) {
   if (!validRequest(request)) throw unavailable()
-  const key = JSON.stringify(request)
+  const key = JSON.stringify([ownerId(options.owner), request])
   if (Buffer.byteLength(key) > 65536) throw unavailable()
   const until = Math.min(options.until ?? Infinity, performance.now() + (options.timeoutMs ?? 5000), 5000 + performance.now(), requests.get(key)?.until ?? Infinity)
   return limited(pool, until, options.signal, async signal => {

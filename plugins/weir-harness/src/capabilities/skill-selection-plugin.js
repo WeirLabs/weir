@@ -105,7 +105,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           if (snapshot?.reason === 'defaults') throw new Error('Workspace default selection is unreadable')
           throw new Error(`Skill selection policy is ${snapshot?.reason ?? 'unreadable'}`)
         })
-        const filesystem = dependencies.inventory ?? (async (options, previous) => {
+        const filesystem = dependencies.inventory ?? (async (options, previous, context) => {
           const profile = ctx.get('profileContext')
           const roots = await resolveSkillRoots({
             cwd: options.cwd,
@@ -115,15 +115,42 @@ export function createSkillSelectionPlugin(dependencies = {}) {
             bundledSkillDir: config.bundledSkillDir ?? process.env.DSH_BUNDLED_SKILL_DIR,
             weirBuiltinDir: config.weirBuiltinDir ?? fileURLToPath(new URL('../../skills/', import.meta.url)),
             skillScanPathRegistry: scanPathRegistry,
-          })
-          const snapshot = await discoverSkillInventory({ roots, machineId, previous })
+          }, context)
+          const snapshot = await discoverSkillInventory({ roots, machineId, previous }, context)
+          for (const observation of snapshot.roots) {
+            if (!observation.stale) continue
+            const { root } = observation
+            snapshot.candidates.push({ status: 'unparsed', root, entryName: root.source, reason: 'unreadable' })
+          }
           // First-run migration check (D-H 6): a non-equivalent builtin
           // discovery fails the enumeration closed with a visible reason.
+          // A failed read is not evidence of a different builtin catalog.
+          // Keep other rows visible but the whole snapshot non-authoritative.
+          if (snapshot.roots.some(row => row.root.scope === 'weir-builtin' && !row.complete)) return snapshot
           return assertBuiltinSkillMigration(snapshot)
         })
         const office = dependencies.office ?? createOfficeAdapter(ctx.skills, machineId)
-        inventory = async (options, previous) => {
-          const local = await filesystem(options, previous)
+        const contexts = new Map()
+        inventory = async (options, previous, context = {}) => {
+          const key = JSON.stringify([options.scope?.session?.id, options.cwd])
+          const owner = context.owner ?? contexts.get(key) ?? { users: 0 }
+          if (!context.owner) {
+            if (!contexts.has(key) && contexts.size >= 32) throw new Error('Skill inventory busy')
+            owner.users++
+            contexts.set(key, owner)
+          }
+          const signals = [control.signal, context.signal].filter(Boolean)
+          let local
+          try {
+            local = await filesystem(options, previous, {
+              owner, signal: AbortSignal.any(signals), until: context.until ?? performance.now() + 5000,
+            })
+          } finally { if (!context.owner && !--owner.users) contexts.delete(key) }
+          control.signal?.throwIfAborted()
+          context.signal?.throwIfAborted()
+          // A management scan may be the first observer of a failed root.
+          // Drop cached grants before joining these rows to the effective view.
+          if (!previous && !context.providerRead && !local.complete) provider?.refreshSession(options.scope?.session?.id)
           const bundled = await office(options)
           return { ...local, complete: local.complete && bundled.complete, candidates: [...local.candidates, ...bundled.candidates] }
         }
@@ -457,7 +484,8 @@ export function createSkillSelectionPlugin(dependencies = {}) {
             // name any discovered candidate, selected or not.
             registryRequired = Boolean(ctx.get?.('agents')?.get)
             if (!current()) return stale
-            const inventoryResult = await inventory(options)
+            const until = performance.now() + 5000
+            const inventoryResult = await inventory(options, undefined, { until, signal, owner })
             if (!current()) return stale
             const candidates = Array.isArray(inventoryResult?.candidates) ? inventoryResult.candidates : []
             const byKey = new Map()
@@ -514,7 +542,11 @@ export function createSkillSelectionPlugin(dependencies = {}) {
             //   an unresolvable current-workspace root set authorizes no skip).
             // Records are never rewritten for applicability, so a preset
             // round-trip stays lossless.
-            const until = performance.now() + 5000
+            if (inventoryResult?.complete !== true) {
+              const unresolved = missing.map(item => typeof item === 'string' ? item : item.name)
+              return { kind: 'error', text: JSON.stringify(unresolved.length ? { status: 'missing', missing: unresolved }
+                : { status: 'rejected', reason: 'inventory-incomplete' }) }
+            }
             const { skipped, unknown } = missing.length ? await partitionUnresolvedSkills(missing, {
               until, signal,
               roots: inventoryResult?.roots,
@@ -525,6 +557,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
                 ...(Array.isArray(config.supplementalSkillDirs) ? config.supplementalSkillDirs : []),
               ], { until, signal }),
             }) : { skipped: [], unknown: [] }
+            if (!current() || performance.now() >= until) return stale
             if (unknown.length > 0) return { kind: 'error', text: JSON.stringify({ status: 'missing', missing: unknown, ...(skipped.length > 0 ? { skipped } : {}) }) }
             const response = await face.applySelection(
               { sessionId: agent.id, cwd: agent.session?.header?.cwd, presetId: config.readPresetId ?? 'weir' },
@@ -533,6 +566,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
             )
             return { kind: 'success', text: JSON.stringify(skipped.length > 0 ? { ...response, skipped } : response) }
           } catch (cause) {
+            if (signal?.aborted || owner.signal.aborted || controller?.signal?.aborted) return stale
             return { kind: 'error', text: `capabilities apply failed: ${cause instanceof Error ? cause.message : String(cause)}` }
           }
         }

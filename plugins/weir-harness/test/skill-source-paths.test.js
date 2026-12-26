@@ -16,7 +16,7 @@ test('workspace aliases share defaults but an unresolved link cannot create anot
   await assert.rejects(async () => workspaceKeyOf({ cwd: loop }), /workspace/i)
 })
 
-import { findProjectRoot } from '../src/capabilities/skill-inventory.js'
+import { findProjectRoot, discoverSkillInventory, resolveSkillRoots } from '../src/capabilities/skill-inventory.js'
 
 test('an inaccessible inner Git marker cannot lend the outer project its skills', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
   const outer = await mkdtemp(join(tmpdir(), 'git-'))
@@ -67,4 +67,15 @@ test('a writerless supplemental FIFO is not knowledge and cannot stall other nam
   await mkdir(join(root, 'ok'))
   await writeFile(join(root, 'ok', 'SKILL.md'), '---\nname: ok\n---\n')
   assert.equal(await supplementalSkillKnown([root], 'ok'), true)
+})
+
+test('writerless flat and directory Skills are diagnosed without suppressing healthy metadata', { skip: process.platform === 'win32', timeout: 3000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ordinary-'))
+  await mkdir(join(root, 'pipe'))
+  await promisify(execFile)('mkfifo', [join(root, 'pipe', 'SKILL.md'), join(root, 'flat.md')])
+  await writeFile(join(root, 'good.md'), '---\nname: good\ndescription: Healthy\n---\nBody')
+  const roots = await resolveSkillRoots({ includeDefaultRoots: false, customSkillDirs: [root] })
+  const result = await discoverSkillInventory({ roots, machineId: 'test' })
+  assert.equal(result.complete, false)
+  assert.deepEqual(result.candidates.map(row => row.reason ?? row.name), ['not-regular', 'good', 'not-regular'])
 })

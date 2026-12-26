@@ -1,7 +1,4 @@
-import { readFile, realpath } from 'node:fs/promises'
-import { createHash } from 'node:crypto'
 import { createSkillIdentity, skillIdentityKey } from './skill-identity.js'
-import { parseSkillText } from './frontmatter.js'
 import { classifySelectionFailure } from './selection-status.js'
 
 export const SELECTION_PROVIDER = 'weir-selected'
@@ -43,7 +40,7 @@ export function validateSkillSelection(identities) {
  * Apply (acceptSelection), and status keeps showing the reason and hint even
  * when there is no collect error.
  */
-export function createSkillSelectionProvider({ control, readSelection, inventory, denials = () => [], active = () => true, fs = { readFile, realpath } }) {
+export function createSkillSelectionProvider({ control, readSelection, inventory, denials = () => [], active = () => true }) {
   const states = new Map()
   let emitting = false
   let scheduled
@@ -60,7 +57,16 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
     emitting = true
     try { control.invalidate() } finally { emitting = false }
   }
-  const clear = state => { state.epoch++; state.result = null }
+  const clear = state => {
+    state.epoch++
+    state.result = state.grants = null
+    state.controller?.abort()
+    state.controller = null
+  }
+  const contextFor = (state, until) => {
+    const controller = state.controller ??= new AbortController()
+    return { until, signal: controller.signal, owner: controller }
+  }
   async function collect(state) {
     if (disposed || state.retired) return { candidates: denials(), complete: false }
     // A pinned resume failure keeps the menu empty (task 5.3): never fall
@@ -71,6 +77,7 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
     // Keep all readers on one promise across skills/change and Apply. Never
     // publish a stale snapshot (or its failure) into the replacement epoch.
     state.pending = (async () => {
+      const until = performance.now() + 5000
       for (let retry = 0; retry <= MAX_EPOCH_RETRIES && !disposed && !state.retired && !state.note; retry++) {
         const epoch = state.epoch
         try {
@@ -79,7 +86,7 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
           state.conflicts = selection.conflicts
           if (selection.conflicts.length) throw new Error('Selected skill names conflict; explicit resolution is required')
           const snapshot = selection.identities.length
-            ? await inventory(state.options, state.snapshot) : { complete: true, candidates: [] }
+            ? await inventory(state.options, state.snapshot, { ...contextFor(state, until), providerRead: true }) : { complete: true, candidates: [] }
           if (epoch !== state.epoch || disposed) continue
           if (selection.identities.length) state.snapshot = snapshot
           const selected = new Set(selection.identities.map(skillIdentityKey))
@@ -92,7 +99,8 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
           // selection (denial placeholders aside) — stamp the flag explicitly so
           // the /capabilities receipt and manager rows can tell a selected match
           // from an office denial placeholder (which never carries it).
-          const candidates = [...matches.map(candidate => ({ ...candidate, provider: SELECTION_PROVIDER, selected: true })),
+          state.grants = new Map(matches.map(candidate => [skillIdentityKey(candidate.identity), candidate]))
+          const candidates = [...matches.map(({ load, ...candidate }) => ({ ...candidate, provider: SELECTION_PROVIDER, selected: true })),
             ...denials().filter(candidate => !matches.some(match => match.name === candidate.name))]
           state.error = null
           state.failure = null
@@ -128,23 +136,20 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
     async get(candidate, options = {}) {
       const state = stateOf(options)
       const epoch = state.epoch
+      const until = performance.now() + 5000
       try {
         if (!candidate.identity) return undefined
-        const current = (await collect(state)).candidates.find(item => item.identity && skillIdentityKey(item.identity) === skillIdentityKey(candidate.identity))
-        if (!current || epoch !== state.epoch || disposed) return undefined
-        if (current.load) {
-          const loaded = await current.load(options)
-          if (!loaded || loaded.name !== current.name || epoch !== state.epoch || disposed) return undefined
-          return { ...loaded, provider: SELECTION_PROVIDER }
-        }
-        if (await fs.realpath(current.locator.path) !== current.path) throw new Error('Selected skill path changed')
-        const raw = await fs.readFile(current.path, 'utf8')
-        if (createHash('sha256').update(raw).digest('hex') !== current.digest) throw new Error('Selected skill content changed; refresh required')
-        const parsed = parseSkillText(raw)
-        if (parsed.name !== current.identity.name || epoch !== state.epoch || disposed) return undefined
-        return { ...parsed, provider: SELECTION_PROVIDER, source: current.source, resourceBase: current.resourceBase }
+        const result = await collect(state)
+        if (!result.complete || epoch !== state.epoch || disposed || !active(options.scope)) return undefined
+        const current = state.grants?.get(skillIdentityKey(candidate.identity))
+        if (!current?.load || options.signal?.aborted) return undefined
+        const context = contextFor(state, until)
+        if (options.signal) context.signal = AbortSignal.any([context.signal, options.signal])
+        const loaded = await current.load(options, context)
+        if (!loaded || loaded.name !== current.name || epoch !== state.epoch || disposed || context.signal.aborted || !active(options.scope)) return undefined
+        return { ...loaded, provider: SELECTION_PROVIDER }
       } catch (error) {
-        if (epoch !== state.epoch || disposed) return undefined
+        if (epoch !== state.epoch || disposed || options.signal?.aborted || !active(options.scope)) return undefined
         state.error = message(error)
         state.failure = classifySelectionFailure(error)
         clear(state)
@@ -236,7 +241,7 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
       }
       invalidate()
     },
-    dispose() { disposed = true; states.clear() },
+    dispose() { disposed = true; for (const state of states.values()) clear(state); states.clear() },
   }
   control.signal?.addEventListener('abort', () => provider.dispose(), { once: true })
   return provider

@@ -16,7 +16,7 @@
 // result is truncated at 300 chars, so the file is the assertion surface);
 // the tool result text is only the short marker the mock LLM advances on.
 // Enabled only when WEIR_IT_APPLY_TX=1. Dev-only.
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { openCapabilityStore } from '../../weir-harness/src/capabilities/store/store.js'
 import * as selectionPlugin from '../../weir-harness/src/capabilities/skill-selection-plugin.js'
@@ -83,14 +83,10 @@ function apply(ctx, config = {}) {
         /** @type {string[]} */
         const traceEvents = []
         // A second instance of the PRODUCTION provider class, sharing the
-        // plugin's inventory and the store's accepted record, with a gated
-        // fs.readFile: the deterministic "in-flight body read" — the engine
-        // fan-out applies the same acceptSelection to both providers, exactly
-        // like the production engine publishes to the mounted one.
-        let readArmed = false
-        let readEntered = false
-        let releaseRead = () => {}
-        let readGate = Promise.resolve()
+        // plugin's inventory and accepted record. Hold publication only after
+        // the real selected loader has been handed its immutable request.
+        const entered = Promise.withResolvers()
+        const gate = Promise.withResolvers()
         let loaderReads = 0
         const gatedProvider = createSkillSelectionProvider({
           control: { invalidate() {} },
@@ -98,14 +94,17 @@ function apply(ctx, config = {}) {
             const record = await store.read({ kind: 'selection', sessionId })
             return record.kind === 'ok' ? record.payload?.skills ?? [] : []
           },
-          inventory: options => selection.inventory(options),
-          fs: {
-            realpath: async path => realpathSync(path),
-            readFile: async (path, encoding) => {
-              loaderReads += 1
-              if (readArmed) { readEntered = true; await readGate }
-              return readFileSync(path, encoding ?? 'utf8')
-            },
+          inventory: async options => {
+            const snapshot = await selection.inventory(options)
+            return { ...snapshot, candidates: snapshot.candidates.map(row => !FIXTURES.includes(row.name) ? row : {
+              ...row, async load(...args) {
+                loaderReads++
+                const pending = row.load(...args)
+                entered.resolve()
+                const [result] = await Promise.all([pending, gate.promise])
+                return result
+              },
+            }) }
           },
         })
         const engine = createApplyEngine({
@@ -209,13 +208,14 @@ function apply(ctx, config = {}) {
 
         // The in-flight read: handed off under revision 3 (fixture-b selected),
         // suspended mid-read, then the removal commits.
-        readArmed = true
-        readEntered = false
-        readGate = new Promise(resolve => { releaseRead = resolve })
         const inFlightRead = gatedProvider.get(candidateB, lookup)
-        while (!readEntered) await new Promise(resolve => setImmediate(resolve))
-        const removal = await engine.apply(authSession, { requestId: 'apply-tx-4', expectedRevision: 3, selection: { skills: [], mcpServers: [] } })
-        releaseRead()
+        let timer, removal
+        try {
+          await Promise.race([entered.promise, new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('No selected Skill body handoff')), 6000)
+          })])
+          removal = await engine.apply(authSession, { requestId: 'apply-tx-4', expectedRevision: 3, selection: { skills: [], mcpServers: [] } })
+        } finally { clearTimeout(timer); gate.resolve() }
         const inFlightServed = (await inFlightRead) !== undefined
 
         // A not-handed-off read after the removal: undefined, and the loader

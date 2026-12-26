@@ -1,4 +1,5 @@
 import { validRequest, validReply } from './skill-source-contract.js'
+import { scan, load } from './skill-source-files.js'
 import { parseFrontmatter } from './frontmatter.js'
 import { constants, open, access, lstat, realpath, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -87,6 +88,8 @@ async function supplemental(root, name) {
 }
 
 function probe(input) {
+  if (input.op === 'scan') return scan(input)
+  if (input.op === 'load') return load(input)
   if (input.op === 'supplemental') return supplemental(input.root, input.name)
   if (input.op === 'directory') return directory(input.root)
   if (input.op === 'alias') return workspace(input.root, true)
@@ -101,7 +104,10 @@ lifetime.on('error', stop).on('exit', stop)
 await once(lifetime, 'message')
 process.stdin.on('end', stop).on('error', stop)
 process.stdout.on('error', stop)
+let busy = false
 frames(process.stdin, async request => {
+  if (busy) return stop()
+  busy = true
   const { id, ...input } = request
   if (!Number.isSafeInteger(id) || !validRequest(input)) return stop()
   try {
@@ -109,4 +115,5 @@ frames(process.stdin, async request => {
     if (!validReply(input, value)) throw new Error('invalid')
     process.stdout.write(encode({ id, ok: true, value }))
   } catch { process.stdout.write(encode({ id, ok: false })) }
+  finally { busy = false }
 }, stop)
