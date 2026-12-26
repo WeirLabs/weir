@@ -43,6 +43,7 @@ export function validateSkillSelection(identities) {
  */
 export function createSkillSelectionProvider({ control, readSelection, inventory, denials = () => [], active = () => true }) {
   const states = new Map()
+  const issued = new WeakMap()
   const readers = { active: 0, max: 32 }
   let emitting = false
   let scheduled
@@ -74,6 +75,7 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
     // A pinned resume failure keeps the menu empty (task 5.3): never fall
     // back to a non-empty list while the note stands.
     if (state.note) return { candidates: denials(), complete: false }
+    if (state.result && state.officeCurrent?.() === false) clear(state)
     if (state.result) return state.result
     if (state.pending) return state.pending
     // Keep all readers on one promise across skills/change and Apply. Never
@@ -94,7 +96,8 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
           const selected = new Set(selection.identities.map(skillIdentityKey))
           const matches = snapshot.candidates.filter(candidate => candidate.status === 'parsed' && selected.has(skillIdentityKey(candidate.identity)))
           // Missing, ambiguous or stale inventory cannot authorize a substitute.
-          if (!snapshot.complete || matches.length !== selected.size || new Set(matches.map(c => skillIdentityKey(c.identity))).size !== matches.length) {
+          const complete = snapshot.complete || (snapshot.localComplete && selection.identities.every(row => row.name !== 'office'))
+          if (!complete || matches.length !== selected.size || new Set(matches.map(c => skillIdentityKey(c.identity))).size !== matches.length) {
             throw new Error('Selected skill inventory is missing, ambiguous or incomplete')
           }
           // The candidates this provider returns ARE the session's effective
@@ -102,7 +105,12 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
           // the /capabilities receipt and manager rows can tell a selected match
           // from an office denial placeholder (which never carries it).
           state.grants = new Map(matches.map(candidate => [skillIdentityKey(candidate.identity), candidate]))
-          const candidates = [...matches.map(({ load, ...candidate }) => ({ ...candidate, provider: SELECTION_PROVIDER, selected: true })),
+          state.officeCurrent = matches.find(row => row.current)?.current
+          const candidates = [...matches.map(({ load, current, ...candidate }) => {
+            const view = { ...candidate, provider: SELECTION_PROVIDER, selected: true }
+            if (current) issued.set(view, { state, current, selection: state.selected })
+            return view
+          }),
             ...denials().filter(candidate => !matches.some(match => match.name === candidate.name))]
           state.error = null
           state.failure = null
@@ -176,6 +184,10 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
         if (!result.complete || epoch !== state.epoch || disposed || !active(options.scope)) return undefined
         const current = state.grants?.get(skillIdentityKey(candidate.identity))
         if (!current?.load || options.signal?.aborted) return undefined
+        if (current.current) {
+          const origin = issued.get(candidate)
+          if (origin?.state !== state || origin.selection !== state.selected || !origin.current() || !current.current()) return undefined
+        }
         const context = contextFor(state, until)
         if (options.signal) context.signal = AbortSignal.any([context.signal, options.signal])
         const loaded = await current.load(options, context)

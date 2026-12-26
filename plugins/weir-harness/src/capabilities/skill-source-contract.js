@@ -23,6 +23,7 @@ function validRow(row) {
 const path = value => typeof value === 'string' && value.length <= 4096 && isAbsolute(value) && !value.includes('\0')
 
 export function validRequest(input) {
+  if (input?.op === 'office') return exact(input, ['op', 'root']) && validRoot(input.root)
   if (exact(input, ['op', 'root', 'base', 'leaf', 'nested', 'path', 'digest', 'name']) && input.op === 'load') {
     return validRoot(input.root) && validRoot(input.base) && validRoot(input.path) && validLeaf(input.leaf) &&
       typeof input.nested === 'boolean' && (input.nested || input.leaf.endsWith('.md')) && digest(input.digest) && name(input.name)
@@ -37,6 +38,8 @@ export function validRequest(input) {
 }
 
 export function validReply(input, value) {
+  if (input.op === 'office') return exact(value, ['digest', 'length']) && digest(value.digest) &&
+    Number.isSafeInteger(value.length) && value.length > 0 && value.length <= MAX_FILE
   if (input.op === 'load') return exact(value, ['name', 'content']) && value.name === input.name &&
     typeof value.content === 'string' && Buffer.byteLength(value.content) <= MAX_FILE
   if (input.op === 'scan') return (exact(value, ['missing']) && value.missing === true) ||

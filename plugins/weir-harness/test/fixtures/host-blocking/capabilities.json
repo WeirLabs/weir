@@ -1,7 +1,6 @@
 [
   "src/capabilities/lifecycle-snapshot.js captureInherited fs.readSync store . readSync ( unit )",
   "src/capabilities/preset-package-install.js ensureDir open-loop while ( ! ( await exists ( current ) ) ) { missing . push ( current ) const parent = dirname ( current ) if ( parent === current ) break current = parent }",
-  "src/capabilities/skill-office-adapter.js isOfficialOfficeSkillIdentity fs.realpathSync realpathSync ( locator )",
   "src/capabilities/skill-selection-plugin.js persistedSessionCwd fs.existsSync existsSync ( plainPath )",
   "src/capabilities/skill-selection-plugin.js persistedSessionCwd fs.existsSync existsSync ( zstdPath )",
   "src/capabilities/skill-selection-plugin.js persistedSessionCwd fs.readFileSync readFileSync ( plainPath , 'utf8' )",

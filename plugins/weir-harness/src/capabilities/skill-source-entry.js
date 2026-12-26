@@ -1,5 +1,5 @@
 import { validRequest, validReply } from './skill-source-contract.js'
-import { scan, load, supplemental } from './skill-source-files.js'
+import { scan, load, supplemental, office } from './skill-source-files.js'
 import { constants, access, lstat, realpath, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { Worker } from 'node:worker_threads'
@@ -64,6 +64,7 @@ async function directory(root) {
 }
 
 function probe(input) {
+  if (input.op === 'office') return office(input.root)
   if (input.op === 'scan') return scan(input)
   if (input.op === 'load') return load(input)
   if (input.op === 'supplemental') return supplemental(input.root, input.name)

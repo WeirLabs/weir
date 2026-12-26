@@ -10,7 +10,7 @@ import { discoverSkillInventory, resolveSkillRoots } from './skill-inventory.js'
 import { createSkillScanPathRegistry } from './skill-scan-path-registry.js'
 import { createSkillSelectionProvider } from './skill-selection-provider.js'
 import { assertBuiltinSkillMigration } from './skill-builtin-migration.js'
-import { createOfficeAdapter, DOCUMENT_TOOL_NAMES, isOfficialOfficeSkillIdentity, officeDenials } from './skill-office-adapter.js'
+import { createOfficeAdapter, DOCUMENT_TOOL_NAMES, officeDelivery, officeDenials } from './skill-office-adapter.js'
 import { createPresetInvalidation, emitPresetSelected } from './preset-invalidation.js'
 import { createLifecycleSnapshots } from './lifecycle-snapshot.js'
 import { lifecycleFeedRegistry } from './lifecycle-feed.js'
@@ -73,6 +73,12 @@ export function createSkillSelectionPlugin(dependencies = {}) {
     let initialReports = new Map()
     let lifecycle = null
     let preparation
+    const anchor = ctx.get?.('profileContext')?.installAnchor
+    // Only the installation-backed adapter can issue delivery evidence.
+    const delivery = anchor && !dependencies.office ? officeDelivery(ctx, agent => lifecycle?.snapshotFor?.(agent.session?.id, agent), agent => {
+      if (agent) syncDocumentTools(agent)
+      else for (const owner of docMasks.keys()) syncDocumentTools(owner)
+    }) : undefined
     const isConnectorsMode = () => isConnectorsModeActive(ctx)
     async function resolveMcpInventory() {
       if (!isConnectorsMode()) return createMcpRegistry({ store: storeFor() }).read()
@@ -130,7 +136,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           if (snapshot.roots.some(row => row.root.scope === 'weir-builtin' && !row.complete)) return snapshot
           return assertBuiltinSkillMigration(snapshot)
         })
-        const office = dependencies.office ?? createOfficeAdapter(ctx.skills, machineId)
+        const office = dependencies.office ?? createOfficeAdapter(ctx.skills, machineId, anchor, delivery)
         const contexts = new Map()
         inventory = async (options, previous, context = {}) => {
           const key = JSON.stringify([options.scope?.session?.id, options.cwd])
@@ -141,19 +147,24 @@ export function createSkillSelectionPlugin(dependencies = {}) {
             contexts.set(key, owner)
           }
           const signals = [control.signal, context.signal].filter(Boolean)
+          const budget = { owner, signal: AbortSignal.any(signals), until: context.until ?? performance.now() + 5000 }
           let local
           try {
-            local = await filesystem(options, previous, {
-              owner, signal: AbortSignal.any(signals), until: context.until ?? performance.now() + 5000,
-            })
+            local = await filesystem(options, previous, budget)
           } finally { if (!context.owner && !--owner.users) contexts.delete(key) }
           control.signal?.throwIfAborted()
           context.signal?.throwIfAborted()
           // A management scan may be the first observer of a failed root.
           // Drop cached grants before joining these rows to the effective view.
           if (!previous && !context.providerRead && !local.complete) provider?.refreshSession(options.scope?.session?.id)
-          const bundled = await office(options)
-          return { ...local, complete: local.complete && bundled.complete, candidates: [...local.candidates, ...bundled.candidates] }
+          let bundled
+          try { bundled = await office(options, undefined, budget) }
+          catch { bundled = { complete: false, candidates: [] } }
+          if (!bundled.complete) {
+            bundled.candidates = [{ status: 'unparsed', entryName: 'office', reason: 'unreadable', root: { scope: 'custom', source: 'dsh-office' } }]
+            if (!context.providerRead) provider?.refreshSession(options.scope?.session?.id)
+          }
+          return { ...local, localComplete: local.complete, complete: local.complete && bundled.complete, candidates: [...local.candidates, ...bundled.candidates] }
         }
         initialReports = new Map()
         /**
@@ -188,7 +199,8 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           let complete = true
           if (usesBuiltinBaseline(defaultsRecord)) {
             const snapshot = await inventory(options, undefined, context)
-            complete = snapshot?.complete !== false
+            // An optional Office failure cannot affect the builtin-only baseline.
+            complete = snapshot.complete || (snapshot.localComplete && !(config.baselineScopes ?? []).includes('custom'))
             // Baseline scopes are row-configurable (default builtin-only);
             // the weir-creative preset adds 'custom' for its fused skills.
             builtinIdentities = baselineSkillIdentities(snapshot?.candidates, config.baselineScopes)
@@ -291,14 +303,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
     // skills/change is global; only reconcile agents created in THIS preset.
     // A null mask tracks an authorized agent so revocation can re-mask it.
     const docMasks = new Map()
-    const hasOfficialOffice = agent => {
-      if (!agent?.session?.id) return false
-      const snap = lifecycle?.snapshotFor?.(agent.session.id, agent)
-      if (snap?.state !== 'ready') return false
-      const skills = provider?.acceptedSelection({ scope: agent, cwd: agent.session.header?.cwd })
-        ?? snap.skills
-      return Array.isArray(skills) && skills.some(skill => isOfficialOfficeSkillIdentity(skill, machineId))
-    }
+    const hasOfficialOffice = agent => docMasks.has(agent) && delivery?.allowed(agent)
     const syncDocumentTools = (agent) => {
       if (!agent?.session?.id || typeof agent.ctx?.tools?.restrict !== 'function') return
       const current = docMasks.get(agent)
@@ -309,7 +314,12 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         docMasks.set(agent, agent.ctx.tools.restrict({ deny: [...DOCUMENT_TOOL_NAMES] }))
       }
     }
-    ctx.on?.('agent/created', ({ agent }) => { syncDocumentTools(agent) })
+    ctx.on?.('agent/created', ({ agent }) => {
+      for (const owner of docMasks.keys()) {
+        if (owner !== agent && owner.session.id === agent?.session?.id) syncDocumentTools(owner)
+      }
+      syncDocumentTools(agent)
+    })
     ctx.on?.('agent/disposed', ({ agent }) => { docMasks.get(agent)?.(); docMasks.delete(agent) })
     ctx.on?.('skills/change', () => {
       for (const agent of docMasks.keys()) syncDocumentTools(agent)
@@ -320,7 +330,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
     }, 'weir-document-masks')
     ctx.get?.('tools')?.guard?.((exec) => {
       if (!DOCUMENT_TOOL_NAMES.includes(exec?.name)) return
-      if (!hasOfficialOffice(exec.agent)) return `Tool "${exec.name}" requires the official bundled "office" skill to be selected for this session.`
+      if (!hasOfficialOffice(exec.agent)) return `Tool "${exec.name}" requires the official bundled "office" skill to be selected and loaded for this session.`
     })
     // Task 12.4: the shared apply engine and the model-facing removal
     // notifier. The engine's accepted deltas queue into the notifier; the
@@ -701,8 +711,8 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         if (outcome === 'injection-failed' || outcome === 'clear-failed') {
           ctx.logger?.warn?.(`selection notification delivery: ${outcome}`)
         }
-        return next()
-      })
+        return delivery ? delivery.preStep({ agent, messages, signal }, next) : next()
+      }, { prepend: true })
     } catch (cause) {
       ctx.logger?.warn?.(`selection notification pre-step registration failed: ${cause instanceof Error ? cause.message : String(cause)}`)
     }

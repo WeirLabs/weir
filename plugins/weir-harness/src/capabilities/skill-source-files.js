@@ -20,9 +20,12 @@ function requireSame(a, b) {
 const archive = process.versions.electron && process.resourcesPath && join(process.resourcesPath, 'app.asar')
 const preset = archive && join(archive, 'dsh/node_modules/@deepseek-ai/dsh-agent-preset/skills')
 const members = ['dsh-doc', 'dsh-upgrade-plugin']
+const packages = archive && join(archive, 'dsh/node_modules/@deepseek-ai')
+const archived = root => Boolean(archive && (root === preset || root === packages))
+const officeFiles = ['dsh/package.json', 'dsh-skill-office/package.json', 'dsh-skill-office/assets/office/SKILL.md']
 let pinned
 async function rootInfo(root) {
-  if (root !== preset) return info(root)
+  if (!archived(root)) return info(root)
   const physical = createRequire(import.meta.url)('original-fs').promises
   const current = await physical.lstat(archive, { bigint: true })
   if (!current.isFile() || await physical.realpath(archive) !== archive || await realpath(root) !== root ||
@@ -32,8 +35,9 @@ async function rootInfo(root) {
   return current
 }
 
-async function memberInfo(file) {
-  if (!members.some(name => file === join(preset, name, 'SKILL.md'))) throw new Error('changed')
+async function memberInfo(root, file) {
+  if (root === preset ? !members.some(name => file === join(preset, name, 'SKILL.md'))
+    : !officeFiles.some(path => file === join(packages, path))) throw new Error('changed')
   const physical = createRequire(import.meta.url)('original-fs').promises
   try {
     await physical.lstat(archive + '.unpacked' + file.slice(archive.length))
@@ -46,7 +50,7 @@ async function memberInfo(file) {
 async function readSource(root, file, budget, expected = undefined) {
   const path = await realpath(file)
   if (expected && expected.path !== path) throw new Error('changed')
-  const before = root === preset ? await memberInfo(file) : await info(path)
+  const before = archived(root) ? await memberInfo(root, file) : await info(path)
   if (!before.isFile()) throw new Error('not-regular')
   if (before.size > MAX_FILE || before.size > budget.left) throw new Error('too-large')
   const size = Number(before.size)
@@ -55,7 +59,7 @@ async function readSource(root, file, budget, expected = undefined) {
   try {
     const opened = await handle.stat({ bigint: true })
     if (!opened.isFile() || opened.size !== before.size) throw new Error('changed')
-    if (root !== preset) requireSame(before, opened)
+    if (!archived(root)) requireSame(before, opened)
     const buffer = Buffer.alloc(size + 1)
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
     if (bytesRead !== size) throw new Error('changed')
@@ -63,8 +67,8 @@ async function readSource(root, file, budget, expected = undefined) {
     const digest = createHash('sha256').update(bytes).digest('hex')
     if (expected?.digest !== undefined && expected.digest !== digest) throw new Error('changed')
     requireSame(opened, await handle.stat({ bigint: true }))
-    if (root === preset) {
-      const after = await memberInfo(file)
+    if (archived(root)) {
+      const after = await memberInfo(root, file)
       if (!after.isFile() || after.size !== before.size) throw new Error('changed')
     } else requireSame(before, await info(file))
     if (path !== await realpath(file)) throw new Error('changed')
@@ -72,6 +76,25 @@ async function readSource(root, file, budget, expected = undefined) {
   } finally { await handle.close() }
 }
 
+// Verify both package manifests and the exact installed asset, not a provider-supplied path.
+export async function office(root) {
+  if (await realpath(root) !== root || (!archived(root) && /\.asar(?:[\\/]|$)/i.test(root))) throw new Error('changed')
+  const before = await rootInfo(root)
+  const budget = { left: MAX_FILE }
+  const read = async index => {
+    const path = join(root, officeFiles[index])
+    const { bytes } = await readSource(root, path, budget, { path })
+    return new TextDecoder('utf8', { fatal: true }).decode(bytes)
+  }
+  if (JSON.parse(await read(0)).name !== '@deepseek-ai/dsh' ||
+      JSON.parse(await read(1)).name !== '@deepseek-ai/dsh-skill-office') throw new Error('changed')
+  const text = await read(2)
+  requireSame(before, await rootInfo(root))
+  const header = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/u.exec(text)
+  if (!header) throw new Error('invalid-frontmatter')
+  const body = text.slice(header[0].length).trim()
+  return { digest: createHash('sha256').update(body).digest('hex'), length: body.length }
+}
 async function readSkill(root, file, budget, expected = undefined) {
   const { path, digest, bytes } = await readSource(root, file, budget, expected)
   const text = new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(bytes)
