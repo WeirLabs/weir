@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { runtimeBlackboard, resolveDurableRoot } from '../../weir-harness/src/blackboard/durable.js'
 import { createBlackboardRemoteService } from '../../weir-harness/src/blackboard/remote.js'
-import { createBlackboardStorage } from '../../weir-harness/src/blackboard/storage.js'
+import { readFile } from 'node:fs/promises'
 
 export function installBlackboardColdProbe(ctx, tap) {
   const phase = process.env.WEIR_IT_BB_PHASE
@@ -12,12 +12,19 @@ export function installBlackboardColdProbe(ctx, tap) {
   ctx.on('agent/pre-step', async ({ agent }, next) => {
     if (seen.has(agent.id)) return next()
     seen.add(agent.id)
-    const home = ctx.get('profileContext').home
-    const storage = createBlackboardStorage({ home })
+    // Only this isolated acceptance listener waits. Do not call a tool,
+    // resolveDurableRoot or ensure: those would materialize the missing board.
+    const { storage } = runtimeBlackboard(ctx)
+    const deadline = performance.now() + 5000
     const where = await storage.locate(agent.id, agent.session.header.cwd)
-    // Observe before any board tool is called: this must be created by product
-    // agent/created/catch-up, not by the test's first blackboard access.
-    const record = JSON.parse(readFileSync(where.file, 'utf8'))
+    let record
+    for (let attempt = 0; attempt < 200 && performance.now() < deadline; attempt++) {
+      try { record = JSON.parse(await readFile(where.file, 'utf8')); break } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+        await new Promise(resolve => setTimeout(resolve, 25))
+      }
+    }
+    if (record?.rootSessionId !== agent.id) throw new Error('blackboard publication not observed')
     tap({ kind: 'blackboard-before-access', phase, id: agent.id, entries: record.entries })
     return next()
   })

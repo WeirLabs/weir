@@ -34,6 +34,7 @@ async function fixture(t) {
   kernel.bind(SOURCE, cwd)
   const runtime = { storage, kernel, flushed: new WeakSet() }
   t.after(async () => {
+    runtime.forkSources?.clear()
     await kernel.clearRuntime(SOURCE)
     await kernel.clearRuntime(CHILD).catch(() => {})
     await fs.rm(home, { recursive: true, force: true })
@@ -480,4 +481,65 @@ test('dispose unships both service patches and stops capturing', async t => {
   // What the host's own calls reach afterwards is its own prototype methods.
   assert.equal(host.unwrap(host.controller.fork), host.controllerProto.fork)
   assert.equal(host.unwrap(host.agents.create), host.agentsProto.create)
+})
+
+test('creation fixes the fork snapshot before delayed flush and immediate source mutations', async t => {
+  const f = await fixture(t)
+  await f.kernel.write(SOURCE, entry(SOURCE, 'before'))
+  await f.kernel.apply(SOURCE, entry(SOURCE, 'before'))
+  await f.session(CHILD, { isSeeded: true })
+  const gate = Promise.withResolvers()
+  const agent = { id: CHILD, session: { header: { id: CHILD, cwd: f.cwd, isSeeded: true } } }
+  const services = { agents: { get: () => agent }, sessionPersistence: { stat: () => gate.promise }, sessions: { flush: () => true } }
+  let preparing
+  const host = serviceHost({ onCreate() {
+    preparing = resolveDurableRoot({ get: name => services[name] }, agent, f.runtime)
+  } })
+  t.after(installForkProvenance(host.ctx(), f.runtime))
+  await host.controller.fork({ sessionId: SOURCE })
+  const captured = f.runtime.forkSources.size
+  const later = f.kernel.write(SOURCE, entry(SOURCE, 'after'))
+  await tick()
+  gate.resolve(true)
+  await Promise.all([later, preparing])
+  assert.deepEqual((await f.kernel.entriesOf(CHILD)).map(row => row.key), ['before'])
+  assert.deepEqual(await f.kernel.tokensOf(CHILD), [])
+  assert.equal(captured, 0)
+})
+
+test('concurrent root resolution shares the captured seed until the child is ready', async t => {
+  const f = await fixture(t)
+  await f.kernel.write(SOURCE, entry(SOURCE, 'one'))
+  await f.session(CHILD, { isSeeded: true })
+  const host = serviceHost()
+  t.after(installForkProvenance(host.ctx(), f.runtime))
+  await host.controller.fork({ sessionId: SOURCE })
+  const agent = { id: CHILD, session: { header: { id: CHILD, cwd: f.cwd, isSeeded: true } } }
+  const gate = Promise.withResolvers()
+  let count = 0
+  const services = { agents: { get: () => agent }, sessionPersistence: { stat: () => ++count === 1 ? gate.promise : true }, sessions: { flush: () => true } }
+  const resolve = () => resolveDurableRoot({ get: name => services[name] }, agent, f.runtime)
+  const first = resolve(), second = resolve()
+  await tick()
+  gate.resolve(true)
+  await Promise.all([first, second])
+  assert.equal(count, 1)
+  assert.deepEqual((await f.kernel.entriesOf(CHILD)).map(row => row.key), ['one'])
+})
+
+test('direct admission reserves the target until the seed is visible', async t => {
+  const f = await fixture(t)
+  await f.kernel.write(SOURCE, entry(SOURCE, 'before'))
+  await f.session(CHILD, { isSeeded: true })
+  const gate = Promise.withResolvers()
+  const agent = { id: CHILD, session: { header: { id: CHILD, cwd: f.cwd, isSeeded: true } } }
+  const services = { agents: { get: () => agent }, sessionPersistence: { stat: () => gate.promise }, sessions: { flush: () => true } }
+  const host = serviceHost()
+  t.after(installForkProvenance(host.ctx(), f.runtime))
+  await host.controller.fork({ sessionId: SOURCE })
+  const ready = resolveDurableRoot({ get: name => services[name] }, agent, f.runtime)
+  const early = f.kernel.list(CHILD)
+  try { await Promise.race([early, new Promise(resolve => setTimeout(resolve, 200))]) } finally { gate.resolve(true) }
+  await ready
+  assert.deepEqual((await early).entries.map(row => row.key), ['before'])
 })

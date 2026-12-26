@@ -27,9 +27,6 @@ import { AUDIT_TYPES } from '../shared/audit.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
 import { includeConditionalTools } from '../shared/conditional-tools.js'
 import { isRecord } from '../shared/tool-arguments.js'
-import { constants } from 'node:fs'
-import { open } from 'node:fs/promises'
-import { trusted, decodeRecord } from './storage.js'
 import { registerStatusProbe } from '../status/bridge.js'
 
 const name = 'weir-blackboard'
@@ -285,18 +282,18 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
     // (./notify.js). A delivery failure must never break arbitration.
     // A subscribed child between turns has no live agent AND no live session
     // registry entry (the runtime drops both at the turn boundary), so the
-    // parent lookup falls back to the durable session header via sessionQuery
-    // (the same seam the supervision rebuild uses).
+    // parent lookup falls back to the bounded durable header.
+    const coldHeader = async (id, deadline = performance.now() + 5000) => {
+      if (runtime) return (await runtime.storage.locate(id, undefined, { timeoutMs: deadline - performance.now() })).header
+      return (await ctx.get?.('sessionQuery')?.readSession?.(id))?.session
+    }
     const parentOf = async (childId) => {
       try {
         const live = ctx.get?.('sessions')?.get?.(childId)
         if (typeof live?.header?.parentSession === 'string' && live.header.parentSession.length > 0) return live.header.parentSession
       } catch { /* fall through to the durable lookup */ }
       try {
-        // readSession returns { session, events } — the session record IS the
-        // durable header (id, parentSession, delegationDepth, ...).
-        const read = await ctx.get?.('sessionQuery')?.readSession?.(childId)
-        if (typeof read?.session?.parentSession === 'string' && read.session.parentSession.length > 0) return read.session.parentSession
+        return (await coldHeader(childId))?.parentSession ?? undefined
       } catch { /* an unreadable child log yields no parent */ }
       return undefined
     }
@@ -422,16 +419,14 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
      * @returns {Promise<string>}
      */
     const rootOf = async (sessionId) => {
+      const deadline = performance.now() + 5000
       const headerOf = async (/** @type {string} */ id) => {
         try {
           const live = ctx.get?.('sessions')?.get?.(id)
           if (live?.header && typeof live.header === 'object') return live.header
         } catch { /* fall through to the durable lookup */ }
         try {
-          // readSession returns { session, events } — the session record IS
-          // the durable header (id, parentSession, delegationDepth, ...).
-          const read = await ctx.get?.('sessionQuery')?.readSession?.(id)
-          if (read?.session && typeof read.session === 'object') return read.session
+          return await coldHeader(id, deadline)
         } catch { /* an unreadable log yields no header */ }
         return undefined
       }
@@ -450,11 +445,13 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
     }
 
     const call = (exec, action) => {
-      if (lifecycle) return lifecycle.run(exec?.agent, root => { exec?.signal?.throwIfAborted?.(); return action(root) })
+      if (lifecycle) return lifecycle.run(exec?.agent, action, exec?.signal)
       const id = boardOf(exec?.agent)
       const run = root => { exec?.signal?.throwIfAborted?.(); return action(root) }
       return id instanceof Promise ? id.then(run) : run(id)
     }
+    const mounted = operation => lifecycle && !lifecycle.active()
+      ? Promise.reject(new Error('blackboard: mount inactive')) : operation()
     const service = Object.freeze({
       list: (/** @type {any} */ exec, /** @type {any} */ filter) => call(exec, id => kernelInstance.list(id, filter ?? {})),
       read: (/** @type {any} */ exec, /** @type {any} */ keys) => call(exec, id => kernelInstance.read(id, keys)),
@@ -463,11 +460,11 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
       deleteKey: (/** @type {any} */ exec, /** @type {any} */ key) => call(exec, id => kernelInstance.deleteKey(id, { holderId: exec?.agent?.id, key })),
       markPromoted: (/** @type {any} */ exec, /** @type {any} */ payload) => call(exec, id => kernelInstance.markPromoted(id, { key: payload.key, destination: payload.destination })),
       boardOf,
-      entriesOf: (/** @type {string} */ boardId) => kernelInstance.entriesOf(boardId),
-      tokensOf: (/** @type {string} */ boardId) => kernelInstance.tokensOf(boardId),
-      subscriptionsOf: (/** @type {string} */ boardId) => kernelInstance.subscriptionsOf(boardId),
-      releaseHolder: (/** @type {string} */ holderId) => kernelInstance.releaseHolder(holderId),
-      dropBoard: (/** @type {string} */ boardId) => runtime ? kernelInstance.clearRuntime(boardId) : kernelInstance.dropBoard(boardId),
+      entriesOf: (/** @type {string} */ boardId) => lifecycle ? lifecycle.entriesOf(boardId) : kernelInstance.entriesOf(boardId),
+      tokensOf: (/** @type {string} */ boardId) => mounted(() => kernelInstance.tokensOf(boardId)),
+      subscriptionsOf: (/** @type {string} */ boardId) => mounted(() => kernelInstance.subscriptionsOf(boardId)),
+      releaseHolder: (/** @type {string} */ holderId) => mounted(() => kernelInstance.releaseHolder(holderId)),
+      dropBoard: (/** @type {string} */ boardId) => mounted(() => runtime ? kernelInstance.clearRuntime(boardId) : kernelInstance.dropBoard(boardId)),
     })
     ctx.reflect.provide('weirBlackboard', service)
 
@@ -504,6 +501,7 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
     // child, and its tokens die with it. TTL stays the backstop for abnormal
     // deaths. The record rides the audit-channel shape (time/session/type/data).
     const offTerminate = ctx.on('weir/supervision/terminate', (/** @type {any} */ record) => {
+      if (lifecycle && !lifecycle.active()) return
       const childId = record?.data?.childId
       if (typeof childId === 'string' && childId.length > 0) {
         void Promise.resolve(service.releaseHolder(childId)).catch(error => ctx.logger?.warn?.(String(error)))
@@ -513,6 +511,7 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
     // An agent that is gone can never write again: release its tokens. The
     // durable board outlives the Agent; no lifecycle callback deletes it.
     const offDisposed = ctx.on('agent/disposed', (/** @type {any} */ { agent }) => {
+      if (lifecycle && !lifecycle.active()) return
       const id = agent?.id
       if (typeof id !== 'string' || id.length === 0) return
       const depth = agent?.session?.header?.delegationDepth ?? 0
@@ -525,25 +524,24 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
       // releases that holder's subscriptions, never another child's tokens.
       if (depth === 0) void Promise.resolve(kernelInstance.unsubscribeHolder(id)).catch(error => ctx.logger?.warn?.(String(error)))
     })
-    const ensureRoot = async ({ agent }) => {
+    const preparing = new WeakSet()
+    const ensureRoot = ({ agent }) => {
       if (!runtime || (agent?.session?.header?.delegationDepth ?? 0) !== 0) return
-      try { await boardOf(agent) } catch (error) { ctx.logger?.warn?.(`blackboard initialization failed: ${String(error)}`) }
+      if (!agent || preparing.has(agent)) return
+      preparing.add(agent)
+      void Promise.resolve(boardOf(agent)).finally(() => preparing.delete(agent)).catch(() => {
+        ctx.logger?.warn?.('blackboard initialization failed')
+      })
     }
     const offCreated = ctx.on('agent/created', ensureRoot)
     if (runtime) for (const agent of ctx.get?.('agents')?.list?.() ?? []) void ensureRoot({ agent })
     const offStatusProbe = registerStatusProbe('blackboard', async ({ agent, session, sessionId }) => {
       if (!session || isDelegatedChild({ agent: agent ?? { session } })) return null
       if (!runtime) return { entryCount: (await kernelInstance.entriesOf(sessionId)).length }
-      if (runtime.members.get(sessionId)?.agent !== agent || !agent) return null
-      // Durable kernel reads are writer transactions. Read the existing
-      // sidecar directly without ensure, migration, or a writer claim.
-      const { file } = await runtime.storage.locate(sessionId, session.header?.cwd)
-      if (!await trusted(file, 'file', true)) return { entryCount: 0 }
-      const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
-      try {
-        if (!(await handle.stat()).isFile()) return null
-        return { entryCount: decodeRecord(await handle.readFile('utf8'), sessionId).entries.length }
-      } finally { await handle.close() }
+      const member = runtime.members.get(sessionId)
+      if (!member?.ready || !agent || member.agent !== agent || agent.session !== session) return null
+      const entryCount = await runtime.storage.count(sessionId, session.header?.cwd)
+      return runtime.members.get(sessionId) === member && ctx.get?.('agents')?.get?.(sessionId) === agent ? { entryCount } : null
     })
     return () => {
       offStatusProbe()
