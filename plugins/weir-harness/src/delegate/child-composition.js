@@ -242,9 +242,11 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       const toolFilter = receipt.readOnly && !liveRobash?.enabled
         ? { allow: receipt.toolFilter.allow.filter((name) => name !== 'bash' && name !== 'pwsh') }
         : receipt.toolFilter
+      // Keep the existing synchronous lane restriction window. Optional
+      // private text must never delay or substitute for this admission floor.
+      if (receipt.worktree || receipt.readOnly) apply(agent, { toolFilter })
       const restoreComposition = () => {
-        // Install the mandatory tool restrictions before yielding for optional text.
-        apply(agent, { toolFilter })
+        if (!receipt.worktree && !receipt.readOnly) apply(agent, { toolFilter })
         const persona = slice => {
           authorize()
           apply(agent, { persona: withTasteSlice(receipt.persona, slice) })
