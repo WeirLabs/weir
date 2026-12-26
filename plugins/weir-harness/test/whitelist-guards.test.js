@@ -43,12 +43,139 @@ test('a takeover replaces all five defaults; only explicit additions survive in 
   const file = path()
   write(file, 'probe', 'blocked')
   const { main, child, settings } = mount(t, { robashDefaultsPath: file, robashAllow: '["extra"]' }, { readOnlyBash: { allow: ['row'] } })
-  await t.waitFor(() => settings.get('robash').defaults?.robashAllow.includes('probe'))
+  await t.waitFor(() => assert.ok(settings.get('robash').defaults?.robashAllow.includes('probe')))
   for (const accepts of [main, child()]) {
     for (const name of ['probe', 'row', 'extra', 'git status']) assert.equal(accepts(name), true, name)
     for (const name of ['ls', 'blocked', 'git log']) assert.equal(accepts(name), false, name)
     assert.equal(accepts('get-content', 'pwsh'), true)
     assert.equal(accepts('Get-Date', 'pwsh'), false)
     assert.equal(accepts('git log', 'pwsh'), false)
+  }
+})
+
+test('activation, first explicit reload and path changes shut the gate until the new version arrives', async t => {
+  const file = path(), other = path()
+  write(file, 'old')
+  write(other, 'third')
+  const config = { robashDefaultsPath: file, robashAllow: '["extra"]' }
+  const { main, settings, update } = mount(t, config)
+  assert.equal(main('old'), false)
+  assert.equal(main('extra'), false)
+  assert.equal(main('git branch'), false)
+  await t.waitFor(() => assert.ok(main('old')))
+  write(file, 'new')
+  update()
+  assert.equal(main('old'), true)
+  config.robashDefaultsReload = 1
+  update()
+  assert.equal(main('old'), false)
+  assert.equal(main('new'), false)
+  await t.waitFor(() => assert.ok(main('new')))
+  config.robashDefaultsPath = other
+  assert.equal(main('new'), false, 'changed ref invalidates even before notification')
+  update()
+  assert.equal(main('third'), false)
+  await t.waitFor(() => assert.ok(main('third')))
+  assert.equal(main('new'), false)
+  assert.throws(() => settings.get('robash').defaults.robashAllow.push('forged'))
+  assert.throws(() => settings.get('robash').allow.push('forged'))
+  assert.equal(main('forged'), false)
+})
+
+// Interpose only at the OS process boundary, keeping the actual fixed entry,
+// file I/O, scheduler, JSON transport and settings publication in play.
+test('one in-flight read per version; a late helper response cannot publish after a switch', async t => {
+  const cp = (await import('node:child_process')).default
+  const { syncBuiltinESMExports } = await import('node:module')
+  const original = cp.spawn, reads = []
+  const responses = []
+  let release
+  cp.spawn = function (exe, args, options) {
+    const child = original(exe, args, options)
+    if (!args[0].endsWith('whitelist-entry.js')) return child
+    const write = child.stdin.write.bind(child.stdin)
+    child.stdin.write = bytes => { reads.push(JSON.parse(bytes).path); return write(bytes) }
+    const emit = child.stdout.emit.bind(child.stdout)
+    child.stdout.emit = (event, ...data) => {
+      if (event === 'data') {
+        responses.push(JSON.parse(data[0]))
+        if (responses.length === 1) {
+          release = () => emit(event, ...data)
+          return true
+        }
+      }
+      return emit(event, ...data)
+    }
+    return child
+  }
+  syncBuiltinESMExports()
+  t.after(() => { cp.spawn = original; syncBuiltinESMExports() })
+  const first = path(), second = path()
+  write(first, 'old')
+  write(second, 'new')
+  const config = { robashDefaultsPath: first }
+  const { main, settings, update, warnings } = mount(t, config)
+  await t.waitFor(() => assert.ok(release))
+  assert.deepEqual(responses[0].tables.robashAllow, ['git', 'old'])
+  config.robashAllow = '["later"]'
+  for (let i = 0; i < 100; i++) {
+    update()
+    assert.equal(main('old'), false)
+    assert.equal(main('later'), false)
+    assert.equal(settings.get('todoDriver'), undefined)
+  }
+  await new Promise(resolve => setTimeout(resolve, 150))
+  assert.deepEqual(reads, [first])
+  config.robashDefaultsPath = second
+  update()
+  await t.waitFor(() => assert.ok(main('new')))
+  release()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(reads, [first, second])
+  assert.equal(main('old'), false)
+  assert.equal(main('later'), true)
+  assert.equal(main('new'), true)
+  assert.deepEqual(warnings, [])
+})
+
+test('an invalid table falls back independently; valid empty tables remain empty', async t => {
+  const file = path()
+  writeFileSync(file, JSON.stringify({ robashAllow: ['partial'], robashGitAllow: 1, robashPwshAllow: [], robashPwshDeny: [42] }))
+  const { main, settings, warnings } = mount(t, { robashDefaultsPath: file })
+  await t.waitFor(() => assert.ok(main('partial')))
+  const value = settings.get('robash')
+  assert.deepEqual(value.defaultsSource, {
+    robashAllow: 'file', robashGitAllow: 'fallback', robashDeny: 'fallback', robashPwshAllow: 'file', robashPwshDeny: 'fallback',
+  })
+  assert.deepEqual(value.defaults.robashGitAllow, FALLBACK_TABLES.robashGitAllow)
+  assert.deepEqual(value.defaults.robashPwshAllow, [])
+  assert.equal(main('ls'), false)
+  assert.equal(main('Get-Content', 'pwsh'), false)
+  assert.equal(warnings.length, 1)
+  assert.match(warnings[0], /robashGitAllow.*robashDeny.*robashPwshDeny/)
+  assert.ok(!warnings[0].includes(file))
+})
+
+test('missing, invalid UTF-8, malformed and oversized defaults never publish partial input or leak details', async t => {
+  const file = path()
+  const config = { robashDefaultsPath: file }
+  const { main, settings, warnings, update } = mount(t, config)
+  const contents = ['not JSON PRIVATE', '[]', 'null', '42', Buffer.from('{"robashAllow":["PRIVATE\xff"]}', 'binary'),
+    JSON.stringify({ robashAllow: ['PRIVATE'] }) + ' '.repeat(256 * 1024)]
+  for (let i = 0; i <= contents.length; i++) {
+    if (i) {
+      writeFileSync(file, contents[i - 1])
+      config.robashDefaultsReload = i
+      update()
+    }
+    await t.waitFor(() => assert.ok(main('ls')))
+    assert.equal(main('PRIVATE'), false)
+    assert.equal(main('rm'), false)
+    const policy = settings.get('robash')
+    assert.deepEqual(policy.defaults, FALLBACK_TABLES)
+    assert.ok(Object.values(policy.defaultsSource).every(source => source === 'fallback'))
+    assert.equal(warnings.length, i + 1)
+    assert.ok(!warnings[i].includes(file))
+    assert.doesNotMatch(warnings[i], /PRIVATE|SyntaxError|ENOENT/)
   }
 })

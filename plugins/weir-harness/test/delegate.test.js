@@ -13,7 +13,7 @@ import { resolveTargetRoute, rungResolves, snapshotProviders } from '../src/dele
 import { delegatePlan } from '../src/delegate/arguments.js'
 import { createDelegateTool, supervisedToolFilter, DELEGATE_DESCRIPTION } from '../src/delegate/tool.js'
 import { apply, readOnlyShellName } from '../src/delegate/index.js'
-import { readWhitelistDefaults } from '../src/delegate/whitelist-defaults.js'
+import { FALLBACK_TABLES } from '../src/delegate/whitelist-defaults.js'
 import { CHILD_DENY_TOOLS, CONTINUABLE_CONTRACT, WORKER_CONTRACT } from '../src/shared/child-scope.js'
 import { createHandlerRecorder, createSpawnHarness } from './helpers/spawn-harness.js'
 import { DOCTRINE_SECTION_ORDER } from '../src/core/doctrine.js'
@@ -31,7 +31,7 @@ import {
 // row). A stub that omitted them would test a state the product cannot reach.
 function withDefaults(section) {
   if (!section || section.defaults) return section
-  return { ...section, defaults: readWhitelistDefaults().tables }
+  return { ...section, defaults: FALLBACK_TABLES }
 }
 
 function liveSettings(initial = {}) {

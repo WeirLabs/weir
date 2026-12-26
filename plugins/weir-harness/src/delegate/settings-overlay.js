@@ -154,6 +154,7 @@ export function createSettingsOverlay({ settings, config, logger, platform, fall
   // occurrence, so the effective order is defaults first, additions after.
   function robashNow() {
     const robashOverride = robashOverrideNow()
+    if (robashOverride?.ready === false) return { enabled: false, lists: undefined }
     const defaults = robashOverride?.defaults ?? fallbackTables
     const robashConfig = config.readOnlyBash ?? {}
     const pwshConfig = config.readOnlyPwsh ?? {}

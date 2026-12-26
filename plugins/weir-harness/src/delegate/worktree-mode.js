@@ -33,8 +33,11 @@ export function attachWorktreeModeGuard(ctx, deps) {
     if ((agent.session?.header?.delegationDepth ?? 0) !== 0) return undefined
     const lanes = deps.lanes()
     if (!lanes?.modeOf?.(agent.session)) return undefined
-    const lists = deps.robash().lists
-    return decideModeCall(execution, (command, shell, allowLiteralCommand) => (shell === 'pwsh' ? checkPwshCommand(command, lists.pwsh) : checkBashCommand(command, lists.bash, { allowLiteralCommand })))
+    return decideModeCall(execution, (command, shell, allowLiteralCommand) => {
+      const lists = deps.robash()?.lists
+      if (!lists?.[shell]) return 'the command whitelist is unavailable'
+      return shell === 'pwsh' ? checkPwshCommand(command, lists.pwsh) : checkBashCommand(command, lists.bash, { allowLiteralCommand })
+    })
   }
 
   /** @type {Array<() => void>} */
