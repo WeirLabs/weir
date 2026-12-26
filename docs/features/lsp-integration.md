@@ -14,7 +14,7 @@ Weir 的 LSP 集成把五个语义工具带给单个会话：四个只读查询�
 ## 用户可见行为
 
 - 默认（设置关）：没有任何 LSP 表面，也不运行任何语言服务器。
-- 设置开启后：会话输入栏（模型选择器旁）出现 **LSP 开关**（不亮 = 本会话未启用）；点击点亮 → 本会话注册五个工具，首次使用时按 (cwd, 语言族) 懒启动语言服务器；再次点击熄灭 → 工具即刻消失、本会话持有的服务器全部关停。
+- 设置开启后：会话输入栏（模型选择器旁）出现 **LSP 开关**（不亮 = 本会话未启用）；点击点亮 → 本会话注册五个工具，首次使用时按 (cwd, 语言族) 懒启动语言服务器；再次点击熄灭 → 工具即刻消失、释放本会话的引用，最后一个使用者退出后才关停服务器。
 - 设置页主页面「LSP 语义工具」组提供 **"管理 LSP 服务"** 面板：列出全部 13 族服务器的安装状态与版本；缺失的服务器**一键安装**（先展示完整命令 → 确认 → 执行 → 输出与退出码回显）。面板底部可**添加/删除自定义语言服务器**（族名/命令/参数/安装命令，随设置保存，保存后检测并同样支持一键安装）。原独立的 `lspServers` 原始 JSON 输入行已并入该管理器行：覆盖标记/恢复默认收在行内，已保存值是坏 JSON 时行内显示错误提示、面板以空自定义列表打开，增删后保存即覆盖坏值（字段永不被卡死）。
 - 模型也可以自行调用 `lsp {enabled: true/false}` 切换，与面板开关共享同一状态。
 - 设置关闭时正在启用的会话被立即清理（工具注销、服务器关停、开关消失）；重新开启后会话回到默认关。
@@ -34,7 +34,7 @@ Weir 的 LSP 集成把五个语义工具带给单个会话：四个只读查询�
 | `lsp.enabled` | `false` | 能力总闸：关 = LSP 完全不存在；开 = 面板开关 + `lsp` 工具 + `/lsp` 命令可用，新会话默认关 |
 | `lsp.servers` | 内置注册表 | 每语言 `{command, args, manifests, installHint}`，可覆盖/扩展：typescript（typescript-language-server）、python（basedpyright-langserver）、go（gopls）、rust（rust-analyzer） |
 | `lsp.idleMs`（设置键 `lspIdleMs`） | `600000` | 空闲自动关停阈值；**配置文件面键**：不在设置页渲染，只能改配置文件（生效时机不变） |
-| `lsp.requestTimeoutMs`（设置键 `lspRequestTimeoutMs`） | `15000` | 单请求超时（超时为普通工具错误）；**配置文件面键**：同上 |
+| `lsp.requestTimeoutMs`（设置键 `lspRequestTimeoutMs`） | `15000` | 单次管理操作总时限，含等待共享启动、文档同步和响应；启动本身也独立限时；**配置文件面键**：同上 |
 | `lsp.diagnosticsWaitMs`（设置键 `lspDiagnosticsWaitMs`） | `2000` | 诊断未发布时的短暂等待窗口；**配置文件面键**：同上 |
 | `lsp.servers` | 内置注册表 | 用户自定义服务器（`lspServers` 设置，面板可视化编辑）：每族 `{command, args?, manifests?, installHint?, install?, platforms?}`；`platforms` 行与内置目录同形（见下节「平台矩阵」），覆盖/扩展内置目录 |
 
@@ -63,8 +63,8 @@ Weir 的 LSP 集成把五个语义工具带给单个会话：四个只读查询�
 ## 设计细节
 
 - 模块：`weir-harness/lsp`（`client.js` 协议端点、`manager.js` server record 生命周期、`uri.js` URI codec 纯叶子、`registry.js` 服务器注册表、`tools.js` 四工具、`index.js` 门闸与双通道开关）；通用进程机械（可执行解析→启动形态→受限运行）独立为 `src/process/` 子系统（`index.js` 单文件承载），lsp 与 worktree 的 git 运行器平级消费（变更 subsystem-seam-hygiene）。
-- 客户端：Content-Length 帧缓冲拼接（粘包/分包容错、畸形头重同步）；JSON-RPC 请求-响应路由 + 通知分发；server→client 请求一律回 `result: null`（防对方阻塞）；`initialize`/`initialized`/`shutdown`/`exit` 状态机；每请求独立超时。
-- 生命周期：`${cwd}:${languageFamily}` 一实例；didOpen 首触/didChange 后续（Full 同步、版本自增）；`publishDiagnostics` 收集到 per-file 快照；会话为服务器 holder，toggle off 或会话销毁时按引用计数关停空服务器。manager 的对外接口是**命名操作**而非 record 回调——`requestOn`（同步 + `paramsOf(uri)` 请求）、`diagnosticsFor`（wait-once 策略内建）、`capabilitiesOf`（握手能力集，不做文档同步），record 形状、languageId 赋值与 holder 登记都收在私有 `prepare()` 后面；`createLspManager` 有独立直接单测套件。
+- 客户端：Content-Length 分批解帧（支持粘包和分包；坏帧直接关闭，不尝试跳过后重同步）；JSON-RPC 请求-响应路由 + 通知分发；server→client 请求一律回 `result: null`（防对方阻塞）；`initialize`/`initialized`/`shutdown`/`exit` 状态机；每请求独立超时。
+- 生命周期：`${cwd}:${languageFamily}` 一实例；didOpen 首触/didChange 后续（Full 同步、版本自增）；`publishDiagnostics` 收集到 per-file 快照；会话为服务器 holder，toggle off 或会话销毁时按引用计数关停空服务器。manager 的对外接口是**命名操作**而非 record 回调——`requestOn`（同步 + `paramsOf(uri)` 请求）、`diagnosticsFor`（wait-once 策略内建）、`capabilitiesOf`（握手能力集，不做文档同步），文档语言取自本次操作，实例登记在命令查找前完成；`createLspManager` 有独立直接单测套件。
 - **门闸状态机**：`gate = settings.get('lsp').enabled ?? 行配置 enabled ?? false`；开闸 `setupSurface()`（注册投影 + `lsp` 工具 + `/lsp` 命令，持有全部 disposer），关闸 `teardownSurface()`（注销面、清理已启用会话、终止全部服务器）；`settings.onChange` 驱动实时翻转。
 - **持久状态**：`weirLsp` 会话投影（stateVersion 1，声明 `wire` 以推送到客户端）纯折叠会话日志——`tool/call`（name `lsp`，`arguments.enabled`）与 `command/run`（name `lsp`，args `on`/`off`）更新 `{enabled}`；`agent/created` 时按投影恢复（冷 resume 后工具仍在），`agent/disposed` 清理。
 - **双通道**：`/lsp on|off`（面板，`ctx.commands.register`，invocation.agent 缺失/坏参返回 error）与 `lsp` 工具（模型，exec.agent）共享同一 per-session 运行时状态；面板开关状态由客户端 `useProjection("weirLsp")` 读宿主折叠值。
@@ -81,6 +81,14 @@ Weir 的 LSP 集成把五个语义工具带给单个会话：四个只读查询�
 - `POST /api/weir-lsp/status`（逐族 PATH 探测 + 版本轻探测）与 `POST /api/weir-lsp/install`（族名校验、平台化命令、argv 直执行无 shell、输出收集、超时终止、退出码归一化）；connection/subprocess 缺席时优雅降级（不注册端点）。面板 UI 置于错误边界内，端点不可用时面板内联错误。
 - 语言识别：按目标文件扩展名映射 LSP languageId（`.ts/.tsx/.js/.py/.go/.rs`…），扩展名未知直接拒绝（不起服务器）。
 
+### 语义服务的资源边界
+
+- 同一挂载内，同工作区同语言族共享一次命令查找和完整握手。单个调用取消不取消其他订阅者。服务定义变化、关闭或最后一个会话释放时先撤销旧实例，再并行清理；旧退出只处理原实例。活动操作结束后才计闲置时间。
+- 每个挂载最多保留 16 个启动或进程名额、64 个在途文档读取，关闸再开共用额度。未返回的查找、未确认退出的进程和不配合取消的读取仍占名额。每个服务最多 128 个会话、64 个并行操作、64 个待答请求、256 个打开文档（URI 至多 8 KiB）。满额拒绝新调用，不排无限队列。正常关闭最多等 500 ms 的 `shutdown`，随后尝试 `exit` 和宿主句柄终止（启动时设 1 秒宽限）；不等待不返回的终止回执，不代表进程已退出。
+- 头含分隔符最多 8 KiB，正文最多 2 MiB，接收积压和待写各最多 4 MiB。每轮最多 64 帧，处理满 256 KiB 后让出事件循环，跨过阈值的单帧仍完整处理。半帧在请求时限内未补齐、长度歧义、非法 UTF-8、JSON 或 RPC 信封、流错误和异常退出都只关闭相应连接，不把后续字节当作成功响应。
+- 每次诊断发布最多 512 条、正文 256 KiB；每个实例最多缓存 128 个 URI、合计 2 MiB（按发布帧正文计）。超限、诊断消息不是字符串或范围坐标无效均按协议失败处理，不截断为成功或返回空结果。正常连接在等待窗口内从未收到该文件的诊断时仍返回空列表。
+- 上述边界作用于插件接到的 stdio 数据与异步操作，不限制宿主在交付前分配的缓冲，也不会打断共享进程助手内部的同步路径查找。管理面板安装与版本探测另走进程助手，不使用此帧协议。
+
 ## 边界与失败语义
 
 - 服务器二进制缺失 → 含安装指引的普通工具错误（**保证**不崩溃）。
@@ -91,7 +99,7 @@ Weir 的 LSP 集成把五个语义工具带给单个会话：四个只读查询�
 - **rename 写入中途失败（`FS_STALE_VERSION`/沙箱拒绝/IO）→ 即停，错误报告精确列出已写与未写文件清单**；文件原行尾风格（LF/CRLF）在写回时保留。
 - 服务器未声明 `renameProvider` → 普通工具错误；服务器返回 `documentChanges` → 显式拒绝且零写入（本版本不做文件移动/删除/创建）。
 - 命令目录拉取失败 → 面板开关不渲染（宁缺勿假）。
-- 能力闸关闭瞬间 → 已启用会话的工具注销、服务器终止；进行中的工具调用不受影响（对象已注销，仅不可见新调用）。
+- 能力闸关闭瞬间 → 已启用会话的工具注销、服务器终止；相关等待取消，旧回调不能重启服务；已交付的写入不承诺撤回。
 - `lspServers.platforms` 行不在面板可视化编辑器内（面板固定编辑命令/参数/安装命令），需在 `lspServers` JSON 层编辑；解析结果仍是宿主平台的值。
 
 ## 与编辑锁的关系
@@ -109,6 +117,8 @@ Weir 的 LSP 集成把五个语义工具带给单个会话：四个只读查询�
 整批最多 128 个文件、512 个编辑，共享[写前差异预算](hashline-edit.md#写前差异预算)，不按文件重置。原文与编辑正文、比较的前后文本分别累计；在已验证的 UTF-16 编辑范围内按行比较，同一行的编辑合并处理。超限在取得批次租约前拒绝，零写入。逐文件发布前再核对会话、沙箱策略与取消，继续使用预检版本；预计算不能替代确认。取消发生在两次派发之间时已确认目标仍列作已写，其余未派发目标列作未写；若后端已收到写请求而结果未知，按原合同保守列出不确定清单，不自动重试。
 
 ## 测试
+
+- `test/lsp-bounds.test.js` 验证协议上限、流故障、握手合并、迟到退出、取消、闲置和终止，配合 `test/fixtures/lsp-hang.js` 在[父端看门狗](../contributing/testing.md#宿主故障探针)下核对挂起查找时另一连接的响应与心跳。`test/lsp.test.js` 的 Lifetime 组验证开关、同 ID 的不同 Agent 及注销竞态。这些是隔离管道与模拟进程服务测试，不是安装版验收。
 
 - `test/lsp-rename-lease.test.js` 覆盖批次合计超限、相隔重复行与混合换行、取消及部分写入报告。
 

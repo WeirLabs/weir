@@ -1,5 +1,7 @@
 // LSP server lifecycle manager: one server per (workspace, language family),
 // lazy start, full-document sync, idle shutdown, per-session holder refcounts.
+import { isDeepStrictEqual } from 'node:util'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createLspClient, handshake, shutdownClient } from './client.js'
 import { familyForLanguageId } from './registry.js'
 import { childEnvironment, spawnArgv } from '../process/index.js'
@@ -11,27 +13,55 @@ export const LSP_DEFAULTS = {
   diagnosticsWaitMs: 2_000,
 }
 
+function validDiagnostic(item) {
+  const { start, end } = item?.range ?? {}
+  const coordinate = n => Number.isInteger(n) && n >= 0 && n <= 0x7fffffff
+  return typeof item?.message === 'string' &&
+    coordinate(start?.line) && coordinate(start?.character) &&
+    coordinate(end?.line) && coordinate(end?.character) &&
+    (start.line < end.line || (start.line === end.line && start.character <= end.character))
+}
+
 /** Default resolution: the subprocess service only (manager unit tests). */
 function defaultResolveExecutable(subprocess) {
   return async (command) => subprocess.resolveExecutable(command)
 }
 
-export function createLspManager({ subprocess, fs, registry, options = {}, resolveExecutable: resolveExec = defaultResolveExecutable(subprocess) }) {
+export function createLspManager({ subprocess, fs, registry, capacity = new Set(), reads = new Set(), options = {}, resolveExecutable: resolveExec = defaultResolveExecutable(subprocess) }) {
   const opts = { ...LSP_DEFAULTS, ...options }
+  let disposed = false
   let currentRegistry = registry
   /** @type {Map<string, object>} key `${cwd}:${family}` → server record */
   const servers = new Map()
 
-  async function serverFor(family, cwd) {
+  function reserve(family, cwd, sessionId) {
+    if (disposed) throw new Error('lsp: closed')
     const key = `${cwd}:${family}`
-    const existing = servers.get(key)
-    if (existing) {
-      existing.touch()
-      return existing
+    let record = servers.get(key)
+    if (!record) {
+      if (capacity.size >= 16) throw new Error('lsp: busy')
+      record = { key, family, holders: new Set(), active: new Set(), diagnostics: new Map(), openDocs: new Map() }
+      capacity.add(record)
+      servers.set(key, record)
+      record.startTimer = setTimeout(() => retire(record, true, new Error('lsp: startup timed out')), opts.requestTimeoutMs)
+      record.startTimer.unref?.()
+      record.ready = start(record, cwd).catch(error => {
+        if (!record.handle) capacity.delete(record)
+        retire(record, true, error)
+        throw error
+      })
     }
+    if (record.active.size >= 64 || (!record.holders.has(sessionId) && record.holders.size >= 128)) throw new Error('lsp: busy')
+    record.holders.add(sessionId)
+    return record
+  }
+
+  async function start(record, cwd) {
+    const { family } = record
     const definition = currentRegistry[family]
     if (!definition) throw new Error(`lsp: no language server registered for '${family}'`)
     const command = await resolveExec(definition.command).catch(() => undefined)
+    if (record.closed) throw new Error('lsp: closed')
     if (!command) {
       throw new Error(`lsp: language server '${definition.command}' not found on PATH — install it first: ${definition.installHint}`)
     }
@@ -39,70 +69,83 @@ export function createLspManager({ subprocess, fs, registry, options = {}, resol
       argv: spawnArgv(command, definition.args),
       cwd,
       stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
-      graceMs: 3_000,
+      graceMs: 1_000,
       env: childEnvironment(),
     })
-    const record = createServerRecord(handle, key, opts)
-    servers.set(key, record)
-    handle.done.then(() => servers.delete(key)).catch(() => servers.delete(key))
-    record.idleTimer = setTimeout(() => void shutdownRecord(record), opts.idleMs)
-    record.idleTimer.unref?.()
-    try {
-      await record.start(cwd)
-    } catch (error) {
-      // A failed handshake must not poison the (workspace, family) key:
-      // tear the record down so the next call spawns a fresh server
-      // instead of reusing one whose capabilities never arrived.
-      await shutdownRecord(record)
-      throw error
+    record.handle = handle
+    const exited = () => {
+      capacity.delete(record)
+      record.exited = true
+      retire(record)
     }
-    return record
-  }
-
-  function createServerRecord(handle, key, options) {
-    const diagnostics = new Map() // uri → PublishDiagnosticsParams
-    const openDocs = new Map() // uri → { version }
-    const holders = new Set() // session ids using this server
-    const client = createLspClient({
+    handle.done.then(exited, exited)
+    const failed = () => retire(record, true)
+    handle.stderr?.on('error', failed)
+    handle.stderr?.resume()
+    record.client = createLspClient({
+      onClose: failed,
       stdin: handle.stdin,
       stdout: handle.stdout,
-      onNotification: (method, params) => {
-        if (method === 'textDocument/publishDiagnostics' && params?.uri) {
-          diagnostics.set(params.uri, params)
+      timeoutMs: opts.requestTimeoutMs,
+      onNotification(method, params, bytes) {
+        if (method !== 'textDocument/publishDiagnostics' || record.closed) return
+        const { uri, diagnostics } = params ?? {}
+        const total = (record.bytes ?? 0) + bytes - (record.diagnostics.get(uri)?.bytes ?? 0)
+        if (typeof uri !== 'string' || !Array.isArray(diagnostics) || diagnostics.length > 512 ||
+            bytes > 262144 || total > 2097152 || (!record.diagnostics.has(uri) && record.diagnostics.size >= 128) ||
+            !diagnostics.every(validDiagnostic)) {
+          retire(record, true, new Error('lsp: invalid diagnostics or diagnostic limit'))
+          return
         }
+        record.bytes = total
+        record.diagnostics.set(uri, { diagnostics, bytes })
       },
-      timeoutMs: options.requestTimeoutMs,
     })
-    const record = {
-      key,
-      handle,
-      client,
-      diagnostics,
-      openDocs,
-      holders,
-      idleTimer: null,
-      capabilities: undefined,
-      async start(cwd) {
-        this.capabilities = await handshake(client, pathToUri(cwd))
-      },
-      touch() {
-        clearTimeout(this.idleTimer)
-        this.idleTimer = setTimeout(() => void shutdownRecord(this), options.idleMs)
-        this.idleTimer.unref?.()
-      },
-    }
-    return record
+    record.capabilities = await handshake(record.client, pathToUri(cwd))
+    clearTimeout(record.startTimer)
   }
 
-  async function shutdownRecord(record) {
+  function retire(record, broken = false, reason = new Error('lsp: closed')) {
+    if (record.closed) return
+    record.closed = true
+    clearTimeout(record.startTimer)
     clearTimeout(record.idleTimer)
-    servers.delete(record.key)
-    await shutdownClient(record.client, () => record.handle?.terminate?.())
+    if (servers.get(record.key) === record) servers.delete(record.key)
+    for (const op of record.active) op.controller.abort(reason)
+    record.diagnostics.clear()
+    record.openDocs.clear()
+    record.holders.clear()
+    const terminate = () => {
+      const handle = record.handle
+      if (!handle) return
+      for (const pipe of [handle.stdin, handle.stdout, handle.stderr]) {
+        try { pipe?.destroy?.() } catch { /* still attempt termination */ }
+      }
+      if (record.exited) return
+      try { Promise.resolve(record.handle?.terminate()).catch(() => {}) } catch { /* already gone */ }
+    }
+    if (broken || record.exited || !record.capabilities) {
+      record.client?.close()
+      terminate()
+      return
+    }
+    if (record.client) return shutdownClient(record.client, terminate)
   }
 
-  async function syncDocument(record, target, signal) {
+  async function syncDocument(record, target, languageId, signal) {
     const uri = pathToUri(target.processPath ?? target.displayPath)
-    const text = await fs.readText(target, signal)
+    if (reads.size >= 64) throw new Error('lsp: busy')
+    const slot = {}
+    reads.add(slot)
+    let text
+    try {
+      text = await fs.readText(target, signal)
+    } finally {
+      reads.delete(slot)
+    }
+    signal.throwIfAborted()
+    if (Buffer.byteLength(uri) > 8192 || Buffer.byteLength(text) > 2 ** 21 ||
+        (!record.openDocs.has(uri) && record.openDocs.size >= 256)) throw new Error('lsp: document limit')
     const version = (record.openDocs.get(uri)?.version ?? 0) + 1
     if (record.openDocs.has(uri)) {
       record.client.notify('textDocument/didChange', {
@@ -111,100 +154,85 @@ export function createLspManager({ subprocess, fs, registry, options = {}, resol
       })
     } else {
       record.client.notify('textDocument/didOpen', {
-        textDocument: { uri, languageId: targetLanguageId(record, target), version, text },
+        textDocument: { uri, languageId, version, text },
       })
     }
     record.openDocs.set(uri, { version })
     return uri
   }
 
-  function targetLanguageId(record, target) {
-    return record.languageId ?? 'plaintext'
-  }
-
-  /**
-   * Shared operation preamble, never exported (D2): resolve the language
-   * family, lazy-start the server, stamp the operation's languageId on the
-   * record (didOpen consumes it via targetLanguageId — the mutation stays an
-   * internal invariant), register the session holder, refresh the idle timer.
-   * The record it returns MUST NOT cross the interface boundary.
-   * @param {string} languageId - LSP languageId of the target file
-   * @param {string} cwd - workspace root
-   * @param {string} sessionId - calling session (server holder)
-   */
-  async function prepare(languageId, cwd, sessionId) {
+  async function operate(languageId, cwd, sessionId, signal, action) {
+    signal?.throwIfAborted()
     const family = familyForLanguageId(languageId)
     if (!family) throw new Error(`lsp: no language server family for '${languageId}'`)
-    const record = await serverFor(family, cwd)
-    record.languageId = languageId
-    record.holders.add(sessionId)
-    record.touch()
-    return record
-  }
-
-  /**
-   * Sync the target document, then issue one LSP request and return its
-   * result. `paramsOf` is a pure constructor over the synced uri — it never
-   * sees the record.
-   * @param {string} languageId - LSP languageId of the target file
-   * @param {string} cwd - workspace root
-   * @param {object} target - resolved fs target
-   * @param {string} sessionId - calling session (server holder)
-   * @param {string} method - LSP request method
-   * @param {(uri: string) => object} paramsOf
-   */
-  async function requestOn(languageId, cwd, target, sessionId, method, paramsOf, signal) {
-    const record = await prepare(languageId, cwd, sessionId)
-    const uri = await syncDocument(record, target, signal)
-    return record.client.request(method, paramsOf(uri))
-  }
-
-  /**
-   * Sync the target document, then read its published diagnostics. Wait-once
-   * policy lives here: when the server has not published for the uri yet, wait
-   * up to `opts.diagnosticsWaitMs` and re-check once. Always resolves to
-   * `{ uri, diagnostics }` — an empty array when nothing was ever published.
-   * @param {string} languageId - LSP languageId of the target file
-   * @param {string} cwd - workspace root
-   * @param {object} target - resolved fs target
-   * @param {string} sessionId - calling session (server holder)
-   */
-  async function diagnosticsFor(languageId, cwd, target, sessionId, signal) {
-    const record = await prepare(languageId, cwd, sessionId)
-    const uri = await syncDocument(record, target, signal)
-    let entry = record.diagnostics.get(uri)
-    if (!entry) {
-      await new Promise((resolvePromise) => setTimeout(resolvePromise, opts.diagnosticsWaitMs))
-      entry = record.diagnostics.get(uri)
+    const record = reserve(family, cwd, sessionId)
+    clearTimeout(record.idleTimer)
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(new Error('lsp: operation timed out')), opts.requestTimeoutMs)
+    timer.unref?.()
+    const op = { sessionId, controller }
+    record.active.add(op)
+    const abort = () => controller.abort(signal.reason)
+    signal?.addEventListener('abort', abort, { once: true })
+    const cancelled = new Promise((_, reject) => {
+      controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true })
+    })
+    try {
+      await Promise.race([record.ready, cancelled])
+      controller.signal.throwIfAborted()
+      return await Promise.race([action(record, controller.signal), cancelled])
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+      record.active.delete(op)
+      if (!record.closed && !record.active.size) {
+        if (!record.capabilities) retire(record)
+        else {
+          record.idleTimer = setTimeout(() => retire(record), opts.idleMs)
+          record.idleTimer.unref?.()
+        }
+      }
     }
-    return { uri, diagnostics: entry?.diagnostics ?? [] }
   }
 
-  /**
-   * The server's handshake capabilities. Capabilities are a per-server
-   * handshake product, not per-document — this operation deliberately does
-   * NOT sync any document (D1/D4).
-   * @param {string} languageId - LSP languageId selecting the server family
-   * @param {string} cwd - workspace root
-   * @param {string} sessionId - calling session (server holder)
-   */
-  async function capabilitiesOf(languageId, cwd, sessionId, signal) {
-    const record = await prepare(languageId, cwd, sessionId)
-    return record.capabilities
+  function requestOn(languageId, cwd, target, sessionId, method, paramsOf, signal) {
+    return operate(languageId, cwd, sessionId, signal, async (record, current) => {
+      const uri = await syncDocument(record, target, languageId, current)
+      current.throwIfAborted()
+      return record.client.request(method, paramsOf(uri), { signal: current, limit: opts.requestTimeoutMs })
+    })
+  }
+
+  function diagnosticsFor(languageId, cwd, target, sessionId, signal) {
+    return operate(languageId, cwd, sessionId, signal, async (record, current) => {
+      const uri = await syncDocument(record, target, languageId, current)
+      current.throwIfAborted()
+      if (!record.diagnostics.has(uri)) await delay(opts.diagnosticsWaitMs, undefined, { signal: current })
+      return { uri, diagnostics: record.diagnostics.get(uri)?.diagnostics ?? [] }
+    })
+  }
+
+  function capabilitiesOf(languageId, cwd, sessionId, signal) {
+    return operate(languageId, cwd, sessionId, signal, record => record.capabilities)
   }
 
   /** Release every server hold of one session; empty servers shut down. */
   async function releaseSession(sessionId) {
+    const closing = []
     for (const record of [...servers.values()]) {
       if (!record.holders.delete(sessionId)) continue
-      if (record.holders.size === 0) await shutdownRecord(record)
+      for (const op of record.active) {
+        if (op.sessionId === sessionId) op.controller.abort(new Error('lsp: closed'))
+      }
+      if (record.holders.size === 0) closing.push(retire(record))
     }
+    await Promise.all(closing)
   }
 
   /** Terminate all servers (plugin unload). */
   async function dispose() {
-    for (const record of [...servers.values()]) await shutdownRecord(record)
-    servers.clear()
+    disposed = true
+    await Promise.all([...servers.values()].map(record => retire(record)))
   }
 
   /** Merge tuning values in place: new values apply to later operations and new servers. */
@@ -214,7 +242,11 @@ export function createLspManager({ subprocess, fs, registry, options = {}, resol
 
   /** Swap the server registry in place: later operations resolve from it. */
   function setRegistry(next) {
+    const previous = currentRegistry
     currentRegistry = next
+    for (const record of [...servers.values()]) {
+      if (!isDeepStrictEqual(previous[record.family], next[record.family])) retire(record)
+    }
   }
 
   return { requestOn, diagnosticsFor, capabilitiesOf, releaseSession, dispose, setOptions, setRegistry }

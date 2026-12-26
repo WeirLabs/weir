@@ -1,4 +1,3 @@
 [
-  "src/lsp/client.js drainFrames open-loop for ( ; ; ) { const headerEnd = buffer . indexOf ( '\\r\\n\\r\\n' ) if ( headerEnd === - 1 ) return const header = buffer . slice ( 0 , headerEnd ) . toString ( 'utf8' ) const match = /Content-Length:[ \\t]*(\\d+)/i . exec ( header ) if ( ! match ) { buffer = buffer . slice ( headerEnd + 4 ) continue } const length = Number . parseInt ( match [ 1 ] , 10 ) if ( buffer . length < headerEnd + 4 + length ) return const body = buffer . slice ( headerEnd + 4 , headerEnd + 4 + length ) buffer = buffer . slice ( headerEnd + 4 + length ) let message try { message = JSON . parse ( body . toString ( 'utf8' ) ) } catch { continue } routeMessage ( message ) }",
   "src/lsp/rename.js countOccurrences open-loop for ( ; ; ) { const found = text . indexOf ( needle , index ) if ( found === - 1 ) return count count ++ index = found + needle . length }"
 ]
