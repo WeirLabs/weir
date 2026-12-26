@@ -134,6 +134,8 @@
 ## 边界与失败语义
 
 - 前置条件不满足时 `worktree_open` 不创建任何东西：`NOT_A_REPO`、`GIT_TOO_OLD`（需要 git ≥ 2.38，`merge-tree --write-tree` 的门槛；低于它整个能力不可用而不是降级跳过预检）、`DETACHED_HEAD`、`MAX_ACTIVE`、`SCOPE_OVERLAP`、`BRANCH_EXISTS`、`ROOT_OUTSIDE_REPO`、`WORKTREE_DISABLED`。
+- **区分非仓库与探测失败**：有工作目录时，只有 Git 明确报告找不到仓库才返回 `NOT_A_REPO`。Git 无法启动、配置无效、拒绝访问、所有权检查失败、超时或关键路径不完整会返回 `GIT_FAILED`；无法取得工作树列表时不猜测主仓位置，不创建车道。`GIT_TOO_OLD` 仅表示已读到不支持的版本。解决对应问题后可以重试。
+- DSH 会过滤名称含 `KEY` 的环境变量，可能仅留下 `GIT_CONFIG_COUNT` 和 `GIT_CONFIG_VALUE_n`。Weir 仅在车道自己启动的 Git 子进程设置 `GIT_CONFIG_COUNT=0` 和 `LC_ALL=C`，忽略这组编号的临时覆盖并稳定解析诊断，不恢复被过滤的环境变量，不修改 Git 配置文件、宿主环境或用户终端。普通 Shell、setup 和验证命令不经过此 Git 执行器。
 - 绑定 commit 拒绝（`LANE_RESERVATION_LOST`）：预留在子代理 spawn 期间被回收（force-reclaim / `reconcile --rebuild`），或车道在对账中离开 `working`（如外部 `git worktree remove` 后转 `abandoned`）时，`delegate` 的绑定 commit 以该码拒绝——结构化 `{ code, message, lane, next }`，`next` 指向恢复方向（车道仍在可派发状态时是重新 `delegate`，车道消失/放弃时提示用户开新车道）；已被 spawn 的子代理在错误上浮前拆除（一次性 `dispose` / 受监督 `terminate`），账本绝不写入该 childId；拒绝与成功均写 `worktree/bind` 审计。
 - `worktree_open` 与 `worktree_scope` 的输入与预约拒绝保留结构化错误 `{ code, message, lane?, next?, data? }`：
   - `MAX_ACTIVE`：`message` 逐条列出活跃车道的 `id · state · 建议`；`data.lanes` 为 `{ id, state, hint }[]`。`next` 为 `{ waitFor: 'user', hint }`，优先点名一条 `landable` 车道并建议 `worktree_land`；没有可合并车道时点名一条活跃车道，建议等待或 `worktree_abandon`。每条非 `landable` 车道的 `hint` 也提供等待/放弃方向。
@@ -152,6 +154,16 @@
 - **已知限制**：守卫解析的是命令文本，不是进程级隔离——子代理仍可能用非 git 手段（如 `cd` 后用相对路径、或任意程序）写到车道外的仓库内路径；沙箱保证不写出仓库。车道必须位于仓库内（沙箱约束），跨盘隔离不在范围内。Edit Lock 采用"路径即身份"，不同车道是不同文件，跨车道冲突由合并预检和 `scope` 重叠拦截覆盖。
 
 ## 测试
+
+- [Git 探测回归](../../plugins/weir-harness/test/worktree-git-probe.test.js)：在临时仓库中模拟 Git 环境变量缺失，执行 `worktree_open`，检查分支、关联工作树、主仓身份、配置和面板；通过错误注入核对失败分类、脱敏与重试。macOS 从仓库根另跑安装版子进程服务，使用独立的临时 HOME 和 DSH_HOME，不挂载用户的 profile：
+
+  ```sh
+  APP='/Applications/DeepSeek Harness.app/Contents'
+  T=$(mktemp -d) || exit 1
+  HOME="$T" DSH_HOME="$T" TMPDIR="$T" ELECTRON_RUN_AS_NODE=1 \
+    WEIR_WORKTREE_HOST_INSTALL="$APP/Resources/app.asar/dsh" \
+    "$APP/MacOS/DeepSeek Harness" --expose-internals plugins/weir-harness/test/worktree-git-probe.test.js
+  ```
 
 - 单元测试：`test/worktree-core.test.js`（状态机全转移与非法转移、规则推导、对账、账本原子写/并发/陈旧锁/损坏、账本 `watches` 字段——无 watches 旧账本读入补空、条目形态非法判损坏、exclude 幂等、git 封装移除默认不带 `--force`、仅显式 `force: true` 追加（argv 对拍）、`dirtyCounts` 修改/未跟踪/忽略文件/缺失目录四象限、真仓库 add/precheck/merge/remove 与冲突不动主仓）；`test/worktree-watches.test.js`（订阅注册表纯逻辑：`WATCHABLE` 集合、非法/空状态集合拒绝、超时解析与 `expiresAt` 固化、替换插入、命中扫描、过期摘除、看板计数，及命中/过期英文模板文本）；`test/worktree-pkgmgr.test.js`（推导 setup 解析：系统命中与 Node 目录注入、系统有管理器但无 Node 时落到捆绑、捆绑 pnpm 经捆绑 node 执行 pnpm.mjs、npm 仅在捆绑 bin 含 npm 时、yarn/bun 无捆绑、双缺诊断、含空格路径引号、frozen-lockfile 语义，以及对本机捆绑运行时的真实执行校验）；`test/worktree-lanes.test.js`（真 git 仓库上的服务：开车道与各前置拒绝、后台 setup 成功/失败/沙箱拒绝/关闭、单写入者绑定与回滚、结算到 `dirty`/`no-commits`/`landable`、新提交使结论失效、验证顺序执行/首败即停/改写即败/`VERIFICATION_DISABLED`、批准合并与模板消息、四种不合并路径、冲突不询问、`BASE_MOVED`/`MAIN_STAGED`/`MAIN_DIRTY_OVERLAP`、卡片期间主仓变化不合并、孤儿卡片转 `declined`、用户命令合并免卡片、收尾三模式与 scratch 同步、删除受阻不强删但记录简洁原因 + `--force` 重试指引、键入 `--force` 重试清除脏车道、卡片披露脏内容后破坏选项知情强删（收尾卡/放弃卡对拍干净车道）、键入模式遇脏阻断且不 force、自动放弃遇脏只记录+报告（abandoned+keep+blocked → `clean --force` 清除，it-lane-087 形态）、放弃的未合并提交提示与取消、手删车道转 missing、未托管 worktree 不动、视图与合法操作、损坏账本显式重建、验证建议只建议不写入；订阅——命中一次后不再通知、跨会话投递给订阅者、已在目标态立即命中、过渡态/空集合/未知车道拒绝、重复订阅替换、超时摘除并投递过期通知、双实例过期竞态只投递一次、重启后已过期订阅静默清理 + 审计、看板 `· N watching` 与 view `watchCount`/`watchStates`）；`test/worktree-surfaces.test.js`（车道守卫判定表含命令位置与包装命令、Worktree 模式判定、投影折叠与引用稳定、工具 schema/meta/主代理限定/错误渲染（含 `worktree_watch` 无超时字段的 schema、`meta.worktree.watch`、`UNWATCHABLE_STATE` 渲染）、命令映射、spawn-adapter 车道守卫挂载与两条通道的失败拆除、delegate 绑定/标签/契约/结算/回滚/`WORKTREE_REQUIRED`/`WORKTREE_DISABLED`、主代理模式守卫只作用于主代理自身调用）；`test/worktree-endpoints.test.js`（面板端点会话解析：冷观察路径以冷 cwd 与冷折叠 mode 驱动视图并恰好释放一次租约、live 路径不触碰 sessionQuery、会话彻底缺失回 `SESSION_NOT_LIVE`、diff 冷路径与 400 形态）；`test/worktree-ask-notify.test.js`（ask 漏斗的通知 side-emit：`merge`/`abandon` 白名单 emit 携带会话与问题、`cleanup` 与未知 id 静默、缺服务拒 `NO_PROVIDER` 且不 emit、监听器异常只告警）；`test/audit.test.js`（审计根目录锚定）；`test/settings-fields.test.js` 与 `test/client-settings-page.test.js`（五个设置键的 FIELDS ↔ patch 行 ↔ 设置页对齐）。
 - 绑定 commit 权威化：`test/worktree-commit.test.js`（stale-nonce（force-reclaim）/ `reconcile --rebuild` / 外部删除转 `abandoned` 三种拒绝与账本不变式、成功与拒绝的 `bind` 审计载荷）；`test/delegate-lane-commit.test.js`（delegate 层：一次性 `spawnBound` 在 commit 拒绝时先 `dispose` 已 spawn 子代理再上浮带 `LANE_RESERVATION_LOST` 与 `next` 的错误；受监督组 commit 拒绝触发既有组回滚——全部已 spawn 成员被 `terminate`、组名释放，车道恢复后重试可正常绑定 commit）。

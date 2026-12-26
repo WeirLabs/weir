@@ -54,8 +54,10 @@ export function createGitRunner(subprocess) {
   /** @type {Promise<string | undefined> | null} */
   let gitPath = null
   return async (argv, { cwd, timeoutMs = DEFAULT_GIT_TIMEOUT_MS }) => {
-    gitPath ??= resolveGit(subprocess)
-    const executable = await gitPath
+    gitPath ??= resolveGit(subprocess).catch(() => undefined)
+    const lookup = gitPath
+    const executable = await lookup
+    if (!executable && gitPath === lookup) gitPath = null
     if (!executable) return { code: 127, stdout: '', stderr: 'git executable not found' }
     const [, ...args] = argv
     const handle = subprocess.spawn({
@@ -63,7 +65,10 @@ export function createGitRunner(subprocess) {
       cwd,
       stdio: { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
       graceMs: 2_000,
-      env: { ...childEnvironment(), GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' },
+      // DSH scrubs ambient names containing KEY, not GIT_CONFIG_COUNT or
+      // GIT_CONFIG_VALUE_n. Ignore that incomplete overlay only for our Git
+      // children; never restore arbitrary credential-shaped parent variables.
+      env: { ...childEnvironment(), GIT_CONFIG_COUNT: '0', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' },
     })
     let stdout = ''
     let stderr = ''
