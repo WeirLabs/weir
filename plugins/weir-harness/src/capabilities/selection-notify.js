@@ -159,6 +159,18 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
   /** @type {Map<string, { net: NetChange, revision: number, present: boolean }>} */
   const mirror = new Map()
   const tails = new Map()
+  // A push cannot be rolled back if persisting its clear subsequently fails.
+  // Keep one acknowledgement until we reconcile with the durable revision.
+  const acknowledgements = new Map()
+
+  async function settleAcknowledgement(id) {
+    const sent = acknowledgements.get(id)
+    if (!sent) return true
+    const result = await clearDelivered(id, sent)
+    if (!['absent', 'empty', 'cleared'].includes(result.status)) return false
+    acknowledgements.delete(id)
+    return true
+  }
 
   /** @template T @param {string} id @param {() => Promise<T>} work @returns {Promise<T>} */
   function ordered(id, work) {
@@ -197,6 +209,10 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
     if (!store) {
       note(sessionId, 'queue-failed', { status: 'unavailable', revision: acceptedRevision })
       throw new Error('capability notice queue failed: unavailable')
+    }
+    if (!await settleAcknowledgement(sessionId)) {
+      note(sessionId, 'queue-failed', { status: 'clear-failed', revision: acceptedRevision })
+      throw new Error('capability notice queue failed: clear-failed')
     }
     // One retry on a lost CAS race (a foreign writer landed between read and
     // write); every other outcome fails loudly on the first attempt.
@@ -331,7 +347,7 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
         expected = record.revision
       }
       const result = await store.commit(unitOf(sessionId), expected, (payload, { revision }) =>
-        subtractDelivered(payload, revision, owed, observed))
+        subtractDelivered(payload, revision, owed, observed)).catch(() => ({ status: 'write-failed' }))
       if (result.status === 'committed') {
         remember(sessionId, { net: noticeNet(result.payload), revision: result.revision, present: true })
         note(sessionId, 'cleared', { added: owed.added.length, removed: owed.removed.length, revision: result.revision })
@@ -359,6 +375,7 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
    */
   async function deliver(sessionId, messages, signal) {
     if (signal?.aborted) return 'cancelled'
+    if (!await settleAcknowledgement(sessionId)) return 'clear-failed'
     if (!store) return 'absent'
     for (let attempt = 0; attempt < 2; attempt++) {
       const state = await loadPending(sessionId)
@@ -392,6 +409,7 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
         note(sessionId, 'cleared', { ...counts, revision: result.revision })
         return 'delivered'
       }
+      if (injected) acknowledgements.set(sessionId, { ...state.net, revision: state.revision })
       mirror.delete(sessionId)
       if (!injected && result.status === 'revision-conflict' && attempt === 0) continue
       note(sessionId, injected ? 'clear-failed' : 'unreadable', { ...counts, status: result.status })

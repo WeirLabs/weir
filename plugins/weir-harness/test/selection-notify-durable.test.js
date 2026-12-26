@@ -250,3 +250,32 @@ test('independent notice readers must win the unit lock and revision before inje
   assert.deepEqual(outcomes.sort(), ['absent', 'delivered'])
   assert.equal(await restart().pending(SESSION), null)
 })
+
+test('failed acknowledgement retries the clear without injecting the same message again', { skip }, async t => {
+  const { root, notifier, restart, emitted, audit } = await fixture(t)
+  await notifier().queue(SESSION, { added: ['alpha'] })
+  const fs = createNodeFs()
+  let fail = true
+  const store = openCapabilityStore({ root, platform: 'darwin', liveness: createStubLiveness(), fs: {
+    ...fs,
+    async rename(from, to) {
+      if (fail && to === noticePath(root)) {
+        fail = false
+        throw new Error('private path')
+      }
+      return fs.rename(from, to)
+    },
+  } })
+  const n = createSelectionNotifier({ store, audit })
+  const first = [], next = []
+  assert.equal(await n.deliver(SESSION, first), 'clear-failed')
+  assert.equal(first.length, 1)
+  assert.deepEqual((await restart().pending(SESSION)).added, ['alpha'])
+  await restart().queue(SESSION, { added: ['beta'] })
+  assert.equal(await n.deliver(SESSION, next), 'delivered')
+  assert.equal(next.length, 1)
+  assert.match(next[0].content[0].text, /Added: beta/)
+  assert.doesNotMatch(next[0].content[0].text, /alpha/)
+  assert.equal(await restart().pending(SESSION), null)
+  assert.doesNotMatch(JSON.stringify(noticeAudits(emitted)), /private path|alpha|beta/)
+})
