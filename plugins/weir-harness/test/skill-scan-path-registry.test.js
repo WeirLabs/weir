@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve, win32 } from 'node:path'
 import { createNodeFs, instrumentFs } from '../src/capabilities/store/fs-adapter.js'
@@ -109,6 +109,55 @@ test('add/remove CAS reports stale current state, missing removals and canonical
   assert.equal((await registry.read()).revision, 3)
 })
 
+test('removing a confirmed registration never follows its replacement to another registration', async t => {
+  const { root, registry } = await fixture(t)
+  const a = join(root, 'a')
+  const b = join(root, 'b')
+  await mkdir(a)
+  await mkdir(b)
+  await registry.add(a, 0)
+  await registry.add(b, 1)
+  const confirmed = await registry.read()
+  assert.deepEqual(confirmed.paths, [a, b])
+  await rm(a, { recursive: true })
+  await symlink(b, a, 'dir')
+  const result = await registry.remove(confirmed.paths[0], confirmed.revision)
+  assert.deepEqual(result, { status: 'removed', saved: true, revision: 3, paths: [b], error: null })
+  assert.deepEqual(await registry.read(), { status: 'ok', revision: 3, paths: [b] })
+  assert.equal(await realpath(a), b)
+})
+
+test('a parent segment across a symlink cannot confirm a lexical registration', async t => {
+  const { root, registry } = await fixture(t)
+  const a = join(root, 'a')
+  await mkdir(a)
+  await mkdir(join(root, 'other', 'child'), { recursive: true })
+  await mkdir(join(root, 'other', 'a'))
+  await symlink(join(root, 'other', 'child'), join(root, 'link'), 'dir')
+  await registry.add(a, 0)
+  for (const prefix of [root, '~']) {
+    const result = await registry.remove(`${prefix}/link/../a`, 1)
+    assert.equal(result.saved, false)
+    assert.deepEqual(await registry.read(), { status: 'ok', revision: 1, paths: [a] })
+  }
+})
+
+for (const replacement of ['file', 'dangling link', 'loop']) {
+  test(`a registration replaced by a ${replacement} remains removable without changing the replacement`, async t => {
+    const { root, registry } = await fixture(t)
+    const path = join(root, 'registered')
+    await mkdir(path)
+    const { paths, revision } = await registry.add(path, 0)
+    await rm(path, { recursive: true })
+    const target = replacement === 'loop' ? path : join(root, 'missing')
+    if (replacement === 'file') await writeFile(path, 'keep')
+    else await symlink(target, path, 'dir')
+    assert.equal((await registry.remove(paths[0], revision)).status, 'removed')
+    assert.deepEqual(await registry.read(), { status: 'ok', revision: 2, paths: [] })
+    if (replacement === 'file') assert.equal(await readFile(path, 'utf8'), 'keep')
+    else assert.equal(await readlink(path), target)
+  })
+}
 test('a vanished registered directory can still be removed by its canonical path', async t => {
   const { root, registry } = await fixture(t)
   const directory = join(root, 'vanished')
@@ -224,4 +273,5 @@ test('Windows home expansion and case/separator folding do not replace the store
   const duplicate = await registry.add('c:/users/test/skills', 1)
   assert.equal(duplicate.status, 'duplicate')
   assert.deepEqual(duplicate.paths, [canonical])
+  assert.equal((await registry.remove('c:/users/test/skills', 1)).status, 'removed')
 })

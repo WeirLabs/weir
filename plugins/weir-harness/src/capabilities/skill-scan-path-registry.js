@@ -101,8 +101,17 @@ export function createSkillScanPathRegistry(options) {
     return { path: result.path, key: pathKey(result.path) }
   }
 
-  async function keyForRemove(input) {
+  async function keyForRemove(input, paths) {
+    // Check before home expansion: resolve/normalize collapse link/.. lexically.
+    const separators = platform === 'win32' ? /[\\/]/ : '/'
+    if (typeof input === 'string' && input.trim().split(separators).includes('..')) {
+      throw new SkillPathFailure('path-invalid', 'Remove using a path without parent segments')
+    }
+    // A confirmed row names a registration, not whatever now occupies it.
+    if (paths.includes(input)) return pathKey(input)
     const value = expanded(input)
+    const direct = pathKey(value)
+    if (paths.some(path => pathKey(path) === direct)) return direct
     const key = await canonicalPathKey(value, platform)
     if (key === null) throw new SkillPathFailure('path-canonicalization-failed', `Cannot canonicalize Skill scan path: ${value}`)
     return key
@@ -135,9 +144,24 @@ export function createSkillScanPathRegistry(options) {
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
       return validation('revision-invalid', 'expectedRevision must be a non-negative safe integer')
     }
+    function conflict(current) {
+      return {
+        status: 'revision-conflict', saved: false, revision: current.revision, paths: current.paths,
+        error: current.error ?? { code: 'revision-conflict', message: `Skill scan path registry revision ${expectedRevision} is stale` },
+      }
+    }
     let candidate
-    try { candidate = kind === 'add' ? await canonicalForAdd(input) : { key: await keyForRemove(input) } }
-    catch (error) {
+    try {
+      if (kind === 'add') candidate = await canonicalForAdd(input)
+      else {
+        // Resolve aliases outside the lock. The CAS below checks the revision
+        // and looks up the chosen key again in the locked payload.
+        const current = await read()
+        if (current.status !== 'ok') return { ...current, saved: false }
+        if (current.revision !== expectedRevision) return conflict(current)
+        candidate = { key: await keyForRemove(input, current.paths) }
+      }
+    } catch (error) {
       if (error instanceof SkillPathFailure) return validation(error.code, error.message)
       return validation('path-validation-failed', message(error))
     }
@@ -184,11 +208,7 @@ export function createSkillScanPathRegistry(options) {
       }
     }
     if (result.status === 'revision-conflict') {
-      const current = await currentAfterConflict(result)
-      return {
-        status: 'revision-conflict', saved: false, revision: current.revision, paths: current.paths,
-        error: current.error ?? { code: 'revision-conflict', message: `Skill scan path registry revision ${expectedRevision} is stale` },
-      }
+      return conflict(await currentAfterConflict(result))
     }
     return {
       status: result.status === 'write-failed' ? 'indeterminate' : result.status,
