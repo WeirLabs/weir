@@ -492,23 +492,23 @@ async function mountedFixture(t) {
   const agents = new Map()
   const agent = { id: ID, session: { header: { id: ID, cwd: f.cwd, delegationDepth: 0 } } }
   agents.set(ID, agent)
-  function mount(stat = async () => true) {
+  function mount(stat = async () => true, flush = async () => true, warn = () => {}) {
     const handlers = new Map(), provided = new Map()
     const ctx = {
       get(name) {
         if (name === 'profileContext') return { home: f.home, name: 'weir-it' }
         if (name === 'agents') return { get: id => agents.get(id), list: () => [] }
         if (name === 'sessionPersistence') return { stat }
-        if (name === 'sessions') return { flush: async () => true }
+        if (name === 'sessions') return { flush }
       },
       tools: { register() {} }, systemPrompt: { section: () => () => {}, variable: () => () => {} },
       reflect: { provide: (name, value) => provided.set(name, value) },
       on: (name, fn) => { handlers.set(name, fn); return () => handlers.delete(name) },
-      logger: { warn() {} }, emit() {}, effect() {},
+      logger: { warn }, emit() {}, effect() {},
     }
     const dispose = createBlackboardPlugin()(ctx)
     const runtime = runtimeBlackboard(ctx)
-    t.after(async () => { await dispose(); await runtime.kernel.clearRuntime(ID, { releaseWriter: true }) })
+    t.after(dispose)
     return { dispose, handlers, runtime, service: provided.get('weirBlackboard') }
   }
   return { ...f, agents, agent, mount }
@@ -931,4 +931,268 @@ test('a captured source cannot seed a different or non-seeded on-disk identity',
   m.runtime.forkSources.set(id, ID)
   await assert.rejects(m.service.list({ agent }), /mismatch/)
   await assert.rejects(fs.stat(child.side), { code: 'ENOENT' })
+})
+
+for (const phase of ['stat', 'flush']) test(`public apply cancels a hung ${phase} and discards late persistence`, async t => {
+  const f = await mountedFixture(t)
+  const started = Promise.withResolvers(), pending = Promise.withResolvers()
+  const wait = () => { started.resolve(); return pending.promise }
+  let flushes = 0
+  const m = f.mount(phase === 'stat' ? wait : () => true, () => { flushes++; return phase === 'flush' ? wait() : true })
+  const ctl = new AbortController()
+  const rejected = assert.rejects(m.service.apply({ agent: f.agent, signal: ctl.signal }, entry.key))
+  await started.promise
+  const start = performance.now()
+  ctl.abort()
+  await rejected
+  pending.resolve(true)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(performance.now() - start < 500, 'cancellation waited for the preparation deadline')
+  assert.equal(flushes, phase === 'stat' ? 0 : 1)
+  assert.deepEqual(await m.service.tokensOf(ID), [])
+  assert.deepEqual(await fs.readdir(f.dir), ['session.v4.jsonl'])
+})
+
+test('cancelled queued applies free their slots without overtaking another mount', async t => {
+  const f = await mountedFixture(t)
+  const started = Promise.withResolvers(), pending = Promise.withResolvers()
+  const a = f.mount(() => { started.resolve(); return pending.promise }), b = f.mount()
+  const owner = a.service.apply({ agent: f.agent }, 'first')
+  await started.promise
+  const ctl = new AbortController()
+  const waiting = Array.from({ length: 63 }, () => assert.rejects(b.service.apply({ agent: f.agent, signal: ctl.signal }, 'cancelled')))
+  let timeout, successor
+  try {
+    ctl.abort()
+    await Promise.race([Promise.all(waiting), new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('still queued')), 500) })])
+    successor = b.service.apply({ agent: f.agent }, 'second')
+  } finally {
+    clearTimeout(timeout)
+    pending.resolve(true)
+    await owner
+  }
+  assert.equal((await successor).status, 'granted')
+  assert.deepEqual((await b.service.tokensOf(ID)).map(token => token.key), ['first', 'second'])
+})
+
+test('dispose shares one grace window with writer cleanup and leaves foreign locks alone', async t => {
+  const f = await mountedFixture(t), m = f.mount()
+  await m.service.write({ agent: f.agent }, entry)
+  await m.service.apply({ agent: f.agent }, entry.key)
+  const lock = join(f.dir, 'weir-blackboard.lock')
+  const prior = await fs.readFile(f.side)
+  const owner = JSON.stringify({ schemaVersion: 1, pid: process.pid, host: hostname(), token: 'other' })
+  await fs.writeFile(lock, owner, { flag: 'wx' })
+  const start = performance.now()
+  const closing = m.dispose()
+  await assert.rejects(m.service.apply({ agent: f.agent }, 'late'), /inactive/)
+  await closing
+  assert.ok(performance.now() - start < 2100, 'cleanup started another lock budget')
+  assert.equal(await fs.readFile(lock, 'utf8'), owner)
+  assert.deepEqual(await fs.readFile(f.side), prior)
+  assert.deepEqual((await fs.readdir(f.dir)).filter(name => name.endsWith('.candidate')), [])
+  assert.equal(await fs.realpath(lock), lock)
+  await fs.unlink(lock)
+  const next = f.mount()
+  assert.equal((await next.service.write({ agent: f.agent }, entry)).status, 'no-authority')
+  assert.equal((await secondHost(f.home)).ok, false)
+})
+
+test('unmount withdraws queued requests without waiting for a live mount or revoking its holder', async t => {
+  const f = await mountedFixture(t)
+  const gate = Promise.withResolvers(), started = Promise.withResolvers()
+  const live = f.mount(() => { started.resolve(); return gate.promise }), retiring = f.mount()
+  const owner = live.service.apply({ agent: f.agent }, entry.key)
+  await started.promise
+  const rejected = assert.rejects(retiring.service.apply({ agent: f.agent }, 'queued'))
+  const start = performance.now()
+  try {
+    await Promise.all([retiring.dispose(), rejected])
+    assert.ok(performance.now() - start < 2100)
+  } finally { gate.resolve(true) }
+  assert.equal((await owner).status, 'granted')
+  await assert.rejects(retiring.service.releaseHolder(ID), /inactive/)
+  await assert.rejects(retiring.service.dropBoard(ID), /inactive/)
+  assert.deepEqual((await live.service.tokensOf(ID)).map(t => t.key), [entry.key])
+})
+
+test('closing a source behind a live fork bounds cleanup without cancelling the fork or losing writer isolation', async t => {
+  const f = await mountedFixture(t), source = f.mount()
+  const gate = Promise.withResolvers(), started = Promise.withResolvers()
+  const live = f.mount(id => {
+    if (id !== 'fork') return true
+    started.resolve()
+    return gate.promise
+  })
+  await source.service.write({ agent: f.agent }, entry)
+  await source.service.apply({ agent: f.agent }, entry.key)
+  const child = await forkSession(f, 'fork', ID)
+  const agent = { id: 'fork', session: { header: JSON.parse(await fs.readFile(child.log)) } }
+  f.agents.set(agent.id, agent)
+  const listing = live.service.list({ agent })
+  await started.promise
+  const start = performance.now()
+  try {
+    await source.dispose()
+    assert.ok(performance.now() - start < 2100, 'cleanup was queued behind the live fork')
+  } finally { gate.resolve(true) }
+  assert.equal((await listing).total, 1)
+  assert.equal((await live.service.write({ agent: f.agent }, entry)).status, 'no-authority')
+  assert.equal((await secondHost(f.home)).ok, false)
+})
+
+test('an apply cancelled during final unlock cannot publish a late token', async t => {
+  const f = await mountedFixture(t), m = f.mount()
+  await m.service.write({ agent: f.agent }, entry)
+  const ctl = new AbortController()
+  const { syncBuiltinESMExports } = await import('node:module')
+  const unlink = fs.unlink
+  let locks = 0
+  const mock = t.mock.method(fs.default, 'unlink', async path => {
+    // A known board is locked once for ensure, then for arbitration.
+    if (path === join(f.dir, 'weir-blackboard.lock') && ++locks === 2) ctl.abort()
+    return unlink(path)
+  })
+  syncBuiltinESMExports()
+  try {
+    await assert.rejects(m.service.apply({ agent: f.agent, signal: ctl.signal }, entry.key))
+    assert.ok(ctl.signal.aborted)
+    assert.equal((await m.service.write({ agent: f.agent }, entry)).status, 'no-authority')
+  } finally { mock.mock.restore(); syncBuiltinESMExports() }
+})
+
+test('cancelling a delivered write reports uncertainty and never reuses the prior grant', async t => {
+  const f = await mountedFixture(t), m = f.mount()
+  const exec = { agent: f.agent }
+  await m.service.write(exec, entry)
+  await m.service.apply(exec, entry.key)
+  const ctl = new AbortController(), delivered = Promise.withResolvers(), resume = Promise.withResolvers()
+  const { syncBuiltinESMExports } = await import('node:module')
+  const rename = fs.rename
+  const mock = t.mock.method(fs.default, 'rename', async (from, to) => {
+    await rename(from, to)
+    if (to === f.side) { delivered.resolve(); await resume.promise }
+  })
+  syncBuiltinESMExports()
+  const changed = { ...entry, content: 'committed' }
+  const writing = m.service.write({ ...exec, signal: ctl.signal }, changed)
+  let timeout
+  try {
+    await delivered.promise
+    const queued = assert.rejects(m.service.apply(exec, entry.key), /pending/)
+    ctl.abort()
+    await Promise.race([assert.rejects(writing, /unconfirmed/), new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('stuck after delivery')), 500) })])
+    await assert.rejects(m.service.apply(exec, entry.key), /pending/)
+    await queued
+  } finally {
+    clearTimeout(timeout)
+    resume.resolve()
+    mock.mock.restore(); syncBuiltinESMExports()
+    await writing.catch(() => {})
+  }
+  assert.equal((await m.service.entriesOf(ID))[0].content, 'committed')
+  assert.equal((await m.service.write(exec, entry)).status, 'no-authority')
+})
+
+test('unconfirmed post-rename bytes cannot authorize replay or consume unrelated grants', async t => {
+  let fail = false, committed
+  const f = await fixture(t, { hook: async stage => {
+    if (!fail || stage !== 'dir-fsync') return
+    committed = await fs.readFile(f.side)
+    await fs.writeFile(f.side, 'unreadable')
+    throw new Error('lost acknowledgement')
+  } })
+  await f.board.write(ID, entry)
+  await f.board.apply(ID, entry)
+  await f.board.apply(ID, { ...entry, key: 'other' })
+  fail = true
+  await assert.rejects(f.board.write(ID, { ...entry, content: 'committed' }), /unconfirmed/)
+  fail = false
+  await fs.writeFile(f.side, committed)
+  assert.equal((await f.board.write(ID, entry)).status, 'no-authority')
+  assert.deepEqual((await f.board.tokensOf(ID)).map(t => t.key), ['other'])
+})
+
+test('full admission reports a lost fork window and never seeds a newer source on retry', async t => {
+  const f = await mountedFixture(t), warnings = []
+  const started = Promise.withResolvers(), gate = Promise.withResolvers()
+  const m = f.mount(id => {
+    if (id !== 'busy') return true
+    started.resolve()
+    return gate.promise
+  }, undefined, message => warnings.push(message))
+  await m.service.write({ agent: f.agent }, entry)
+  const busy = { id: 'busy', session: { header: { id: 'busy', cwd: f.cwd } } }
+  f.agents.set(busy.id, busy)
+  const ctl = new AbortController()
+  const requests = Array.from({ length: 64 }, () => assert.rejects(m.service.list({ agent: busy, signal: ctl.signal })))
+  await started.promise
+  const forks = []
+  try {
+    for (const id of ['legacy', 'ordinary']) {
+      const child = await forkSession(f, id, id === 'legacy' ? ID : undefined)
+      const header = { ...JSON.parse(await fs.readFile(child.log)), isSeeded: true }
+      await fs.writeFile(child.log, JSON.stringify(header) + '\n')
+      const agent = { id, session: { header } }
+      f.agents.set(id, agent)
+      forks.push(agent)
+      if (id === 'ordinary') m.runtime.forkSources.set(id, ID)
+      assert.equal(m.handlers.get('agent/created')({ agent }), undefined)
+      await assert.rejects(m.service.list({ agent }), /busy/)
+    }
+  } finally {
+    ctl.abort()
+    await Promise.all(requests)
+    gate.resolve(false)
+  }
+  await m.service.write({ agent: f.agent }, { ...entry, key: 'later' })
+  for (const agent of forks) assert.equal((await m.service.list({ agent })).total, 0)
+  assert.equal(warnings.filter(message => message.includes('fork seeding failed')).length, 2)
+})
+
+test('a delayed writer cleanup probe cannot remove a remounted writer or keep repeating', async t => {
+  const f = await mountedFixture(t), original = f.mount()
+  const exec = { agent: f.agent }
+  await original.service.write(exec, entry)
+  const gate = Promise.withResolvers(), started = Promise.withResolvers()
+  const { syncBuiltinESMExports } = await import('node:module')
+  const stat = fs.lstat
+  let calls = 0
+  const mock = t.mock.method(fs.default, 'lstat', async path => {
+    if (path === f.log && ++calls === 1) { started.resolve(); await gate.promise }
+    return stat(path)
+  })
+  syncBuiltinESMExports()
+  const start = performance.now()
+  const closing = original.dispose()
+  try {
+    await started.promise
+    await closing
+    assert.ok(performance.now() - start < 2100)
+    const replacement = f.mount()
+    await replacement.service.apply(exec, entry.key)
+    gate.resolve()
+    assert.equal((await replacement.service.write(exec, entry)).status, 'updated')
+    assert.equal((await secondHost(f.home)).ok, false)
+  } finally {
+    gate.resolve()
+    mock.mock.restore(); syncBuiltinESMExports()
+    await closing
+  }
+})
+
+test('closing cancels a live service snapshot lock wait and leaves no retry behind', async t => {
+  const f = await mountedFixture(t), m = f.mount()
+  const lock = join(f.dir, 'weir-blackboard.lock')
+  const owner = JSON.stringify({ schemaVersion: 1, pid: process.pid, host: hostname(), token: 'other' })
+  await fs.writeFile(lock, owner, { flag: 'wx' })
+  const pending = assert.rejects(m.service.entriesOf(ID))
+  const candidates = async () => (await fs.readdir(f.dir)).filter(name => name.endsWith('.candidate'))
+  for (let i = 0; i < 100 && !(await candidates()).length; i++) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal((await candidates()).length, 1)
+  const start = performance.now()
+  await Promise.all([pending, m.dispose()])
+  assert.ok(performance.now() - start < 2100)
+  assert.deepEqual(await candidates(), [])
+  assert.equal(await fs.readFile(lock, 'utf8'), owner)
 })

@@ -450,6 +450,8 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
       const run = root => { exec?.signal?.throwIfAborted?.(); return action(root) }
       return id instanceof Promise ? id.then(run) : run(id)
     }
+    const mounted = operation => lifecycle && !lifecycle.active()
+      ? Promise.reject(new Error('blackboard: mount inactive')) : operation()
     const service = Object.freeze({
       list: (/** @type {any} */ exec, /** @type {any} */ filter) => call(exec, id => kernelInstance.list(id, filter ?? {})),
       read: (/** @type {any} */ exec, /** @type {any} */ keys) => call(exec, id => kernelInstance.read(id, keys)),
@@ -458,11 +460,11 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
       deleteKey: (/** @type {any} */ exec, /** @type {any} */ key) => call(exec, id => kernelInstance.deleteKey(id, { holderId: exec?.agent?.id, key })),
       markPromoted: (/** @type {any} */ exec, /** @type {any} */ payload) => call(exec, id => kernelInstance.markPromoted(id, { key: payload.key, destination: payload.destination })),
       boardOf,
-      entriesOf: (/** @type {string} */ boardId) => kernelInstance.entriesOf(boardId),
-      tokensOf: (/** @type {string} */ boardId) => kernelInstance.tokensOf(boardId),
-      subscriptionsOf: (/** @type {string} */ boardId) => kernelInstance.subscriptionsOf(boardId),
-      releaseHolder: (/** @type {string} */ holderId) => kernelInstance.releaseHolder(holderId),
-      dropBoard: (/** @type {string} */ boardId) => runtime ? kernelInstance.clearRuntime(boardId) : kernelInstance.dropBoard(boardId),
+      entriesOf: (/** @type {string} */ boardId) => lifecycle ? lifecycle.entriesOf(boardId) : kernelInstance.entriesOf(boardId),
+      tokensOf: (/** @type {string} */ boardId) => mounted(() => kernelInstance.tokensOf(boardId)),
+      subscriptionsOf: (/** @type {string} */ boardId) => mounted(() => kernelInstance.subscriptionsOf(boardId)),
+      releaseHolder: (/** @type {string} */ holderId) => mounted(() => kernelInstance.releaseHolder(holderId)),
+      dropBoard: (/** @type {string} */ boardId) => mounted(() => runtime ? kernelInstance.clearRuntime(boardId) : kernelInstance.dropBoard(boardId)),
     })
     ctx.reflect.provide('weirBlackboard', service)
 
@@ -499,6 +501,7 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
     // child, and its tokens die with it. TTL stays the backstop for abnormal
     // deaths. The record rides the audit-channel shape (time/session/type/data).
     const offTerminate = ctx.on('weir/supervision/terminate', (/** @type {any} */ record) => {
+      if (lifecycle && !lifecycle.active()) return
       const childId = record?.data?.childId
       if (typeof childId === 'string' && childId.length > 0) {
         void Promise.resolve(service.releaseHolder(childId)).catch(error => ctx.logger?.warn?.(String(error)))
@@ -508,6 +511,7 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
     // An agent that is gone can never write again: release its tokens. The
     // durable board outlives the Agent; no lifecycle callback deletes it.
     const offDisposed = ctx.on('agent/disposed', (/** @type {any} */ { agent }) => {
+      if (lifecycle && !lifecycle.active()) return
       const id = agent?.id
       if (typeof id !== 'string' || id.length === 0) return
       const depth = agent?.session?.header?.delegationDepth ?? 0

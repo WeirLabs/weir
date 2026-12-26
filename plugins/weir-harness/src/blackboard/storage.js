@@ -19,6 +19,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 function remaining(budget) {
   budget.current?.()
+  budget.signal?.throwIfAborted()
   const timeoutMs = budget.deadline - performance.now()
   if (timeoutMs <= 0) throw new Error('blackboard: operation timeout')
   return { timeoutMs: Math.min(5000, timeoutMs), signal: budget.signal }
@@ -113,8 +114,7 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
     const current = await locate(where.id, where.header.cwd, remaining(budget))
     if (current.file !== where.file || current.identity !== where.identity || JSON.stringify(current.header) !== JSON.stringify(where.header)) throw new Error('blackboard: canonical log changed during commit')
   }
-  /** @param {string} file @param {string} text @param {() => Promise<void>} [verify] */
-  async function publish(file, text, verify = undefined, exclusive = false) {
+  async function publish(file, text, budget, verify, exclusive = false) {
     if (Buffer.byteLength(text) > maxSize(file)) throw new Error('blackboard: publication size limit')
     await trusted(dirname(file), 'directory')
     await trusted(file, 'file', true)
@@ -122,6 +122,7 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
     let renamed = false, created
     try {
       await hook('create', temp)
+      remaining(budget)
       const fd = await fs.open(temp, 'wx', 0o600)
       try {
         created = identity(await fd.stat())
@@ -132,11 +133,15 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
       await hook('rename', file)
       await trusted(file, 'file', true)
       if (identity(await trusted(temp)) !== created || await safeRead(temp, maxSize(file)) !== text) throw new Error('blackboard: publication temp changed')
-      await verify?.()
+      await verify()
+      remaining(budget)
       if (exclusive) {
         await fs.link(temp, file) // atomic no-replace
         await fs.unlink(temp)
-      } else await fs.rename(temp, file)
+      } else {
+        if (SIDE.test(basename(file))) budget.deliver?.()
+        await fs.rename(temp, file)
+      }
       renamed = true
       try { await syncDir(dirname(file)) } catch (error) {
         // Rename may have committed. Confirm the authoritative full bytes;
@@ -150,7 +155,9 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
       }
     }
   }
-  async function lock(dir, deadline = performance.now() + timeoutMs, checkCurrent = () => {}) {
+  async function lock(dir, budget) {
+    const deadline = Math.min(performance.now() + timeoutMs, budget.deadline)
+    remaining(budget)
     const path = join(dir, LOCK)
     const recover = path + '.recover'
     const owner = JSON.stringify({ schemaVersion: 1, token: randomUUID(), host: hostname(), pid: process.pid })
@@ -165,14 +172,17 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
     try {
       try {
         identity = await fd.stat()
+        remaining(budget)
         await fd.writeFile(owner)
         await fd.sync()
       } finally { await fd.close() }
       for (let attempt = 0; attempt < 500; attempt++) {
+        if (budget.signal?.aborted || performance.now() >= deadline) break
         if (attempt) await pause(Math.min(10, Math.max(0, deadline - performance.now())))
         if (performance.now() >= deadline) break
-        checkCurrent()
+        remaining(budget)
         await trusted(path, 'file', true, true)
+        remaining(budget)
         try { await fs.link(candidate, path); acquired = true; break } catch (error) { if (code(error) !== 'EEXIST') throw error }
         const prior = await trusted(path, 'file', true, true)
         if (!prior) continue
@@ -185,6 +195,7 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
         if (prior.nlink !== 1) throw new Error('blackboard: untrusted writer lock links')
         // Recovery is never stolen: interruption requires offline inspection.
         await trusted(recover, 'file', true)
+        remaining(budget)
         try { await fs.link(candidate, recover) } catch (error) {
           if (code(error) !== 'EEXIST') throw error
           throw new Error('blackboard: recovery already in progress; manual recovery may be required')
@@ -194,6 +205,7 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
           const same = await safeRead(path) === previous
           const current = await trusted(path)
           if (current.dev !== prior.dev || current.ino !== prior.ino || !same || !dead(doc)) throw new Error('blackboard: writer lock changed')
+          remaining(budget)
           if (performance.now() < deadline) await fs.unlink(path)
         } finally { await check(recover); await fs.unlink(recover) }
       }
@@ -208,7 +220,8 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
   async function transact(id, cwd, action, budget) {
     const where = await locate(id, cwd, remaining(budget))
     if (where.header.delegationDepth !== 0) throw new Error('blackboard: not a Session root')
-    const release = await lock(where.dir, Math.min(performance.now() + timeoutMs, budget.deadline), budget.current)
+    const release = await lock(where.dir, budget)
+    let volatile
     try {
       // Re-resolve under the version-independent lock, before reading candidates.
       const verifyLock = async () => { await recheck(where, budget); await release.verify(); remaining(budget) }
@@ -222,7 +235,7 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
         if (owner?.schemaVersion !== 1 || owner.token !== writerToken && !dead(owner)) throw new Error('blackboard: authority belongs to another live/unknown writer')
       }
       const writer = JSON.stringify({ schemaVersion: 1, token: writerToken, host: hostname(), pid: process.pid })
-      if (owner?.token !== writerToken) await publish(ownerPath, writer, async () => {
+      if (owner?.token !== writerToken) await publish(ownerPath, writer, budget, async () => {
         await verifyLock()
         if (priorOwner !== null && await safeRead(ownerPath) !== priorOwner) throw new Error('blackboard: writer changed')
         remaining(budget)
@@ -234,7 +247,7 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
       const previous = records[0]?.record ?? { schemaVersion: 1, rootSessionId: id, revision: 0, entries: [] }
       // Migrate the unchanged snapshot first, so a cleanup failure never
       // leaves a newer canonical record beside an older conflicting source.
-      if (!records.some(row => row.path === where.file)) await publish(where.file, JSON.stringify(previous) + '\n', async () => {
+      if (!records.some(row => row.path === where.file)) await publish(where.file, JSON.stringify(previous) + '\n', budget, async () => {
         await verifyOwner()
         if (JSON.stringify(await sidecars(where)) !== JSON.stringify(records)) throw new Error('blackboard: migration source changed')
         remaining(budget)
@@ -259,10 +272,27 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
         if (changed) preserve(id, previous)
         remaining(budget)
       }
-      if (changed) await publish(where.file, encoded, verify)
-      else await verify()
-      return result.publish()
+      if (changed) {
+        let delivered = false
+        try {
+          await publish(where.file, encoded, { ...budget, deliver() {
+            delivered = true
+            budget.deliver?.(id)
+          } }, verify)
+        } catch (error) {
+          if (!delivered) throw error
+          result.unconfirmed()
+          throw new Error('blackboard: publication unconfirmed')
+        }
+        return result.publish()
+      }
+      await verify()
+      volatile = result
     } finally { await release() }
+    // No durable mutation to settle. Grant only if still live after the
+    // final asynchronous cleanup, while still in the authority queue.
+    remaining(budget)
+    return volatile.publish()
   }
   // One-time fork seeding: a forked Session is its own board root, but its
   // board starts as a snapshot of the fork source's durable root board. Both
@@ -295,10 +325,10 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
     // path-string order means single-lock users (transact) can never
     // deadlock with this pair. Distinct Session ids never share a directory.
     const [first, second] = source.dir < child.dir ? [source.dir, child.dir] : [child.dir, source.dir]
-    const deadline = Math.min(performance.now() + timeoutMs, budget.deadline)
-    const releaseFirst = await lock(first, deadline, budget.current)
+    const locks = { ...budget, deadline: Math.min(performance.now() + timeoutMs, budget.deadline) }
+    const releaseFirst = await lock(first, locks)
     let releaseSecond
-    try { releaseSecond = await lock(second, deadline, budget.current) } catch (error) { await releaseFirst(); throw error }
+    try { releaseSecond = await lock(second, locks) } catch (error) { await releaseFirst(); throw error }
     try {
       const records = await sidecars(source)
       if (!records.length) return false
@@ -313,7 +343,7 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
       if (!record) throw new Error('blackboard: fork snapshot limit')
       const seeded = { schemaVersion: 1, rootSessionId: id, revision: 0, entries: structuredClone(record.entries) }
       const encoded = JSON.stringify(decodeRecord(JSON.stringify(seeded), id)) + '\n'
-      await publish(child.file, encoded, async () => {
+      await publish(child.file, encoded, budget, async () => {
         await recheck(source, budget)
         await recheck(child, budget)
         await releaseFirst.verify()
@@ -334,15 +364,21 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
     locate, close: tasks.close,
     async count(id, cwd, options = { timeoutMs: 1000 }) { return (await inspect('boardCount', id, cwd, options)).entryCount },
     seedFork, capture,
-    async releaseWriter(id, cwd) {
-      let where
-      try { where = await locate(id, cwd) } catch { return }
-      const release = await lock(where.dir)
+    async releaseWriter(id, cwd, budget = { deadline: performance.now() + 2000 }) {
+      const where = await locate(id, cwd, remaining(budget))
+      if (where.header.delegationDepth !== 0) throw new Error('blackboard: not a Session root')
+      const release = await lock(where.dir, budget)
       try {
         const path = join(where.dir, 'weir-blackboard.writer')
-        if (await trusted(path, 'file', true)) {
+        const prior = await trusted(path, 'file', true)
+        if (prior) {
+          await recheck(where, budget)
+          await release.verify()
           const owner = JSON.parse(await safeRead(path))
-          if (owner.schemaVersion === 1 && owner.token === writerToken) await fs.unlink(path)
+          if (owner.schemaVersion !== 1 || owner.token !== writerToken || owner.host !== hostname() || owner.pid !== process.pid) return
+          if (identity(prior) !== identity(await trusted(path))) throw new Error('blackboard: writer changed')
+          remaining(budget)
+          await fs.unlink(path)
         }
       } finally { await release() }
     },

@@ -34,6 +34,7 @@ async function fixture(t) {
   kernel.bind(SOURCE, cwd)
   const runtime = { storage, kernel, flushed: new WeakSet() }
   t.after(async () => {
+    runtime.forkSources?.clear()
     await kernel.clearRuntime(SOURCE)
     await kernel.clearRuntime(CHILD).catch(() => {})
     await fs.rm(home, { recursive: true, force: true })
