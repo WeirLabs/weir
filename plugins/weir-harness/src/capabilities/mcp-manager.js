@@ -908,6 +908,10 @@ export function createMcpManager(dependencies = {}) {
     }
     const migrationServices = () => ({ registry, mcpManager: ctx.get?.('mcpManager'), configEditor: ctx.get?.('configEditor'), credentials: credentialsFor() })
 
+    // Runtime permits identify a registration, not the session authorized to use it.
+    // Keep that binding private across the facade's final await.
+    const callers = new WeakMap()
+    const authority = () => dependencies.gate ?? dependencies.lifecycle ?? lifecycleFeedRegistry.lifecycleFor(face)
     const gateFace = {
       async admit(agent, identity, generation) {
         const round = epoch
@@ -917,12 +921,20 @@ export function createMcpManager(dependencies = {}) {
       },
       async permit(agent, identity, generation) {
         const round = epoch
+        if (!classic(round)) return null
+        const owner = authority()
         const { operationId } = runtime.snapshot(identity)
-        const permit = classic(round) ? await gate.permit(agent, identity, generation) : null
-        return permit && classic(round) && runtime.snapshot(identity).operationId === operationId
-          && gate.enabledFor(agent, identity) ? permit : null
+        const permit = owner ? await gate.permit(agent, identity, generation) : null
+        if (!permit || !classic(round) || runtime.snapshot(identity).operationId !== operationId
+          || owner !== authority() || !gate.enabledFor(agent, identity)) return null
+        callers.set(permit, { agent, identity, owner, round })
+        return Object.freeze(permit)
       },
-      assertPermit: value => classic() && gate.assertPermit(value),
+      assertPermit(value) {
+        const caller = callers.get(value)
+        return !!caller && classic(caller.round) && caller.owner === authority()
+          && gate.assertPermit(value) && gate.enabledFor(caller.agent, caller.identity)
+      },
       enabledFor: (agent, identity) => classic() && gate.enabledFor(agent, identity),
       drain,
     }

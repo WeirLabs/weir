@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { createLifecycleFeedRegistry, lifecycleFeedRegistry } from '../src/capabilities/lifecycle-feed.js'
 import { createLifecycleSnapshots, INHERITED_ORIGIN } from '../src/capabilities/lifecycle-snapshot.js'
 import { createMcpGate } from '../src/capabilities/mcp-gate.js'
+import { createMcpFacade } from '../src/capabilities/mcp-facade.js'
 import { createMcpManager } from '../src/capabilities/mcp-manager.js'
 import { createMcpRuntime } from '../src/capabilities/mcp-runtime.js'
 import { openCapabilityStore } from '../src/capabilities/store/store.js'
@@ -142,11 +143,9 @@ function bareManager(registry = { read: async () => ({ kind: 'absent', revision:
   return { face: services.get('weirMcpManager'), dispose }
 }
 
-test('Classic manager refuses a retired agent even across a registry read and same-ID replacement', async () => {
+async function mountedSession() {
   const root = mkdtempSync(join(tmpdir(), 'weir-feed-session-'))
   const id = 'same-session'
-  const old = { session: { id } }
-  const current = { session: { id } }
   const store = openCapabilityStore({ root, platform: 'darwin' })
   await store.commit({ kind: 'selection', sessionId: id }, 0, () => ({
     skills: [], mcpServers: ['docs'], mcpIncarnations: { docs: 'inc-docs' },
@@ -158,6 +157,13 @@ test('Classic manager refuses a retired agent even across a registry read and sa
   const registry = { read: async () => inventory }
   const { face, dispose } = bareManager(registry)
   const release = lifecycleFeedRegistry.register({ lifecycle, manager: () => face })
+  return { root, id, face, registry, inventory, lifecycle, release, dispose }
+}
+
+test('Classic manager refuses a retired agent even across a registry read and same-ID replacement', async () => {
+  const { id, face, registry, inventory, lifecycle, release, dispose } = await mountedSession()
+  const old = { session: { id } }
+  const current = { session: { id } }
   const access = async agent => ({
     visible: face.gate.enabledFor(agent, 'docs'),
     admitted: await face.gate.admit(agent, 'docs', 1),
@@ -185,6 +191,65 @@ test('Classic manager refuses a retired agent even across a registry read and sa
     release()
     dispose()
     lifecycle.close()
+  }
+})
+
+test('Classic permits require the issuing lifecycle and live caller at tool and resource handoff', async () => {
+  const { root, id, face, lifecycle, release, dispose } = await mountedSession()
+  const { gate } = face
+  const replacement = createLifecycleSnapshots({ root, platform: 'darwin' })
+  let detach
+  const calls = { execute: 0, request: 0 }
+  let tool, resource, retire = false
+  const facade = createMcpFacade({
+    identity: 'docs', generation: 1, drain: gate.drain, assertPermit: gate.assertPermit,
+    host: {
+      tools: { register(value) { tool = value } },
+      mcpResources: { register(_, value) { resource = value } },
+    },
+    async admit(agent) {
+      const permit = await gate.permit(agent, 'docs', 1)
+      expect(gate.assertPermit(permit)).toBe(true)
+      if (retire) queueMicrotask(() => lifecycle.forget(agent))
+      return permit
+    },
+  })
+  facade.tools.register({ name: 'lookup', execute() { calls.execute++; return 'ok' } })
+  facade.mcpResources.register('docs', { request() { calls.request++; return 'ok' } })
+  const handoff = async invoke => {
+    const agent = { session: { id } }
+    lifecycle.agentCreated({ agent })
+    await lifecycle.ready(id)
+    return invoke({}, { agent }).catch(error => error.code)
+  }
+  try {
+    expect(await handoff(tool.execute)).toBe('ok')
+    expect(await handoff(resource.request)).toBe('ok')
+    expect(calls).toEqual({ execute: 1, request: 1 })
+    retire = true
+    const execute = await handoff(tool.execute)
+    const request = await handoff(resource.request)
+    const agent = { session: { id } }
+    lifecycle.agentCreated({ agent })
+    await lifecycle.ready(id)
+    const permit = await gate.permit(agent, 'docs', 1)
+    expect(gate.assertPermit(permit)).toBe(true)
+    const copied = gate.assertPermit({ ...permit })
+    release()
+    const released = gate.assertPermit(permit)
+    await replacement.prepare(id)
+    detach = lifecycleFeedRegistry.register({ lifecycle: replacement, manager: () => face })
+    expect(gate.enabledFor(agent, 'docs')).toBe(true)
+    expect({ execute, request, calls, copied, released, remounted: gate.assertPermit(permit) }).toEqual({
+      execute: 'mcp-admission-refused', request: 'mcp-admission-refused', calls: { execute: 1, request: 1 },
+      copied: false, released: false, remounted: false,
+    })
+  } finally {
+    detach?.()
+    release()
+    dispose()
+    lifecycle.close()
+    replacement.close()
   }
 })
 
