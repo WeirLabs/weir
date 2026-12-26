@@ -21,6 +21,7 @@
 //   - nothing here touches a session. Plain ESM, ctx-free; clock and timers are
 //     injected.
 
+import { randomUUID } from 'node:crypto'
 /** A puller that has not polled within this window is considered gone. */
 export const PULLER_FRESH_MS = 30_000
 /** How long a pull is held open before it answers "nothing yet". */
@@ -70,7 +71,6 @@ export function createWebChannel({ fallback, now = Date.now, setTimer, clearTime
   /** @type {{ resolve: (value: Pulled | null) => void, timer: unknown }[]} parked pulls */
   const waiters = []
   let lastPullAt = -Infinity
-  let nextId = 1
   let closed = false
 
   /** Distinct warnings already emitted (one per cause, like the notifier). @type {Set<string>} */
@@ -116,7 +116,8 @@ export function createWebChannel({ fallback, now = Date.now, setTimer, clearTime
         useFallback(note)
         return 'fallback'
       }
-      const item = { id: String(nextId++), note }
+      // A page may post an old receipt to a remounted endpoint.
+      const item = { id: randomUUID(), note }
       const waiter = waiters.shift()
       if (waiter) {
         stop(waiter.timer)

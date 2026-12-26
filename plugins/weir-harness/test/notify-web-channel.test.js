@@ -44,6 +44,22 @@ describe('web channel', () => {
   }
   const note = (extra = {}) => ({ title: 'Approval needed', body: 'x', urgent: true, tag: 'weir:s1:approval', renotify: true, sound: true, foreground: 'skip', ...extra })
 
+  it('rejects a previous mount’s late error without consuming the current receipt', async () => {
+    const take = channel => {
+      const pull = channel.pull()
+      channel.send(note())
+      return pull
+    }
+    const old = harness(), current = harness()
+    const stale = await take(old.channel)
+    old.channel.close()
+    const live = await take(current.channel)
+    expect(current.channel.ack(stale.id, 'error')).toBe(false)
+    expect(current.channel.ack(live.id, 'shown')).toBe(true)
+    current.fire(ACK_TIMEOUT_MS)
+    expect(current.fell).toHaveLength(0)
+    current.channel.close()
+  })
   it('bounds parked polls and outstanding notes, releasing abort listeners on every exit', async () => {
     const h = harness()
     const signals = Array.from({ length: 32 }, () => new AbortController().signal)
