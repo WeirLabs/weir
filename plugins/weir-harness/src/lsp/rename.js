@@ -56,9 +56,10 @@ function positionToIndexInLines(lines, line, character) {
  * (adjacent allowed), then applied back-to-front so indices never drift.
  * @param {string} content - LF-normalized full text
  * @param {Array<object>} edits
+ * @param {Array<{start:number, removed:number, added:number}>} [regions]
  * @returns {string} the synthesized new full text (still LF-normalized)
  */
-export function applyTextEdits(content, edits) {
+export function applyTextEdits(content, edits, regions) {
   if (!Array.isArray(edits)) throw new Error('lsp_rename: edits must be an array of TextEdit')
   const lines = content.split('\n')
   const spans = edits.map((edit, index) => {
@@ -74,6 +75,21 @@ export function applyTextEdits(content, edits) {
   spans.sort((a, b) => a.start - b.start || a.end - b.end || a.order - b.order)
   for (let i = 1; i < spans.length; i++) {
     if (spans[i].start < spans[i - 1].end) throw new Error('lsp_rename: overlapping edits in one file')
+  }
+  // Positions are already validated. Merge edits touching the same line,
+  // accounting for inserted/deleted separators once per edit.
+  if (regions) for (const span of spans) {
+    const { start, end } = edits[span.order].range
+    const delta = span.newText.split('\n').length - 1 - (end.line - start.line)
+    const last = regions.at(-1)
+    if (last && start.line < last.start + last.removed) {
+      const extension = end.line + 1 - last.start - last.removed
+      last.removed += extension
+      last.added += extension + delta
+    } else {
+      const removed = end.line - start.line + 1
+      regions.push({ start: start.line, removed, added: removed + delta })
+    }
   }
   let result = content
   for (let i = spans.length - 1; i >= 0; i--) {

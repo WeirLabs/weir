@@ -751,3 +751,16 @@ test('hash_edit refuses oversized payloads before spreading lines or claiming', 
   assert.equal(h.claims.length, 0)
   assert.equal(h.attempts.length, 0)
 })
+
+for (const name of ['write', 'hash_edit']) {
+  test(`${name} refuses a retry after the standing policy changes`, async () => {
+    const policy = { mode: 'workspace-write', workspaceRoot: '/ws' }
+    const h = mount({ initial: { a: 'alpha' }, policy,
+      config: { writeRetry: { sleep: async () => { policy.mode = 'read-only' } } },
+      writeError: n => n === 1 ? contention(32) : undefined })
+    const attempt = name === 'write' ? h.put('a', 'beta') : h.edit('a', [opAt(['alpha'])('replace', 1, 'beta')])
+    await assert.rejects(attempt, /policy changed/)
+    assert.equal(h.attempts.length, 1)
+    assert.equal(h.files.get('a'), 'alpha')
+  })
+}

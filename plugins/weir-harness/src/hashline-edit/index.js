@@ -8,6 +8,7 @@ import { anchorGrepContent } from './grep-anchors.js'
 import { detectLineEnding, joinLogicalLines, normalizeToLF, restoreLineEnding, splitLogicalLines } from './line-endings.js'
 import { isReplaceFileContention, writeWithRetry } from './write-retry.js'
 import { xxh32 } from './xxhash32.js'
+import { publicationGuard } from './diff-guard.js'
 import { editorArgumentError, escalationHintMarker, probeEscalation, resolveCallPolicy, sandboxDenialMarker } from './sandbox.js'
 import { createManagedWriteTool, MANAGED_WRITE_NAME } from './write-tool.js'
 import { createEditorLease } from '../file-lease/singleton.js'
@@ -241,9 +242,10 @@ const apply = (ctx, config = {}) => {
       // pairing fails before any filesystem work; a same-mode repeat rides
       // the standing policy; a strictly wider mode runs through the user
       // approval channel and widens THIS call only.
+      const guard = publicationGuard(sandboxPolicyRef, exec)
       const { policy, resolveCwd } = await resolveCallPolicy(args, {
         escalation,
-        sandboxPolicy: sandboxPolicyRef,
+        sandboxPolicy: { resolve: () => guard.standing },
         session: exec.agent?.session,
         sessionCwd: exec.agent?.session?.header?.cwd,
         approval: {
@@ -309,19 +311,17 @@ const apply = (ctx, config = {}) => {
       // rewritten as anything else; an unhealthy arbiter degrades and this edit
       // proceeds (D7). Anchors, the version guard and the sandbox policy are
       // unchanged by the wrap.
+      guard.verify()
       let outcome
       try {
         outcome = await lease.client().withLeases(
           owner,
           [target.displayPath],
           lease.scopeOf(exec.agent, resolveCwd),
-          () => writeWithRetry(() => ctx.fs.writeText(
-            target,
-            after,
-            { kind: 'replaceIfVersion', version: info.version },
-            exec.signal,
-            policy,
-          ), { ...writeRetry, signal: exec.signal, isRetryable: isReplaceFileContention }),
+          () => writeWithRetry(() => {
+            guard.verify()
+            return ctx.fs.writeText(target, after, { kind: 'replaceIfVersion', version: info.version }, exec.signal, policy)
+          }, { ...writeRetry, signal: exec.signal, isRetryable: isReplaceFileContention }),
         )
       } catch (error) {
         // A refused claim is the arbiter's answer: pass it through untouched so

@@ -30,10 +30,11 @@ export function chargeText(budget, text) {
  * @param {string} path
  * @param {string} before
  * @param {string} after
+ * @param {Array<{start:number, removed:number, added:number}>} [regions]
  * @returns {string} unified-ish diff text (empty string when identical)
  */
-export function unifiedDiff(path, before, after, budget = diffBudget()) {
-  return renderUnified(path, hunksFor(before, after, budget))
+export function unifiedDiff(path, before, after, budget = diffBudget(), regions = undefined) {
+  return renderUnified(path, hunksFor(before, after, budget, regions))
 }
 
 /**
