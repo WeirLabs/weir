@@ -102,14 +102,15 @@ for (const late of [false, true]) {
     assert.deepEqual(workspaces.map(w => w.ownerId), [null, null])
     assert.equal(owners.find(owner => owner.ownerId === legacyOwner).workspaceId, null)
 
-    const history = broker.revisions({ entryId: legacyEntry })
+    const history = (await broker.revisions({ entryId: legacyEntry }))
     await broker.bindWorkspace({ ownerId: legacyOwner, workspaceId: 'clone-b' })
     await broker.reconcileWorkspaces()
     await broker.close()
     broker = f.open()
+    await broker.reconcileWorkspaces()
     assert.ok(render(broker, b).includes(legacyTuple.prefer))
     assert.ok(!render(broker, a).includes(legacyTuple.prefer))
-    assert.deepEqual(broker.revisions({ entryId: legacyEntry }), history)
+    assert.deepEqual((await broker.revisions({ entryId: legacyEntry })), history)
   })
 }
 
@@ -150,16 +151,16 @@ test('path-bearing DSH titles stay local while both file exports carry safe owne
     assert.equal(owners.find(o => o.ownerId === safe.ownerId).name, 'team/drafts')
   }
   await t.test('JSONL export re-imports from disk into a fresh SQLite store', async () => {
-    const jsonl = readExport(source.exportSyncOps())
+    const jsonl = readExport((await source.exportSyncOps()))
     checkNames(jsonl.trim().split('\n').flatMap(line => JSON.parse(line).owners))
     const destination = f.open('receiving')
     assert.equal((await destination.importSyncOps({ jsonl })).created, 2)
-    assert.deepEqual(destination.getEntry({ entryId: local.entryId }), local)
-    assert.deepEqual(destination.getEntry({ entryId: safe.entryId }), safe)
+    assert.deepEqual((await destination.getEntry({ entryId: local.entryId })), local)
+    assert.deepEqual((await destination.getEntry({ entryId: safe.entryId })), safe)
     checkNames((await destination.listWorkspaces()).owners)
   })
-  await t.test('JSON backup on disk retains entries and revisions without the path', () => {
-    const backup = JSON.parse(readExport(source.exportJsonBackup()))
+  await t.test('JSON backup on disk retains entries and revisions without the path', async () => {
+    const backup = JSON.parse(readExport((await source.exportJsonBackup())))
     checkNames(backup.owners)
     assert.deepEqual(backup.entries.map(e => e.entryId).sort(), [local.entryId, safe.entryId].sort())
     assert.deepEqual(backup.revisions.map(r => r.snapshot.ownerId).sort(), [local.ownerId, safe.ownerId].sort())
@@ -177,7 +178,7 @@ test('path-bearing DSH titles stay local while both file exports carry safe owne
     const reopened = f.open()
     checkNames((await reopened.listWorkspaces()).owners)
     assert.equal((await reopened.listWorkspaces()).workspaces[0].title, localTitle)
-    assert.ok(!reopened.exportSyncOps({ writeFile: false }).jsonl.includes(privatePath))
-    assert.ok(!reopened.exportJsonBackup({ writeFile: false }).json.includes(privatePath))
+    assert.ok(!(await reopened.exportSyncOps({ writeFile: false })).jsonl.includes(privatePath))
+    assert.ok(!(await reopened.exportJsonBackup({ writeFile: false })).json.includes(privatePath))
   })
 })

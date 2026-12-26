@@ -1,3 +1,4 @@
+import { openTasteDatabase } from '../../src/taste/store/db.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -47,19 +48,20 @@ test('broker mounts one lazy profile authority with live settings and a restart-
 test('BEGIN IMMEDIATE queues concurrent writes, rolls back, and rejects asynchronous callbacks', async t => {
   const { broker } = fixture(t)
   const store = broker.entries
-  const db = store.database
+  const db = openTasteDatabase(broker.databasePath())
+  t.after(() => db.close())
   const first = await broker.createEntry(tuple)
   const updates = await Promise.all(Array.from({ length: 8 }, (_, n) => store.update(first.entryId, { because: `Reason ${n}` })))
   assert.deepEqual(updates.map(entry => entry.revision), [2, 3, 4, 5, 6, 7, 8, 9])
-  assert.equal(store.get(first.entryId).because, 'Reason 7')
-  const revision = store.storeVersion()
+  assert.equal((await store.get(first.entryId)).because, 'Reason 7')
+  const revision = await store.storeVersion()
   const write = sql => sql.exec("UPDATE meta SET value=999 WHERE key='store_version'")
   await assert.rejects(db.write(sql => { write(sql); throw new Error('abort transaction') }), /abort transaction/)
   await assert.rejects(db.write(sql => { write(sql); return Promise.resolve() }), { code: 'ASYNC_TRANSACTION' })
   let invoked = false
   await assert.rejects(db.write(async () => { invoked = true }), { code: 'ASYNC_TRANSACTION' })
   assert.equal(invoked, false)
-  assert.equal(store.storeVersion(), revision)
+  assert.equal(await store.storeVersion(), revision)
   assert.equal((await store.update(first.entryId, { because: 'One more revision' })).revision, 10)
 })
 
@@ -83,7 +85,7 @@ test('taste audit mirrors only ids, actions, enums and counts, not prose, paths 
   assert.ok(mirror.includes(entry.entryId))
 })
 
-test('remote registers all 39 methods with bare JSON args and no agent lookup', async t => {
+test('remote registers all 41 methods with bare JSON args and no agent lookup', async t => {
   const { broker } = fixture(t)
   const serviceKey = 'weirTasteRemote'
   const endpoints = new Map()
@@ -99,7 +101,7 @@ test('remote registers all 39 methods with bare JSON args and no agent lookup', 
   assert.equal(applyRemote(ctx), service)
   assert.equal(registration.length, 1)
   assert.deepEqual(registration[0], tasteRemoteContribution())
-  assert.equal(endpoints.size, 39)
+  assert.equal(endpoints.size, 41)
   for (const method of ['listWorkspaces', 'previewWorkspaceBinding', 'bindWorkspace', 'listNotifications', 'ackNotification', 'listDocSuggestions', 'dismissDocSuggestion', 'listEvidence',
     'exportMarkdown', 'exportJsonBackup', 'exportSyncOps', 'importSyncOps']) {
     assert.ok(endpoints.has(`weirTaste/${method}`), method)
@@ -196,13 +198,13 @@ test('session initialization never overwrites a saved choice and remote resolves
   assert.equal((await broker.initSessionAutoAnswerDefault({ id: 'parent' })).enabled, true)
   assert.equal((await broker.setSessionAutoAnswer({ sessionId: 'child', rootSessionId: 'wrong', enabled: false })).rootSessionId, 'parent')
   assert.equal((await broker.initSessionAutoAnswerDefault({ id: 'parent' })).enabled, false)
-  assert.equal(broker.entries.getSessionAutoAnswer('child'), null)
+  assert.equal((await broker.entries.getSessionAutoAnswer('child')), null)
   assert.equal((await broker.sessionAutoAnswer({ rootSessionId: 'historical' })).source, 'fallback')
   await assert.rejects(broker.setSessionAutoAnswer({ sessionId: 'unresolved', enabled: true }), { code: 'SESSION_UNAVAILABLE' })
   enabled = false
-  assert.deepEqual(await broker.sessionAutoAnswer({ sessionId: 'child' }), broker.entries.getSessionAutoAnswer('parent'))
+  assert.deepEqual(await broker.sessionAutoAnswer({ sessionId: 'child' }), (await broker.entries.getSessionAutoAnswer('parent')))
   assert.equal((await broker.initSessionAutoAnswerDefault({ id: 'new' })).enabled, false)
-  assert.equal(broker.entries.getSessionAutoAnswer('historical'), null)
+  assert.equal((await broker.entries.getSessionAutoAnswer('historical')), null)
 })
 
 test('settings validate sidecar rungs and grace constraints on both faces', () => {
@@ -257,7 +259,7 @@ test('sessionId derives workspace binding from live agents and cold sessionQuery
   const updated = await broker.updateEntry({ entryId: created.entryId, patch: { prefer: 'Updated prose' }, sessionId: 'cold-root' })
   assert.equal(updated.ownerId, created.ownerId)
   assert.equal((await broker.overview({ sessionId: 'missing-session' })).workspace, null)
-  assert.deepEqual(broker.listEntries().map(item => item.entryId), [created.entryId])
+  assert.deepEqual((await broker.listEntries()).map(item => item.entryId), [created.entryId])
 })
 
 test('overview().hotCard reports real pinned/auto counts, budget caps, and workspace isolation', async t => {
@@ -327,8 +329,28 @@ test('remote tier changes reject a stale entry revision atomically', async t => 
   const latest = await broker.updateEntry({ entryId: entry.entryId, patch: { because: 'Concurrent edit' } })
   const stale = await remote.setTier({ entryId: entry.entryId, expectedRevision: entry.revision, tier: 'hot' })
   assert.equal(stale.error?.code, 'REVISION_CONFLICT')
-  assert.deepEqual(broker.getEntry(entry), latest)
+  assert.deepEqual((await broker.getEntry(entry)), latest)
   const saved = await remote.setTier({ entryId: entry.entryId, expectedRevision: latest.revision, tier: 'hot' })
   assert.equal(saved.value?.tier, 'hot')
   assert.equal(saved.value?.revision, latest.revision + 1)
+})
+
+test('readiness does not open a store; retry starts one generation and never recreates a failed database', async t => {
+  const { broker } = fixture(t)
+  const remote = createTasteRemoteService({ broker: () => broker })
+  const status = async () => (await remote.readiness()).value
+  const before = await status()
+  assert.equal(before.storage.state, 'idle')
+  assert.equal(before.matching.state, 'idle')
+  assert.equal(existsSync(broker.databasePath()), false)
+  const { generation } = before.storage
+  const request = { part: 'storage', generation }
+  const [first, again] = await Promise.all([remote.retry(request), remote.retry(request)])
+  assert.equal(first.value.storage.generation, generation + 1)
+  assert.equal(again.value.storage.generation, generation + 1)
+  await broker.reconcileWorkspaces({ existingOnly: true })
+  assert.equal(existsSync(broker.databasePath()), false)
+  await broker.createEntry(tuple)
+  assert.equal((await status()).storage.state, 'ready')
+  assert.equal((await remote.retry({ part: 'import', generation })).error.code, 'INVALID_INPUT')
 })

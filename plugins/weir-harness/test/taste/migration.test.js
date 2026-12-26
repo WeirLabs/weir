@@ -9,7 +9,7 @@ import { createLegacyDecisionSchema } from '../helpers/legacy-decision-fixture.j
 import { inspectLegacyDecisionDb, importLegacyDecisionDb } from '../../src/taste/migration/legacy-decision.js'
 import { openTasteDatabase } from '../../src/taste/store/db.js'
 import { TasteEntriesStore } from '../../src/taste/store/entries.js'
-import { TasteWorkspaces } from '../../src/taste/workspaces.js'
+import { WorkspaceStore } from '../../src/taste/store/workspaces.js'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'weir-taste-migration-'))
@@ -17,7 +17,7 @@ function fixture(t) {
   const db = openTasteDatabase(':memory:')
   t.after(async () => { await db.close(); rmSync(root, { recursive: true, force: true }) })
   const entriesStore = new TasteEntriesStore(db)
-  const workspaces = new TasteWorkspaces({ getRegistry: () => null })
+  const workspaces = new WorkspaceStore(null)
   const migrate = options => {
     const pending = new Map()
     return importLegacyDecisionDb({ dbPath, entriesStore, resolveOwner: (db, cwd) => workspaces.importTarget(db, cwd, pending), ...options })

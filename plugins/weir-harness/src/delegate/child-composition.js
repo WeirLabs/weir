@@ -75,7 +75,7 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
  * @param {{ warn?: (message: string) => void }} [deps.logger]
  * @param {() => Set<string> | undefined} [deps.restrictableNames] - fallback composition view
  * @param {(fact: { session?: object | null, childId: string, lane?: string }) => void} [deps.onSpawn] - live spawn-fact sink (supervision catalog cross-check)
- * @param {(childId: string) => string | undefined} [deps.readTasteSlice] - device-local cold replay reader
+ * @param {(childId: string) => string | Promise<string> | undefined} [deps.readTasteSlice] - device-local cold replay reader
  * @param {ReturnType<typeof import('./settings-overlay.js').createSettingsOverlay>['robashNow']} [deps.robash]
  * @param {() => Pick<ReturnType<typeof import('../worktree/lanes.js').createLaneService>, 'guardSpecOf' | 'claimChildBinding' | 'writerBindingOf'> | undefined} [deps.lanes]
  * @param {ReturnType<typeof import('./child-replay-store.js').createChildReplayStore>} [deps.replayStore]
@@ -242,11 +242,18 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       const toolFilter = receipt.readOnly && !liveRobash?.enabled
         ? { allow: receipt.toolFilter.allow.filter((name) => name !== 'bash' && name !== 'pwsh') }
         : receipt.toolFilter
-      let slice
-      if (receipt.tasteSliceId === agent.id) {
-        try { slice = readTasteSlice?.(agent.id) } catch { /* The base composition still replays. */ }
+      const restoreComposition = () => {
+        // Install the mandatory tool restrictions before yielding for optional text.
+        apply(agent, { toolFilter })
+        const persona = slice => {
+          authorize()
+          apply(agent, { persona: withTasteSlice(receipt.persona, slice) })
+        }
+        if (receipt.tasteSliceId !== agent.id) return persona('')
+        let slice
+        try { slice = readTasteSlice?.(agent.id) } catch { return persona('') }
+        return Promise.resolve(slice).then(persona, () => persona(''))
       }
-      const restoreComposition = () => apply(agent, { toolFilter, persona: withTasteSlice(receipt.persona, slice) })
       if (!receipt.worktree && !receipt.readOnly) {
         // The receipt is not evidence of absence. In particular, supervised
         // children can be either lane-bound or ordinary writers.
@@ -254,10 +261,9 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
           if (binding === 'bound') throw new Error('no-lane receipt conflicts with an authoritative lane binding')
           if (binding !== 'unbound') throw new Error('could not verify the absence of an authoritative lane binding')
           authorize()
-          restoreComposition()
+          return restoreComposition()
         }).catch((error) => { throw refused(agent.id, header.parentSession, error) })
       }
-      restoreComposition()
       if (receipt.worktree) {
         const { laneId, lanePath, readOnly, scope } = receipt.worktree
         const service = lanes?.()
@@ -273,8 +279,10 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
             throw new Error(`lane ${laneId}: the writer binding could not be claimed by this host`)
           }
           authorize()
+          return restoreComposition()
         }).catch((error) => { throw refused(agent.id, header.parentSession, error) })
       }
+      return restoreComposition()
     } catch (error) {
       throw refused(agent.id, header.parentSession, error)
     }

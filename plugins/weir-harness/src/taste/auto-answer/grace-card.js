@@ -41,9 +41,7 @@ export class GraceCardCoordinator {
     if (this.#closed) return Promise.resolve(null)
     rootSessionId = canonicalText(rootSessionId, 'rootSessionId', 128)
     callId = canonicalText(callId, 'callId', 256)
-    const current = this.store.caseForCall({ rootSessionId, callId })
-    if (current && current.updatedAt > afterUpdatedAt) return Promise.resolve(current)
-    // No await between the snapshot and registration; a change cannot slip past.
+    // Register before the asynchronous read so a commit cannot slip past.
     return new Promise((resolve, reject) => {
       const cleanup = () => {
         this.caseWaiters.delete(waiter)
@@ -52,6 +50,9 @@ export class GraceCardCoordinator {
       const waiter = { rootSessionId, callId, afterUpdatedAt, resolve: row => { cleanup(); resolve(row) } }
       const onAbort = () => { cleanup(); reject(abortGrace(signal)) }
       this.caseWaiters.add(waiter)
+      void this.store.caseForCall({ rootSessionId, callId }).then(current => {
+        if (current && current.updatedAt > afterUpdatedAt) waiter.resolve(current)
+      }, error => { cleanup(); reject(error) })
       signal?.addEventListener('abort', onAbort, { once: true })
     })
   }
@@ -69,18 +70,18 @@ export class GraceCardCoordinator {
   }
 
   async #start({ agent, rootSessionId, workspaceKey, callId, questions, proposedAnswers, rationale, citedEntryIds, citedEntries,
-    signal, minMs, maxMs, canStart = () => true, canApply = () => true }) {
+    signal, minMs, maxMs, proof, canStart = () => true, canApply = () => true }) {
     if (signal?.aborted || this.#closed) throw abortGrace(signal)
     const graceMs = computeGraceDurationMs({ questions, proposedAnswers, rationale, citedEntries, minMs, maxMs })
     const row = await this.store.createCase({ rootSessionId, workspaceKey, callId, questions, proposedAnswers, rationale, citedEntryIds, graceMs }, {
-      guard: () => !this.#closed && !signal?.aborted && canStart(),
+      proof, guard: () => !this.#closed && !signal?.aborted && canStart(),
     })
     if (!row) {
       if (signal?.aborted || this.#closed) throw abortGrace(signal)
       throw conflict()
     }
     const { caseId, graceDeadlineAt } = row
-    const flight = { ...Promise.withResolvers(), signal, proposedAnswers, questions, citedEntryIds, rootSessionId, workspaceKey, agent, canApply }
+    const flight = { ...Promise.withResolvers(), signal, proposedAnswers, questions, citedEntryIds, rootSessionId, workspaceKey, agent, canApply, proof, row }
     flight.onAbort = () => { void this.#stop(caseId, flight, 'cancelled') }
     this.pendingGraceFlights.set(caseId, flight)
     signal?.addEventListener('abort', flight.onAbort, { once: true })
@@ -131,6 +132,7 @@ export class GraceCardCoordinator {
 
   async #transition(caseId, flight, expected, patch, action, effect, canCommit = () => true) {
     const row = await this.store.transitionCase(caseId, [expected], { graceDeadlineAt: null, ...patch }, {
+      proof: expected === 'grace_countdown' && patch.state === 'applied' ? flight.proof : null,
       guard: () => !flight.signal?.aborted && !this.#closed && canCommit(), effect,
     })
     if (!row) throw conflict()
@@ -146,10 +148,10 @@ export class GraceCardCoordinator {
     let stillVisible = true
     try {
       return await this.#transition(id, flight, 'grace_countdown', { state: 'applied', finalAnswers: flight.proposedAnswers }, action,
-        (db, row) => this.entries.incrementStatsInTransaction(db, row.citedEntryIds, 'applied_count'),
+        { field: 'applied_count' },
         () => { stillVisible = flight.canApply(); return stillVisible })
     } catch (error) {
-      if (!stillVisible) await this.#stop(id, flight, 'interrupted', conflict())
+      if (!stillVisible || (flight.proof && this.pendingGraceFlights.has(id) && (await this.store.getCase(id))?.state === 'grace_countdown')) await this.#stop(id, flight, 'interrupted', conflict())
       throw error
     }
   }
@@ -167,7 +169,7 @@ export class GraceCardCoordinator {
     const changed = !isDeepStrictEqual(comparableAnswers(answers), comparableAnswers(flight.proposedAnswers))
     const override = changed || updateTaste === true
     const row = await this.#transition(id, flight, 'held', { state: 'applied', finalAnswers: answers, feedbackState: changed ? 'overridden' : 'none' },
-      'submit-held', (db, current) => this.entries.incrementStatsInTransaction(db, this.entryIdsFor(current), override ? 'overridden_count' : 'applied_count'))
+      'submit-held', { ids: this.entryIdsFor(flight.row), field: override ? 'overridden_count' : 'applied_count' })
     if (override) {
       const excerpt = row.finalAnswers.map(answerText).join('\n')
       this.#capture(row, excerpt, flight.agent)
@@ -177,8 +179,8 @@ export class GraceCardCoordinator {
 
   async acknowledgeCase({ caseId, promoteTrial = false }, entryIdsFor = this.entryIdsFor) {
     const row = await this.store.transitionCase(caseId, ['applied'], { feedbackState: 'acknowledged' }, {
-      guard: current => !this.#closed && current.feedbackState === 'none',
-      effect: (db, current) => this.entries.acknowledgeInTransaction(db, entryIdsFor(current), promoteTrial === true),
+      guard: () => !this.#closed,
+      effect: { field: 'acknowledge', ids: entryIdsFor(), promoteTrial: promoteTrial === true },
     })
     if (!row) throw conflict()
     this.#record('acknowledge', row)
@@ -188,8 +190,8 @@ export class GraceCardCoordinator {
   async correctCase({ caseId, note }, entryIdsFor = this.entryIdsFor) {
     const correctionNote = canonicalText(note, 'note', 1000)
     const row = await this.store.transitionCase(caseId, ['applied'], { feedbackState: 'corrected', correctionNote }, {
-      guard: current => !this.#closed && current.feedbackState !== 'corrected',
-      effect: (db, current) => this.entries.incrementStatsInTransaction(db, entryIdsFor(current), 'overridden_count'),
+      guard: () => !this.#closed,
+      effect: { field: 'overridden_count', ids: entryIdsFor() },
     })
     if (!row) throw conflict()
     this.#record('correct', row)

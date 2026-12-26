@@ -94,11 +94,11 @@ test('SQLite runtime selection is global plus one owner, never a management owne
   ]) {
     const view = createRuntimeTasteView(broker.entries, ownerId)
     // Even extra raw-store flags cannot widen the view or expose tombstones.
-    assert.deepEqual(ids(view.list({ ...live, ownerId: undefined, includeGlobal: false })), ids(selected))
-    const narrowed = view.list({ ...live, scope: 'workspace', ownerId: session === sb ? a.ownerId : b.ownerId })
+    assert.deepEqual(ids(await view.list({ ...live, ownerId: undefined, includeGlobal: false })), ids(selected))
+    const narrowed = await view.list({ ...live, scope: 'workspace', ownerId: session === sb ? a.ownerId : b.ownerId })
     assert.deepEqual(ids(narrowed), ids(selected.filter(entry => entry.scope === 'workspace')))
-    assert.deepEqual(ids(view.listSuppressions({ ownerId: undefined })), ids(suppressed))
-    assert.deepEqual(ids(entries.map(entry => view.get(entry.entryId)).filter(Boolean)), ids(selected))
+    assert.deepEqual(ids(await view.listSuppressions({ ownerId: undefined })), ids(suppressed))
+    assert.deepEqual(ids((await Promise.all(entries.map(entry => view.get(entry.entryId)))).filter(Boolean)), ids(selected))
     assert.deepEqual(ids(await broker.recall({ query: 'Drafting', ownerId: b.ownerId }, session)), ids(selected))
     assert.deepEqual(ids(await broker.recall({ scope: 'workspace' }, session)), ids(narrowed))
     const card = render(broker, session)
@@ -113,14 +113,14 @@ test('SQLite runtime selection is global plus one owner, never a management owne
   assert.equal(inventory.workspaces.find(row => row.workspaceId === 'unbound').ownerId, null)
   for (const [filters, selected, suppressed] of [[{}, entries, rejected], [{ ownerId: null }, [universal], [rejected[0]]],
     [{ ownerId: b.ownerId }, [b], [rejected[2]]]]) {
-    assert.deepEqual(ids(broker.listEntries({ ...filters, ...live })), ids(selected))
-    assert.deepEqual(ids(broker.listSuppressions(filters)), ids(suppressed))
+    assert.deepEqual(ids((await broker.listEntries({ ...filters, ...live }))), ids(selected))
+    assert.deepEqual(ids((await broker.listSuppressions(filters))), ids(suppressed))
   }
   const deleted = await broker.deleteEntry({ entryId: a.entryId })
   const view = createRuntimeTasteView(broker.entries, a.ownerId)
-  assert.equal(view.get(a.entryId), null)
-  assert.deepEqual(ids(view.list({ ...live, includeDeleted: true })), [universal.entryId])
-  assert.equal(broker.getEntry({ entryId: a.entryId }).deletedAt, deleted.deletedAt)
+  assert.equal(await view.get(a.entryId), null)
+  assert.deepEqual(ids(await view.list({ ...live, includeDeleted: true })), [universal.entryId])
+  assert.equal((await broker.getEntry({ entryId: a.entryId })).deletedAt, deleted.deletedAt)
 })
 
 test('actual capture and answer packs keep identical owner boundaries with different status rules', async t => {
@@ -135,7 +135,7 @@ test('actual capture and answer packs keep identical owner boundaries with diffe
   const deleted = await broker.createEntry({ entry: { ...tuple, prefer: 'A deleted rule' }, target: target('a') })
   await broker.deleteEntry({ entryId: deleted.entryId })
   const cited = [b, a, candidate, disabled, deleted, universal].map(entry => entry.entryId)
-  const fingerprints = new Map(broker.listSuppressions().map(row => [row.entryId, row.fingerprint]))
+  const fingerprints = new Map((await broker.listSuppressions()).map(row => [row.entryId, row.fingerprint]))
   for (const [session, eligible, answerEntries, suppressed] of [
     [unbound, [universal], [universal], rejected.slice(0, 1)],
     [sa, [universal, a, candidate], [universal, a], rejected.slice(0, 2)],
@@ -154,7 +154,7 @@ test('actual capture and answer packs keep identical owner boundaries with diffe
     assert.equal((await broker.handleQuestionHook({ agent: { session }, request: { questions } })).outcome, 'propose')
     assert.deepEqual(ids(packs.at(-1).entries), ids(answerEntries))
   }
-  assert.equal(broker.getEntry({ entryId: candidate.entryId }).reinforcements, 1)
+  assert.equal((await broker.getEntry({ entryId: candidate.entryId })).reinforcements, 1)
   assert.equal((await broker.listWorkspaces()).workspaces.find(row => row.workspaceId === 'unbound').ownerId, null)
 })
 
@@ -182,19 +182,19 @@ test('rebinding inside the inference window rejects both stale writes and stale 
     assert.deepEqual(ids(capturePack.existing), ids([universal, a]))
     assert.deepEqual(ids(answerPack.entries), ids([universal, a]))
     const binding = { ownerId: b.ownerId, workspaceId: 'a' }
-    await broker.bindWorkspace({ ...binding, confirmation: broker.previewWorkspaceBinding(binding).confirmation })
+    await broker.bindWorkspace({ ...binding, confirmation: (await broker.previewWorkspaceBinding(binding)).confirmation })
   } finally { resume.resolve() }
   const captured = await capture
   assert.equal(captured.outcome, 'noop')
   assert.equal(captured.created + captured.reinforced + captured.refined + captured.docSuggested, 0)
   assert.equal(await answer, 'native fallback')
   assert.equal(await broker.caseForCall({ sessionId: session.id, callId: input.wait.callId }), null)
-  assert.equal(broker.getEntry({ entryId: a.entryId }).appliedCount, 0)
-  assert.equal(broker.getEntry({ entryId: a.entryId }).reinforcements, 0)
-  assert.deepEqual(broker.listEvidence({ entryId: a.entryId }), [])
-  assert.deepEqual(broker.listEvidence({ entryId: universal.entryId }), [])
-  assert.deepEqual(broker.listDocSuggestions(), [])
-  assert.deepEqual(ids(broker.listEntries()), ids([universal, a, b, ...rejected]))
+  assert.equal((await broker.getEntry({ entryId: a.entryId })).appliedCount, 0)
+  assert.equal((await broker.getEntry({ entryId: a.entryId })).reinforcements, 0)
+  assert.deepEqual((await broker.listEvidence({ entryId: a.entryId })), [])
+  assert.deepEqual((await broker.listEvidence({ entryId: universal.entryId })), [])
+  assert.deepEqual((await broker.listDocSuggestions()), [])
+  assert.deepEqual(ids((await broker.listEntries())), ids([universal, a, b, ...rejected]))
   assert.deepEqual(ids(await broker.recall({ scope: 'workspace' }, session)), [b.entryId])
   paused = false
   const next = await broker.handleQuestionHook({ agent: { session }, request: { questions } })
@@ -251,27 +251,28 @@ test('registry removal and re-registration require association; preview cancella
   assert.match(broker.peekSessionTasteDelta(sa).text, /No longer active in this session:\n- A preference/)
   assert.equal((await broker.listWorkspaces()).owners.find(x => x.ownerId === old.ownerId).workspaceId, null)
   const binding = { ownerId: old.ownerId, workspaceId: 'b' }
-  const preview = broker.previewWorkspaceBinding(binding)
+  const preview = (await broker.previewWorkspaceBinding(binding))
   assert.equal(preview.requiresConfirmation, true)
   assert.equal(preview.displacedOwner.ownerId, existing.ownerId)
   assert.equal(preview.displacedOwner.entryCount, 1)
   assert.match(render(broker, sb), /B preference/)
   await assert.rejects(broker.bindWorkspace(binding), { code: 'BINDING_CONFIRMATION_REQUIRED' })
-  await broker.bindWorkspace({ ownerId: existing.ownerId, workspaceId: 'c', confirmation: broker.previewWorkspaceBinding({ ownerId: existing.ownerId, workspaceId: 'c' }).confirmation })
+  await broker.bindWorkspace({ ownerId: existing.ownerId, workspaceId: 'c', confirmation: (await broker.previewWorkspaceBinding({ ownerId: existing.ownerId, workspaceId: 'c' })).confirmation })
   await assert.rejects(broker.bindWorkspace({ ...binding, confirmation: preview.confirmation }), { code: 'BINDING_CONFIRMATION_REQUIRED' })
   const current = await broker.createEntry({ entry: { ...tuple, prefer: 'New B preference' }, target: target('b') })
-  await broker.bindWorkspace({ ...binding, confirmation: broker.previewWorkspaceBinding(binding).confirmation })
+  await broker.bindWorkspace({ ...binding, confirmation: (await broker.previewWorkspaceBinding(binding)).confirmation })
   const rebound = broker.peekSessionTasteDelta(sb).text
   assert.match(rebound, /Added or updated preferences:\n- .*A preference/)
   assert.match(rebound, /No longer active in this session:\n- B preference/)
   assert.doesNotMatch(rebound, /New B preference/)
-  assert.equal(broker.getEntry({ entryId: old.entryId }).revision, old.revision)
-  assert.equal(broker.getEntry({ entryId: current.entryId }).revision, current.revision)
+  assert.equal((await broker.getEntry({ entryId: old.entryId })).revision, old.revision)
+  assert.equal((await broker.getEntry({ entryId: current.entryId })).revision, current.revision)
   assert.equal((await broker.listWorkspaces()).owners.find(x => x.ownerId === current.ownerId).workspaceId, null)
   await broker.close()
   broker = f.broker()
+  await broker.reconcileWorkspaces()
   assert.match(render(broker, sb), /A preference/)
-  assert.equal(broker.loadChildSlice('opaque-child-id'), frozen)
+  assert.equal((await broker.loadChildSlice('opaque-child-id')), frozen)
   assert.equal((await broker.recall({ scope: 'workspace' }, sb))[0].entryId, old.entryId)
 })
 
@@ -292,7 +293,7 @@ test('headless exact cwd creates only on write and continues when that directory
   await broker.close()
   f.register('plain', cwd)
   broker = f.broker('headless')
-  await broker.reconcileWorkspaces()
+  await broker.reconcileWorkspaces({ session: sa })
   assert.equal((await broker.listWorkspaces()).workspaces[0].ownerId, local.ownerId)
   assert.match(render(broker, sa), /Plain folder note/)
 })
@@ -312,7 +313,7 @@ test('capture cannot save to an old exact-directory target when an unowned live 
   const result = await flight
   assert.equal(result.outcome, 'noop')
   assert.equal(result.filtered, 1)
-  assert.deepEqual(ids(broker.listEntries()), [universal.entryId])
+  assert.deepEqual(ids((await broker.listEntries())), [universal.entryId])
   assert.deepEqual((await broker.listWorkspaces()).owners, [])
 })
 
@@ -337,7 +338,7 @@ test('first headless capture commits ownership with the entry and reuses it for 
   assert.equal(owners.length, 1)
   const [owner] = owners
   assert.equal(owner.entryCount, 2)
-  assert.equal(broker.listEntries({ ownerId: owner.ownerId }).length, 2)
+  assert.equal((await broker.listEntries({ ownerId: owner.ownerId })).length, 2)
   const visible = await broker.recall({ scope: 'workspace' }, session)
   assert.deepEqual(visible.map(entry => entry.prefer).sort(), [first.prefer, second.prefer].sort())
   assert.ok(visible.every(entry => entry.ownerId === owner.ownerId))
@@ -353,7 +354,7 @@ test('one remote hint matches only unique on both sides and never shares a bound
   const cardA = await first.createEntry({ entry: { ...tuple, prefer: 'First distinct rule' }, target: target('a') })
   assert.doesNotMatch(render(first, sb), /First distinct rule/)
   const second = f.broker('second')
-  await second.importSyncOps(first.exportSyncOps({ writeFile: false }))
+  await second.importSyncOps((await first.exportSyncOps({ writeFile: false })))
   assert.deepEqual((await second.listWorkspaces()).workspaces.map(w => w.ownerId), [null, null])
   assert.doesNotMatch(render(second, sa), /First distinct rule/)
   f.registry.delete('b')
@@ -365,7 +366,7 @@ test('one remote hint matches only unique on both sides and never shares a bound
   assert.doesNotMatch(render(second, sb), /First distinct rule/)
   assert.match(first.peekSessionTasteDelta(sb).text, /Added or updated preferences:\n- .*Second distinct rule/)
   assert.doesNotMatch(render(first, sa), /Second distinct rule/)
-  const packet = first.exportSyncOps({ writeFile: false })
+  const packet = (await first.exportSyncOps({ writeFile: false }))
   assert.doesNotMatch(packet.jsonl, /clone-a|clone-b|secret|example\.test/)
   f.registry.clear(); f.register('c', c)
   const third = f.broker('third')
@@ -392,8 +393,8 @@ test('same-remote capture, recall, live answers and history share one effective 
   const reject = await seed('a', 'Draft with named sections')
   await broker.setStatus({ entryId: reject.entryId, status: 'rejected' })
   await broker.entries.addDocSuggestion({ ownerId: left.ownerId, title: 'A-only note', content: 'A-only note', targetDoc: 'AGENTS.md' })
-  assert.deepEqual(broker.listSuppressions({ ownerId: right.ownerId }), [])
-  assert.deepEqual(broker.listDocSuggestions({ ownerId: right.ownerId }), [])
+  assert.deepEqual((await broker.listSuppressions({ ownerId: right.ownerId })), [])
+  assert.deepEqual((await broker.listDocSuggestions({ ownerId: right.ownerId })), [])
   assert.equal((await broker.overview({ sessionId: sb.id })).counts.docSuggestions, 0)
   assert.deepEqual((await broker.recall({ scope: 'workspace' }, sb)).map(item => item.entryId), [right.entryId])
   assert.doesNotMatch(await broker.renderChildSlice({ session: sb, targetKind: 'category', targetName: 'deep' }), /A-only/)
@@ -411,12 +412,12 @@ test('same-remote capture, recall, live answers and history share one effective 
   assert.deepEqual(card.citedEntries.map(item => item.entryId), [right.entryId])
   assert.ok(!JSON.stringify(packs.at(-1)).includes(left.entryId))
   const binding = { ownerId: left.ownerId, workspaceId: 'b' }
-  await broker.bindWorkspace({ ...binding, confirmation: broker.previewWorkspaceBinding(binding).confirmation })
+  await broker.bindWorkspace({ ...binding, confirmation: (await broker.previewWorkspaceBinding(binding)).confirmation })
   assert.deepEqual((await broker.autoAnswerHistory({ sessionId: sb.id }))[0].citedEntries, [])
   await assert.rejects(broker.applyCaseNow(card), { code: 'CASE_CONFLICT' })
   assert.equal(await flight, 'native fallback')
   assert.equal((await broker.getAutoAnswerCase(card)).state, 'interrupted')
-  assert.equal(broker.getEntry({ entryId: right.entryId }).appliedCount, 0)
+  assert.equal((await broker.getEntry({ entryId: right.entryId })).appliedCount, 0)
 })
 
 test('historical citations keep visible disabled entries but never expose foreign or deleted entries', async t => {
@@ -446,8 +447,8 @@ test('a closed database copy or JSONL restores the whole ordinary-folder group w
   f.register('source-id', old)
   const source = f.broker('source')
   const entries = await Promise.all(['Outline first', 'Use short headings'].map(prefer => source.createEntry({ entry: { ...tuple, prefer }, target: target('source-id') })))
-  const recorded = entries.map(entry => source.revisions({ entryId: entry.entryId }))
-  const sync = source.exportSyncOps({ writeFile: false })
+  const recorded = await Promise.all(entries.map(entry => source.revisions({ entryId: entry.entryId })))
+  const sync = (await source.exportSyncOps({ writeFile: false }))
   await source.close()
   f.registry.clear()
   f.register('destination-id', next)
@@ -465,10 +466,11 @@ test('a closed database copy or JSONL restores the whole ordinary-folder group w
     await destination.bindWorkspace({ ownerId: pending.ownerId, workspaceId: 'destination-id' })
     await destination.close()
     destination = f.broker(profile)
+    await destination.reconcileWorkspaces()
     assert.match(render(destination, session), /Outline first/)
     assert.match(render(destination, session), /Use short headings/)
-    assert.deepEqual(destination.listEntries().sort((a, b) => a.prefer.localeCompare(b.prefer)), entries)
-    if (profile === 'closed-copy') assert.deepEqual(entries.map(entry => destination.revisions({ entryId: entry.entryId })), recorded)
+    assert.deepEqual((await destination.listEntries()).sort((a, b) => a.prefer.localeCompare(b.prefer)), entries)
+    if (profile === 'closed-copy') assert.deepEqual(await Promise.all(entries.map(entry => destination.revisions({ entryId: entry.entryId }))), recorded)
   }
 })
 
@@ -481,7 +483,7 @@ test('late registry drops provisional Git ownership and counts occupied clones b
   const entry = await source.createEntry({ entry: tuple, target: target('a') })
   const session = f.session('root', a)
   const headless = f.broker('destination', null)
-  await headless.importSyncOps(source.exportSyncOps({ writeFile: false }))
+  await headless.importSyncOps((await source.exportSyncOps({ writeFile: false })))
   assert.deepEqual(ids(await headless.recall({}, session)), [entry.entryId])
   await headless.close()
 
@@ -490,7 +492,7 @@ test('late registry drops provisional Git ownership and counts occupied clones b
   const broker = f.broker('destination')
   const other = await broker.createEntry({ entry: tuple, target: target('other') })
   const move = { ownerId: other.ownerId, workspaceId: 'b' }
-  await broker.bindWorkspace({ ...move, confirmation: broker.previewWorkspaceBinding(move).confirmation })
+  await broker.bindWorkspace({ ...move, confirmation: (await broker.previewWorkspaceBinding(move)).confirmation })
   await broker.reconcileWorkspaces()
   assert.deepEqual((await broker.listWorkspaces()).workspaces.map(w => w.ownerId), [null, other.ownerId, null])
   f.registry.delete('b')
@@ -508,7 +510,7 @@ async function pendingMatch(t) {
   f.register('other', other)
   const broker = f.broker('destination')
   return { f, other, async match() {
-    await broker.importSyncOps(source.exportSyncOps({ writeFile: false }))
+    await broker.importSyncOps((await source.exportSyncOps({ writeFile: false })))
     await broker.reconcileWorkspaces()
     const { owners } = await broker.listWorkspaces()
     assert.equal(owners.length, 1)

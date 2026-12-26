@@ -54,8 +54,8 @@ async function tryAutoAnswer(getBroker, request) {
   return broker.graceCoordinator.startGrace({ agent, rootSessionId, workspaceKey: session.header?.cwd, callId, questions,
     proposedAnswers, rationale, citedEntryIds, citedEntries, signal, minMs: tasteGraceMinMs, maxMs: tasteGraceMaxMs,
     // Recheck the live setting in the create transaction; it could change during inference.
-    canApply: stillVisible,
-    canStart: () => stillVisible() && (broker.entries.getSessionAutoAnswer(rootSessionId)?.enabled ?? broker.config().tasteAutoAnswerDefault) === true,
+    proof: proposal.proof, canApply: stillVisible,
+    canStart: stillVisible,
   })
 }
 
