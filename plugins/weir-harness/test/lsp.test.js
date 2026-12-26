@@ -488,7 +488,7 @@ describe('lsp tool flows (gate on)', () => {
   it('missing server binary yields an actionable install hint', async () => {
     const subprocess = fakeSubprocess()
     subprocess.resolveExecutable = async () => {
-      throw new Error('not found')
+      throw Object.assign(new Error('not found'), { code: 'SUBPROCESS_EXECUTABLE_NOT_FOUND' })
     }
     // hermetic: no extended-directory scan (the machine may really have
     // typescript-language-server installed now)
@@ -503,7 +503,7 @@ describe('lsp tool flows (gate on)', () => {
   it('names the running platform\'s install hint when a server is missing (win32)', async () => {
     const subprocess = fakeSubprocess()
     subprocess.resolveExecutable = async () => {
-      throw new Error('not found')
+      throw Object.assign(new Error('not found'), { code: 'SUBPROCESS_EXECUTABLE_NOT_FOUND' })
     }
     const ctx = fakeCtx(subprocess, { enabled: true, extraBinDirs: [], platform: 'win32' })
     apply(ctx, { enabled: true, extraBinDirs: [], platform: 'win32' })

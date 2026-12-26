@@ -119,10 +119,10 @@ const seams = (text, { localNode = false } = {}) => ({
   readTextFile: () => text,
 })
 
-describe('lsp server launch shape', () => {
-  it('unwraps the older npm shim (%_prog% form)', () => {
+describe('lsp server launch shape', async () => {
+  it('unwraps the older npm shim (%_prog% form)', async () => {
     const shim = 'C:\\Users\\tester\\AppData\\Roaming\\npm\\typescript-language-server.cmd'
-    const argv = spawnArgv(shim, ['--stdio'], 'win32', {
+    const argv = await spawnArgv(shim, ['--stdio'], 'win32', {
       ...seams(olderNpmShim('node_modules\\typescript-language-server\\lib\\cli.mjs')),
     })
     expect(argv).toEqual([
@@ -132,9 +132,9 @@ describe('lsp server launch shape', () => {
     ])
   })
 
-  it("unwraps npm's own shim (%NODE_EXE%/%NPM_CLI_JS% chain, literal backslash-quotes)", () => {
+  it("unwraps npm's own shim (%NODE_EXE%/%NPM_CLI_JS% chain, literal backslash-quotes)", async () => {
     const shim = 'C:\\Program Files\\nodejs\\npm.cmd'
-    const argv = spawnArgv(shim, ['--version'], 'win32', { ...seams(npmOwnShim) })
+    const argv = await spawnArgv(shim, ['--version'], 'win32', { ...seams(npmOwnShim) })
     expect(argv).toEqual([
       'C:\\node\\node.exe',
       'C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js',
@@ -142,9 +142,9 @@ describe('lsp server launch shape', () => {
     ])
   })
 
-  it('unwraps a corepack/pnpm shim (%~dp0 form)', () => {
+  it('unwraps a corepack/pnpm shim (%~dp0 form)', async () => {
     const shim = 'C:\\Program Files\\nodejs\\pnpm.CMD'
-    const argv = spawnArgv(shim, ['--version'], 'win32', {
+    const argv = await spawnArgv(shim, ['--version'], 'win32', {
       ...seams(corepackShim('node_modules\\corepack\\dist\\pnpm.js')),
     })
     expect(argv).toEqual([
@@ -154,12 +154,12 @@ describe('lsp server launch shape', () => {
     ])
   })
 
-  it('unwraps a shim whose target has NO extension', () => {
+  it('unwraps a shim whose target has NO extension', async () => {
     // `~/.npm-global/vscode-json-language-server.cmd` and `tsc.cmd` on the
     // reviewed machine are exactly this shape; an extension-based target test
     // classified them as opaque and dropped them to the shell
     const shim = 'C:\\Users\\tester\\.npm-global\\vscode-json-language-server.cmd'
-    const argv = spawnArgv(shim, ['--stdio'], 'win32', {
+    const argv = await spawnArgv(shim, ['--stdio'], 'win32', {
       ...seams(extensionlessShim('node_modules\\vscode-langservers-extracted\\bin\\vscode-json-language-server')),
     })
     expect(argv).toEqual([
@@ -169,11 +169,11 @@ describe('lsp server launch shape', () => {
     ])
   })
 
-  it('uses the PATH node for a shim arm that spells a bare `node`', () => {
+  it('uses the PATH node for a shim arm that spells a bare `node`', async () => {
     // the real pnpm.CMD ELSE arm: `node "%~dp0\…" %*`. No beside-shim node.exe,
     // so the interpreter has to come from the runtime that is executing us.
     const shim = 'C:\\Program Files\\nodejs\\pnpm.CMD'
-    const argv = spawnArgv(shim, ['--version'], 'win32', {
+    const argv = await spawnArgv(shim, ['--version'], 'win32', {
       ...seams(corepackShim('node_modules\\corepack\\dist\\pnpm.js')),
     })
     expect(argv).toEqual([
@@ -183,17 +183,17 @@ describe('lsp server launch shape', () => {
     ])
   })
 
-  it('prefers a node.exe sitting beside the shim when there is one', () => {
+  it('prefers a node.exe sitting beside the shim when there is one', async () => {
     const shim = 'C:\\tools\\pnpm.CMD'
-    const argv = spawnArgv(shim, ['--version'], 'win32', {
+    const argv = await spawnArgv(shim, ['--version'], 'win32', {
       ...seams(corepackShim('node_modules\\corepack\\dist\\pnpm.js'), { localNode: true }),
     })
     expect(argv[0]).toBe('C:\\tools\\node.exe')
   })
 
-  it('survives a shim path containing a space', () => {
+  it('survives a shim path containing a space', async () => {
     const shim = 'C:\\Program Files\\nodejs\\typescript-language-server.cmd'
-    const argv = spawnArgv(shim, ['--stdio'], 'win32', {
+    const argv = await spawnArgv(shim, ['--stdio'], 'win32', {
       ...seams(olderNpmShim('node_modules\\typescript-language-server\\lib\\cli.mjs')),
     })
     expect(argv).toHaveLength(3)
@@ -201,43 +201,43 @@ describe('lsp server launch shape', () => {
     expect(argv[1]).toContain('Program Files')
   })
 
-  it('falls back to cmd without /s only when nothing can be re-parsed', () => {
+  it('falls back to cmd without /s only when nothing can be re-parsed', async () => {
     const shim = 'C:\\tools\\opaque.cmd'
     // a shim with no interpreter forward at all: the shape cannot be unwrapped
-    const argv = spawnArgv(shim, ['--stdio'], 'win32', { ...seams('@echo off\r\nREM nothing to forward\r\n') })
+    const argv = await spawnArgv(shim, ['--stdio'], 'win32', { ...seams('@echo off\r\nREM nothing to forward\r\n') })
     expect(argv).toEqual(['cmd.exe', '/d', '/c', shim, '--stdio'])
     expect(argv).not.toContain('/s')
   })
 
-  it('refuses an opaque shim whose path or argument cmd would re-parse', () => {
+  it('refuses an opaque shim whose path or argument cmd would re-parse', async () => {
     const opaque = '@echo off\r\nREM nothing to forward\r\n'
     // spaced shim path: cmd strips the quotes libuv adds (this is the shape that
     // failed with 'C:\Program' is not recognized)
-    expect(() => spawnArgv('C:\\Program Files\\nodejs\\opaque.cmd', ['--stdio'], 'win32', { ...seams(opaque) }))
-      .toThrow(/could not be unwrapped/)
+    await expect(async () => spawnArgv('C:\\Program Files\\nodejs\\opaque.cmd', ['--stdio'], 'win32', { ...seams(opaque) }))
+      .rejects.toThrow(/could not be unwrapped/)
     // metacharacter in an argument: cmd would read it as a command separator
-    expect(() => spawnArgv('C:\\tools\\opaque.cmd', ['--prefix', 'C:\\a&b\\npm'], 'win32', { ...seams(opaque) }))
-      .toThrow(/could not be unwrapped/)
+    await expect(async () => spawnArgv('C:\\tools\\opaque.cmd', ['--prefix', 'C:\\a&b\\npm'], 'win32', { ...seams(opaque) }))
+      .rejects.toThrow(/could not be unwrapped/)
     // an empty argument would vanish: `cmd /c x ''` drops it without a word
-    expect(() => spawnArgv('C:\\tools\\opaque.cmd', ['--prefix', ''], 'win32', { ...seams(opaque) }))
-      .toThrow(/could not be unwrapped/)
+    await expect(async () => spawnArgv('C:\\tools\\opaque.cmd', ['--prefix', ''], 'win32', { ...seams(opaque) }))
+      .rejects.toThrow(/could not be unwrapped/)
     // and the safe case still goes through cmd rather than refusing
-    expect(spawnArgv('C:\\tools\\opaque.cmd', ['--stdio'], 'win32', { ...seams(opaque) })[0]).toBe('cmd.exe')
+    expect((await spawnArgv('C:\\tools\\opaque.cmd', ['--stdio'], 'win32', { ...seams(opaque) }))[0]).toBe('cmd.exe')
   })
 
-  it('falls back to cmd for a forward whose target does not exist', () => {
+  it('falls back to cmd for a forward whose target does not exist', async () => {
     const shim = 'C:\\tools\\missing-target.cmd'
     const text = '@echo off\r\n"%_prog%"  "%dp0%\\node_modules\\gone\\cli.mjs" %*\r\n'
     // the forward IS understood, but the script it names is not there: the shim
     // is not unwrapped, so it takes the shell path when that is provably safe
-    const argv = spawnArgv(shim, ['--stdio'], 'win32', {
+    const argv = await spawnArgv(shim, ['--stdio'], 'win32', {
       ...seams(text),
       existsFile: () => false,
     })
     expect(argv).toEqual(['cmd.exe', '/d', '/c', shim, '--stdio'])
   })
 
-  it('drives the shipped file predicate: a directory is not a target', () => {
+  it('drives the shipped file predicate: a directory is not a target', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'weir-shim-'))
     try {
       // The launch SHAPE is win32 throughout, but the predicate under test is
@@ -255,13 +255,13 @@ describe('lsp server launch shape', () => {
       mkdirSync(hostPath('cli-dir.mjs'), { recursive: true })
       writeFileSync(shim, `@echo off\r\n"%_prog%"  "${named('cli-dir.mjs')}" %*\r\n`, 'utf8')
       const wired = { binaryPath: join(dir, 'node.exe'), join }
-      const refused = spawnArgv(shim, ['--stdio'], 'win32', wired)
+      const refused = await spawnArgv(shim, ['--stdio'], 'win32', wired)
       expect(refused[0]).toBe('cmd.exe')
       expect(refused).not.toContain(hostPath('cli-dir.mjs'))
       // ...and a real FILE at the very same relative place does unwrap
       writeFileSync(hostPath('cli-file.mjs'), 'export {}\n', 'utf8')
       writeFileSync(shim, `@echo off\r\n"%_prog%"  "${named('cli-file.mjs')}" %*\r\n`, 'utf8')
-      expect(spawnArgv(shim, ['--stdio'], 'win32', wired)).toEqual([
+      expect(await spawnArgv(shim, ['--stdio'], 'win32', wired)).toEqual([
         join(dir, 'node.exe'),
         hostPath('cli-file.mjs'),
         '--stdio',
@@ -271,20 +271,29 @@ describe('lsp server launch shape', () => {
     }
   })
 
-  it('runs a real win32 executable directly', () => {
+  it('runs a real win32 executable directly', async () => {
     const exe = 'C:\\tools\\clangd.exe'
-    expect(spawnArgv(exe, ['--stdio'], 'win32')).toEqual([exe, '--stdio'])
+    expect(await spawnArgv(exe, ['--stdio'], 'win32')).toEqual([exe, '--stdio'])
   })
 
-  it('runs a powershell shim through powershell.exe', () => {
+  it('runs a powershell shim through powershell.exe', async () => {
     const shim = 'C:\\tools\\server.ps1'
-    expect(spawnArgv(shim, ['start'], 'win32')).toEqual([
+    expect(await spawnArgv(shim, ['start'], 'win32')).toEqual([
       'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', shim, 'start',
     ])
   })
 
-  it('leaves POSIX commands untouched', () => {
+  it('leaves POSIX commands untouched', async () => {
     const command = '/Users/tester/.npm-global/bin/typescript-language-server'
-    expect(spawnArgv(command, ['--stdio'], 'darwin')).toEqual([command, '--stdio'])
+    expect(await spawnArgv(command, ['--stdio'], 'darwin')).toEqual([command, '--stdio'])
   })
+})
+
+it('refuses an oversized Windows shim before parsing or cmd fallback', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'weir-large-shim-'))
+  const shim = join(dir, 'huge.cmd')
+  try {
+    writeFileSync(shim, 'x'.repeat(65537))
+    await expect(async () => spawnArgv(shim, [], 'win32')).rejects.toThrow(/limit|unavailable/i)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })

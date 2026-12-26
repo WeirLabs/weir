@@ -4,7 +4,8 @@
 // resolve through ctx.get so the module mounts harmlessly in compositions
 // without them (headless).
 import { buildRegistry, displayInstallCommand, installSpecFor, languageIdsForFamily, serverForPlatform } from './registry.js'
-import { npmGlobalPrefix, resolveExecutable as extendedResolveExecutable, runBounded, spawnArgv } from '../process/index.js'
+import { check } from '../process/deadline.js'
+import { npmGlobalPrefix, resolveExecutable as extendedResolveExecutable, runBounded } from '../process/index.js'
 import { adminRoutes, jsonResponse, wireAdmin } from '../shared/http-json.js'
 
 const name = 'weir-lsp-admin'
@@ -28,99 +29,15 @@ export function looksLikeVersion(line) {
   return true
 }
 
-// The process helper owns the execution deadline. Keep admission until the
-// child and both pipes settle, even if the caller has already left.
-const active = { probe: 0, install: 0 }
-function adminProcess(subprocess, kind, signal) {
-  return { spawn(spec) {
-    signal?.throwIfAborted()
-    if (active[kind] >= 8) throw new Error('LSP management busy')
-    const child = subprocess.spawn(spec)
-    active[kind]++
-    let stopped = false
-    const streams = [child.stdout, child.stderr].filter(Boolean)
-    const listeners = []
-    let drainTimer
-    // Allow a short tail after successful exit; on failure, only drain errors.
-    function boundDrain() {
-      clearTimeout(drainTimer)
-      drainTimer = setTimeout(() => {
-        if (!stopped) return stop()
-        for (const stream of streams) {
-          if (!stream.readableEnded) stream.destroy()
-        }
-      }, stopped ? 250 : 1000)
-      drainTimer.unref()
-    }
-    function stopCollecting() {
-      signal?.removeEventListener('abort', stop)
-      for (const [stream, listener] of listeners.splice(0)) stream.off('data', listener)
-    }
-    let rejectStop
-    const cancelled = new Promise((_, reject) => { rejectStop = reject })
-    function interrupt(error) {
-      if (stopped) return
-      stopped = true
-      stopCollecting()
-      rejectStop(error)
-      boundDrain()
-    }
-    function stop() {
-      if (stopped) return
-      interrupt(new Error('LSP command interrupted; check current status'))
-      try { Promise.resolve(child.terminate?.()).catch(() => {}) } catch { /* best effort */ }
-    }
-    // DSH can settle done at its drain deadline while raw pipes still carry data.
-    const pipes = streams.map(stream => new Promise(resolve => {
-      function finish() {
-        stream.off('end', finish)
-        stream.off('close', finish)
-        stream.off('error', stop)
-        if (!stream.readableEnded) stop()
-        resolve(undefined)
-      }
-      stream.on('error', stop)
-      stream.once('end', finish)
-      stream.once('close', finish)
-      if (stream.readableEnded || stream.closed) setImmediate(finish).unref()
-    }))
-    const exit = Promise.resolve(child.done).then(result => {
-      if (!stopped) boundDrain()
-      return result
-    }, interrupt)
-    // Reject launch failures immediately; the admission slot still covers cleanup.
-    const done = Promise.all([exit, ...pipes]).then(([result]) => {
-      clearTimeout(drainTimer)
-      active[kind]--
-      stopCollecting()
-      return result
-    })
-    if (!stopped) signal?.addEventListener('abort', stop, { once: true })
-    if (signal?.aborted || streams.length !== 2) stop()
-    let bytes = 256 * 1024, chunks = 4096
-    function output(stream) {
-      return stream && { on(event, listener) {
-        if (stopped) return
-        function consume(chunk) {
-          bytes -= typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.byteLength
-          if (bytes < 0 || --chunks < 0) return stop()
-          listener(chunk)
-        }
-        listeners.push([stream, consume])
-        stream.on(event, consume)
-      } }
-    }
-    return { stdout: output(child.stdout), stderr: output(child.stderr), done: Promise.race([done, cancelled]), terminate: stop }
-  } }
-}
 /** First plausible version line of `<executable> <versionArgs>` within the timeout. */
 export async function probeVersion(subprocess, executable, args = ['--version'], timeoutMs = VERSION_PROBE_TIMEOUT_MS, signal = undefined) {
   if (!Array.isArray(args) || args.length === 0) return null
   // unref: false — this settle is pinned to restore the host Timeout count
   // synchronously (lsp-admin-probe.test.js); a fired unref'd timer lingers
   // in getActiveResourcesInfo past the settle microtask (Node 24).
-  const { output, timedOut } = await runBounded(adminProcess(subprocess, 'probe', signal), { argv: spawnArgv(executable, args), timeoutMs, unref: false })
-  if (timedOut) return null
+  const { stdout, stderr, exitCode, timedOut } = await runBounded(subprocess, { signal, argv: [executable, ...args], timeoutMs })
+  if (timedOut || exitCode !== 0) return null
+  const output = `${stdout}\n${stderr}`
   const first = output.split('\n').map((line) => line.trim()).find(looksLikeVersion)
   return first ?? null
 }
@@ -136,35 +53,22 @@ export async function lspStatusFor(registry, subprocess, options = {}) {
   const dirs = options.dirs ?? undefined
   const platform = options.platform ?? process.platform
   const servers = []
+  const until = performance.now() + Math.min(options.timeoutMs ?? 120000, 120000)
+  const lookup = command => extendedResolveExecutable(subprocess, command, dirs, { until, platform, signal: options.signal })
   for (const [family, entry] of Object.entries(registry)) {
     options.signal?.throwIfAborted()
     const resolved = serverForPlatform(entry, platform)
-    let installed = false
+    const executable = await lookup(resolved.command)
+    const installed = Boolean(executable)
     let version = null
-    try {
-      const executable = await extendedResolveExecutable(subprocess, resolved.command, dirs)
-      options.signal?.throwIfAborted()
-      installed = Boolean(executable)
-      if (executable) {
-        try {
-          version = await probeVersion(subprocess, executable, resolved.versionArgs ?? ['--version'], probeTimeoutMs, options.signal)
-        } catch {
-          version = null
-        }
-      }
-    } catch {
-      // unresolvable command = not installed
+    if (installed) {
+      const remaining = Math.min(probeTimeoutMs, until - performance.now())
+      try { version = await probeVersion(subprocess, executable, resolved.versionArgs ?? ['--version'], remaining, options.signal) }
+      catch { /* executable confirmed, version unknown */ }
     }
-    options.signal?.throwIfAborted()
-    let installerAvailable = false
     const installerSpec = installSpecFor(resolved, platform)
-    if (installerSpec) {
-      try {
-        installerAvailable = Boolean(await extendedResolveExecutable(subprocess, installerSpec.command, dirs))
-      } catch {
-        installerAvailable = false
-      }
-    }
+    const installerAvailable = installerSpec ? Boolean(await lookup(installerSpec.command)) : false
+    check(until, options.signal)
     servers.push({
       family,
       languageIds: languageIdsForFamily(family),
@@ -192,7 +96,13 @@ export async function runInstall(registry, subprocess, family, timeoutMs = DEFAU
   const resolved = serverForPlatform(entry, platform)
   const spec = installSpecFor(resolved, platform)
   if (!spec) throw new Error(`lsp: no installer for '${family}' on this platform — ${resolved.installHint ?? 'see the install hint'}`)
-  const executable = await extendedResolveExecutable(subprocess, spec.command, dirs).catch(() => undefined)
+  const until = performance.now() + timeoutMs
+  let executable
+  try { executable = await extendedResolveExecutable(subprocess, spec.command, dirs, { until, signal, platform }) }
+  catch (error) {
+    if (error.code === 'TIMEOUT') return { timedOut: true, output: '', exitCode: null }
+    throw error
+  }
   signal?.throwIfAborted()
   if (!executable) throw new Error(`lsp: installer '${spec.command}' not found on PATH — install it first`)
   // npm installs pin a user-writable prefix: the resolved npm may belong to
@@ -201,11 +111,11 @@ export async function runInstall(registry, subprocess, family, timeoutMs = DEFAU
   // shim too: it goes through the same launch shape (unwrapped, or cmd without
   // /s) instead of being handed to CreateProcess raw.
   const prefixArgs = spec.command === 'npm' && !(spec.args ?? []).includes('--prefix')
-    ? ['--prefix', npmGlobalPrefix(), ...(spec.args ?? [])]
+    ? ['--prefix', npmGlobalPrefix(process.env, platform), ...(spec.args ?? [])]
     : (spec.args ?? [])
   // unref: true — an install promise nothing awaits must not pin the host
   // event loop for the whole deadline window (the doc :64 contract).
-  const { output, exitCode, timedOut } = await runBounded(adminProcess(subprocess, 'install', signal), { argv: spawnArgv(executable, prefixArgs), timeoutMs, unref: true })
+  const { output, exitCode, timedOut } = await runBounded(subprocess, { kind: 'install', signal, argv: [executable, ...prefixArgs], until, platform, unref: true })
   return { output: output.length > 8000 ? '[truncated]\n' + output.slice(-7988) : output, exitCode, timedOut }
 }
 

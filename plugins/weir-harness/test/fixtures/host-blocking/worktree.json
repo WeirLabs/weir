@@ -52,9 +52,5 @@
   "src/worktree/ledger.js verifyOwned fs.readFileSync readFileSync ( lockFile , 'utf8' )",
   "src/worktree/ledger.js write fs.renameSync renameSync ( temp , file )",
   "src/worktree/ledger.js write fs.unlinkSync unlinkSync ( temp )",
-  "src/worktree/ledger.js write fs.writeFileSync writeFileSync ( temp , `  ${ JSON . stringify ( value , null , 2 ) } \\n ` )",
-  "src/worktree/runner.js isFile fs.statSync statSync ( path )",
-  "src/worktree/runner.js listDirs fs.readdirSync readdirSync ( dir )",
-  "src/worktree/runner.js resolveGit fs.existsSync existsSync ( candidate )",
-  "src/worktree/runner.js wellKnownGit fs.statSync statSync ( path )"
+  "src/worktree/ledger.js write fs.writeFileSync writeFileSync ( temp , `  ${ JSON . stringify ( value , null , 2 ) } \\n ` )"
 ]

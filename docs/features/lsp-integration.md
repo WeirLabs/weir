@@ -22,7 +22,7 @@ Weir 的 LSP 集成把五个语义工具带给单个会话：四个只读查询�
 - `lsp_definition`、`lsp_references` 和 `lsp_rename` 的 `line` 与 `character` 从 1 开始，只接受正整数。`lsp_references.includeDeclaration` 省略时包含声明，传 `false` 排除声明。字符串 `"false"`、非法坐标或去掉首尾空白后为空的 `new_name` 会在发请求、取得租约或写入前被拒绝。
 - **`lsp_rename` 语义重命名**：以 1-based 位置与 `new_name` 调用，语言服务器算出跨文件的全部改动位置（WorkspaceEdit），插件经 fs 版本护栏落盘——先对**每个**目标文件预检（解析/stat/读取/合成新全文），全部通过才逐文件原子写回；写前准备、全部写入确认后才返回逐文件 unified diff 与「N edit(s) across M file(s)」汇总。服务器不支持 rename、返回 `documentChanges`（文件移动/删除）、或符号无改动时，分别报错/拒绝/报空操作，均零写入。
 - 语言服务器二进制缺失时，工具返回含安装指引的可读错误（如 `npm install -g typescript-language-server typescript`），不崩溃、不毁回合。
-- **PATH 扩展解析与用户前缀**：GUI 进程 PATH 仅含系统目录（macOS 上由 LaunchServices 启动），nvm/Homebrew/cargo/go 的 bin 不在其中；服务器与安装器解析在服务失败后自动扫描常见安装目录（nvm 优先），子进程注入扩展 PATH（`env node` 脚本可用），npm 安装统一落用户可写前缀；安装完成后即刻可被识别。**Windows 走独立方言**：扫描 `%APPDATA%\npm`（npm 全局前缀，`.cmd`/`.ps1` shim 所在）与 `~/.npm-global`，裸名按 `PATHEXT` 探测，PATH 用 `;` 拼接，npm 安装前缀为 `%APPDATA%\npm`；`.cmd` 经 `cmd.exe` 启动（CreateProcess 不执行批处理）。
+- **PATH 扩展解析与用户前缀**：GUI 进程 PATH 仅含系统目录（macOS 上由 LaunchServices 启动），nvm/Homebrew/cargo/go 的 bin 不在其中；服务器与安装器在服务未找到命令时扫描常见安装目录（nvm 优先），子进程注入扩展 PATH（`env node` 脚本可用），npm 安装统一落用户可写前缀；安装完成后即刻可被识别。**Windows 走独立方言**：扫描 `%APPDATA%\npm`（npm 全局前缀，`.cmd`/`.ps1` shim 所在）与 `~/.npm-global`，裸名按 `PATHEXT` 探测，PATH 用 `;` 拼接，npm 安装前缀为 `%APPDATA%\npm`；`.cmd` 优先拆包，只有命令与参数均安全时才回退 `cmd.exe`。
 - 服务器空闲 10 分钟自动关停（可配）；下次调用懒重启。
 - **握手失败自动恢复**：懒启动的 initialize 握手失败（如工作区 TypeScript 安装缺 tsserver）时，本次调用报握手错误、进程被终止、记录被丢弃——下一次调用起全新服务器重试，不会被「半死」记录卡住。
 - **跨文件覆盖面 = 本会话已同步文档集**（tsserver 实测）：rename/references 的跨文件结果只覆盖本会话经任一 lsp 工具同步（打开）过的文件；对目标外文件先跑一次 `lsp_diagnostics`（或任一 lsp 工具）再 rename，覆盖面才完整。编辑器态客户端天然如此（文件随访问打开），本集成按会话懒同步。
@@ -62,7 +62,7 @@ Weir 的 LSP 集成把五个语义工具带给单个会话：四个只读查询�
 
 ## 设计细节
 
-- 模块：`weir-harness/lsp`（`client.js` 协议端点、`manager.js` server record 生命周期、`uri.js` URI codec 纯叶子、`registry.js` 服务器注册表、`tools.js` 四工具、`index.js` 门闸与双通道开关）；通用进程机械（可执行解析→启动形态→受限运行）独立为 `src/process/` 子系统（`index.js` 单文件承载），lsp 与 worktree 的 git 运行器平级消费（变更 subsystem-seam-hygiene）。
+- 模块：`weir-harness/lsp`（`client.js` 协议端点、`manager.js` server record 生命周期、`uri.js` URI codec 纯叶子、`registry.js` 服务器注册表、`tools.js` 四工具、`index.js` 门闸与双通道开关）；通用进程机械（可执行解析→启动形态→受限运行）独立为 `src/process/` 子系统，LSP、Classic MCP 和工作树共用路径准备，实际执行仍由各自宿主服务负责。
 - 客户端：Content-Length 分批解帧（支持粘包和分包；坏帧直接关闭，不尝试跳过后重同步）；JSON-RPC 请求-响应路由 + 通知分发；server→client 请求一律回 `result: null`（防对方阻塞）；`initialize`/`initialized`/`shutdown`/`exit` 状态机；每请求独立超时。
 - 生命周期：`${cwd}:${languageFamily}` 一实例；didOpen 首触/didChange 后续（Full 同步、版本自增）；`publishDiagnostics` 收集到 per-file 快照；会话为服务器 holder，toggle off 或会话销毁时按引用计数关停空服务器。manager 的对外接口是**命名操作**而非 record 回调——`requestOn`（同步 + `paramsOf(uri)` 请求）、`diagnosticsFor`（wait-once 策略内建）、`capabilitiesOf`（握手能力集，不做文档同步），文档语言取自本次操作，实例登记在命令查找前完成；`createLspManager` 有独立直接单测套件。
 - **门闸状态机**：`gate = settings.get('lsp').enabled ?? 行配置 enabled ?? false`；开闸 `setupSurface()`（注册投影 + `lsp` 工具 + `/lsp` 命令，持有全部 disposer），关闸 `teardownSurface()`（注销面、清理已启用会话、终止全部服务器）；`settings.onChange` 驱动实时翻转。
@@ -74,10 +74,11 @@ Weir 的 LSP 集成把五个语义工具带给单个会话：四个只读查询�
   - 路径形态（含 `/` 或 `\`，如 `C:\bin\ls.cmd`、`C:/bin/ls`、`./ls`）直接按文件系统判定，**不**交给服务解析器当命令名；
   - 裸名先走服务解析器，再扫扩展目录；win32 扫描按 `PATHEXT` 依次探测 `.com/.exe/.bat/.cmd`（小写化，因 npm 写 `.cmd` 而 PATHEXT 拼 `.CMD`），命中扩展名即视为可执行（NTFS 无执行位）；POSIX 仍以执行位判定；
   - 扩展目录 win32 为 `%APPDATA%\npm`（npm 全局前缀，`.cmd`/`.ps1` shim 坐落于此）、`~/.npm-global` 根与其 `bin`、`~/.local/bin`、`~/.cargo/bin`、`~/go/bin`、`scoop\shims`、`%ProgramFiles%\LLVM\bin` 与 `%LOCALAPPDATA%\Programs\LLVM\bin`（LLVM 静默安装不写 PATH）、`%LOCALAPPDATA%\Microsoft\WinGet\Links`（portable 包别名）、`%LOCALAPPDATA%\Microsoft\WindowsApps`（`winget.exe`）；POSIX 为 nvm 版本 bin + Homebrew/usr/local/opt/local + `~/.npm-global/bin` 等；
-  - `augmentedPath()` 用目标平台分隔符拼接（win32 `;`，POSIX `:`），子进程环境只有 `PATH` 一个键；
-  - `npmGlobalPrefix()` win32 返回 `%APPDATA%\npm`，POSIX 返回 `~/.npm-global`。
+  - `augmentedPath()` 用目标平台分隔符拼接（win32 `;`，POSIX `:`），POSIX 只补 `PATH`；
+  - `npmGlobalPrefix()` win32 返回 `%APPDATA%\npm`，POSIX 返回 `~/.npm-global`。只生成参数，不在准备期间写盘，前缀由实际安装命令创建。
 - **启动形态包装**：`spawnArgv(command, args, platform)` 决定真正交给 `ctx.subprocess.spawn` 的 argv——Windows 的 CreateProcess 既不执行批处理也无 shebang 处理（Node 对 `.cmd` 直接 `EINVAL`）。**不经 shell**：`.cmd`/`.bat` shim 被读入并**拆包**，交付 `node <cli> <args>`。三类真实 shim 均覆盖：npm 自带的 `"%NODE_EXE%" "%NPM_CLI_JS%" %*`（含 npm 的字面 `\"` 转义与 `SET` 变量链）、corepack/pnpm 的 `"%~dp0\node.exe"` 形态、以及 `%APPDATA%\npm` 安装用的 `"%_prog%"` 模板。解析是**结构化**而非按引号形状：取最后一行 `%*` 转发、只剔离引号转义（保留路径分隔符）、变量链迭代到不动点且给候选排序（npm 对 `NPM_CLI_JS` 赋值三次，`%%F` 那个 FOR 循环产物在启动时永不可解）。解释器按 shim 自身规则选（`%dp0%\node.exe` 存在则用它，否则用当前运行的 Node——shim 会用的裸 `node` 并不在声明的子环境 PATH 里）。**只有**当路径与每个参数都可证明不含空格/引号/cmd 元字符时，才回退 `cmd.exe /d /c`（**不用 `/s`**）；否则**明确拒绝**（宁失败也不得静默弄错路径或放行注入）。`.ps1` 经 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File`，`.exe`/`.com` 直启，POSIX 维持 `[command, ...args]`。服务器、版本探测、面板安装器三个 spawn 点共用该形态；`childEnvironment()` 在 Windows 额外带上 `SystemRoot`/`ComSpec`（供 cmd 回退使用）。实测（本机，全部无 shell、含含空格路径）：npm 11.17.0、pnpm 11.7.0、typescript-language-server 6.0.1、dsh 0.1.7-rc.2；反例：`cmd /d /c <含空格 shim> --prefix "C:\Users\John Smith\…"` → `'C:\Program' is not recognized`，`--prefix "C:\a&b\npm"` → `&` 被当作命令分隔符。
-- 管理端点的两个定时器均不拖住宿主：「带 deadline 跑到完」的唯一实现是 `src/process/index.js` 的 `runBounded(subprocess, { argv, timeoutMs, unref })`——累积合并 stdout/stderr、竞速完成与 deadline、超时回调内尽力 terminate、退出码归一化，定时器在**所有结算路径**释放（`try/finally`——真正漏的是**抛错路径**：启动失败（spawn EINVAL）会从 race 中抛出，此前已武装的 8s 定时器会让进程多活到它开火；实测 4ms 工作 → 8007ms 进程寿命，修后 7ms）。`unref` 为显式选项：**安装截止时间 `unref: true`**（无人等待也不拖住宿主）；**探测窗口 `unref: false`**——实证（Node v24）unref 定时器开火后仍被活动资源计数短暂滞留，会破坏探测卫生钉，故探测路径保持 ref 形态。`probeVersion`/`runInstall` 只是供给 argv/timeout/结果塑形的薄适配器；输出截断与版本行提取留在适配器。
+- **命令准备**：宿主的 `resolveExecutable` 异步查找最多 5 秒，同时最多 16 次，取消时通知服务；未返回仍占名额。只读助手按需启动，使用当前运行时、固定的 [path-entry.js](../../plugins/weir-harness/src/process/path-entry.js) 与私有管道。每个 JS 全局环境至多 2 个路径助手，单模块至多 32 个订阅，同输入合并，不延长原截止，空闲 1 秒回收。助手只接收必要的路径探测字段，不接收启动参数、凭据或完整环境，不执行目标命令。nvm 与捆绑运行时目录分别至多 128 项；扩展搜索至多 160 个目录，Windows 至多 32 个扩展名，批处理 shim 至多 64 KiB。超时、超限或助手故障不退回主线程查盘，管理页状态读取失败不等于未安装。
+- **管理命令**：[runBounded](../../plugins/weir-harness/src/process/index.js) 统一处理启动形态、环境和执行；[收集器](../../plugins/weir-harness/src/process/run.js) 分流增量解码 UTF-8。状态读取总限 120 秒，版本子命令 8 秒，安装默认 10 分钟；命令准备消耗同一单调时钟预算。探测、安装各 8 个执行名额；每条命令两流合计至多 256 KiB、4096 块。退出回执不等于流结束，必须同时确认两个 EOF 和宿主提供的退出证据；回执后最多再等 1 秒，不延长总截止。缺管道、提前关闭、流错误、无效编码或超限均拒绝成功，取消或超时尽力终止，不宣称撤销已执行的安装。安装截止计时器不阻止退出。面板仅保留安装输出末尾最多 8000 个 UTF-16 单元（含 `[truncated]` 标记）；非零退出或不完整版本探测不显示版本。
 - `POST /api/weir-lsp/status`（逐族 PATH 探测 + 版本轻探测）与 `POST /api/weir-lsp/install`（族名校验、平台化命令、argv 直执行无 shell、输出收集、超时终止、退出码归一化）；connection/subprocess 缺席时优雅降级（不注册端点）。面板 UI 置于错误边界内，端点不可用时面板内联错误。
 - 语言识别：按目标文件扩展名映射 LSP languageId（`.ts/.tsx/.js/.py/.go/.rs`…），扩展名未知直接拒绝（不起服务器）。
 
@@ -87,7 +88,7 @@ Weir 的 LSP 集成把五个语义工具带给单个会话：四个只读查询�
 - 每个挂载最多保留 16 个启动或进程名额、64 个在途文档读取，关闸再开共用额度。未返回的查找、未确认退出的进程和不配合取消的读取仍占名额。每个服务最多 128 个会话、64 个并行操作、64 个待答请求、256 个打开文档（URI 至多 8 KiB）。满额拒绝新调用，不排无限队列。正常关闭最多等 500 ms 的 `shutdown`，随后尝试 `exit` 和宿主句柄终止（启动时设 1 秒宽限）；不等待不返回的终止回执，不代表进程已退出。
 - 头含分隔符最多 8 KiB，正文最多 2 MiB，接收积压和待写各最多 4 MiB。每轮最多 64 帧，处理满 256 KiB 后让出事件循环，跨过阈值的单帧仍完整处理。半帧在请求时限内未补齐、长度歧义、非法 UTF-8、JSON 或 RPC 信封、流错误和异常退出都只关闭相应连接，不把后续字节当作成功响应。
 - 每次诊断发布最多 512 条、正文 256 KiB；每个实例最多缓存 128 个 URI、合计 2 MiB（按发布帧正文计）。超限、诊断消息不是字符串或范围坐标无效均按协议失败处理，不截断为成功或返回空结果。正常连接在等待窗口内从未收到该文件的诊断时仍返回空列表。
-- 上述边界作用于插件接到的 stdio 数据与异步操作，不限制宿主在交付前分配的缓冲，也不会打断共享进程助手内部的同步路径查找。管理面板安装与版本探测另走进程助手，不使用此帧协议。
+- 上述边界作用于插件接到的 stdio 数据与异步操作，不限制宿主在交付前分配的缓冲，不能中断宿主服务自身的同步操作。管理面板安装与版本探测另走进程助手，不使用此帧协议。
 
 ## 边界与失败语义
 
@@ -117,6 +118,8 @@ Weir 的 LSP 集成把五个语义工具带给单个会话：四个只读查询�
 整批最多 128 个文件、512 个编辑，共享[写前差异预算](hashline-edit.md#写前差异预算)，不按文件重置。原文与编辑正文、比较的前后文本分别累计；在已验证的 UTF-16 编辑范围内按行比较，同一行的编辑合并处理。超限在取得批次租约前拒绝，零写入。逐文件发布前再核对会话、沙箱策略与取消，继续使用预检版本；预计算不能替代确认。取消发生在两次派发之间时已确认目标仍列作已写，其余未派发目标列作未写；若后端已收到写请求而结果未知，按原合同保守列出不确定清单，不自动重试。
 
 ## 测试
+
+- [路径故障测试](../../plugins/weir-harness/test/process-path-lifetime.test.js) 在独立临时 HOME 中对助手实际读取的 nvm 目录注入 1.5 秒延迟，核对故障命中、心跳、其他请求、无迟到启动、进程回收与测试凭据隔离。配合 [命令执行器](../../plugins/weir-harness/test/worktree-runner.test.js) 和管理端点用例覆盖分块中文、双 EOF、输出洪峰、取消、迟到流错误与退出未确认。这不是 Windows 实机测试，也不安装软件。
 
 - `test/lsp-bounds.test.js` 验证协议上限、流故障、握手合并、迟到退出、取消、闲置和终止，配合 `test/fixtures/lsp-hang.js` 在[父端看门狗](../contributing/testing.md#宿主故障探针)下核对挂起查找时另一连接的响应与心跳。`test/lsp.test.js` 的 Lifetime 组验证开关、同 ID 的不同 Agent 及注销竞态。这些是隔离管道与模拟进程服务测试，不是安装版验收。
 
