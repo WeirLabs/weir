@@ -336,6 +336,13 @@ export function createCapabilityMutationService(dependencies = {}) {
   const storeFor = dependencies.store ?? (profileContext => openCapabilityStore({ profileContext }))
   const skillPathRegistryFor = dependencies.skillPathRegistry ?? (profileContext => createSkillScanPathRegistry({ store: storeFor(profileContext) }))
   const ensure = dependencies.ensureRegistered ?? (() => true)
+  const deliveryCheck = (first, sessionId, round) => () => {
+    round.check()
+    const feed = bridgeFor(first.owner.presetId, sessionId)
+    const agent = dependencies.agents?.()?.get?.(sessionId)
+    if (!sameMutationOwner(first, { agent, owner: first.owner, feed, profile: first.faces.profileContext?.() })) throw new CapabilityReadError('owner-changed', 'Registry owner changed')
+    round.check()
+  }
   const mutate = (sessionId, request, batch, signal) => run(sessionId, null, signal, async round => {
     if (!ensure()) throw unavailable()
     const first = await sample(sessionId, round)
@@ -349,14 +356,15 @@ export function createCapabilityMutationService(dependencies = {}) {
         const current = await round.wait(sample(sessionId, round))
         if (!sameMutationOwner(first, current)) throw new CapabilityReadError('owner-changed', 'MCP owner changed')
         round.check()
-        if (phase === 'CAS') round.interrupted = { status: 'indeterminate', saved: false, error: { code: 'indeterminate', message: 'Verify MCP state before retrying' } }
       } finally {
         if (!--observing && explicit && phase) round.suspend()
       }
     }
     {
       if (typeof first.faces.mcpOperations !== 'function') throw new CapabilityReadError('bridge-absent', 'capability mutation: owning preset has no MCP operations')
-      const operations = first.faces.mcpOperations({ id: sessionId, header: { cwd: first.owner.cwd } }, { assertOwner, signal: round.signal })
+      const check = deliveryCheck(first, sessionId, round)
+      check.report = facts => { round.interrupted = sanitizeMcpPayload(facts) }
+      const operations = first.faces.mcpOperations({ id: sessionId, header: { cwd: first.owner.cwd } }, { assertOwner, check, signal: round.signal })
       if (explicit) round.suspend()
       let result
       try {
@@ -405,13 +413,7 @@ export function createCapabilityMutationService(dependencies = {}) {
         const current = await round.wait(sample(sessionId, round))
         if (!sameMutationOwner(first, current)) throw new CapabilityReadError('owner-changed', 'Registry owner changed')
       }
-      const check = () => {
-        round.check()
-        const feed = bridgeFor(first.owner.presetId, sessionId)
-        const agent = dependencies.agents?.()?.get?.(sessionId)
-        if (!sameMutationOwner(first, { agent, owner: first.owner, feed, profile: first.faces.profileContext?.() })) throw new CapabilityReadError('owner-changed', 'Registry owner changed')
-        round.check()
-      }
+      const check = deliveryCheck(first, sessionId, round)
       let result
       const pending = () => {
         invalidateSkillScanPathProviders(first.profile)

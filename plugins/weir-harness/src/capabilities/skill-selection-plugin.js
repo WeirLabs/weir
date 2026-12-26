@@ -583,7 +583,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           }
         }
 
-        const mcpVerb = (action) => async (spec = {}, { agent }) => {
+        const mcpVerb = (action) => async (spec = {}, { agent, signal }) => {
           try {
             if (action === 'mcp-add' && (typeof spec.identity !== 'string' || typeof spec.label !== 'string' || typeof spec.command !== 'string' || spec.command.length === 0)) {
               return { kind: 'error', text: 'mcp-add needs identity, label and command strings' }
@@ -603,7 +603,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
               if (operation === 'batch' || fields.mcpServers) request.document = fields
               else request.config = fields
             }
-            const operations = face.mcpOperations(agent.session)
+            const operations = face.mcpOperations(agent.session, { signal: AbortSignal.any([signal, lifetime(agent).signal].filter(Boolean)) })
             const result = operation === 'preview'
               ? await operations.preview(request)
               : operation === 'batch'
@@ -717,14 +717,24 @@ export function createSkillSelectionPlugin(dependencies = {}) {
       ctx.logger?.warn?.(`selection notification pre-step registration failed: ${cause instanceof Error ? cause.message : String(cause)}`)
     }
     function mcpOperations(session, options = {}) {
-      const registry = createMcpRegistry({ store: storeFor() })
+      const profileContext = ctx.get?.('profileContext')
+      const home = profileContext?.home, name = profileContext?.name
+      const registry = createMcpRegistry({ store: openCapabilityStore({ profileContext }) })
       const manager = ctx.get?.('weirMcpManager')
       const credentials = ctx.get?.('credentials')
       const connectors = isConnectorsMode()
+      const check = () => {
+        const current = ctx.get?.('profileContext')
+        if (current?.home !== home || current?.name !== name || connectors !== isConnectorsMode()) {
+          throw Object.assign(new Error('MCP mode or Profile changed'), { code: 'owner-changed' })
+        }
+        options.signal?.throwIfAborted()
+        options.check?.()
+      }
+      check.report = options.check?.report
       const assertOwner = async phase => {
         await options.assertOwner?.(phase)
-        options.signal?.throwIfAborted()
-        if (connectors !== isConnectorsMode()) throw Object.assign(new Error('MCP mode changed'), { code: 'owner-changed' })
+        check()
       }
       // The mutation bridge resolves the preset again after awaiting the session
       // lease. Never send an approved install to a different backend.
@@ -734,7 +744,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         }
       }
       if (!connectors) {
-        const classic = createMcpOperations({ registry, manager, credentials, audit, session, assertOwner })
+        const classic = createMcpOperations({ registry, manager, credentials, audit, session, assertOwner, check })
         return { ...classic, execute(request) {
           if (request?.action === 'installFromAgent') checkMode(request)
           return classic.execute(request)

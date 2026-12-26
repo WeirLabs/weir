@@ -49,7 +49,7 @@ export function createMcpRegistry({ store, now = Date.now, newIncarnation = () =
   }
   const committed = (result, extra = {}) => ({ ...result, ...extra })
 
-  async function register(entry, expectedRevision) {
+  async function register(entry, expectedRevision, check) {
     validateEntry(entry)
     const result = await store.commit(unit, expectedRevision, payload => {
       const { servers, enabled } = normalize(payload)
@@ -63,11 +63,11 @@ export function createMcpRegistry({ store, now = Date.now, newIncarnation = () =
         configuredAt: existing?.configuredAt ?? now(),
       }
       return { servers, enabled }
-    })
+    }, { check })
     return committed(result, { incarnation: result.status === 'committed' && result.payload?.servers?.[entry.identity]?.incarnation !== undefined ? result.payload.servers[entry.identity].incarnation : undefined })
   }
 
-  async function remove(identity, expectedRevision) {
+  async function remove(identity, expectedRevision, check) {
     validateIdentity(identity)
     let defaultRemoved = false
     const result = await store.commit(unit, expectedRevision, payload => {
@@ -76,7 +76,7 @@ export function createMcpRegistry({ store, now = Date.now, newIncarnation = () =
       const nextEnabled = enabled.filter(item => item !== identity)
       defaultRemoved = nextEnabled.length !== enabled.length
       return { servers, enabled: nextEnabled }
-    })
+    }, { check })
     return committed(result, { defaultRemoved: result.status === 'committed' && defaultRemoved })
   }
 
@@ -105,7 +105,7 @@ export function createMcpRegistry({ store, now = Date.now, newIncarnation = () =
     return committed(result, { enabled: result.status === 'committed' ? requested : undefined })
   }
 
-  async function setDefault(identity, enabled, expectedRevision) {
+  async function setDefault(identity, enabled, expectedRevision, check) {
     validateIdentity(identity)
     const result = await store.commit(unit, expectedRevision, payload => {
       const current = normalize(payload)
@@ -114,7 +114,7 @@ export function createMcpRegistry({ store, now = Date.now, newIncarnation = () =
       if (enabled) defaults.add(identity)
       else defaults.delete(identity)
       return { servers: current.servers, enabled: [...defaults] }
-    })
+    }, { check })
     return committed(result, { defaultEnabled: result.status === 'committed' ? Boolean(enabled) : undefined })
   }
 
