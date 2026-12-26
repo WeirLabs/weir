@@ -353,7 +353,7 @@ window.__ModuleLoader__.load({
         if (!showReadState || warning || mismatch || snapshot) return null;
         return jsx("div", { role: "status", children: jsx(ui.SessionRow, { kind: "run", wrap: true,
           label: stale ? join(t("unavailableData"), t("refreshStatus")) : t("loading"),
-          action: stale ? refresh : undefined }, "refresh") });
+          inPlace: true, action: stale ? refresh : undefined }, "refresh") });
       }
       const live = model.projectLiveElapsed(snapshot, Math.max(0, now - receivedAt));
       const count = snapshot.telemetry?.blackboard?.entryCount;
@@ -370,6 +370,7 @@ window.__ModuleLoader__.load({
           const probe = snapshot.telemetry?.worktree;
           const fallback = !lanes?.view && !lanes?.disabled && !s && probe?.enabled === true &&
             Number.isSafeInteger(probe.activeCount) && probe.activeCount >= 0 &&
+            (probe.activeCount > 0 || snapshot.phase !== "idle") &&
             join(t(probe.activeCount === 1 ? "activeLane" : "activeLanes", { count: probe.activeCount }), stale && t("stale"));
           const detail = join(fallback, s?.mode && t("modeOn"), s?.active > 0 && t(s.active === 1 ? "activeLane" : "activeLanes", { count: s.active }), s?.awaiting > 0 && t("awaiting", { count: s.awaiting }),
             s?.movedIds?.join(", "), lanes?.stale ? t("stale") : !lanes ? t("loading") : s?.active == null || s.baseMoved == null || s.mode == null ? t("unavailableData") : null);
@@ -378,7 +379,7 @@ window.__ModuleLoader__.load({
         } }),
         jsx(ui.SessionRow, { kind: "blackboard", wrap: true, label: board, action: navigation.tabAction("weir-blackboard"), title: t("open", { name: board }) }),
         jsx(LeaseRow, { ...shared, live: !stale && snapshot?.live === true }),
-        jsx(ui.SessionRow, { kind: "run", wrap: true, label: t("refreshStatus"), action: refresh }, "refresh"),
+        jsx(ui.SessionRow, { kind: "run", wrap: true, label: t("refreshStatus"), inPlace: true, action: refresh }, "refresh"),
       ] });
     }
     function useSidebar(reader, sessionId) {

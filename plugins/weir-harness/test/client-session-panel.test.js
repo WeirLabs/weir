@@ -188,10 +188,42 @@ for (const kind of ['status', 'sidebar', 'lanes', 'lease']) test(`${kind}: cance
 })
 
 for (const [locale, refreshLabel, unknown] of [['en', 'Refresh status', 'Unknown'], ['zh', '刷新状态', '未知']]) {
+  const translate = (key, args) => status[locale][key].replace(/\{(\w+)\}/g, (_, k) => args[k])
+  test(`pending worktree detail hides only an idle zero and keeps navigation (${locale})`, () => {
+    const lane = (phase, activeCount) => {
+      const snapshot = { sessionId: 's', presetId: 'weir', isWeir: true, live: true, phase,
+        telemetry: { worktree: { enabled: true, activeCount } } }
+      const reader = { get: () => ({ getSnapshot: () => ({ snapshot }) }) }
+      const panel = surface.SessionSurface({ reader, sessionId: 's', preset: 'weir', ui, model: status, t: translate, tabAction: tab => () => tab })
+      const row = panel.props.children[1].props.render(null)
+      return row.type(row.props).props.children[0].props
+    }
+    const idle = lane('idle', 0)
+    assert.equal(idle['aria-label'], `Worktree · ${translate('loading')}`)
+    assert.equal(idle.onClick(), 'weir-worktrees')
+    assert.match(lane('idle', 2)['aria-label'], /2/)
+    assert.match(lane('running', 0)['aria-label'], /0/)
+    assert.equal(lane('running', null)['aria-label'], `Worktree · ${translate('loading')}`)
+  })
+
+  for (const retry of [true, false]) test(`${retry ? 'first read retry' : 'refresh'} acts in place (${locale})`, () => {
+    const calls = []
+    const snapshot = retry ? undefined : { sessionId: 's', presetId: 'weir', isWeir: true, phase: 'running' }
+    const reader = { get: () => ({ preset: 'weir', getSnapshot: () => ({ snapshot, stale: retry }), refresh: () => calls.push('status') }) }
+    const panel = surface.SessionSurface({ reader, sessionId: 's', preset: 'weir', showReadState: true, ui, model: status, t: translate,
+      tabAction: tab => () => calls.push(tab), refreshDetails: id => calls.push(id) })
+    const row = retry ? panel.props.children : panel.props.children.at(-1)
+    const [button, trailing] = row.type(row.props).props.children
+    assert.equal(button.type, 'button')
+    assert.ok(button.props['aria-label'].includes(refreshLabel))
+    assert.equal(button.props['aria-expanded'], undefined)
+    assert.equal(trailing, null)
+    button.props.onClick()
+    assert.deepEqual(calls, retry ? ['status'] : ['status', 's'])
+  })
   test(`partial panel exposes wrapping and accessible actions (${locale})`, () => {
     const snapshot = { sessionId: 's', presetId: 'weir', isWeir: true, live: true, phase: 'running', telemetry: { blackboard: null } }
     const reader = { get: () => ({ getSnapshot: () => ({ snapshot }) }) }
-    const translate = (key, args) => status[locale][key].replace(/\{(\w+)\}/g, (_, k) => args[k])
     const panel = surface.SessionSurface({ reader, sessionId: 's', preset: 'weir', ui, model: status, t: translate, tabAction: () => () => {} })
     const [,, board,, refresh] = panel.props.children
     for (const [item, text] of [[board, unknown], [refresh, refreshLabel]]) {
