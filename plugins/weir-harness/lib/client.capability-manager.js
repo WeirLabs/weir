@@ -910,6 +910,9 @@ window.__ModuleLoader__.load({
 				]
 			});
 		}
+		// Per chunk and resource: leave room for a retry, but count even retired
+		// requests. Share capacity (never results) across shells and remounts.
+		const readPools = {};
 		function CapabilityManagerPanel(props) {
 			const model = props.model;
 			// Echo-guard like the Badge: an unregistered dictionary entry must
@@ -937,25 +940,68 @@ window.__ModuleLoader__.load({
 			const applying = react.useRef(false);
 			const [commit, setCommit] = react.useState(null);
 
-			// RPC has no cancellation port. Retire the observer, never publish late data.
-			const boundedRead = (key, read) => new Promise(resolve => {
+			// Replace the queued observer, not the running RPC. Settle superseded
+			// callers immediately so even a long stream retains just one intent.
+			const boundedRead = (key, read, urgent = false) => new Promise(resolve => {
 				const owner = observations.current;
-				owner[key]?.();
+				if (owner.closed) return resolve(null);
+				const slot = owner[key] ??= {};
+				const pool = readPools[key] ??= { running: new Map(), waiting: new Set() };
+				const sid = props.sessionId;
+				slot.next?.cancel();
+				if (urgent) slot.active?.cancel();
 				const finish = value => {
+					if (job.done) return;
+					job.done = true;
+					pool.waiting.delete(job);
 					clearTimeout(timer);
-					if (owner[key] === cancel) delete owner[key];
+					if (slot.next === job) delete slot.next;
+					if (slot.active === job) delete slot.active;
 					resolve(value);
+					slot.next?.start();
 				};
-				const cancel = owner[key] = () => finish(null);
-				const timer = setTimeout(cancel, 10000);
-				try { Promise.resolve(read(props.sessionId)).then(finish, cancel); }
-				catch { cancel(); }
+				const job = {
+					cancel: () => finish(null),
+					start() {
+						if (slot.active) return;
+						const count = pool.running.get(sid) ?? 0;
+						if (count >= 2 || (!count && pool.running.size >= 16)) {
+							if (pool.waiting.size >= 16 && !pool.waiting.has(job)) job.cancel();
+							else pool.waiting.add(job);
+							return;
+						}
+						pool.waiting.delete(job);
+						pool.running.set(sid, count + 1);
+						delete slot.next;
+						slot.active = job;
+						const release = value => {
+							const remaining = pool.running.get(sid) - 1;
+							if (remaining) pool.running.set(sid, remaining);
+							else pool.running.delete(sid);
+							finish(value);
+							for (const waiting of pool.waiting) waiting.start();
+						};
+						try { Promise.resolve(read(sid)).then(release, () => release(null)); }
+						catch { release(null); }
+					}
+				};
+				const timer = setTimeout(job.cancel, 10000);
+				slot.next = job;
+				job.start();
 			});
-			const refreshReceipt = async () => {
+			const refreshReceipt = async (verify) => {
 				if (typeof props.fetchReceipt !== "function") return null;
 				const request = ++receiptRequest.current;
 				try {
-					const receipt = await boundedRead("receipt", props.fetchReceipt);
+					let receipt = await boundedRead("receipt", props.fetchReceipt, verify || (!receiptState && !!listing));
+					const effective = receipt?.effective;
+					if (receipt?.status === "applied" && (!Array.isArray(effective?.mcpServers)
+						|| !effective.mcpServers.every(id => typeof id === "string" && id.trim())
+						|| !Array.isArray(effective.skills) || !effective.skills.every(name => typeof name === "string")
+						|| (effective.skillIdentities != null && (!Array.isArray(effective.skillIdentities)
+							|| !effective.skillIdentities.every(item => typeof item?.name === "string"))))) {
+						receipt = { status: "applied" };
+					}
 					if (request === receiptRequest.current) {
 						setReceiptState({ ...model.badgeStateOf(receipt, null), receipt });
 						setDraft(current => model.draftAfterRefresh(current, receipt));
@@ -970,16 +1016,25 @@ window.__ModuleLoader__.load({
 				}
 			};
 			const observations = react.useRef({});
-			const refreshListing = async (attempt = 0) => {
+			const refreshListing = async (attempt = 0, verify = false) => {
 				const owner = observations.current;
 				clearTimeout(owner.poll);
 				if (typeof props.fetchListing !== "function") return null;
 				const request = ++listingRequest.current;
 				let data;
-				try { data = await boundedRead("listing", props.fetchListing); }
+				try { data = await boundedRead("listing", props.fetchListing, verify); }
 				catch { data = null; }
+				// Skills-only updates may omit MCP. They refresh Skills, not MCP evidence.
+				const skillsOnly = data?.mcpServers === undefined && Array.isArray(data?.skills);
+				if (skillsOnly) data = { ...data, mcpServers: [] };
+				if (data?.error || data?.stale || !Array.isArray(data?.skills) || !Array.isArray(data?.mcpServers)
+					|| !data.skills.every(row => row && typeof row === "object" && !Array.isArray(row))
+					|| !data.mcpServers.every(row => typeof row?.state === "string" &&
+						typeof (row.state === "unmanaged" ? row.serverName : row.identity) === "string")) data = null;
 				// Frame callbacks outlive the render that subscribed. Fold against live state.
-				const fold = current => model.mcpListingAfterRead(current, data ?? { error: true });
+				const fold = current => skillsOnly && data && current && !current.error
+					? { ...current, skills: data.skills, selectionError: data.selectionError, stale: true, refreshError: true }
+					: model.mcpListingAfterRead(current, skillsOnly ? null : data);
 				if (request !== listingRequest.current) return null;
 				setListing(fold);
 				if (attempt < 5 && model.mcpModeOf(data) === "classic" && data?.mcpServers?.some(row => row.state === "starting" || row.state === "registered")) {
@@ -987,14 +1042,17 @@ window.__ModuleLoader__.load({
 						if (request === listingRequest.current && !globalThis.document?.hidden) void refreshListing(attempt + 1);
 					}, 500 * 2 ** attempt);
 				}
-				return fold(listing);
+				return skillsOnly ? null : data;
 			};
-			const refreshAll = async () => {
-				const [freshListing] = await Promise.all([refreshListing(), refreshReceipt()]);
-				return { listing: freshListing };
+			const refreshAll = async (verify = false) => {
+				const pending = refreshListing(0, verify);
+				const request = listingRequest.current;
+				const [freshListing] = await Promise.all([pending, refreshReceipt(verify)]);
+				return { listing: request === listingRequest.current && !freshListing?.mcpUnavailable ? freshListing : null };
 			};
 			react.useEffect(() => {
 				let alive = true;
+				observations.current = {};
 				setListing(null);
 				setConditions(null);
 				void refreshAll();
@@ -1006,7 +1064,11 @@ window.__ModuleLoader__.load({
 				});
 				return () => {
 					clearTimeout(observations.current.poll);
-					for (const key of ["listing", "receipt", "conditions"]) observations.current[key]?.();
+					observations.current.closed = true;
+					for (const key of ["listing", "receipt", "conditions"]) {
+						observations.current[key]?.next?.cancel();
+						observations.current[key]?.active?.cancel();
+					}
 					alive = false; ++receiptRequest.current; ++listingRequest.current;
 					if (typeof unsubscribe === "function") unsubscribe();
 				};
@@ -1034,7 +1096,7 @@ window.__ModuleLoader__.load({
 					setCommit(outcome);
 					if (outcome.phase === "applied") {
 						setDraft(current => current ? { ...current, applied: { skills: [...current.skills], mcpServers: [...current.mcpServers], unresolvedRefs: [...current.unresolvedRefs] }, revision: outcome.revision, dirty: false, appliedDigest: undefined, appliedSourceIssue: "receipt" } : null);
-						refreshAll();
+						void refreshAll(true);
 						if (typeof props.onApplied === "function") props.onApplied();
 					}
 				}).catch(() => { applying.current = false; setCommit({ phase: "failed", error: "apply request failed", draftKept: true }); });

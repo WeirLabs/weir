@@ -296,3 +296,25 @@ describe('weir model picker client chunk', () => {
     expect(boundary.render()).toBe('fallback-node')
   })
 })
+
+it('catalog timeouts keep physical slots until settlement and permit later recovery', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const calls = []
+  const h = await mountablePicker(() => { const gate = deferred(); calls.push(gate); return gate.promise })
+  const draw = () => h.render({ provider: 'p', model: 'm' })[0][0]
+  draw(); await flush()
+  for (let i = 0; i < 8; i++) {
+    t.mock.timers.tick(10000); await flush()
+    const retry = draw()
+    expect(textOf(retry)).toContain('p/m')
+    retry.onClick({}); draw(); await flush()
+  }
+  expect(calls).toHaveLength(2)
+  calls[0].resolve({ ok: false }); await flush()
+  draw().onClick({}); draw(); await flush()
+  expect(calls).toHaveLength(3)
+  calls[2].resolve({ ok: true, value: { groups: CATALOG_GROUPS } }); await flush()
+  calls[1].resolve({ ok: false }); await flush()
+  expect(textOf(draw())).toContain('M Name')
+  h.unmount()
+})

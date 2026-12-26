@@ -24,14 +24,21 @@ window.__ModuleLoader__.load({
 
 		function createModelPicker({ Menu, MenuItem }, readCatalog) {
 			// Share concurrent mounts only. A later editor must see provider changes.
-			let inflight;
+			let inflight, running = 0;
+			async function fetchCatalog() {
+				// Retiring a picker cannot cancel the host RPC. Reserve one retry.
+				if (running >= 2) throw new Error("Catalog busy");
+				running++;
+				try { return await readCatalog(); }
+				finally { running--; }
+			}
 			function loadCatalog() {
 				if (!inflight) {
 					const round = inflight = { users: 0 };
 					const deadline = new Promise((_, reject) => {
 						round.timer = setTimeout(() => reject(new Error("Catalog unavailable")), 10000);
 					});
-					round.result = Promise.race([deadline, Promise.resolve().then(() => readCatalog())]).then(response => {
+					round.result = Promise.race([deadline, Promise.resolve().then(fetchCatalog)]).then(response => {
 						const groups = response?.value?.groups;
 						const hasId = item => typeof item?.id === "string" && item.id.trim();
 						if (!response?.ok || !Array.isArray(groups) || !groups.every(group =>

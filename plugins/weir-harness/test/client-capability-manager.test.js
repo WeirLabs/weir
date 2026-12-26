@@ -716,3 +716,127 @@ test('unanswered first list can retry without accepting its late response', asyn
   expect(n).toBe(2)
   expect(render().children[0].children[1].onClick).toBeTruthy()
 })
+
+const settlePanel = () => new Promise(resolve => setImmediate(resolve))
+async function managerFixture(overrides) {
+  const react = makeReactStub({ useState: 0, useEffect: 0 })
+  const { exports } = await loadClientChunk('lib/client.capability-manager.js', requireStubFor(react))
+  let notify
+  const props = { sessionId: 's', model: loadModel(), McpManagerView() {},
+    subscribeFrames(fn) { notify = fn }, ...overrides }
+  const render = () => { react.begin(); return exports.CapabilityManagerPanel(props) }
+  const open = async () => {
+    render(); await settlePanel()
+    render().children[0].children[1].onClick?.()
+  }
+  await open()
+  return { frame: () => notify({ sessionId: 's' }), view: () => findAll(render(), n => n.refreshAll)[0],
+    close: () => { react.unmount(); react.reset() }, open, render }
+}
+
+const inventory = version => ({ version, skills: [], mcpServers: [] })
+const receiptAt = revision => ({ status: 'applied', revision, effective: { skills: [], mcpServers: [] } })
+
+test('matching frames and manual refresh keep one trailing read per slow resource', async () => {
+  const gate = Promise.withResolvers()
+  let lists = 0, receipts = 0
+  const panel = await managerFixture({
+    fetchListing: async () => { const n = ++lists; if (n > 1) await gate.promise; return inventory(n) },
+    fetchReceipt: async () => { const n = ++receipts; if (n > 1) await gate.promise; return receiptAt(n) },
+  })
+  try {
+    const view = panel.view()
+    for (let i = 0; i < 64; i++) i % 2 ? panel.frame() : void view.refreshAll()
+    await settlePanel()
+    expect(panel.view().listing.version).toBe(1)
+    expect([lists, receipts]).toEqual([2, 2])
+    gate.resolve(); await settlePanel()
+    expect([lists, receipts]).toEqual([3, 3])
+    expect(panel.view().listing.version).toBe(3)
+    expect(panel.view().receipt.revision).toBe(3)
+  } finally { panel.close(); gate.resolve() }
+})
+
+test('reopening cannot free unreturned calls; a freed slot serves only the live panel', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const lists = [], receipts = []
+  const hold = calls => { const gate = Promise.withResolvers(); calls.push(gate); return gate.promise }
+  const panel = await managerFixture({ fetchListing: () => hold(lists), fetchReceipt: () => hold(receipts) })
+  for (let i = 0; i < 8; i++) {
+    t.mock.timers.tick(10000); await settlePanel()
+    panel.close(); await panel.open()
+  }
+  expect([lists.length, receipts.length]).toEqual([2, 2])
+  lists[1].resolve(inventory(2)); receipts[1].resolve(receiptAt(2)); await settlePanel()
+  expect([lists.length, receipts.length]).toEqual([3, 3])
+  lists[2].resolve(inventory(3)); receipts[2].resolve(receiptAt(3)); await settlePanel()
+  lists[0].resolve(inventory(1)); receipts[0].resolve(receiptAt(1)); await settlePanel()
+  panel.render().children[0].children[1].onClick()
+  expect(panel.view().listing.version).toBe(3)
+  expect(panel.view().receipt.revision).toBe(3)
+  panel.close()
+})
+
+test('Apply verifies on fresh reads even with a pending pre-write frame', async () => {
+  let lists = 0, receipts = 0, writes = 0
+  const gate = Promise.withResolvers()
+  const panel = await managerFixture({
+    fetchListing: async () => { const n = ++lists; if (n === 2) await gate.promise; return inventory(n) },
+    fetchReceipt: async () => { const n = ++receipts; if (n === 2) await gate.promise; return receiptAt(n) },
+    applySelection: async () => { writes++; return receiptAt(3) },
+  })
+  try {
+    panel.view().toggle('mcpServers', 'docs')
+    panel.frame()
+    findAll(panel.render(), n => n.children === 'Apply')[0].onClick()
+    await settlePanel()
+    expect(writes).toBe(1)
+    expect(panel.view().listing.version).toBe(3)
+    gate.resolve(); await settlePanel()
+    expect(panel.view().receipt.revision).toBe(3)
+    expect(panel.view().listing.version).toBe(3)
+  } finally { panel.close(); gate.resolve() }
+})
+
+test('invalid inventory never verifies a write or replaces the last rows and dirty draft', async () => {
+  let data = inventory(1)
+  const panel = await managerFixture({ fetchListing: async () => data, fetchReceipt: async () => receiptAt(1) })
+  panel.view().toggle('mcpServers', 'docs')
+  for (const mcpServers of [{}, [null], [42], [{ identity: {} }]]) {
+    data = { ...inventory(2), mcpServers }
+    const result = await panel.view().refreshAll()
+    expect(result.listing).toBeNull()
+    expect(panel.view().listing.version).toBe(1)
+    expect(panel.view().listing.stale).toBe(true)
+    expect(panel.view().draft.mcpServers).toEqual(['docs'])
+  }
+  panel.close()
+})
+
+test('invalid MCP receipt rows cannot prove the applied count or discard edits', async () => {
+  let receipt = receiptAt(1)
+  const panel = await managerFixture({ fetchListing: () => inventory(1), fetchReceipt: () => receipt })
+  panel.view().toggle('mcpServers', 'docs')
+  receipt = receiptAt(2)
+  receipt.effective.mcpServers = [null]
+  await panel.view().refreshAll()
+  expect(panel.view().draft.unknownBaseline).toBe(true)
+  expect(panel.view().draft.mcpServers).toEqual(['docs'])
+  expect(findAll(panel.render(), n => n.role === 'status' && String(n.children).includes('cannot be verified'))).toHaveLength(1)
+  panel.close()
+})
+
+test('a slow receipt cannot return a superseded listing as fresh evidence', async () => {
+  const old = Promise.withResolvers()
+  let lists = 0, receipts = 0
+  const panel = await managerFixture({ fetchListing: () => inventory(++lists),
+    fetchReceipt: () => ++receipts === 2 ? old.promise : receiptAt(receipts) })
+  const first = panel.view().refreshAll()
+  await settlePanel()
+  const next = panel.view().refreshAll()
+  await settlePanel()
+  old.resolve(receiptAt(2))
+  expect((await first).listing).toBeNull()
+  expect((await next).listing.version).toBe(3)
+  panel.close()
+})

@@ -119,9 +119,9 @@ window.__ModuleLoader__.load({
 				if (event.target === first) second.focus?.(); else first.focus?.();
 			};
 
-			const refresh = async () => {
+			const refresh = async (verify = true) => {
 				if (typeof props.refreshAll !== "function") return null;
-				const result = await props.refreshAll();
+				const result = await props.refreshAll(verify);
 				return result?.listing ?? null;
 			};
 			// A missing gateway acknowledgement is not a service rejection.
@@ -268,8 +268,7 @@ window.__ModuleLoader__.load({
 			};
 			const retryItem = async (item) => {
 				if (item.saved) {
-					const latest = await refresh();
-					const source = latest ?? listing;
+					const source = await refresh();
 					const server = (source?.mcpServers ?? []).find(row => row.identity === item.identity);
 					if (server) openForm(server, source);
 					return;
@@ -722,7 +721,7 @@ window.__ModuleLoader__.load({
 				react_jsx_runtime.jsxs("div", { style: S.toolbar, children: [
 					!connectors ? button(t("capability.mcp.add", "+ Add managed MCP server"), { disabled: editor !== null, onClick: () => openForm(null) }) : null,
 					!connectors ? button(t("capability.mcp.pasteJson", "Paste JSON"), { disabled: editor !== null, onClick: () => openJson() }) : null,
-					button(t("capability.mcp.refresh", "Refresh"), { disabled: pending !== null, onClick: refresh }),
+					button(t("capability.mcp.refresh", "Refresh"), { disabled: pending !== null, onClick: () => refresh(false) }),
 					listing.stale ? tag(t("capability.mcp.stale", "stale — last good inventory"), WARN) : null,
 				] }),
 				listing.mcpUnavailable ? react_jsx_runtime.jsx("div", { role: "alert", style: S.error, children: t("capability.mcp.unavailableRegistry", "MCP registry unavailable: {status}. Last-good rows, when present, are stale.").replace("{status}", listing.mcpUnavailable.status ?? "unknown") }) : null,
