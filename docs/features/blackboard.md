@@ -103,7 +103,7 @@
 
 面板的 list/read/apply/write/delete 走**插件自有 typert remote 服务**（`src/capabilities/capability-remote.js` 先例：宿主 typert gateway + 手写 wire schema，客户端 `ctx.remote.<ns>.*` 直调，读操作零会话日志），与 Agent 工具共享同一仲裁内核；不经 commands 通道（`execute()` 无条件落日志且硬编码 user 来源）。
 
-第 8 个 wire 方法 `resolve`：**无 scope、无 agent lookup**——浏览会话 id 以裸 JSON `agentId` 传输（src-json codec，同 capability-remote 先例），返回 `{ sessionId }`（会话根 id）。面板在任何 lookup 门控动词之前先调 resolve 绑定根黑板；网桥的 `rootOf` 面沿 parentSession 链上行（活体 sessions 注册表优先、`sessionQuery.readSession` 持久头兜底），走到 `delegationDepth` 为 0 的根为止（depth 0 的 fork 是自己的根，语义对齐 `resolveDurableRoot`）；断链、无 parent、环路或超过跳数上限（MAX_ANCESTORS=8）一律降级为已知最深祖先，绝不猜测跨会话的根。resolve 只解析 id、不读板内容，七个板动词仍全部走 agent lookup——不新增绕过网关的冷会话身份后门。
+第 8 个 wire 方法 `resolve`：**无 scope、无 agent lookup**——浏览会话 id 以裸 JSON `agentId` 传输，返回 `{ sessionId }`（会话根 id）。面板在任何 lookup 门控动词之前先调 resolve 绑定根黑板；网桥的 `rootOf` 沿 parentSession 链上行（活体 sessions 注册表优先、后台 `boardInspect` 持久头兜底），走到 `delegationDepth` 为 0 的根为止。depth 0 的 fork 是自己的根。断链、无 parent、环路或超过 8 跳时降级为已知最深祖先，不猜测跨会话的根。resolve 只解析 id、不读板内容，七个板动词仍全部走 agent lookup。
 
 **桥接槽的多挂载所有权（stack-restore）**：preset registry 在 profile 加载时急切挂载 `weir` 与 `weir-creative` 两个预设，两个 blackboard 插件实例永久共存并都喂入 `src/blackboard/remote.js` 的模块级桥接——双挂载是稳态而非边缘情况。桥接槽是**存活喂入栈**：面板 remote 调用由最新存活喂入的 faces 服务；任一挂载 dispose 只移除自己的喂入，若移除的恰是服务中喂入则恢复上一个存活喂入；同一喂入的重复 dispose 幂等无操作。仅当不存在任何存活喂入时，remote 方法才以 `bridge-absent` 显式失败、面板才显示黑板不可用——「非 Weir 预设或桥未挂载」的文案语义由此始终为真。服务权切换不触碰内核与持久状态（条目、read/subscribe 计数、晋升标记、未过期写入权令牌跨切换原样可见可用），因为内核与持久层本就不是 per-mount（运行时全局注册表按 profile home 共享、引用计数）。当前两个预设的 faces 等价（同一全局内核、同一 host-plane sessions/agents/sessionQuery、同一设置行），由哪个存活挂载服务对用户不可见；faces 一旦按预设分化，该等价前提失效，须重新评估按预设键控路由（keyed-faces）或 domains.js 式引用计数共享 faces 的终态方案。兄弟桥 `capability-remote.js` 语义不同：capability 读按会话投影预设分发，其喂入按 `readPresetId` 键控、同预设重叠显式 `owner-ambiguous` 拒读（c5dec75），与本栈式所有权是两个域各自的正确语义。
 
@@ -124,6 +124,11 @@
 
 安全定位扫描已存在目录，拒绝路径穿越、symlink、外来所有权、错根 ID/cwd、歧义目录或相同日志版本的双物理编码。遵循宿主最高规范版本选择；日志从 v4→v5 或压缩名变化时，在同一根目录固定 Weir 锁下迁移已校验快照，先持久发布相同内容，再清除匹配的旧 `_bb`，之后才允许新变更。多个不一致候选、损坏内容和未知黑板 schema 都明确报错、保留原件，不猜赢家。
 
+[后台探测](../contributing/background.md)只开放 `boardInspect` 和 `boardCount` 两个黑板操作。输入仅 `{sessionId}`，辅助进程从 Host 提供的 profile home 推导 `sessions` 根；双端检查投影字段、会话 ID、版本与日志名，Host 重建规范路径、核对文件和目录身份及已知 cwd。状态只在当前根已就绪后读计数，探测限 1 秒，不迁移、不创建、不计使用、不取写权。无法确认或还在播种时计数未知，不报告零。
+
+- `sessions` 最多扫描 4096 项，每个候选目录 1024 项。普通和多帧 zstd 均以 4 KiB 分块，要求 256 KiB 内出现首个 LF，严格解码首行 UTF-8；压缩输入限 512 KiB，窗口最大 8 MiB，找到首行或达到输出限额即停止解压并关闭流。只验证头部，不替代宿主完整日志校验。Host 不解压日志，探测失败没有整读回退。
+- 旁置单件不超过 4 MiB，每次核对最多 16 个候选、合计 8 MiB；锁与 writer 各限 4 KiB。超限拒绝，不截断，不用空板替换。持久格式与旧版一致。
+
 旁置 schema 独立于 DSH 日志版本。`schemaVersion: 1` 保存根 ID、全局 revision 和完整条目：key/type/summary/content、readCount/subscribeCount、createdAt/updatedAt、entry revision、晋升去向和时间，以及非空的 `supersedes`。缺少 `supersedes` 的既有版本 1 文件无需迁移即可读取；`supersededBy` 按存活条目实时派生，不写入文件。键令牌、timer、活跃订阅和晋升工具的武装状态均不持久化、不恢复。
 
 ### Fork 播种（fork blackboard seeding）
@@ -133,10 +138,11 @@ fork 是自己的板根（不继承源板），但它的板不从空板开局：
 **来源判定按序进行**：① **执行期捕获**——当前宿主的普通 fork 不再写任何来源（`agents.create` 的 `meta` 只有 `{cwd, isSeeded}`，子会话头部无 `parentSession`、也无替代字段），来源只在 fork 调用期间存在。`installForkProvenance` 用 `ctx.inject(['sessionController','agents'])` 拿到宿主服务后包装 `sessionController.fork`：把源 session id 放进 `AsyncLocalStorage`，并在同一窗口临时包装 `agents.create`（按在飞 fork 计数，且链接被顶替的处理器）读取其 `sessionId`，形成 `childId → sourceId` 的运行时映射，在创建监听入队前同步消费（当前宿主 `agents.createFromData` 同样捕获）。② **头部 `parentSession`**——老日志与老宿主仍然携带，优先使用。两者皆无的 depth-0 会话视为非 fork，不播种；来自映射的来源还要求 `header.isSeeded === true`。
 
 - **源为委派子会话时沿链上行**：被 fork 的源若是 delegated child（`delegationDepth > 0`，自身没有 `_bb`），seedFork 沿磁盘上的 `parentSession` 链上行到 depth-0 根，从根板播种——即源会话实际使用的那块板。环路、非法 depth、超过 64 跳上限分别报 `cyclic Session parent chain` / `invalid Session delegation depth` / `Session ancestry exceeds safety limit`。
-- **双目录定序锁**：源目录与 fork 目录同时持有 `weir-blackboard.lock`，按路径字符串字典序固定加锁顺序；单锁使用者（transact）与定序双锁使用者不会构成死锁。创建时先在本进程生命周期队列占位，后续服务写入不能越过播种；解析时在源键串行队列中保留顺序。发布前复查双锁身份、源与目标日志及子板是否已存在。这是本进程内的操作顺序，不是跨宿主的历史版本查询。
+- **顺序与快照**：在创建监听返回前同时为子板、来源和已知根排队，后续同根访问不能越过播种，连续 fork 等上一代准备，其他根不排在坏根后面。来源是尚未解析出根的冷委派会话时，准备窗口内按需保留本进程写入前的第一份快照（每窗口至多 64 个根、共享快照按序列化大小合计最多 8 MiB），超限不拿后写内容代替。这是本进程内的操作顺序，不提供跨宿主历史版本查询。
+- **双目录定序锁**：源目录与 fork 目录按路径字典序取得 `weir-blackboard.lock`，发布前复查双锁身份、源与目标日志、源旁置和子板是否已存在。只有完成播种或确认降级后才允许建立空板。
 - **幂等**：仅当 fork 目录不存在任何 `_bb` 旁置时才播种并返回 true；已有旁置（已初始化）直接返回 false，永不覆盖或合并。每个 runtime 对同一 fork 只尝试一次（`runtime.forkSeeded`），重启后由磁盘上的「无旁置」检查保证跨进程幂等。
 - **快照内容**：`{ schemaVersion: 1, rootSessionId: <fork-id>, revision: 0, entries }`。条目字段（含 `supersedes`）经 `decodeRecord` 校验后复制，fork 板按自身条目派生 `supersededBy`；令牌、活跃订阅、timer 与晋升工具武装状态不播种。快照按同目录私有临时文件（0600）→ 文件 fsync → 排他硬链接发布并摘除临时名 → 目录 fsync 的方式发布，发布前经 `decodeRecord` 回读校验。
-- **源侧只读**：播种不修改源旁置字节、`weir-blackboard.writer`、`weir-blackboard.lock` 或 `session.lock`；fork 目录也不会因播种本身留下 writer/lock/临时文件残留。
+- **源侧只读**：除临时取得并释放 Weir 事务锁外，播种不修改源旁置字节、`weir-blackboard.writer` 或 `session.lock`；播种本身不建立目标 writer。
 - 源根无旁置（从未建板）时不创建任何东西，返回 false——fork 按普通空板开局。
 - **捕获不可用即退化**：headless/SDK 等不含 `sessionController` 的组合、或 `ctx.inject` 的依赖始终缺席时，安装器不注册任何东西（每运行时至多一条告警），fork 仍以空板可用，黑板其它能力不受影响。
 - **已物化的空板不补种**：若子会话的 `_bb` 在播种前已被 `ensure` 建出（空板），播种不覆盖它——这是「已初始化旁置永不覆盖」的必然推论，也正是捕获路径必须落在 `resolveDurableRoot` 内、而不是 fork 返回之后的原因（现在 fork 返回时可能仍在准备）。
@@ -148,7 +154,7 @@ Agent 工具和面板 remote 共用同一可等待事务。Agent 批量 read 的
 
 事务锁下读取最新快照、校验修订，在无副作用的候选 kernel 上执行，然后用同目录私有临时文件（0600）→文件 fsync→原子 rename→目录 fsync 发布。rename 后目录 fsync 结果不确定时，必须复核权威完整字节；无法确认则明确失败。只有已确认提交才更新内存 authority、消费令牌、发送通知和返回成功。提交前故障不修改原快照、不消费令牌或发释放通知。TTL 到期和 Agent disposal 也进入同一进程串行队列，不能在慢 fsync 期间让另一个持有者的令牌被迟到提交消费。
 
-事务锁申请默认单调时钟 5 秒，每把最多 500 次尝试，双锁共用截止。竞争、锁消失或回收后均异步退避，权限失败直接报错。预算限制重试，不能打断单个文件系统调用。锁文件身份或持有者变化时不删除替换者。
+每个运行时最多接纳 64 个排队或执行中的会话请求。普通准备与工具/面板调用各自从入队起共用一个 5 秒单调时钟截止，覆盖等待前序、宿主持久化、探测、双锁和发布前复验。每把锁最多 500 次尝试，竞争、锁消失或回收后均异步退避，权限失败直接报错。截止不能打断已发出的文件系统调用，不代表已交付的发布已撤销。创建、迁移与播种用排他链接防止覆盖新出现的旁置，更新在发布前再次核对原修订、writer、锁及临时文件；锁身份或持有者变化时不删除替换者。最后一个挂载清理后关闭共享探测句柄。
 
 跨进程通过独立 Weir writer 身份和事务锁拒绝同时存在的第二个 authority；它不是 DSH 的锁，也不保存任何键授权。已证明原 PID 死亡（同机 `ESRCH`）才可回收；超时、不同模块 nonce、PID 仍存在或外来主机均不构成死亡证明。暂停/卡住的活进程不会被抢占。最后一个使用该板的 live Agent 销毁后，串行释放 Weir 自有 writer 身份，其他宿主可接管；仍有参与者的宿主保持独占，必要时先关闭原宿主。PID 复用或中断的锁恢复须离线人工核验，不能删除锁强抢。
 
@@ -173,12 +179,13 @@ Agent 工具和面板 remote 共用同一可等待事务。Agent 批量 read 的
 - 持有令牌期间 Agent 终止：终止路径主动释放；异常死亡由 TTL 兜底，订阅者不会被无限期阻塞。
 - 写入权一次性：写完即失效，迭代补充须重新申请（申请自己刚释放的键无竞争成本）。
 - 宿主重启、根 Agent 销毁、预设重挂、归档/取消归档均保留条目；重启后旧写入权和订阅不恢复。不同根 Session 之间复用仍只经用户裁决的文档晋升。
-- **Fork 播种失败退化为空板**：源 Session 目录/日志消失、源旁置冲突或损坏、锁超时等失败只产生一条 `blackboard fork seeding failed` 告警，fork 仍以空板正常可用；每个 runtime 只尝试一次，不对持久失败反复扫描告警。来源捕获本身不可用（宿主组合没有可捕获的 fork 通道）同样只告警一次并退化空板，不阻塞任何其它黑板能力。fork 之后两块板完全独立。
+- **Fork 播种失败**：源日志消失、源板损坏、锁不可用等产生 `blackboard fork seeding failed` 告警，每个运行时仅尝试一次。目标身份可靠且能取得锁时，未初始化的 fork 退化为空板；目标身份不明、锁不可用或总预算耗尽时，本次访问失败，后续访问重新验证目标，不重复播种、不覆盖已有板。来源捕获通道不可用时仍可独立使用黑板。
 - **永不发生**：Agent 自主发起晋升；无写入权的写入生效；用户绕过仲裁修改条目；用黑板传递任务指令。
 
 ## 测试
 
 - 单元测试：[`test/blackboard/`](../../plugins/weir-harness/test/blackboard/) 覆盖检索与工具文本、写入权与订阅、晋升门控、取代校验及持久化。内核与面板检索、编辑校验的一致性见 [client-blackboard-parity.test.js](../../plugins/weir-harness/test/client-blackboard-parity.test.js)。
+- [首行回归](../../plugins/weir-harness/test/blackboard/header.test.js) 通过公开定位接口核对实际读取和展开字节、跨块及跨帧 UTF-8、坏头、超限与计数零写入。安装版四场合跑 `node plugins/weir-test-harness/run.mjs blackboard blackboard-promotion blackboard-fork blackboard-persistence` 时使用仓库外新建且确认空、没有 `.git` 祖先的 `WEIR_IT_ROOT`，隔离环境见[测试说明](../contributing/testing.md)。仅装置在首次工具前有界等待旁置发布，不能用产品工具触发建板来代替观察。
 - 集成测试：[blackboard](../../plugins/weir-test-harness/src/scenarios/blackboard.js) 覆盖子 Agent 写入、父 Agent 复用、筛选未命中、多词搜索与取代提示；[blackboard-promotion](../../plugins/weir-test-harness/src/scenarios/blackboard-promotion.js) 检查点击前后的实际模型工具清单、用户裁决与落盘，以及后续检索的晋升去向。
 
 持久化回归位于 [persistence.test.js](../../plugins/weir-harness/test/blackboard/persistence.test.js)：真实文件、故障注入、暂停提交/TTL/销毁竞争、跨进程写者与 SIGKILL、迁移/冲突/损坏/身份路径、计数、晋升与取代关系恢复、孤儿保留。[blackboard-persistence 场景](../../plugins/weir-test-harness/src/scenarios/blackboard-persistence.js) 验证同一 Session 冷恢复只读条目与取代关系、不恢复晋升工具武装，以及隔离卸载重装、两层冷 parent 链与 live-orphan 保护。
