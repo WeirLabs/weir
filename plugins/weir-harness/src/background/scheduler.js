@@ -83,7 +83,28 @@ function pool(lane, limit) {
         job.delivered = true
         return true
       }
-      unit.send(job.message, result => retire(job, result), job.write ? approve : undefined)
+      // Keep a paged read on the same profile-affine unit and deadline. Its
+      // subscribers share every frame, but each retains its own authority.
+      let first, page = 0
+      function receive(result) {
+        if (!jobs.has(job)) return
+        if (!result.ok || result.value?.error || (!first && !result.value?.batch)) return retire(job, result)
+        if (!first) first = result.value.batch
+        else {
+          if (result.value.data.pages !== first.pages) return retire(job, fail('UNAVAILABLE'))
+          const rows = first.source === 'tasteSnapshot' ? first.data.entries : first.data
+          for (const row of result.value.data.data) rows.push(row)
+        }
+        if (++page === first.pages) return retire(job, { ok: true, value: { data: first.data } })
+        for (const sub of [...job.subs]) {
+          if (!sub.check()) sub.finish(fail('STALE'))
+          else if (performance.now() >= sub.deadline) sub.finish(fail('TIMEOUT'))
+        }
+        if (!jobs.has(job)) return
+        if (job.stale || performance.now() >= job.deadline) return retire(job, fail('TIMEOUT'))
+        unit.send({ ...job.message, op: 'tasteBatch', input: { source: first.source, transfer: first.transfer, page } }, receive)
+      }
+      unit.send(job.message, receive, job.write ? approve : undefined)
     }
   }
   return {
@@ -94,7 +115,10 @@ function pool(lane, limit) {
       if (cooldown.get(target) > performance.now()) return fail('BACKOFF')
       const key = JSON.stringify(message)
       const bytes = Buffer.byteLength(key)
-      const related = write ? [] : [...jobs].filter(j => !j.write && j.owner === owner && j.target === target)
+      // Never join a snapshot started before a queued mutation of this store.
+      const queued = [...jobs]
+      const barrier = lane === 'store' ? queued.findLastIndex(j => j.write && j.profile === profile) : -1
+      const related = write ? [] : queued.slice(barrier + 1).filter(j => !j.write && j.owner === owner && j.target === target)
       if (related.some(j => j.generation > generation || (j.generation === generation && j.stale))) return fail('STALE')
       let job = related.find(j => j.generation === generation && j.key === key)
       if (!job) {

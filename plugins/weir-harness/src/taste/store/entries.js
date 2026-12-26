@@ -7,7 +7,7 @@ import {
 } from './contracts.js'
 import { legacyOwnerFields } from './legacy-owner.js'
 import { ownerPredicate, requireOwner } from './owners.js'
-import { deleteFtsEntry, searchTasteFts, upsertFtsEntry } from './fts.js'
+import { deleteFtsEntry, iterateTasteFts, upsertFtsEntry } from './fts.js'
 
 const fields = {
   entryId: 'entry_id', scope: 'scope', ownerId: 'owner_id',
@@ -271,7 +271,7 @@ export class TasteEntriesStore {
     return this.database.write(db => {
       const values = canonicalFields({ exceptions: [], categories: ['general'], tier: 'auto', scope: 'global',
         reinforcements: 0, ...pick(input, editable), ...resolveOwner?.(db), status: 'active' })
-      const match = searchTasteFts(db, { ownerId: values.ownerId, scopes: [values.scope] }).map(decode)
+      const match = Array.from(iterateTasteFts(db, { ownerId: values.ownerId, scopes: [values.scope] }), decode)
         .find(entry => ['active', 'trial', 'candidate'].includes(entry.status) &&
           normalizeTasteText(entry.when) === normalizeTasteText(values.when) && normalizeTasteText(entry.prefer) === normalizeTasteText(values.prefer) &&
           normalizeTasteText(entry.over) === normalizeTasteText(values.over))
@@ -318,10 +318,14 @@ export class TasteEntriesStore {
   }
 
   list(filter = {}) {
-    return searchTasteFts(this.database.db, {
+    return Array.from(this.iterate(filter))
+  }
+
+  *iterate(filter = {}) {
+    for (const row of iterateTasteFts(this.database.db, {
       ...filter, query: filter.query ?? filter.search, scopes: filter.scopes ?? filter.scope, statuses: filter.statuses ?? filter.status,
       categories: filter.categories ?? filter.category,
-    }).map(decode)
+    })) yield decode(row)
   }
 
   get(entryId) {

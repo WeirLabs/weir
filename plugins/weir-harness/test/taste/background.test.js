@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { apply as mount } from '../../src/taste/broker-plugin.js'
 import { apply } from '../../src/taste/index.js'
+import { createTasteRemoteService } from '../../src/taste/remote.js'
+import { createBackground } from '../../src/background/index.js'
 
 const tuple = { when: 'Planning', prefer: 'Small changes', over: 'Giant batches', because: 'Review' }
 function fixture(t) {
@@ -111,4 +113,67 @@ test('a large cold library still allows scoped FTS, full backup and validated sn
   assert.equal((await broker.listEntries({ query: 'Planning' })).length, 1)
   const backup = await broker.exportJsonBackup({ writeFile: false })
   assert.equal(JSON.parse(backup.json).entries.length, 721)
+  const remote = createTasteRemoteService({ broker: () => broker })
+  const reads = await Promise.all(Array.from({ length: 4 }, () => remote.listEntries({})))
+  for (const result of reads) {
+    assert.equal(result.ok, true, result.error?.code)
+    assert.equal(result.value.length, 721)
+    assert.deepEqual(new Set(result.value.map(e => e.entryId)), new Set([original.entryId, ...lines.map(line => JSON.parse(line).entryId)]))
+  }
+  assert.deepEqual((await remote.listEntries({ limit: 3 })).value, reads[0].value.slice(0, 3))
+  const slice = await broker.renderChildSlice({ targetKind: 'category', targetName: 'deep', maxChars: 500 })
+  assert.match(slice, /Small changes/)
+  const before = remote.listEntries({})
+  await broker.updateEntry({ entryId: original.entryId, patch: { prefer: 'Current preference' }, expectedRevision: 1 })
+  const after = await remote.listEntries({})
+  assert.equal((await before).value.find(e => e.entryId === original.entryId).revision, 1)
+  assert.equal(after.value.find(e => e.entryId === original.entryId).revision, 2)
+  assert.equal((await remote.readiness()).value.storage.state, 'ready')
+  const tasks = createBackground({ profileContext: { home, name: 'test' }, tasteDirectory: storePath })
+  const foreign = createBackground({ profileContext: { home, name: 'other' } })
+  t.after(() => Promise.all([tasks.close(), foreign.close()]))
+  const read = options => tasks.run('tasteList', { filter: {} }, options)
+  let checks = 0
+  const [revoked, retained, other] = await Promise.all([
+    read({ isCurrent: () => ++checks <= 2 }), read(), foreign.run('tasteList', { filter: {} }),
+  ])
+  assert.equal(revoked.code, 'STALE')
+  assert.equal(retained.value.data.length, 721)
+  assert.equal(other.value.error, 'STORE_UNAVAILABLE')
+  assert.equal((await tasks.run('tasteBatch', { transfer: crypto.randomUUID(), page: 1, source: 'tasteList' })).code, 'INVALID')
+})
+
+test('remote storage retry rechecks an unavailable library without replaying a successful write', async t => {
+  const { broker } = fixture(t)
+  const remote = createTasteRemoteService({ broker: () => broker })
+  const entry = (await remote.createEntry(tuple)).value
+  const db = new DatabaseSync(broker.databasePath())
+  const version = db.prepare('PRAGMA user_version').get().user_version
+  try {
+    db.exec('PRAGMA user_version=99')
+    assert.equal((await remote.listEntries({})).ok, false)
+    const failed = (await remote.readiness()).value.storage
+    assert.equal(failed.state, 'unavailable')
+    assert.equal(failed.retryable, true)
+    db.exec(`PRAGMA user_version=${version}`)
+    const retry = () => remote.retry({ part: 'storage', generation: failed.generation })
+    await Promise.all([retry(), retry()])
+    const result = await remote.listEntries({})
+    assert.deepEqual(result.value.map(e => [e.entryId, e.revision]), [[entry.entryId, 1]])
+    assert.deepEqual((await retry()).value.storage, { state: 'ready', generation: failed.generation + 1, retryable: false })
+  } finally { db.close() }
+})
+
+test('a queued write separates identical list reads even within one dispatch turn', async t => {
+  const { broker, home, storePath } = fixture(t)
+  const { entryId } = await broker.createEntry(tuple)
+  const tasks = createBackground({ profileContext: { home, name: 'test' }, tasteDirectory: storePath })
+  t.after(() => tasks.close())
+  const read = () => tasks.run('tasteList', { filter: {} })
+  const [old, write, current] = await Promise.all([read(), tasks.run('tasteStatus', {
+    entryId, status: 'disabled', options: { actor: 'user', expectedRevision: 1 },
+  }, { isCurrent: () => true }), read()])
+  assert.equal(old.value.data[0].revision, 1)
+  assert.equal(write.value.data.revision, 2)
+  assert.equal(current.value.data[0].revision, 2)
 })

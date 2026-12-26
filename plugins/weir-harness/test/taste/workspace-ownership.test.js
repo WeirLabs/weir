@@ -81,6 +81,24 @@ async function ownedFixture(t, options) {
   return { broker, sessions, entries, rejected }
 }
 
+test('cold child slice resolves the current owner in the read and rejects session replacement', async t => {
+  const f = fixture(t)
+  const a = f.dir('a'), b = f.dir('b')
+  f.register('a', a)
+  f.register('b', b)
+  const seed = f.broker()
+  await seed.createEntry({ entry: { ...tuple, prefer: 'Private A' }, target: target('a') })
+  await seed.createEntry({ entry: { ...tuple, prefer: 'Private B' }, target: target('b') })
+  await seed.close()
+  const broker = f.broker(), session = f.session('root', a)
+  const read = () => broker.renderChildSlice({ session, targetKind: 'category', targetName: 'deep' })
+  const slice = await read()
+  assert.match(slice, /Private A/)
+  assert.doesNotMatch(slice, /Private B/)
+  const pending = read()
+  f.session('root', b)
+  await assert.rejects(pending, { code: 'STALE' })
+})
 test('SQLite runtime selection is global plus one owner, never a management owner override', async t => {
   const { broker, sessions, entries, rejected } = await ownedFixture(t)
   const [universal, a, b] = entries

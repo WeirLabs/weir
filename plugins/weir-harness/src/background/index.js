@@ -25,6 +25,7 @@ export function createBackground({ profileContext, ownsWorkspace, tasteDirectory
       if (checking) return fail('BUSY')
       try {
         const started = performance.now()
+        if (op === 'tasteBatch') return fail('INVALID') // continuation of an active job only
         const spec = operation(op, input)
         const { signal, timeoutMs = 5000, isCurrent, generation = 0, preheat = false } = options
         if (!Number.isSafeInteger(generation) || generation < 0 || typeof preheat !== 'boolean' || !spec || !profile ||

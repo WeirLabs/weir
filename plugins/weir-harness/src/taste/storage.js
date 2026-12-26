@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import { createBackground } from '../background/index.js'
 import { TasteContractError } from './store/contracts.js'
 
@@ -52,7 +51,12 @@ export class TasteStorage {
       }
       throw failure(result.code)
     }
-    if (result.value.error) throw failure(result.value.error)
+    if (result.value.error) {
+      if (!this.#closed && this.#state === 'ready' && ['STORE_UNAVAILABLE', 'SCHEMA_TOO_NEW'].includes(result.value.error)) {
+        this.#state = 'unavailable'
+      }
+      throw failure(result.value.error)
+    }
     return result.value.data
   }
 
@@ -78,11 +82,14 @@ export class TasteStorage {
     if (this.#opening) {
       if (await this.#opening || existingOnly) return this.#ready
     }
-    if (this.#ready) return true
+    if (this.#ready && this.#state === 'ready') return true
     if (!this.#opening) {
       this.#generation++
       this.#state = 'loading'
-      this.#opening = this.#open(existingOnly, deadline).then(open => {
+      // A previously opened store needs only a read. Re-running initialization
+      // would interrupt live auto-answer cases as if the Host had restarted.
+      const prepare = this.#ready ? this.refresh(deadline).then(() => true) : this.#open(existingOnly, deadline)
+      this.#opening = prepare.then(open => {
         this.#state = 'ready'
         return open
       }, error => {
@@ -95,12 +102,7 @@ export class TasteStorage {
 
   async refresh(deadline = performance.now() + 5000) {
     const epoch = ++this.#epoch
-    const transfer = randomUUID()
-    const snapshot = await this.#run('tasteSnapshot', { transfer }, { deadline })
-    for (let page = 1; page < snapshot.pages; page++) {
-      const rows = await this.#run('tasteBatch', { transfer, page }, { deadline })
-      snapshot.entries.push(...rows)
-    }
+    const snapshot = await this.#run('tasteSnapshot', {}, { deadline })
     if (!this.#closed && epoch === this.#epoch) this.#snapshot = snapshot
   }
 

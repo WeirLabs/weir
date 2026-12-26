@@ -7,7 +7,6 @@ import { LIVE_STATUSES, TASTE_CATEGORIES, TASTE_SCOPES, TASTE_TIERS, TasteContra
 import { TasteWorkspaces } from './workspaces.js'
 import { createRuntimeTasteView } from './runtime-visibility.js'
 import { selectTasteCardSnapshot, renderTasteDelta, DEFAULT_HOT_MAX_ENTRIES, DEFAULT_HOT_MAX_TOKENS } from './injection/card.js'
-import { renderChildTasteSlice } from './injection/slice.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
 import { TasteCaptureScheduler } from './capture/scheduler.js'
 import { TasteNotificationFeed } from './capture/notify.js'
@@ -136,7 +135,8 @@ export class TasteBroker {
     }
     const current = this.readiness()[part]
     if (!this.#closed && current.retryable && generation === current.generation) {
-      void this.reconcileWorkspaces({ existingOnly: true }).catch(() => {})
+      if (part === 'storage') void this.#storage.ready(true).catch(() => {})
+      else void this.reconcileWorkspaces({ existingOnly: true }).catch(() => {})
     }
     return this.readiness()
   }
@@ -356,11 +356,11 @@ export class TasteBroker {
     const { tasteLearningEnabled, tasteHotMaxEntries, tasteHotMaxTokens } = this.config()
     if (!tasteLearningEnabled) return ''
     const target = session ? this.workspaces.targetForSession(session) : await this.workspaces.targetForId(undefined, workspaceKey)
-    const entries = await this.#storage.run('tasteList', { filter: { statuses: LIVE_STATUSES,
-      ownerId: this.workspaceFor(target)?.ownerId ?? null, includeGlobal: true } },
-      { deadline: performance.now() + 500, isCurrent: () => this.config().tasteLearningEnabled && this.workspaces.current(target) })
-    return renderChildTasteSlice({ entries, targetKind, targetName, maxEntries: Math.min(tasteHotMaxEntries, maxEntries ?? Infinity),
-      maxChars: Math.min(tasteHotMaxTokens * 4, maxChars ?? Infinity) })
+    return this.#storage.run('tasteRenderSlice', {
+      target, targetKind, targetName, maxEntries: Math.min(tasteHotMaxEntries, maxEntries ?? Infinity),
+      maxChars: Math.min(65536, tasteHotMaxTokens * 4, maxChars ?? Infinity),
+    }, { deadline: performance.now() + 500, isCurrent: () => this.config().tasteLearningEnabled &&
+      (session ? this.current(session, target) : this.workspaces.current(target)) })
   }
 
   saveChildSlice(childId, slice) {

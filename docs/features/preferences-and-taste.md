@@ -95,6 +95,7 @@
   - 浏览器侧通过 `weirTasteRemote`（`src/taste/remote.js`，命名空间 `weirTaste`）暴露 JSON RPC 方法（含支持取消信号的长轮询 `waitForCase`），由 4 个专用客户端 chunk（`client.taste-model.js`、`client.taste-page.js`、`client.taste-card.js`、`client.taste-toggle.js`）及共享设计系统 `client.weir-ui.js` 消费。
 - **两项就绪状态**：`weirTaste/readiness({})` 只读内存，返回 `{ storage, matching }`。每项包含 `state`（`idle` / `loading` / `ready` / `unavailable`）、`generation` 和 `retryable`。`weirTaste/retry({part, generation})` 只启动当前可重试代次的准备，返回同形状态；重复请求不会重放导入或其他用户写入。没有现有库的被动预热不会建库。导入成功仅表示本地事务已提交，自动关联可能仍在进行。
 - **执行边界**：开库、版本检查、WAL、迁移、中断代答恢复、FTS、导入导出、反馈与切片由后台单写进程执行。写事务在提交前向 Host 复核；交付后失联会报告 `UNKNOWN`，冲突操作在权威读回前返回 `PENDING`。应刷新核对当前记录，不能据此认定已回滚。后台不可用时不切回宿主同步读写，也不拿默认库替代自定义目录。大同步包分帧传输，完整校验后才在同一事务合并；传输中断不把前缀作为有效包。
+- **大库读取**：管理页不加筛选时仍返回完整列表。后台在一次读事务内取得有序结果，按每批最多 1 MiB、整次行数据最多 32 MiB 分帧传递；各批共用同一任务和截止时间。超限或中断会明确报错，不把部分结果当作完整列表。子代理切片在后台按当时的工作区绑定筛选，只传回限长正文。已打开的库读取失败后，重试存储只复核快照，不重新执行启动恢复。
 - **会话连续性**：新根会话先捕获当时的代答默认值，再后台补缺；已保存的手动开关优先。代答缺证据时交还原生提问，不事后补答。普通捕捉按会话合并，最多保留 64 个待扫描会话、每次取最近 512 个事件；提炼失败不推进水位，成功后证据和水位在同一事务提交。新子代只有切片已保存才使用；不可用时省略切片，不放宽工具、车道或授权检查，冷恢复不重新计算。
 - **Sync-ready SQLite v4 与数据分层**（`src/taste/store/schema.js`）：
   - **可同步权威表**：`taste_entries`、`taste_revisions`、`taste_suppressions` 保留 UUID、`origin_device_id`、`revision`、`created_at`/`updated_at`/`deleted_at`（tombstone 软删）。条目、修订与抑制通过 `owner_id` 引用 `taste_owners`；可携带组只存 ID、显示名与可选 Git 提示，**严禁包含任何本机绝对路径**（`assertNoLocalPaths` 在导出与同步导入时强制拦截）。

@@ -11,9 +11,13 @@ export function tasteOperation(op, input) {
     const [write, keys] = operations[op]
     if (!exact(input, keys) || (keys.includes('target') && !target(input.target))) return
     if (keys.includes('transfer') && !(typeof input.transfer === 'string' && UUID_PATTERN.test(input.transfer))) return
+    if (op === 'tasteBatch' && (!paged.has(input.source) || input.page === 0)) return
     if (keys.includes('stamp') && (!Number.isSafeInteger(input.stamp) || input.stamp < 0)) return
     if (keys.includes('page') && (!Number.isSafeInteger(input.page) || input.page < 0 || input.page > 128)) return
     if (keys.includes('chunk') && (typeof input.chunk !== 'string' || input.chunk.length > PAGE)) return
+    if (op === 'tasteRenderSlice' && (!identifier(input.targetName) || !identifier(input.targetKind) ||
+      !Number.isSafeInteger(input.maxEntries) || input.maxEntries < 0 || !Number.isSafeInteger(input.maxChars) ||
+      input.maxChars < 0 || input.maxChars > 65536)) return
     if (keys.includes('childId') && !identifier(input.childId)) return
     if (keys.includes('slice') && (typeof input.slice !== 'string' || input.slice.length > 65536)) return
     if (keys.includes('caseId') && !identifier(input.caseId)) return
@@ -38,6 +42,7 @@ export function tasteOperation(op, input) {
 
 export function tasteResult(op, value, input) {
   if (op === 'sqliteReady') return value === true
+  if (paged.has(op) && exact(value, ['batch'])) return batch(value.batch, op, 0)
   if (Object.hasOwn(operations, op)) return exact(value, ['error']) ? errors.has(value.error) : exact(value, ['data']) && operations[op][2](value.data, input)
   if (op !== 'tasteTier' && op !== 'tasteSetTier') return false
   if (op === 'tasteSetTier' && (value?.revision !== input.expectedRevision + 1 || value?.tier !== input.tier)) return false
@@ -65,6 +70,8 @@ const operations = {
   tasteCreateCase: [true, ['fields', 'proof'], value => value === null || identifier(value?.caseId)],
   tasteTransition: [true, ['caseId', 'expectedStates', 'patch', 'effect', 'proof'], value => value === null || identifier(value?.caseId)],
   tasteRelevant: [false, ['target', 'filter'], array],
+  tasteRenderSlice: [false, ['target', 'targetKind', 'targetName', 'maxEntries', 'maxChars'],
+    (value, input) => typeof value === 'string' && value.length <= input.maxChars],
   tasteSlice: [false, ['childId'], value => typeof value === 'string'],
   tasteSaveSlice: [true, ['childId', 'slice'], value => value === true],
   tasteLegacy: [false, [], value => typeof value?.ok === 'boolean'],
@@ -107,9 +114,9 @@ const operations = {
   tasteAdvance: [true, ['sessionId', 'lastSeq', 'lastExtractedAt'], value => Number.isSafeInteger(value?.lastSeq)],
   tasteInspect: [false, [], value => value === null || Number.isSafeInteger(value?.version)],
   tasteOpen: [true, ['version', 'fingerprint', 'evidence'], Number.isSafeInteger],
-  tasteSnapshot: [false, ['transfer'], value => array(value?.bindings) && array(value.owners) && Number.isSafeInteger(value.version) &&
-    Number.isSafeInteger(value.pages) && array(value.entries) && value.entries.every(entry)],
-  tasteBatch: [false, ['transfer', 'page'], value => array(value) && value.every(entry)],
+  tasteSnapshot: [false, [], value => array(value?.bindings) && array(value.owners) && Number.isSafeInteger(value.version) &&
+    array(value.entries) && value.entries.every(entry)],
+  tasteBatch: [false, ['transfer', 'page', 'source'], (value, input) => batch(value, input.source, input.page, input.transfer)],
   tasteDefault: [true, ['rootSessionId', 'enabled'], toggle],
   tasteToggle: [false, ['rootSessionId'], (value, input) => value === null || toggle(value, input)],
   tasteRemember: [true, ['target', 'fields'], entry],
@@ -128,4 +135,13 @@ function resource(op, input, write) {
   if (op === 'tasteGet' || (write && input.entryId)) return input.entryId
   if (write || op === 'tasteReadback') return ['preferences']
   return [op, input]
+}
+
+export const paged = new Set(['tasteSnapshot', 'tasteList', 'tasteRevisions', 'tasteEvidence', 'tasteCases', 'tasteSuppressions', 'tasteSuggestions'])
+export const MAX_ROWS_BYTES = 32 * 1024 * 1024
+function batch(value, source, page, transfer = value?.transfer) {
+  return exact(value, ['source', 'page', 'transfer', 'pages', 'data']) && value.source === source && value.page === page &&
+    value.transfer === transfer && typeof transfer === 'string' && UUID_PATTERN.test(transfer) &&
+    Number.isSafeInteger(value.pages) && value.pages > 1 && value.pages <= 128 && page < value.pages &&
+    (source === 'tasteSnapshot' && page > 0 ? array(value.data) && value.data.every(entry) : operations[source][2](value.data, {}))
 }
