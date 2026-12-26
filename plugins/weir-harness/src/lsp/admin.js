@@ -40,21 +40,25 @@ function adminProcess(subprocess, kind, signal) {
     let stopped = false
     const streams = [child.stdout, child.stderr].filter(Boolean)
     const listeners = []
-    function cleanup() {
+    function stopCollecting() {
       signal?.removeEventListener('abort', stop)
       for (const [stream, listener] of listeners.splice(0)) stream.off('data', listener)
-      for (const stream of streams) stream.off('error', stop)
     }
     let rejectStop
     const cancelled = new Promise((_, reject) => { rejectStop = reject })
     function stop() {
       if (stopped) return
       stopped = true
-      cleanup()
+      stopCollecting()
       rejectStop(new Error('LSP command interrupted; check current status'))
       try { Promise.resolve(child.terminate?.()).catch(() => {}) } catch { /* best effort */ }
     }
-    const done = Promise.resolve(child.done).finally(() => { active[kind]--; cleanup() })
+    // Termination is only a request. Both pipes can still fail while it drains.
+    const done = Promise.resolve(child.done).finally(() => {
+      active[kind]--
+      stopCollecting()
+      for (const stream of streams) stream.off('error', stop)
+    })
     for (const stream of streams) stream.on('error', stop)
     signal?.addEventListener('abort', stop, { once: true })
     if (signal?.aborted) stop()

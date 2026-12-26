@@ -97,6 +97,36 @@ it('oversized installer output cannot yield successful HTTP results', async () =
   expect(subprocess.spawns[0].terminated).toBe(1)
   off()
 })
+
+for (const mode of ['cancel', 'timeout', 'overflow', 'pipe failure']) {
+  it(`guards both installer pipes until child completion after ${mode}`, async () => {
+    const endpoints = [], subprocess = fakeSubprocess(), controller = new AbortController()
+    const off = apply({ connection: { fetch: { register: route => endpoints.push(route) } }, subprocess },
+      { dirs: [], installTimeoutMs: mode === 'timeout' ? 30 : 5000 })
+    const response = endpoints[1].fetch(new Request(fakeRequest({ family: 'typescript' }), { signal: controller.signal }))
+    await new Promise(resolve => setImmediate(resolve))
+    const child = subprocess.spawns[0]
+    let stops = 0
+    child.terminate = () => { stops++ }
+    const guard = setTimeout(() => controller.abort(), 2000)
+    try {
+      if (mode === 'cancel') controller.abort()
+      if (mode === 'overflow') child.stdout.write(Buffer.alloc(300000))
+      if (mode === 'pipe failure') child.stdout.emit('error', Error('read failed'))
+      const body = await (await response).json()
+      expect(mode === 'timeout' ? body.value.timedOut : !body.ok).toBe(true)
+      child.stderr.emit('error', Error('late stderr'))
+      child.stdout.emit('error', Error('late stdout'))
+      expect(stops).toBe(1)
+    } finally {
+      clearTimeout(guard)
+      child.finish(1)
+      off()
+    }
+    await new Promise(resolve => setImmediate(resolve))
+    for (const pipe of [child.stdout, child.stderr]) expect(pipe.listenerCount('error')).toBe(0)
+  })
+}
 describe('lsp admin pure logic', () => {
   it('lspStatusFor reports installed/missing per family with versions', async () => {
     const subprocess = fakeSubprocess({ present: ['typescript-language-server', 'gopls'] })
