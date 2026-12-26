@@ -52,8 +52,15 @@ test('Windows npm shim unwrap preserves original args and Windows child environm
   expect(prepared.execution.windowsShim).toBe(true)
 })
 
-test('shim error subject is generic while the legacy LSP message remains byte-compatible', () => {
+test('shim error subject is generic while the legacy LSP message remains byte-compatible', async () => {
   const options = { readTextFile: () => 'unknown', existsFile: () => false }
-  assert.throws(() => spawnArgv('C:\\bad path\\x.cmd', ['unsafe arg'], 'win32', options), error => error.message.startsWith('lsp:') && error.message.includes('point lspServers'))
-  assert.throws(() => spawnArgv('C:\\bad path\\x.cmd', ['unsafe arg'], 'win32', { ...options, subject: 'mcp', setting: 'command' }), error => error.message.startsWith('mcp:') && error.message.includes('point command'))
+  await assert.rejects(spawnArgv('C:\\bad path\\x.cmd', ['unsafe arg'], 'win32', options), error => error.message.startsWith('lsp:') && error.message.includes('point lspServers'))
+  await assert.rejects(spawnArgv('C:\\bad path\\x.cmd', ['unsafe arg'], 'win32', { ...options, subject: 'mcp', setting: 'command' }), error => error.message.startsWith('mcp:') && error.message.includes('point command'))
+})
+
+test('MCP lookup past the preparation deadline cannot publish a prepared client', async () => {
+  const adapter = createMcpProcessAdapter({ timeoutMs: 30, subprocess: {
+    async resolveExecutable() { await new Promise(resolve => setTimeout(resolve, 100)); return '/mock/server' },
+  } })
+  await assert.rejects(adapter.prepare({ transport: 'stdio', command: 'server', args: ['--token=private'] }), /timed out/)
 })

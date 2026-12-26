@@ -191,17 +191,16 @@ async function run({ IT_ROOT: root, spawnHeadless, scenarioEnv }) {
   /** @type {any} */
   let outcome = null
   try {
-    // The daemon is spawned by the boot's first managed write, so the
-    // handshake retry is the boot-start wait (a transport retry, not a test
-    // retry). Once greeted, the write's publication is the only fact left.
+    // A broker from a previous boot may already be listening. Its greeting
+    // does not establish when this holder published the target.
     const handshake = await retryUntil(() => broker.hello(), { timeoutMs: 20_000, stepMs: 100 })
     report.arbiter = handshake.ok
       ? { ok: true, startedAt: handshake.value?.startedAt ?? null }
       : { ok: false, error: String(handshake.error?.message ?? handshake.error) }
     if (handshake.ok) {
-      const appearedAt = Date.now()
       report.writeAppeared = (await pollUntil(() => existsSync(TARGET), { timeoutMs: 60_000, stepMs: 20 })) !== null
       if (report.writeAppeared) {
+        const appearedAt = Date.now()
         report.bytesBeforeRequest = readFileSync(TARGET, 'utf8')
         // Half a second into the holder's window: early enough to be mid-turn,
         // late enough that the claim is provably published.

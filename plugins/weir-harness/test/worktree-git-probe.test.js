@@ -148,7 +148,7 @@ test('a failed Git version launch is not a version floor refusal and can be retr
   const service = lanes(createGit(async argv => {
     if (argv[1] === '--version') return attempts.shift()()
     if (argv[1] === 'rev-parse') return ok(`${repo}\n${join(repo, '.git')}\n`)
-    return ok(`worktree ${repo}\nHEAD abc\nbranch refs/heads/main\n\n`)
+    return ok(`worktree ${repo}\nHEAD ${'a'.repeat(40)}\nbranch refs/heads/main\n\n`)
   }))
   for (const code of ['GIT_FAILED', 'GIT_FAILED', 'GIT_FAILED', 'GIT_TOO_OLD']) {
     await assert.rejects(service.repoFor(repo), error => error.code === code && !error.message.includes('private'))
@@ -163,4 +163,62 @@ test('only an explicit Git negative result means detached HEAD or an absent bran
   const unknown = createGit(async () => failed('error: missing config key GIT_CONFIG_KEY_0'))
   await assert.rejects(unknown.currentBranch('/fixture'), { code: 'GIT_FAILED' })
   await assert.rejects(unknown.branchExists('/fixture', 'main'), { code: 'GIT_FAILED' })
+})
+
+test('incomplete Git evidence cannot prove absence or authorize another command', async () => {
+  for (const [invoke, output] of [
+    [git => git.status('/r'), ok('')],
+    [git => git.worktreeList('/r'), ok('worktree /r\nHEAD abc\nbranch refs/heads/main\n\n')],
+    [git => git.repoOf('/r'), failed('fatal: not a git repository')],
+    [git => git.branchExists('/r', 'main'), failed('', 1)],
+    [git => git.tree('/r'), ok('abc')],
+    [git => git.raw('/r', ['status']), ok('')],
+    [git => git.worktreeRemove('/r', '/r/lane'), ok('')],
+    [git => git.mergeNoFf('/r', 'main', 'message'), failed('', 1)],
+  ]) {
+    for (const fault of [{ truncated: true }, { timedOut: true }, { code: 124 }, { exited: false }]) {
+      const calls = []
+      const git = createGit(async argv => { calls.push(argv); return { ...output, ...fault } })
+      await assert.rejects(invoke(git), { code: 'GIT_FAILED' })
+      assert.equal(calls.length, 1)
+    }
+  }
+})
+
+test('empty or incomplete decision records are not negative findings', async () => {
+  for (const [invoke, stdout] of [
+    [git => git.tree('/r'), ''],
+    [git => git.worktreeList('/r'), 'worktree /r\nHEAD abc\nbranch refs/heads/main\n\nworktree /x\n'],
+    [git => git.unmergedCount('/r', 'main', 'lane'), ''],
+    [git => git.aheadBehind('/r', 'main', 'lane'), '1'],
+    [git => git.mergeTreeCheck('/r', 'main', 'lane'), ''],
+    [git => git.changedFiles('/r', 'main', 'lane'), 'half'],
+  ]) await assert.rejects(invoke(createGit(async () => ok(stdout))), { code: 'GIT_FAILED' })
+})
+
+test('diff display byte limit does not split UTF-8 and marks truncation', async () => {
+  const git = createGit(async () => ok('计划文档'))
+  assert.equal(await git.diff('/r', 'main', 'lane', 5), '计\n… (diff truncated)')
+})
+
+test('git status warning about unreadable paths cannot prove clean even with code zero', async () => {
+  const git = createGit(async () => ({ ...ok(''), stderr: 'warning: could not open directory private: Permission denied\n' }))
+  await assert.rejects(git.status('/r'), { code: 'GIT_FAILED' })
+  await assert.rejects(git.dirtyCounts('/r'), { code: 'GIT_FAILED' })
+})
+
+test('a signal or cancellation flag overrides a zero exit and never triggers merge abort', async () => {
+  for (const flag of [{ signal: 'SIGTERM' }, { aborted: true }, { complete: false }]) {
+    const calls = []
+    const git = createGit(async argv => { calls.push(argv); return { ...ok(''), ...flag } })
+    await assert.rejects(git.mergeNoFf('/r', 'lane', 'message'), { code: 'GIT_FAILED' })
+    assert.equal(calls.length, 1)
+  }
+})
+
+test('a merge launch failure never issues merge --abort without confirmed exit', async () => {
+  const calls = []
+  const git = createGit(async argv => { calls.push(argv); return failed('could not run', 125) })
+  await assert.rejects(git.mergeNoFf('/r', 'lane', 'message'), { code: 'GIT_FAILED' })
+  assert.equal(calls.length, 1)
 })

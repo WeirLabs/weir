@@ -1,6 +1,7 @@
 import { describe, expect, it } from './helpers.js'
 import assert from 'node:assert/strict'
-import { exec } from 'node:child_process'
+import { exec, execFileSync } from 'node:child_process'
+import { PassThrough } from 'node:stream'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createGit } from '../src/worktree/git.js'
@@ -189,12 +190,13 @@ describe('first worktree board assembly after resume (real git)', () => {
             resolveExecutable: async () => 'git',
             spawn: ({ argv, cwd }) => {
               gitCalls.push(argv.slice(3))
-              const result = nodeGitRun(argv, { cwd })
-              return {
-                stdout: { on: (_, listener) => result.then((value) => listener(value.stdout)) },
-                stderr: { on: (_, listener) => result.then((value) => listener(value.stderr)) },
-                done: result.then((value) => ({ exitCode: value.code })),
-              }
+              const stdout = new PassThrough(), stderr = new PassThrough()
+              const done = nodeGitRun(argv, { cwd }).then(result => {
+                stdout.end(result.stdout)
+                stderr.end(result.stderr)
+                return { exitCode: result.code }
+              })
+              return { stdout, stderr, done }
             },
           },
         }
@@ -557,7 +559,13 @@ describe('worktree observed decisions (real git)', () => {
           order.push('topology read')
           // Capture real Git output at this exact point (not whenever a child
           // process happens to finish). It must not contain pre-removal paths.
-          return Promise.resolve({ code: 0, stdout: sh(options.cwd, ...argv.slice(1)), stderr: '' })
+          // sh() trims the blank line terminating the final porcelain record.
+          assert.equal(options.cwd, h.repo)
+          const stdout = execFileSync('git', argv.slice(1), {
+            cwd: h.repo, encoding: 'utf8',
+            env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null' },
+          })
+          return Promise.resolve({ code: 0, stdout, stderr: '' })
         }
         return nodeGitRun(argv, options)
       } }).service
