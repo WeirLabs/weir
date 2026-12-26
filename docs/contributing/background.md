@@ -23,6 +23,8 @@ if (result.ok && isCurrent()) publish(result.value)
 | --- | --- | --- |
 | `workspaceRealpath` | `{root}` → 已确认目录的真实路径；必须经 `ownsWorkspace(root)`。不是其他读写的授权 | `probe-contract.js` / `probe.js` |
 | `workspaceGit` | `{root}` → `match`（附 `hint`）、`none` 或 `unknown`；检查当前目录与 Git 指向的元数据，不传原始远端。`unknown` 或探测失败均不能据以自动绑定 | `probe-contract.js` / `probe.js` |
+| `boardInspect` | `{sessionId}` → 会话头投影、规范日志名与身份，或明确的问题分类；不读取完整历史 | `board-contract.js` / `board.js` |
+| `boardCount` | `{sessionId}` → 同一身份及已核对的旁置条目数；只读，不创建、迁移或取得写权 | 同上 |
 | `intentMatch` | `{text,matchers,suppressedMatchers}` → `{matched,suppressed}`；一条意图复用现有引文和抑制规则，文本最多 131072 个 UTF-16 单元，每个列表最多 32 项，每项 1–1024 单元 | `cpu-contract.js` / `cpu.js` |
 | `sqliteReady` | `{}` → `true`；只检查内存 SQLite/FTS5，**不**表示真实库已就绪 | `taste-contract.js` / `store.js` |
 | `tasteTier` | `{entryId,ownerId}` → `{revision,tier}`，读回现行状态 | 同上 |
@@ -33,7 +35,7 @@ if (result.ok && isCurrent()) publish(result.value)
 
 扩展通道只用静态枚举、固定相对导入、受限输入与结果；不得透传 SQL、方法名、模块、命令或任意文件。写入需两阶段确认及对应的权威读回，不在 Host 留同步回退。依赖私有目录不被外部进程恶意换向，不提供通用路径防竞态沙箱。
 
-黑板身份读取和工作区 Git 探测共用 `probe` 的容量，协议独立。Git 在 `probe-contract.js` / `probe.js` 扩展；黑板仅在 `board-contract.js` 的 `results` 与 `board.js` 的 `readers` 用同一固定操作名补充 `(value, input) => boolean` 和 `(sessionsRoot, sessionId) => value | Promise`。目前两表为空，**未开放黑板操作**。双端只接受 `{sessionId}`，根由辅助进程从挂载的 `profile.home` 拼接 `sessions`；读者仍须核实文件归属、链接、代次和头部。不要从 Host 契约导入读者。
+[黑板](../features/blackboard.md)与工作区 Git 探测共用 `probe` 容量，协议独立。黑板操作在 `board-contract.js` 校验输入和结果，在 `board.js` 按固定操作按需加载读者。双端只接受 `{sessionId}`，辅助进程从挂载的 `profile.home` 推导 `sessions` 根。日志按 4 KiB 分块，首行须在 256 KiB 内结束，压缩输入最多 512 KiB。Host 只接收必要字段，仍须复验 ID、cwd、日志和目录身份。计数只对已就绪的根开放，探测限时 1 秒。失败不代表空板；不要从 Host 契约直接导入解压读者。
 
 ## 预算与失败
 
