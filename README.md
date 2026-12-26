@@ -61,7 +61,7 @@ DSH 0.2.1 和 0.2.0 的最后兼容版分别是 `weir-harness@2.1.3` 和 `weir-h
 | 中途追加一项检查 | 总指挥可以把新任务交给子代理，不必重建计划；[已暂停的工作](docs/features/todo-continuation.md)仍然暂停。 |
 | 只继续其中一项 | 启用 DSH 时间线（Timeline）后，Weir [只跟进你指定的分支](docs/features/todo-continuation.md)；未启用时沿用原生待办。 |
 | 重开有委派记录的会话 | 可以先聊天，Weir 在后台核对[委派记录](docs/features/category-delegation.md#根会话恢复与信号时序)。若记录不全，监督查询会标明哪些结果尚未确认；不能据此认定工作已结束。 |
-| 弄清任务为什么停在这里 | 在[会话面板 → Weir](docs/features/session-status.md)查看等待和重试原因，在时间线查看任务树和报告。只问进度不会让旧任务重新开工。 |
+| 弄清任务为什么停在这里 | 在[会话面板 → Weir](docs/features/session-status.md)查看等待和重试原因，在时间线查看任务树和报告。工作树、黑板或编辑锁暂时读不到时，点「刷新状态」重新核对，不会让旧任务重新开工。 |
 | 让长任务接得上 | [整理上下文](docs/features/context-pressure-guard.md)成功后，助手可从摘要和交接记录找回当前任务；需要你回应时可发[系统通知](docs/features/notify.md)。 |
 | 让几项改动独立推进 | [Worktree 车道](docs/features/git-worktree.md)隔离分支和目录，能区分普通目录与 Git 检查失败。默认 `auto-clean` 会自动批准合并或放弃并尝试清理分支。要逐次确认，先在会话中输入 `/worktree approve manual`。 |
 | 减少多个会话互相覆盖 | [编辑锁](docs/features/edit-lock.md)随预设启用，协调不同会话的受管写入，不覆盖 shell 和外部编辑器；[锚点编辑](docs/features/hashline-edit.md)发现定位已过期时会拒绝整批修改。 |

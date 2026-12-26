@@ -14,12 +14,14 @@ Weir 是以 Orchestrator 为中心的编排式多 Agent 预设：主 Agent 派�
 - **六个互斥阶段**：`running`（运行中）、`waiting_children`（等待子代理）、`waiting_user`（等待你回复）、`needs_adjudication`（待裁决：包括监督阻塞、主任务退避、停滞、待核验或计划压缩挂起）、`error_stopped`（最终失败或中止）、`idle`（空闲）。有效退避不算最终失败。
 - **运行与协作**：展开阶段行查看当前来源、[任务续推](todo-continuation.md)状态、等待或停止原因、可用的重试次数与期限、通知和上下文压力。「通知静默期」表示还在等待结果稳定，不表示任务已完成。只有 Todo 当前清单可信且非空时才显示如 `3/5` 的进度；使用 Timeline 时请在官方时间线查看树和报告。暂停或切换会话时不沿用旧倒计时。空闲时不列「就绪」或空清单，有可查记录时点「运行详情」。
 - **监督**：受阻优先，其次是自动重试。展开查看组别、车道、状态、摘要与可用耗时；长列表可点「显示更多」。仅在能确认直接父子地址时提供子会话跳转。普通子代理和后台任务仍由 DSH 列出和计数。
-- **工具**：点 [Worktree](git-worktree.md) 或[黑板](blackboard.md)行直达对应右栏页签；右栏未挂载到本会话时只读。窄屏跳转成功后收起宿主浮层。点[编辑锁](edit-lock.md)只在原处展开或收起，不关闭面板。外跳箭头、折叠箭头和无箭头分别表示直达、展开和只读。
+- **工具与刷新**：点 [Worktree](git-worktree.md) 或[黑板](blackboard.md)行直达对应右栏页签；右栏未挂载到本会话时只读。窄屏跳转成功后收起宿主浮层。点[编辑锁](edit-lock.md)只在原处展开或收起。点「刷新状态」重新读取，不跳转、不发送消息，也不重试任何写入。外跳箭头表示直达，折叠箭头表示展开。
 - **临时提示**：输入框下方只在本会话车道基线变化或监督成员明确受阻时显示一条合并提示，不依赖面板展开。唯一目标可直达，多目标时到 Weir 分区分别处理。自动恢复不告警，提问、审批和计划评审仍在原卡片中处理。仅当宿主交互卡接管输入区时，同一条异常提示临时移至会话顶栏。窄屏时在顶栏控件下方单列一行，例如「基线变动 · 2 项受阻 · 过期 · Weir 分区」，位置说明不可点击。卡片退出后，仍未解除的提示回到输入框下方。两处不会同时显示，单独的交互卡不触发提示。
 - **左侧会话列表运行态同步**：
   - 未聚焦的 Weir 会话处于 `waiting_children` 时，共享批量读取器节流调用宿主 `sessions.refreshProjections(sessionId)` 保持原生 `subagentCatalog` 投影更新，从而让 DSH 侧边栏持续呈现原生 Loading 图标；
   - 在受监督退避重试或待裁决等短空窗期，在会话行尾部（`sidebar.session.row.trailing`）与悬停卡片（`sidebar.session.row.hover`）呈现轻量状态点与摘要提示，不伪造主会话 `api-session/status`。
-- **按需刷新**：分区与提示共用单会话读取。状态、投影变化或重开面板会触发刷新；活跃时约每 2 秒读取一次，面板中的耗时本地按秒推进。空闲停靠不轮询。页面隐藏或最后一个观察者退出时暂停，恢复可见时补拉。同会话读取失败时旧事实标为过期。首次确认前或响应中的会话、预设、Weir 标识缺失或不匹配时，分区和提示均隐藏，直至重新确认。
+- **按需刷新**：分区与提示共用单会话读取。状态或投影变化、重开面板和恢复可见会触发刷新；活跃时约每 2 秒读取一次，面板里的耗时本地按秒推进。空闲停靠不轮询。页面隐藏或最后一个观察者退出时暂停。
+- **暂时读不到时**：宿主已识别 Weir 预设后，分区可显示加载提示。首读失败点「刷新状态」；同会话刷新失败时，旧事实标为过期。工作树、黑板或编辑锁不可用时会分别提示，不用零代替未知。工作树详情仍在加载时，可先显示已确认的本会话计数；空闲时省略零值。会话或预设不匹配时撤下分区和提示。
+- **历史会话**：只读观察确认身份后显示「会话未运行」，不从历史推算活跃子代理或当前锁。仅查看这个分区不会激活会话或查询实时命令清单。
 
 ## 配置
 
@@ -40,6 +42,7 @@ Weir 是以 Orchestrator 为中心的编排式多 Agent 预设：主 Agent 派�
 - **客户端分块与设计系统契约**：
   - `lib/client.status-model.js`：纯状态映射、耗时格式化与秒级推进投影、子代理去重分组、轮询策略与中英双语字典（命名空间 `settings.weir.status`），零 DOM 依赖；
   - `lib/client.status-view.js`：`SessionSurface`、会话读取器与独立左栏批读；`lib/client.weir-ui.js` 提供原生标记行。
+  - 会话、车道与编辑锁的读取器各自最多等待 5 秒，同一会话同一来源通常共享一次读取。取消后底层调用未结束的仍占名额，每类每目标至多 2 个、每类总计至多 16 个。侧栏按批次读取，最多 2 个未结束批次。上限耗尽时不继续堆积，旧结果不能刷新新面板。
   - `lib/client.js` 独立注册 `conversation.session.panel.section`、`conversation.composer.dock`、`conversation.session.header.utilities` 与原左栏两个插槽。
 
 ## 边界与失败语义
@@ -56,6 +59,6 @@ Weir 是以 Orchestrator 为中心的编排式多 Agent 预设：主 Agent 派�
   - `status-aggregator.test.js`：六态优先级、四车道 `childId`/`jobId` 去重、排除 `bash` job 与空闲 `continuable`、受监督退避活跃判定、冷会话只读释放、非 Weir 降级、侧边栏批量跳过详情与冷读；
   - `status-endpoint.test.js`：热/冷/非 Weir 会话视图响应、侧边栏批量边界、非法参数 400 拒绝、teardown 卸载路由；
   - `client-status-model.test.js`：六态映射、耗时与通知闸门摘要、轮询开关、去重分组、en/zh 字典键对拍；
-  - `client-status-view.test.js`、`client-session-panel.test.js`：计时、请求共享、隐藏与恢复、左栏批读、异常合并及导航语义；
+  - `client-status-view.test.js`、`client-session-panel.test.js`、`client-worktree-view.test.js`、`client-file-lease-badge.test.js`：真实分块、模拟浏览器载体，验证中英刷新入口、身份切换、冷态与未知、请求共享、迟到及重挂、过期操作禁用与导航；不代替实际窗口检查；
   - `client.test.js`、`client-ui-design-system.test.js`：预设与目标核验、独立注册、分块摘要、宿主滚动与焦点。
 - 集成测试：`plugins/weir-test-harness` 的 `notify-orchestration` 场景在真实 headless 会话中验证聚合器在主回合结束、后台子代理运行期准确返回 `phase: 'waiting_children'` 与 `activeChildrenCount: 1`。
