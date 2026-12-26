@@ -37,6 +37,8 @@ Weir 是以 Orchestrator 为中心的编排式多 Agent 预设：主 Agent 派�
   - 未加载的会话只经 `sessionQuery.observeSession` 读取必要的静态信息，在 `finally` 中释放。历史记录不能推导当前执行许可或重试；不回扫 `todo/write` 填补空清单、不可用或过期投影。
   - 遮蔽指标来自[上下文跟踪投影](context-pressure-guard.md)：活会话用 `contextGuard` 探针读取当前开关与累计指标；冷会话只读当前格式的投影摘要，有历史时显示累计指标，不推断压力或开关状态。
 - **只读 HTTP 视图端点（`src/status/endpoint.js`）**：挂在既有 `weir-notify` profile 行下（复用 `./notify` subpath，避免触发 S19 重启要求），注册 `POST /api/weir-status/view`（单会话完整快照）与 `POST /api/weir-status/sidebar`（最多 100 个会话的轻量批量快照，跳过详情探针与冷读）。
+  - **后端时序**：从进入插件算起，每路最多 16 个在途请求，正文最多 64 KiB、256 块，收包限 1 秒，请求合计限 5 秒；不限制宿主预缓冲。单会话聚合另有 1 秒详情预算：活会话并行查工作树与黑板，冷会话只观察、不激活。同挂载同目标的重叠读取合并，迟到观察仍释放；取消、探针卸载或会话换实例后不沿用旧结果。某项不可用时返回 `null`，主阶段和其他可用详情随同一份快照返回，不是客户端分块推送。
+  - **工作树计数**：两个预设同时挂载时，只接受持有当前 Session 仓库证据的探针。只读不超过 1 MiB 的账本，不调用 Git、不对账、不备份损坏文件。确认根下尚无账本或没有本会话的活跃车道时活跃数才为零；没有来源证据、归属缺失、损坏或超量时计数未知。工作树面板另走[查看与差异路由](git-worktree.md)，[编辑锁](edit-lock.md)独立查询，总预算为 2 秒。
 - **客户端分块与设计系统契约**：
   - `lib/client.status-model.js`：纯状态映射、耗时格式化与秒级推进投影、子代理去重分组、轮询策略与中英双语字典（命名空间 `settings.weir.status`），零 DOM 依赖；
   - `lib/client.status-view.js`：`SessionSurface`、会话读取器与独立左栏批读；`lib/client.weir-ui.js` 提供原生标记行。
