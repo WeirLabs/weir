@@ -22,7 +22,7 @@ import { buildReceiptPayload, buildListPayload, buildConditionsPayload, buildPre
 import { PRESET_SELECTED_EVENT } from './preset-invalidation.js'
 import { createAudit } from '../shared/audit.js'
 import { mcpDiagnostic, sanitizeMcpPayload } from './mcp-diagnostics.js'
-import { createSkillScanPathRegistry } from './skill-scan-path-registry.js'
+import { createSkillScanPathRegistry, SKILL_SCAN_PATH_UNIT } from './skill-scan-path-registry.js'
 import { observationRounds } from './capability-observation.js'
 
 // The released root-fiber keys cannot be reclaimed. These internal keys stay
@@ -158,7 +158,6 @@ export function capabilityOwnership(observation, sessionId) {
   return { presetId, headerPreset: observation.header.agentPreset ?? null, cwd: observation.header.cwd, selectionSeq }
 }
 
-const pendingRegistries = new Set()
 const pendingPath = () => ({ status: 'indeterminate', saved: false, paths: null, revision: null,
   error: { code: 'indeterminate', message: 'Verify the registry before retrying' } })
 function observeOwner(dependencies, bridgeFor) {
@@ -235,6 +234,9 @@ export function createCapabilityReadService(dependencies = {}) {
       const second = await observe(sessionId, round)
       if (!sameMutationOwner(first, second) || second.owner.selectionSeq !== selectionSeq) {
         throw new CapabilityReadError('owner-changed', 'capability read: owner or feed changed during read')
+      }
+      if (method === 'skillPaths' && storeFor(first.profile).isPublishing?.(SKILL_SCAN_PATH_UNIT)) {
+        return { ...pendingPath(), status: 'unavailable' }
       }
       return payload
     }
@@ -397,8 +399,7 @@ export function createCapabilityMutationService(dependencies = {}) {
     if (!request.path.trim()) return invalid('path-empty', 'Skill scan path cannot be empty')
     const first = await sample(sessionId, round)
     round.check()
-    const key = JSON.stringify([first.profile?.home, first.profile?.name])
-    if (pendingRegistries.has(key)) return pendingPath()
+    if (storeFor(first.profile).isPublishing?.(SKILL_SCAN_PATH_UNIT)) return pendingPath()
     {
       const assertOwner = async () => {
         const current = await round.wait(sample(sessionId, round))
@@ -413,7 +414,6 @@ export function createCapabilityMutationService(dependencies = {}) {
       }
       let result
       const pending = () => {
-        pendingRegistries.add(key)
         invalidateSkillScanPathProviders(first.profile)
       }
       try {
@@ -437,7 +437,6 @@ export function createCapabilityMutationService(dependencies = {}) {
       // durable discovery scope. Invalidate every same-Profile mount before the
       // response, without converting an ambiguous outcome into a definite one.
       round.signal.removeEventListener('abort', pending)
-      if (round.interrupted) pendingRegistries.delete(key)
       const indeterminate = result.status === 'indeterminate'
       round.interrupted = { ...result, status: indeterminate ? 'indeterminate' : 'owner-changed', ownerChanged: true, error: pathDiagnostic(unavailable(), 'owner-changed') }
       let invalidationFailure = null

@@ -242,7 +242,18 @@ test('ambiguous post-rename add and remove invalidate their Profile and stay ind
 
 test('a rename awaiting acknowledgement fences conflicting intentions until settlement', { skip: storePlatformSkip }, async t => {
   const f = pathRemoteFixture(t)
-  f.bind('s', f.mount('owner', 'weir', f.profiles.one))
+  const feed = f.mount('owner', 'weir', f.profiles.one)
+  f.bind('s', feed)
+  f.bind('peer', feed)
+  const final = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  let observations = 0
+  const reader = createCapabilityReadService({ ...f.deps, async observeSession(id) {
+    if (++observations === 2) { final.resolve(); await resume.promise }
+    return f.deps.observeSession(id)
+  } })
+  const earlier = reader.skillPaths('peer')
+  await final.promise
   const controller = new AbortController()
   const gate = Promise.withResolvers()
   const fs = instrumentFs(createNodeFs(), async (op, args, phase) => {
@@ -260,7 +271,12 @@ test('a rename awaiting acknowledgement fences conflicting intentions until sett
     const result = await service.skillPathAdd('s', { path: f.root, expectedRevision: 0 }, controller.signal)
     assert.equal(result.status, 'indeterminate')
     assert.equal((await remove()).status, 'indeterminate')
-  } finally { clearTimeout(timer); gate.resolve() }
+    const pending = await f.read.skillPaths('peer')
+    assert.equal(pending.status, 'unavailable')
+    assert.equal(pending.paths, null)
+    resume.resolve()
+    assert.equal((await earlier).status, 'unavailable')
+  } finally { clearTimeout(timer); gate.resolve(); resume.resolve() }
   for (let i = 0; i < 100 && f.invalidations.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10))
   assert.equal((await f.read.skillPaths('s')).revision, 1)
   assert.equal((await remove()).saved, true)

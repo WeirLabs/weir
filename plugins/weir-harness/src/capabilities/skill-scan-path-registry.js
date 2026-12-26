@@ -198,10 +198,10 @@ export function createSkillScanPathRegistry(options) {
         // payload is handed to the store's atomic write phase.
         await options.assertOwner?.()
         return { paths: kind === 'add' ? [...paths, candidate.path] : paths.filter((_, i) => i !== index) }
-      }, { check: options.check ? check : undefined })
+      }, { check })
       if (result.error?.code === 'owner-changed') throw result.error
     } catch (error) {
-      if (handed) return { status: 'indeterminate', saved: false, revision: null, paths: null, error: { code: 'indeterminate', message: 'Verify the registry before retrying' } }
+      if (handed) return { status: 'indeterminate', saved: false, revision: null, paths: null, error: { code: 'write-failed', message: 'Verify the registry before retrying' } }
       if (error?.code === 'owner-changed') throw error
       if (error instanceof SkillPathFailure && error.result) return error.result
       return {
@@ -220,7 +220,7 @@ export function createSkillScanPathRegistry(options) {
       return conflict(await currentAfterConflict(result))
     }
     return {
-      status: result.status === 'write-failed' ? 'indeterminate' : result.status,
+      status: result.status === 'write-failed' && handed ? 'indeterminate' : result.status,
       saved: false, revision: result.revision ?? null, paths: null,
       error: { code: result.kind ?? result.status, message: result.reason ?? message(result.error ?? `Skill scan path registry write failed: ${result.status}`) },
     }

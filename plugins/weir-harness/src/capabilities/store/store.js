@@ -66,7 +66,7 @@ function bounded(record, deadlineMs, task, requestCheck, writing = false) {
     })
   })
 }
-const authority = unit => ['selection', 'inherited', 'defaults', 'mcp-registry'].includes(unit.kind)
+const authority = unit => ['selection', 'inherited', 'defaults', 'mcp-registry', 'skill-scan-paths'].includes(unit.kind)
 const limitFor = unit => unit.kind === 'notice' ? NOTICE_BYTES : authority(unit) ? AUTHORITY_BYTES : undefined
 
 /**
@@ -480,5 +480,6 @@ export function openCapabilityStore(options) {
       try { syncLock.release(dir, layout.name, acquired.token) } catch { /* release is best-effort */ }
     }
   }
-  return { support, read, commit, commitSync, readSync, publishPointer, inspect, clear, withPresetNamespace, withSelectionSnapshot }
+  const isPublishing = unit => publishing.has(locate(unit).record)
+  return { support, read, commit, commitSync, readSync, publishPointer, inspect, clear, withPresetNamespace, withSelectionSnapshot, isPublishing }
 }
