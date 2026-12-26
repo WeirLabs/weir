@@ -2047,6 +2047,7 @@ describe('weir settings client half', () => {
     'capability.mcp.stateCleanupFailed',
     'capability.mcp.stateConflict',
     'capability.mcp.stateDegraded',
+    'capability.mcp.previewUnavailable',
     'capability.mcp.outcomeUnknown',
     'capability.mcp.stateMounted',
     'capability.mcp.stateRegistered',

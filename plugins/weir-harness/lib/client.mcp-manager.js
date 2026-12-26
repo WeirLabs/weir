@@ -80,10 +80,16 @@ window.__ModuleLoader__.load({
 			const confirmButton = react.useRef(null);
 			const migrationDialog = react.useRef(null);
 			const mode = react.useRef({ connectors });
+			react.useEffect(() => () => {
+				mode.current.cancel?.();
+				mode.current = { connectors };
+			}, []);
 			const migrating = connectors && confirmation?.kind === "migration";
 			react.useEffect(() => {
 				// Never carry a Classic editor or a pending approval across a mode switch.
 				if (mode.current.connectors === connectors) return;
+				mode.current.cancel?.();
+				setPending(null);
 				mode.current = { connectors };
 				setEditor(null);
 				setConfirmation(null);
@@ -121,16 +127,22 @@ window.__ModuleLoader__.load({
 			// A missing gateway acknowledgement is not a service rejection.
 			const invoke = async (verb, request) => {
 				const source = mode.current;
+				if (source.cancel) return null;
 				let timer, reply;
+				const cutoff = new Promise(resolve => {
+					source.cancel = resolve;
+					timer = setTimeout(resolve, 60000);
+				});
 				try {
 					reply = await Promise.race([
 						verb(props.sessionId, request),
-						new Promise(resolve => { timer = setTimeout(resolve, 60000); })
+						cutoff
 					]);
-				} catch {} finally { clearTimeout(timer); }
+				} catch {} finally { clearTimeout(timer); delete source.cancel; }
 				if (source !== mode.current) return null;
 				if (typeof reply?.status === "string" && !reply.transportUnknown && !["call-threw", "call-failed", "indeterminate"].includes(reply.status)) return reply;
 				if (request.action === "migrateExecute") return null;
+				if (verb === props.mcpPreview) return { status: "unavailable", error: { message: request.action === "migratePreview" ? copy("migratePreviewFailed") : t("capability.mcp.previewUnavailable", "Preview unavailable. Try again.") } };
 				return { status: "indeterminate", error: { message: t("capability.mcp.outcomeUnknown", model.dictionaries.en["capability.mcp.outcomeUnknown"]) } };
 			};
 			const resultError = (result, fallback) => result?.error?.message ?? result?.error?.code ?? result?.status ?? fallback;
@@ -176,7 +188,8 @@ window.__ModuleLoader__.load({
 				catch (cause) { setEditor({ ...editor, showErrors: true, result: { status: "validation-failed", error: { message: cause.message } } }); return; }
 				setEditor({ ...editor, busy: true, result: null });
 				try {
-					const response = await props.mcpPreview(props.sessionId, { action: "preview", mode: editor.draft.mode, identity: editor.draft.identity, config, surface: "ui" });
+					const response = await invoke(props.mcpPreview, { action: "preview", mode: editor.draft.mode, identity: editor.draft.identity, config, surface: "ui" });
+					if (!response) return;
 					setEditor(current => current?.kind !== "form" ? current : response?.status === "preview"
 						? { ...current, busy: false, preview: { response, config, secretBearing: model.mcpEditorHasSecrets(current.draft) }, result: null }
 						: { ...current, busy: false, result: response ?? { status: "validation-failed" }, preview: null });
@@ -200,6 +213,7 @@ window.__ModuleLoader__.load({
 						targetFingerprint: response.targets?.[0]?.fingerprint ?? null,
 						confirmNamespaceChange: namespaceConfirmed,
 					});
+					if (!result) return;
 					if (result?.status === "mounted") { setNotice(result); setEditor(null); await refresh(); return; }
 					finishEditor(current => ({
 						...current, busy: false, result,
@@ -219,6 +233,7 @@ window.__ModuleLoader__.load({
 						action: "test", mode: editor.draft.mode, identity: editor.draft.identity, config,
 						expectedRevision: response.registryRevision, targetFingerprint: response.targets?.[0]?.fingerprint ?? null,
 					});
+					if (!result) return;
 					finishEditor(current => ({ ...current, busy: false, result, draft: clearSecrets(current.draft) }));
 				} catch (cause) { finishEditor(current => ({ ...current, busy: false, result: { status: "call-failed", error: { message: String(cause) } }, draft: clearSecrets(current.draft) })); }
 			};
@@ -229,7 +244,8 @@ window.__ModuleLoader__.load({
 				if (!guarded.ok) { setEditor({ ...editor, showErrors: true, result: { status: "validation-failed", error: { code: guarded.code, message: guarded.code } }, preview: null }); return; }
 				setEditor({ ...editor, busy: true, result: null });
 				try {
-					const response = await props.mcpPreview(props.sessionId, { action: "preview", mode: "add", document: editor.text, surface: "ui" });
+					const response = await invoke(props.mcpPreview, { action: "preview", mode: "add", document: editor.text, surface: "ui" });
+					if (!response) return;
 					setEditor(current => current?.kind !== "json" ? current : response?.status === "preview"
 						? { ...current, busy: false, preview: { response, secretBearing: model.mcpDocumentHasSecrets(current.text) || model.mcpPreviewHasSecrets(response) }, result: null }
 						: { ...current, busy: false, preview: null, result: response });
@@ -244,6 +260,7 @@ window.__ModuleLoader__.load({
 				setEditor(current => ({ ...current, busy: true, result: null }));
 				try {
 					const result = await invoke(props.mcpBatch, { mode: "add", document: editor.text, surface: "ui" });
+					if (!result) return;
 					finishEditor(current => ({ ...current, busy: false, result, preview: null }));
 					if (result?.status === "mounted") { setNotice(result); setEditor(null); }
 					await refresh();
@@ -285,7 +302,7 @@ window.__ModuleLoader__.load({
 				setPending("migratePreview");
 				setNotice(null);
 				try {
-					const preview = await props.mcpPreview(props.sessionId, { action: "migratePreview" });
+					const preview = await invoke(props.mcpPreview, { action: "migratePreview" });
 					if (mode.current !== source) return;
 					if (preview?.status === "preview" && Array.isArray(preview.items)) {
 						setConfirmation({ kind: "migration", origin: "migrate", preview });
