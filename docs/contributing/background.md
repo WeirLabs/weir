@@ -22,12 +22,16 @@ if (result.ok && isCurrent()) publish(result.value)
 | `run` 的操作名 | 输入 → 成功值 | 双端契约 / 子进程实现 |
 | --- | --- | --- |
 | `workspaceRealpath` | `{root}` → 已确认目录的真实路径；必须经 `ownsWorkspace(root)`。不是其他读写的授权 | `probe-contract.js` / `probe.js` |
+| `workspaceGit` | `{root}` → `match`（附 `hint`）、`none` 或 `unknown`；检查当前目录与 Git 指向的元数据，不传原始远端。`unknown` 或探测失败均不能据以自动绑定 | `probe-contract.js` / `probe.js` |
 | `intentMatch` | `{text,matchers,suppressedMatchers}` → `{matched,suppressed}`；一条意图复用现有引文和抑制规则，文本最多 131072 个 UTF-16 单元，每个列表最多 32 项，每项 1–1024 单元 | `cpu-contract.js` / `cpu.js` |
 | `sqliteReady` | `{}` → `true`；只检查内存 SQLite/FTS5，**不**表示真实库已就绪 | `taste-contract.js` / `store.js` |
 | `tasteTier` | `{entryId,ownerId}` → `{revision,tier}`，读回现行状态 | 同上 |
 | `tasteSetTier` | `{entryId,ownerId,expectedRevision,tier}` → `{revision,tier}`，仅限明确的当前权限；`ownerId:null` 表示全局 | 同上 |
+| 偏好领域操作 | 通过 `TasteStorage` 调用固定的开库、查询、修改、捕获、代答、切片和传输操作；`tasteBatch` 仅限同一读取的内部续帧 | `taste-contract.js` / `taste-store.js` |
 
-本批只提供固定通道，不改既有业务接线。Taste 层级操作限已有、当前 schema、宿主可信的默认 profile 私有库 `weir/profiles/<name>/taste/taste.db`，拒绝目标或 SQLite 旁置文件的异常链接；不为探测新建库、不执行迁移和中断代答恢复。**有自定义存储、迁移需要或未确认根时不得拿默认库代替**。依赖私有目录不被外部进程恶意换向，不提供通用路径防竞态沙箱。接入其他操作时分别扩展上述契约与子进程处理器，只用静态枚举、固定相对导入、受限输入与结果；不可透传 SQL、方法名、模块、命令或任意文件。写操作必须经过现有两阶段确认并有对应的权威读回；复用领域持久化实现，不在 Host 留同步回退。
+[偏好服务](../features/preferences-and-taste.md)在创建后台句柄时由已确认的配置指定可选 `tasteDirectory`，缺少已有库的被动预热不建库。领域操作由唯一存储进程执行，列表和快照在同一读事务内生成，每批行数据最多 1 MiB、合计最多 32 MiB，续帧绑定原任务、进程和截止，超限不能交付半份结果。原有独立 `tasteTier`、`tasteSetTier` 操作限已有、当前 schema 的默认 profile 私有库，不接收自定义目录。**不得用默认库替代自定义目录或未确认的根。**
+
+扩展通道只用静态枚举、固定相对导入、受限输入与结果；不得透传 SQL、方法名、模块、命令或任意文件。写入需两阶段确认及对应的权威读回，不在 Host 留同步回退。依赖私有目录不被外部进程恶意换向，不提供通用路径防竞态沙箱。
 
 黑板身份读取和工作区 Git 探测共用 `probe` 的容量，协议独立。Git 在 `probe-contract.js` / `probe.js` 扩展；黑板仅在 `board-contract.js` 的 `results` 与 `board.js` 的 `readers` 用同一固定操作名补充 `(value, input) => boolean` 和 `(sessionsRoot, sessionId) => value | Promise`。目前两表为空，**未开放黑板操作**。双端只接受 `{sessionId}`，根由辅助进程从挂载的 `profile.home` 拼接 `sessions`；读者仍须核实文件归属、链接、代次和头部。不要从 Host 契约导入读者。
 

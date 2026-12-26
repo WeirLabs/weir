@@ -88,7 +88,7 @@ test('the unref-ed Host deadline applies once, wakes a waiter, and records usage
   assert.equal(applied.state, 'applied')
   assert.equal(applied.graceDeadlineAt, null)
   assert.deepEqual(applied.finalAnswers, proposedAnswers)
-  assert.equal(broker.entries.get(entry.entryId).appliedCount, 1)
+  assert.equal((await broker.entries.get(entry.entryId)).appliedCount, 1)
   assert.equal(coordinator.pendingGraceFlights.size, 0)
   assert.equal(coordinator.caseWaiters.size, 0)
   assert.equal(events.at(-1).data.action, 'expire')
@@ -103,7 +103,7 @@ test('Apply Now beats the deadline, and competing writes cannot double-apply', a
   assert.ok(apply.value.updatedAt > card.updatedAt)
   assert.ok(Date.now() < card.graceDeadlineAt)
   assert.deepEqual(await answer, { answers: proposedAnswers })
-  assert.equal(broker.entries.get(entry.entryId).appliedCount, 1)
+  assert.equal((await broker.entries.get(entry.entryId)).appliedCount, 1)
   await assert.rejects(broker.applyCaseNow(card), { code: 'CASE_CONFLICT' })
 })
 
@@ -121,8 +121,8 @@ test('Hold removes the timer and does not settle until an explicit valid manual 
   const applied = await broker.submitHeldCase({ caseId: card.caseId, answers })
   assert.equal(applied.feedbackState, 'overridden')
   assert.deepEqual(await answer, { answers })
-  assert.equal(broker.entries.get(entry.entryId).overriddenCount, 1)
-  assert.equal(broker.entries.get(entry.entryId).appliedCount, 0)
+  assert.equal((await broker.entries.get(entry.entryId)).overriddenCount, 1)
+  assert.equal((await broker.entries.get(entry.entryId)).appliedCount, 0)
   assert.equal(captures[0].excerpt, answers[0].custom)
   assert.deepEqual(captures[0].citedEntryIds, [entry.entryId])
 })
@@ -135,7 +135,7 @@ test('an explicit request to update taste triggers capture even when the selecti
   assert.equal(applied.feedbackState, 'none')
   assert.deepEqual(await answer, { answers: proposedAnswers })
   assert.equal(captures.length, 1)
-  assert.equal(broker.entries.get(entry.entryId).overriddenCount, 1)
+  assert.equal((await broker.entries.get(entry.entryId)).overriddenCount, 1)
 })
 
 for (const shouldHold of [false, true]) {
@@ -151,7 +151,7 @@ for (const shouldHold of [false, true]) {
     await assert.rejects(answer, { name: 'AbortError' })
     assert.equal((await changed).state, 'cancelled')
     assert.equal((await broker.getAutoAnswerCase(card)).finalAnswers, null)
-    assert.equal(broker.entries.get(entry.entryId).appliedCount, 0)
+    assert.equal((await broker.entries.get(entry.entryId)).appliedCount, 0)
     assert.equal(coordinator.pendingGraceFlights.size, 0)
     assert.equal(getEventListeners(controller.signal, 'abort').length, 0)
   })
@@ -210,8 +210,8 @@ test('feedback is persisted once, promotes a cited trial on request, and safely 
   await answer
   const ack = await broker.acknowledgeCase({ ...card, promoteTrial: true })
   assert.equal(ack.feedbackState, 'acknowledged')
-  assert.equal(broker.entries.get(entry.entryId).status, 'active')
-  assert.equal(broker.entries.get(entry.entryId).reinforcements, 1)
+  assert.equal((await broker.entries.get(entry.entryId)).status, 'active')
+  assert.equal((await broker.entries.get(entry.entryId)).reinforcements, 1)
   await assert.rejects(broker.acknowledgeCase(card), { code: 'CASE_CONFLICT' })
   let sent
   agent.steer = message => { sent = message }
@@ -226,7 +226,7 @@ test('feedback is persisted once, promotes a cited trial on request, and safely 
   assert.equal(sent.role, 'user')
   assert.deepEqual(sent.source, { kind: 'weir-taste-correction' })
   assert.equal(captures[0].excerpt, note)
-  assert.equal(broker.entries.get(entry.entryId).overriddenCount, 1)
+  assert.equal((await broker.entries.get(entry.entryId)).overriddenCount, 1)
   await assert.rejects(broker.correctCase({ ...card, note }), { code: 'CASE_CONFLICT' })
   const audit = JSON.stringify(events) + readFileSync(join(home, '.weir', 'audit.jsonl'), 'utf8')
   for (const privateValue of [home, questions[0].question, tuple.prefer, rationale, note]) assert.equal(audit.includes(privateValue), false)
@@ -355,5 +355,5 @@ test('Hook intercepts a legacy native question, does not self-learn, and correct
   assert.equal(corrected.delivered, true)
   await broker.scheduler.flush()
   assert.deepEqual(calls, ['taste-answer-contract/1', 'taste-extract-contract/1'])
-  assert.deepEqual(broker.entries.get(entry.entryId).exceptions, ['Merge when both share a release lifecycle.'])
+  assert.deepEqual((await broker.entries.get(entry.entryId)).exceptions, ['Merge when both share a release lifecycle.'])
 })

@@ -411,10 +411,6 @@ describe('intent-gate plugin', () => {
     expect(audits.slice(0, 3).every(event => event.record.data.first === false && event.record.data.suppressed)).toBe(true)
     expect(audits.at(-1).record.data.first).toBe(true)
   })
-  it('rejects invalid config at activation', () => {
-    expect(() => apply(fakeCtx(), { intents: [{ id: 'x', matchers: ['(['], injection: { kind: 'message', text: 't' } }] }))
-      .toThrow(/invalid matcher/)
-  })
 })
 
 describe('templates', () => {

@@ -28,8 +28,8 @@ export function apply(ctx) {
     // the new order. Only use the registry's final published snapshot.
     workspaceChange ??= setImmediate(() => { workspaceChange = undefined; void reconcile() })
   })
-  ctx.on?.('agent/created', async ({ agent }) => {
-    if ((agent.session?.header?.delegationDepth ?? 0) < 1 && agent.session?.header?.origin !== 'subagent') await reconcile({ session: agent.session })
+  ctx.on?.('agent/created', ({ agent }) => {
+    if ((agent.session?.header?.delegationDepth ?? 0) < 1 && agent.session?.header?.origin !== 'subagent') void reconcile({ session: agent.session })
   })
   ctx.effect(() => () => { clearImmediate(workspaceChange); return broker.close() })
   return broker

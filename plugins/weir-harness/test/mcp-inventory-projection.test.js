@@ -124,7 +124,7 @@ test('same-identity actual groups join independently without foreign mounted fac
   const projection = createMcpInventoryProjection(projectionDependencies({
     ownership,
     registry: { read: async () => ({ kind: 'ok', revision: 1, servers: registry, enabled: [], warnings: [] }) },
-    runtime: { snapshot: () => ({ phase: 'mounted', generation: 1 }) },
+    runtime: { snapshot: () => ({ phase: 'mounted', generation: 1, incarnation: 'inc-docs' }) },
     mounted,
     receipts: { mount: new Map(), test: new Map() },
     listRows: () => rows,
@@ -167,7 +167,7 @@ async function managerFixture({
   const mounted = new Map()
   const mount = {
     mounted, failProbe,
-    async sweepResidue() { calls.sweep.push('sweep'); return [] },
+    async sweepResidue(ids) { calls.sweep.push(...ids); return ids },
     async mount(options) {
       calls.mount.push(options.identity)
       if (failures.has(options.identity)) {

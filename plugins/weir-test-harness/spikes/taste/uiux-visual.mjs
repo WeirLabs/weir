@@ -47,13 +47,13 @@ async function seed({ broker, workspaceId, visualTrials = 40 }) {
   }
   const candidate = await broker.entries.create({ ...tuple, prefer: 'A candidate for shorter release notes', status: 'candidate', actor: 'auto_extract' })
   await broker.entries.addEvidence({ entryId: candidate.entryId, excerpt: 'Leave out implementation detail in product announcements.', triggerKind: 'explicit_preference' })
-  const locked = broker.entries.list().find(entry => entry.prefer === target)
+  const locked = (await broker.entries.list()).find(entry => entry.prefer === target)
   assert(locked)
   // The list sorts millisecond ties by random ID. Keep the ordinary preview newer than all trials.
   await delay(2)
   await broker.entries.update(locked.entryId, { addExceptions: ['Use the full summary for a release handoff.'] }, { actor: 'auto_refine' })
   await broker.entries.update(locked.entryId, { addExceptions: ['Attach the compatibility checklist for migrations.'] }, { actor: 'auto_refine' })
-  assert.equal(broker.getEntry({ entryId: locked.entryId }).pendingSuggestions.length, 2)
+  assert.equal((await broker.getEntry({ entryId: locked.entryId })).pendingSuggestions.length, 2)
   const disabled = await broker.createEntry({ ...tuple, prefer: 'An inactive preference for writing notes' })
   await broker.setStatus({ entryId: disabled.entryId, status: 'disabled' })
   const rejected = await broker.entries.create({ ...tuple, prefer: 'A suppressed signal for large patches', status: 'candidate', actor: 'auto_extract' })

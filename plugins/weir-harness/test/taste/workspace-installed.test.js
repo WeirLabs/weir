@@ -83,6 +83,7 @@ test('installed profile registry and Typert dispatch the workspace owner contrac
     return result.value
   }
   const ok = async (method, args) => { const r = await rpc(method, args); assert.equal(r.ok, true, JSON.stringify(r)); return r.value }
+  assert.equal((await ok('readiness', {})).storage.state, 'ready')
   assert.equal((await ok('listWorkspaces', {})).workspaces.length, 2)
   assert.deepEqual((await ok('listWorkspaces', { sessionId: session.id })).defaultTarget, { scope: 'workspace', workspaceId: one.id })
   assert.deepEqual((await ok('listWorkspaces', { sessionId: 'cold-a' })).defaultTarget, { scope: 'workspace', workspaceId: one.id })
@@ -125,9 +126,9 @@ test('installed profile registry and Typert dispatch the workspace owner contrac
   writeFileSync(join(checkout, '.git', 'config'), `[remote "origin"]\nurl=https://${origin}.git\n`)
   const added = await registry.create(checkout)
   // Domain changes are emitted before the provider publishes its final cache.
-  // Await the broker's queued reconciliation by placing a write after it.
+  // Wait for the registry-triggered round, not merely the storage queue.
   await new Promise(resolve => setImmediate(resolve))
-  await broker.entries.database.write(() => {})
+  for (let n = 0; n < 250 && broker.readiness().matching.state === 'loading'; n++) await new Promise(resolve => setTimeout(resolve, 20))
   assert.equal((await ok('listWorkspaces', {})).owners.find(owner => owner.ownerId === gitOwner).workspaceId, added.id)
 })
 
@@ -176,7 +177,7 @@ test('fresh delegated Taste follows recorded parent membership, not the cwd alia
     target: { persona: 'Synthetic child persona', label: 'Test child' }, tasteTarget: { targetKind: 'category', targetName: 'quick' },
     parent, prompt: [{ type: 'text', text: 'Synthetic task' }], signal: new AbortController().signal,
   }, continuableLane(), { ...surface, composition, tasteBroker: () => broker })
-  const frozen = broker.loadChildSlice(childId)
+  const frozen = (await broker.loadChildSlice(childId))
   const fresh = surface.children[0].applied.sections[0].text
   assert.ok(frozen && fresh.endsWith(`\n\n${frozen}`), 'the activated child receives the persisted slice')
   assert.deepEqual(new Set([global, localA, localB].filter(row => frozen.includes(row.prefer)).map(row => row.prefer)), parentTaste,
@@ -190,7 +191,7 @@ test('fresh delegated Taste follows recorded parent membership, not the cwd alia
   await mount(brokerPlugin)
   const reopened = ctx.get('weirTasteBroker')
   assert.deepEqual(await recall(reopened), new Set([global.prefer]), 'the live parent no longer sees A')
-  assert.equal(reopened.loadChildSlice(childId), frozen)
+  assert.equal((await reopened.loadChildSlice(childId)), frozen)
   const replay = listen()
   t.after(() => replay.dispose())
   const resumed = createFakeChildAgent(childId, { onChild: setChildHeader })

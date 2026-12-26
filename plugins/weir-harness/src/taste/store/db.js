@@ -7,10 +7,27 @@ import { CURRENT_SCHEMA_VERSION, SCHEMA_V1, SCHEMA_V2_ADDITIONS, SCHEMA_V3_ADDIT
 import { recoverInterruptedCases } from './auto-answer.js'
 import { migrateOwners } from './migrate-v4.js'
 
-function supportedVersion(db) {
+export function supportedVersion(db) {
   const version = Number(db.prepare('PRAGMA user_version').get().user_version)
   if (version > CURRENT_SCHEMA_VERSION) throw new TasteContractError('SCHEMA_TOO_NEW', 'The taste store belongs to a newer version of Weir.')
   return version
+}
+
+export function initialize(db, evidence) {
+  const version = supportedVersion(db)
+  if (version === 0) db.exec(SCHEMA_V1)
+  if (version < 2) {
+    db.exec(SCHEMA_V2_ADDITIONS)
+    db.exec('PRAGMA user_version=2')
+  }
+  if (version < 3) {
+    db.exec(SCHEMA_V3_ADDITIONS)
+    db.exec('PRAGMA user_version=3')
+  }
+  if (version < 4) migrateOwners(db, evidence)
+  const recovered = recoverInterruptedCases(db)
+  db.prepare("INSERT OR IGNORE INTO meta VALUES ('device_id', ?), ('store_version', '0')").run(randomUUID())
+  return recovered
 }
 
 export class TasteDatabase {
@@ -30,21 +47,7 @@ export class TasteDatabase {
     try {
       supportedVersion(this.db)
       this.db.exec('PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON')
-      this.#transaction(db => {
-        const version = supportedVersion(db)
-        if (version === 0) db.exec(SCHEMA_V1)
-        if (version < 2) {
-          db.exec(SCHEMA_V2_ADDITIONS)
-          db.exec('PRAGMA user_version=2')
-        }
-        if (version < 3) {
-          db.exec(SCHEMA_V3_ADDITIONS)
-          db.exec('PRAGMA user_version=3')
-        }
-        if (version < 4) migrateOwners(db)
-        this.recoveredAutoAnswerCases = recoverInterruptedCases(db)
-        db.prepare("INSERT OR IGNORE INTO meta VALUES ('device_id', ?), ('store_version', '0')").run(randomUUID())
-      })
+      this.recoveredAutoAnswerCases = this.#transaction(db => initialize(db))
     } catch (error) {
       this.db.close()
       throw error

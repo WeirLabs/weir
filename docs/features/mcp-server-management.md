@@ -24,7 +24,7 @@ Weir 在 DSH 0.3 上提供**单源双模** MCP 管理体验，依据运行时官
 
 - MCP 页签提供 Add、Edit、Test、Restart、Remove、Select for this session 和 Default on/off。Unmanaged server 只读展示；本轮不提供 adoption、禁用宿主条目或把 conflict 写成 managed 成功。
 - 每行展示 label、逻辑 identity、公开 `serverName`、transport、`incarnation`、`generation`、默认状态、严格 mount 状态、已知 discovery、最近一次 mount/test 结果和脱敏诊断。仅当配置含 `deferLoading:true` 时额外显示 `deferred` 标签；该标签只回显配置，不表示模型已发现工具、路由已支持延迟加载或已节省 token。
-- 状态区分 `unknown`、`registered`、`mounted`、`degraded`、`cleanup-failed`、`cleanup-unknown` 与 `conflict`。`mounted` 只表示可核实的严格挂载/readback 结果，不是实时 reconnect 健康证明。
+- 经典模式下，打开或刷新清单无需等所有服务器启动。排队或严格挂载中的条目显示 `starting`，不开放调用；已就绪且会话已选的其他服务可先使用。`mounted` 只表示可核实的严格挂载/readback 结果，不是实时 reconnect 健康证明。其余状态有 `unknown`、`registered`、`degraded`、`cleanup-failed`、`cleanup-unknown` 与 `conflict`。
 - stock client 没有提供的 reconnect 相位、进程退出码和 stderr 一律显示 `unknown`，不从工具数量猜「当前在线」。打开或刷新清单只读取状态，不自动 probe、不唤醒 Agent、不写会话日志。
 - 清单读取失败时保留 last-good 非秘密内容并标为 stale；注册表不可读与健康的空清单不同。初始 `absent` 注册表是合法空库存。
 
@@ -117,6 +117,13 @@ Add/Edit 可先保存再 mount，因此保存成功但 mount 失败返回 `saved
 
 `mounted` 仍要求 runtime phase、registry generation 与 mount generation 的严格匹配；registry 只有记录时不伪造 mounted discovery。`absent` 是健康空库存，损坏/不可读则保留显式 `unavailable`。managed/unmanaged 字段、redaction、fingerprint、bounded diagnostics、unmanaged `readOnly` 与未知 `liveReconnect`/`processExit`/`stderr` 全部保留。打开、刷新或重复读取清单不会 probe、挂载、唤醒/恢复 agent、写 registry/selection/credentials、写会话日志或触发隐藏收敛。
 
+### Classic 启动、模式切换与关闭预算
+
+- 按 MCP identity 调度，在该身份的队列中核实注册和残留，再按需挂载。每个 manager 最多并行启动 4 个身份，同一模块实例合计最多 8 个；移除和清单读取各有独立容量，读取合并同一 manager 的在途请求。每个身份最多保留一个等待进入队列的生命周期请求；容量用尽时返回未就绪或恢复不完整，不无限追加重试。`start()` 合并同一轮启动，不是自动重试入口。
+- 初始清单、排队、准备和挂载共用单调时钟的 45 秒整轮预算。单独发起的 Recover、探测、运行期挂载与移除也各有总预算；Loader 启动和清理阶段默认仍限 15 秒，排空默认 30 秒。管理器按实际 group 等待其初始化，再等自己的 client fiber 和严格读回，不等整个 Loader tree。清单不共享授权读回；运行期只在对应 generation、incarnation 和操作仍匹配时放行。
+- 切换至连接器或注销时立即封闭旧 gate 和 facade，关闭等待共用 2 秒宽限；切回 Classic 不复用旧 permit。关闭未确认时连接器清单给出 `classic-shutdown-incomplete`，不能进行迁移。原始操作未结算仍占用容量；迟到的创建只补偿清理原挂载，拒绝或无法验证关闭时保留原归属，不靠换一个实际组 ID 绕过同名屏障。待确认后用 Recover 恢复。非受管宿主条目只读，不参与启动、停止或重试。
+- 预算限制 Weir 的异步等待，不能强制终止已交付的外部动作，也不能抢占宿主同步调用。满额、超时或不可读不是确认空库存或进程已退出的证据。永久未结算的工作可能长期占用容量。
+
 ### Mount Attempt Ownership 与 revision-scoped namespace
 
 每次 managed mount/probe 都有独立的 Mount Attempt Ownership。稳定 logical identity 用于注册、选择和准入；actual groupId 只用于 Loader/facade 对账。首次活跃挂载保留 legacy `weir-mcp-<identity>`，并发 attempt 使用不同的内部 actual groupId；identity、generation、incarnation、公开 `serverName`、模型可见工具名、manager face 与结果形状不变，内部 owner 不进入公开回执、库存、工具结果或持久化选择。
@@ -208,6 +215,7 @@ GUI 启动环境 PATH 通过既有 `resolveExecutable`/`spawnArgv`/`childEnviron
 
 ## 测试
 
+- `mcp-startup-isolation` 通过公开 manager、gate、facade 与模拟 Loader 端口验证挂起启动/清理、部分就绪、排队与重复请求、跨模式撤权、注销、迟到补偿、双挂载和非受管保留。`mcp-lifecycle` 与 `mcp-mount-ownership` 直接验证异步 Disposal Barrier、Loader 行消失后待确认的关闭以及同一 tree 不得通过后缀绕过屏障。
 - 单元测试：`mcp-lifecycle`、`mcp-mount-ownership`、`mcp-config`、`mcp-credentials`、`mcp-registry-incarnation`、`mcp-incarnation`、`mcp-runtime`、`mcp-manager-lifecycle`、`mcp-operations`、`mcp-process`、`capability-mutation-remote`、`capabilities-mcp-commands` 覆盖 Loader/disposal/strict/readback、同步 ownership 分配、scoped mount、stale release、foreign/unresolved residue、秘密补偿、replacement permit、批量、remote ownership 与命令一致性；manager/facade/Apply wiring 另覆盖 live agent 差分限制、注册失败回滚、generation/attempt 精确清理、runtime readiness 与普通/恢复 Apply 的同步顺序。
 - `deferLoading` 的 Host 单元回归覆盖 flat/batch JSON、非法值零副作用、旧记录、显式开关与无关编辑、Restart、strict replacement、retained 同身份挂载、重连后再注册，以及 facade register/execute 的 admission/drain 不变量；stock client row 始终无该扩展。真实供应商的发现→加载→调用与不支持路由回退仍需独立运行时验收，不能由这些单元测试代替。
 - AI/intent：`mcp-install-tool` 覆盖 preview、exact approval、stored-plan digest、取消/超时/liveness/plan/ownership/revision/namespace、probe/CAS/mount 与 delegated child；`intent-gate`/`intent-classifier`/`skills` 覆盖中英文命中、否定/讨论/已有 server、quoted/unclosed、显式资格与冷安全审计。
@@ -215,4 +223,5 @@ GUI 启动环境 PATH 通过既有 `resolveExecutable`/`spawnArgv`/`childEnviron
 - 集成场景 `mcp-management` 使用真实 stdio 与 loopback Streamable HTTP fixtures，覆盖 mount/probe/disposal、零工具、401、bounded timeout、replacement fence、incarnation/re-Apply、AI preview/cancel/approve、remote ownership 和 add/edit/probe/restart/remove/crash recovery 的秘密 canary。
 - 回归场景 `mcp-gateway` 直接断言同一 live root 后续真实请求的 `toolNames`：late install 不向未选中会话注入工具，enable → disable → re-enable 精确增删 schema，并保留 admission、zero-RPC 与新 agent 检查；A/B 会话隔离由 manager 单元测试和下方 Desktop 验收覆盖，**不由 `mcp-gateway` 断言**。`lifecycle-inheritance`、`preset-defaults`、`capability-presets-surface` 继续验证继承与 portable preset 语义不扩大权限。
 - 深化回归新增 `capability-lifecycle-feed`、`mcp-operation-coordinator`、`mcp-mount-ownership` 与 `mcp-inventory-projection` 单元/组合链路。真实 `capability-lifecycle-revision-zero-{weir-first,creative-first}` 在 `WEIR_IT_CAPABILITY_LIFECYCLE_DUAL=1` 下分别覆盖 revision-0 与 Apply enable/disable/re-enable，合计 84/84；`WEIR_IT_CAPABILITY_LIFECYCLE_RETAINED=1` 的 `capability-lifecycle-retained-revision` 覆盖 same-preset retained old/new、revision-local Apply/RPC、same-identity 双方真实 RPC、old-first/new-first 清理与重复释放，完整双顺序为 53/53（每种单独顺序均为 43/43）；`WEIR_IT_MCP_SCOPED_CANARY=1` 的 scoped non-writing tree/相同公开命名空间验证为 9/9。运行时证据来自安装版 DSH 0.2.1-rc.3；不外推到未实跑的其他受支持版本。
+- macOS 安装版 DSH `0.3.0-rc.5`、隔离临时 profile 与 mock 模型复验 `mcp-gateway`、`mcp-management`、上述两种 revision-0 顺序与 retained revision，共 184/184。此处未运行 GUI，也不把模拟挂起用例当作安装版真实卡死实验。
 - Desktop 验收（`fix-mcp-live-tool-visibility`）：在真实 Weir 会话安装本地 stdio fixture，经 Host `Tool.listTools` 逐阶段确认未 Select/Apply 不注入、Apply 后出现、禁用后移除、再次启用恢复；实际 `echo` 调用成功，禁用后旧名称不再可调用。持续子会话在父会话启用前后保持相同 32 项工具目录，证明 A/B 隔离。最后取消选择并 Remove，preview 复核 `fingerprint:null / conflict:null`，无测试注册残留。Desktop 证据独立于此前的单元与 headless 结果。

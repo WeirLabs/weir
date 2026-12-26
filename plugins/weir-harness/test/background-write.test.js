@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createBackground } from '../src/background/index.js'
@@ -92,4 +92,47 @@ test('authority revoked while awaiting the helper prevents publication', async t
   current = false
   assert.equal((await pending).code, 'DENIED')
   assert.equal((await host.run('tasteTier', { entryId: input.entryId, ownerId: null })).value.revision, 1)
+})
+
+test('a lost switch receipt does not freeze another session and a switch read permits a new intent', async t => {
+  const { host } = await setup(t)
+  const drop = ({ process: child }) => child.once('spawn', () => {
+    const emit = child.stdout.emit
+    child.stdout.emit = function (event, ...args) {
+      if (event === 'data' && args[0].includes('"enabled":false')) return true
+      return emit.call(this, event, ...args)
+    }
+  })
+  const change = { rootSessionId: 'first', enabled: false }
+  channel('child_process').subscribe(drop)
+  try {
+    assert.equal((await host.run('tasteSetToggle', change, { ...allowed, timeoutMs: 1000 })).code, 'UNKNOWN')
+  } finally { channel('child_process').unsubscribe(drop) }
+  assert.equal((await host.run('tasteDefault', { ...change, rootSessionId: 'second' }, allowed)).value.data.enabled, false)
+  assert.equal((await host.run('tasteDefault', change, allowed)).code, 'PENDING')
+  assert.equal((await host.run('tasteToggle', { rootSessionId: 'first' })).value.data.enabled, false)
+  assert.equal((await host.run('tasteSetToggle', { ...change, enabled: true }, allowed)).value.data.enabled, true)
+})
+
+
+test('lost file receipt requires the same export identity, not an unrelated database read', async t => {
+  const { host, profileContext } = await setup(t)
+  const transfer = crypto.randomUUID()
+  const input = { transfer, stamp: Date.now(), format: 'jsonl', writeFile: true, sinceUpdatedAt: 0 }
+  const drop = ({ process: child }) => child.once('spawn', () => {
+    const emit = child.stdout.emit
+    child.stdout.emit = function(event, ...args) {
+      if (event === 'data' && args[0].includes('"saved":true')) return true
+      return emit.call(this, event, ...args)
+    }
+  })
+  channel('child_process').subscribe(drop)
+  try {
+    assert.equal((await host.run('tasteExport', input, { ...allowed, timeoutMs: 1000 })).code, 'UNKNOWN')
+  } finally { channel('child_process').unsubscribe(drop) }
+  assert.equal((await host.run('tasteReadback')).ok, true)
+  assert.equal((await host.run('tasteExport', input, allowed)).code, 'PENDING')
+  const receipt = await host.run('tasteExportReceipt', { transfer, stamp: input.stamp, format: input.format })
+  assert.equal(receipt.value.data.saved, true)
+  assert.deepEqual(readdirSync(join(profileContext.home, 'weir/profiles/fixture/taste/exports')), [receipt.value.data.fileName])
 })

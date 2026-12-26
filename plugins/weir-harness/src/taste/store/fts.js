@@ -30,7 +30,7 @@ function queryTerms(query) {
   return (query.slice(0, 1000).normalize('NFC').match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) ?? []).slice(0, 32)
 }
 
-export function searchTasteFts(db, { query = '', ownerId, includeGlobal = false, categories, scopes, statuses, tier, includeDeleted = false, limit, matchAny = false } = {}) {
+export function iterateTasteFts(db, { query = '', ownerId, includeGlobal = false, categories, scopes, statuses, tier, includeDeleted = false, limit, matchAny = false } = {}) {
   const params = []
   const where = []
   const inList = (column, values) => {
@@ -68,5 +68,5 @@ export function searchTasteFts(db, { query = '', ownerId, includeGlobal = false,
   const order = match ? 'taste_fts.rank, ' : ''
   return db.prepare(`SELECT ${distinct}e.* FROM taste_entries AS e ${join.join(' ')}
     ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${order}e.updated_at DESC, e.entry_id LIMIT ?`)
-    .all(...params, Number.isSafeInteger(limit) && limit >= 0 ? limit : -1)
+    .iterate(...params, Number.isSafeInteger(limit) && limit >= 0 ? limit : -1)
 }

@@ -124,7 +124,7 @@ async function run(ctx) {
     for (const message of [`${follow} (first turn)`, `${follow} (second turn)`, disabled]) {
       const off = message === disabled
       followups.push(await ctx.spawnHeadless(['weir-it', '--session-id', sessionId, message],
-        ctx.scenarioEnv(id, trace2, { ...env, WEIR_IT_TASTE_DISABLED: off ? '1' : '0' })))
+        ctx.scenarioEnv(id, trace2, { ...env, WEIR_IT_TASTE_CAPTURE: '1', WEIR_IT_TASTE_READY_BASELINE: '1', WEIR_IT_TASTE_DISABLED: off ? '1' : '0' })))
     }
   }
   const boots = [seed, ...followups]

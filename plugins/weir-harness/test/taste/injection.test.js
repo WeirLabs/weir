@@ -218,13 +218,13 @@ test('scoped registration provides guarded tools, /remember and fresh-root-only 
   await startup({ agent: child, source: 'startup' })
   await startup({ agent: root, source: 'resume' })
   await startup({ agent: { session: { ...root.session, id: 'forked', header: { isSeeded: true } } }, source: 'startup' })
-  assert.equal(broker.entries.getSessionAutoAnswer(root.session.id), null)
-  assert.equal(broker.entries.getSessionAutoAnswer(child.session.id), null)
-  assert.equal(broker.entries.getSessionAutoAnswer('forked'), null)
+  assert.equal((await broker.entries.getSessionAutoAnswer(root.session.id)), null)
+  assert.equal((await broker.entries.getSessionAutoAnswer(child.session.id)), null)
+  assert.equal((await broker.entries.getSessionAutoAnswer('forked')), null)
   await startup({ agent: root, source: 'startup' })
   options.tasteAutoAnswerDefault = false
   await startup({ agent: root, source: 'startup' })
-  assert.equal(broker.entries.getSessionAutoAnswer(root.session.id).enabled, true)
+  assert.equal((await broker.entries.getSessionAutoAnswer(root.session.id)).enabled, true)
   const remember = toolOf('taste_remember', root)
   const recall = toolOf('taste_recall', root)
   for (const tool of [remember, recall]) {
@@ -239,14 +239,14 @@ test('scoped registration provides guarded tools, /remember and fresh-root-only 
   const second = await remember.execute({ ...tuple, scope: 'workspace', exceptions: ['Emergency work'] }, { agent: root })
   assert.equal(second.entryId, first.entryId)
   assert.deepEqual((await recall.execute({ query: 'shorter' }, { agent: root })).entries.map(e => e.entryId), [first.entryId])
-  assert.equal(broker.entries.get(first.entryId).recallCount, 1)
+  assert.equal((await broker.entries.get(first.entryId)).recallCount, 1)
   assert.deepEqual(await recall.execute({ query: 'shorter' }, context(other)), { entries: [] })
   assert.equal(render({ agent: child }), '')
   assert.equal(command.recordInput, false)
   assert.equal((await command.handler({ agent: root, rawInput: '/remember 以中文为主' })).kind, 'success')
   assert.equal((await command.handler({ agent: root, rawInput: ' ' })).kind, 'error')
   assert.equal((await command.handler({ agent: child, rawInput: 'No child write' })).kind, 'error')
-  assert.equal(broker.entries.list({ query: '中文' })[0].userLocked, true)
+  assert.equal((await broker.entries.list({ query: '中文' }))[0].userLocked, true)
   options.tasteLearningEnabled = false
   assert.equal(Boolean(toolOf('taste_recall', root)), false)
   assert.equal(render({ agent: root }), '')
@@ -297,6 +297,7 @@ test('taste_remember acknowledges only its own entry; /remember and concurrent e
   try {
     const root = context(cwd)
     const initial = await external.createEntry({ ...tuple, prefer: 'Old external rule' })
+    await broker.reconcileWorkspaces()
     const frozen = render(root)
     const accepted = { kind: 'enter', messages: [] }
     const step = () => listeners.get('agent/pre-step')(root, async () => accepted)

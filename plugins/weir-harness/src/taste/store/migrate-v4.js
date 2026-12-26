@@ -1,10 +1,11 @@
 import { safeOwnerName, putOwner } from './owners.js'
-import { canonicalWorkspace, gitMatchHint } from './repo-key.js'
+import { canonicalWorkspace } from './repo-key.js'
+import { probeGit } from './git-probe.js'
 import { legacyOwnerFields } from './legacy-owner.js'
 
 // Caller owns the schema transaction. Read the legacy authority before dropping
 // any columns, and never update an immutable revision's serialized bytes.
-export function migrateOwners(db) {
+export function migrateOwners(db, evidence) {
   db.exec(`CREATE TABLE taste_owners (owner_id TEXT PRIMARY KEY, name TEXT NOT NULL, git_hint TEXT);
     CREATE INDEX taste_owners_hint ON taste_owners(git_hint) WHERE git_hint IS NOT NULL;
     ALTER TABLE workspace_bindings RENAME TO old_workspace_bindings;
@@ -18,17 +19,19 @@ export function migrateOwners(db) {
   }
   const bindings = db.prepare('SELECT * FROM old_workspace_bindings ORDER BY workspace_key').all()
   const byOwner = Map.groupBy(bindings, row => row.repo_key)
-  const paths = bindings.map(row => canonicalWorkspace(row.workspace_key))
+  const paths = bindings.map((row, i) => evidence ? evidence[i]?.path : canonicalWorkspace(row.workspace_key))
   const pathCounts = Map.groupBy(paths, path => path)
   const bind = db.prepare('INSERT INTO workspace_bindings VALUES (?, NULL, ?, ?)')
   for (const [i, row] of bindings.entries()) {
     const path = paths[i]
-    const hint = path && gitMatchHint(path)
-    const fromOrigin = hint === row.repo_key
-    note(row.repo_key, row.repo_label, fromOrigin ? hint : null)
+    const result = evidence ? evidence[i]?.git : path && probeGit(path)
+    const fromOrigin = result?.hint === row.repo_key
+    note(row.repo_key, row.repo_label, fromOrigin ? result.hint : null)
+    // Unreadable metadata does not prove this was a path-based legacy key.
+    if (!result || result.status === 'unknown') continue
     // A v3 origin key described every clone. Preserve the local handoff for
     // headless use, but require a fresh Git match once the registry is present.
-    if (path && byOwner.get(row.repo_key).length === 1 && pathCounts.get(path).length === 1) bind.run(row.repo_key, path, fromOrigin ? 'git' : 'legacy')
+    if (byOwner.get(row.repo_key).length === 1 && pathCounts.get(path).length === 1) bind.run(row.repo_key, path, fromOrigin ? 'git' : 'legacy')
   }
   for (const table of ['taste_entries', 'taste_doc_suggestions', 'taste_suppressions']) {
     const label = table === 'taste_suppressions' ? 'NULL AS repo_label' : 'repo_label'
