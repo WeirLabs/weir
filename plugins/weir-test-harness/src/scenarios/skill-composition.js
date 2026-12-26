@@ -7,7 +7,11 @@ export default ['OFF', 'LEAK', 'HOST', 'OFFICE', 'MIGRATION'].map(mode => ({
   id: `skill-composition-${mode.toLowerCase()}`,
   prompt: 'Probe preset skill composition.',
   env: { WEIR_IT_SKILL_COMPOSITION: mode },
-  decide(options) { return lastOfRole(options, 'tool') ? textChunks('composition verified') : toolCallChunks('skill_composition_probe', {}) },
+  decide(options) {
+    if (!options.tools?.some(tool => tool.name === 'skill_composition_probe') || lastOfRole(options, 'tool') ||
+        options.messages?.some(message => message.content?.some?.(block => block.text?.includes('Verify skill composition.')))) return textChunks('composition verified')
+    return toolCallChunks('skill_composition_probe', {})
+  },
   observe(obs) { return { compositionProbeServed: obs.toolNames.includes('skill_composition_probe') } },
   assert(run) {
     let report
@@ -57,9 +61,17 @@ export default ['OFF', 'LEAK', 'HOST', 'OFFICE', 'MIGRATION'].map(mode => ({
         ? expected.slice(1).every(name => denied('live', name))
         : denied('empty', selected) && denied('revoked', selected))
       run.check('selected Office definition loads its validated body', typeof report?.loads?.[selected]?.content === 'string' && report.loads[selected].content.length > 0, JSON.stringify(report?.loads?.[selected]))
-      if (report?.officeVersion === 3) {
+      if ([3, 4].includes(report?.officeVersion)) {
         const docs = report.documentTools
         const expectedTools = ['document_convert', 'document_recalculate', 'document_render']
+        if (report.officeVersion === 4) {
+          run.check('native slash delivery opens both gates', JSON.stringify(docs?.slash) === JSON.stringify(expectedTools) && docs.slashDenials.length === 0, JSON.stringify(docs))
+          run.check('selection and reselection without delivery deny both gates', docs?.reselected?.length === 0 &&
+            [docs.selectedDenials, docs.reselectedDenials].every(names => JSON.stringify(names) === JSON.stringify(expectedTools)), JSON.stringify(docs))
+          run.check('original Python environment survives the loader', report?.loads?.office?.content?.includes('## Python environment'))
+          run.check('next requests follow slash, reselection and tool delivery', docs?.reselectedRequest?.length === 0 &&
+            [docs.slashRequest, docs.loadedRequest].every(names => JSON.stringify(names) === JSON.stringify(expectedTools)), JSON.stringify(docs))
+        }
         run.check('document tools are hidden before Office loads', docs?.empty?.length === 0 && docs?.selected?.length === 0, JSON.stringify(docs))
         run.check('successful bundled Office load activates all three document tools', JSON.stringify(docs?.loaded) === JSON.stringify(expectedTools), JSON.stringify(docs))
         run.check('revocation immediately hides activated document tools', docs?.revoked?.length === 0, JSON.stringify(docs))
