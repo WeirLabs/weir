@@ -27,9 +27,6 @@ import { AUDIT_TYPES } from '../shared/audit.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
 import { includeConditionalTools } from '../shared/conditional-tools.js'
 import { isRecord } from '../shared/tool-arguments.js'
-import { constants } from 'node:fs'
-import { open } from 'node:fs/promises'
-import { trusted, decodeRecord } from './storage.js'
 import { registerStatusProbe } from '../status/bridge.js'
 
 const name = 'weir-blackboard'
@@ -285,18 +282,18 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
     // (./notify.js). A delivery failure must never break arbitration.
     // A subscribed child between turns has no live agent AND no live session
     // registry entry (the runtime drops both at the turn boundary), so the
-    // parent lookup falls back to the durable session header via sessionQuery
-    // (the same seam the supervision rebuild uses).
+    // parent lookup falls back to the bounded durable header.
+    const coldHeader = async (id, deadline = performance.now() + 5000) => {
+      if (runtime) return (await runtime.storage.locate(id, undefined, { timeoutMs: deadline - performance.now() })).header
+      return (await ctx.get?.('sessionQuery')?.readSession?.(id))?.session
+    }
     const parentOf = async (childId) => {
       try {
         const live = ctx.get?.('sessions')?.get?.(childId)
         if (typeof live?.header?.parentSession === 'string' && live.header.parentSession.length > 0) return live.header.parentSession
       } catch { /* fall through to the durable lookup */ }
       try {
-        // readSession returns { session, events } — the session record IS the
-        // durable header (id, parentSession, delegationDepth, ...).
-        const read = await ctx.get?.('sessionQuery')?.readSession?.(childId)
-        if (typeof read?.session?.parentSession === 'string' && read.session.parentSession.length > 0) return read.session.parentSession
+        return (await coldHeader(childId))?.parentSession ?? undefined
       } catch { /* an unreadable child log yields no parent */ }
       return undefined
     }
@@ -422,16 +419,14 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
      * @returns {Promise<string>}
      */
     const rootOf = async (sessionId) => {
+      const deadline = performance.now() + 5000
       const headerOf = async (/** @type {string} */ id) => {
         try {
           const live = ctx.get?.('sessions')?.get?.(id)
           if (live?.header && typeof live.header === 'object') return live.header
         } catch { /* fall through to the durable lookup */ }
         try {
-          // readSession returns { session, events } — the session record IS
-          // the durable header (id, parentSession, delegationDepth, ...).
-          const read = await ctx.get?.('sessionQuery')?.readSession?.(id)
-          if (read?.session && typeof read.session === 'object') return read.session
+          return await coldHeader(id, deadline)
         } catch { /* an unreadable log yields no header */ }
         return undefined
       }
@@ -540,15 +535,9 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
       if (!session || isDelegatedChild({ agent: agent ?? { session } })) return null
       if (!runtime) return { entryCount: (await kernelInstance.entriesOf(sessionId)).length }
       if (runtime.members.get(sessionId)?.agent !== agent || !agent) return null
-      // Durable kernel reads are writer transactions. Read the existing
-      // sidecar directly without ensure, migration, or a writer claim.
-      const { file } = await runtime.storage.locate(sessionId, session.header?.cwd)
-      if (!await trusted(file, 'file', true)) return { entryCount: 0 }
-      const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
-      try {
-        if (!(await handle.stat()).isFile()) return null
-        return { entryCount: decodeRecord(await handle.readFile('utf8'), sessionId).entries.length }
-      } finally { await handle.close() }
+      const member = runtime.members.get(sessionId)
+      const entryCount = await runtime.storage.count(sessionId, session.header?.cwd)
+      return runtime.members.get(sessionId) === member && ctx.get?.('agents')?.get?.(sessionId) === agent ? { entryCount } : null
     })
     return () => {
       offStatusProbe()

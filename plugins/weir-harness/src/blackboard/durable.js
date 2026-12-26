@@ -95,14 +95,15 @@ export function createDurableBlackboard({ storage, now = Date.now, setTimer = se
 const runtimeKey = Symbol.for('weir.blackboard.runtime.v1')
 const runtimes = globalThis[runtimeKey] ??= new Map()
 export function runtimeBlackboard(ctx) {
-  const home = ctx.get?.('profileContext')?.home
-  if (typeof home !== 'string' || !home) throw new Error('blackboard: profileContext.home unavailable')
+  const { home, name } = ctx.get?.('profileContext') ?? {}
+  if (typeof home !== 'string' || !home || typeof name !== 'string' || !name) throw new Error('blackboard: profileContext.home unavailable')
   let runtime = runtimes.get(home)
   if (!runtime) {
-    const storage = createBlackboardStorage({ home })
-    runtime = { storage, kernel: createDurableBlackboard({ storage, warn: error => ctx.logger?.warn?.(String(error)) }), flushed: new WeakSet(), members: new Map(), promotionArmed: new Set(), forkSources: new Map(), forkProvenance: { holders: 0, release: undefined, warned: false } }
+    const storage = createBlackboardStorage({ home, name })
+    runtime = { name, storage, kernel: createDurableBlackboard({ storage, warn: error => ctx.logger?.warn?.(String(error)) }), flushed: new WeakSet(), members: new Map(), promotionArmed: new Set(), forkSources: new Map(), forkProvenance: { holders: 0, release: undefined, warned: false } }
     runtimes.set(home, runtime)
   }
+  if (runtime.name !== name) throw new Error('blackboard: incompatible profileContext')
   // The profile runtime may predate this field after a module reload.
   runtime.promotionArmed ??= new Set()
   return runtime

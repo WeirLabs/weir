@@ -1,0 +1,53 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import * as fs from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { zstdCompressSync as frame } from 'node:zlib'
+import { createBlackboardStorage } from '../../src/blackboard/storage.js'
+
+async function fixture(t, compressed) {
+  const home = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'board-')))
+  const dir = join(home, 'sessions', 'slug', 'root')
+  await fs.mkdir(dir, { recursive: true })
+  const log = join(dir, 'session.v4.jsonl' + (compressed ? '.zstd' : ''))
+  const storage = createBlackboardStorage({ home })
+  t.after(async () => {
+    await storage.close()
+    assert.equal(await fs.realpath(home), home)
+    await fs.rm(home, { recursive: true })
+  })
+  const header = { type: 'session', id: 'root', version: 4, cwd: home }
+  return { home, log, dir, storage, header }
+}
+
+for (const compressed of [false, true]) test(`read a split UTF-8 header, not the body (zstd: ${compressed})`, async t => {
+  const { home, log, dir, storage, header } = await fixture(t, compressed)
+  const head = Buffer.from(JSON.stringify({ ...header, private: '中'.repeat(5000) }) + '\n')
+  const body = Buffer.alloc(32768, 65)
+  const block = compressed ? frame(body) : body
+  const data = compressed ? Buffer.concat([frame(head.subarray(0, 1001)), frame(head.subarray(1001))]) : head
+  await fs.writeFile(log, Buffer.concat([data, ...Array(512).fill(block)]))
+  const where = await storage.locate('root', home)
+  assert.equal(where.header.id, 'root')
+  assert.equal(Object.hasOwn(where.header, 'private'), false)
+  assert.equal(where.bytesRead, compressed ? 4096 : 16384)
+  assert.ok(where.outputBytes >= head.length && where.outputBytes < head.length + 4096)
+  assert.deepEqual(await fs.readdir(dir), [log.split('/').at(-1)])
+})
+
+test('status inspects existing generations without writer, migration or empty materialization', async t => {
+  const { home, dir, log, storage, header } = await fixture(t, true)
+  await fs.writeFile(log, frame(JSON.stringify(header) + '\n'))
+  assert.equal(await storage.count('root', home), 0)
+  const old = join(dir, 'session.v3.jsonl_bb')
+  await fs.writeFile(old, JSON.stringify({ schemaVersion: 1, revision: 2, rootSessionId: 'root', entries: [{
+    key: 'k', entryType: 'why', summary: 'why', content: 'secret', createdAt: 1, updatedAt: 2, readCount: 1, subscribeCount: 0, revision: 1,
+  }] }))
+  const before = await fs.readFile(old)
+  assert.equal(await storage.count('root', home), 1)
+  assert.deepEqual(await fs.readFile(old), before)
+  assert.deepEqual((await fs.readdir(dir)).sort(), ['session.v3.jsonl_bb', 'session.v4.jsonl.zstd'])
+  await fs.writeFile(old, '{')
+  await assert.rejects(storage.count('root', home))
+})

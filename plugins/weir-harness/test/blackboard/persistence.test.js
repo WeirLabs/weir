@@ -165,7 +165,7 @@ test('locator refuses traversal, wrong cwd/id, ambiguous directories and symlink
   await fs.mkdir(second, { recursive: true }); await fs.copyFile(f.log, join(second, 'session.v4.jsonl'))
   await assert.rejects(locateSession(f.home, ID), /ambiguous/)
   assert.equal(await fs.realpath(second), second); await fs.rm(second, { recursive: true })
-  await fs.writeFile(f.log, JSON.stringify({ type: 'session', version: 4, id: 'foreign', cwd: f.cwd }))
+  await fs.writeFile(f.log, JSON.stringify({ type: 'session', version: 4, id: 'foreign', cwd: f.cwd }) + '\n')
   await assert.rejects(locateSession(f.home, ID), /mismatch/)
   assert.equal(await fs.realpath(f.log), f.log); await fs.unlink(f.log)
   await fs.symlink(join(f.home, 'missing'), f.log)
@@ -195,7 +195,7 @@ test('nested cold ancestry resolves root and never creates child sidecars', asyn
   const f = await fixture(t)
   const childDir = join(f.home, 'sessions', 'workspace', 'child-parent')
   await fs.mkdir(childDir)
-  await fs.writeFile(join(childDir, 'session.v4.jsonl'), JSON.stringify({ type: 'session', version: 4, id: 'child-parent', cwd: f.cwd, delegationDepth: 1, parentSession: ID }))
+  await fs.writeFile(join(childDir, 'session.v4.jsonl'), JSON.stringify({ type: 'session', version: 4, id: 'child-parent', cwd: f.cwd, delegationDepth: 1, parentSession: ID }) + '\n')
   const runtime = { storage: f.storage, kernel: f.board, flushed: new WeakSet() }
   const ctx = { get: () => undefined }
   const root = await resolveDurableRoot(ctx, { id: 'grandchild', session: { header: { id: 'grandchild', cwd: f.cwd, delegationDepth: 2, parentSession: 'child-parent' } } }, runtime)
@@ -276,7 +276,7 @@ test('late mount catches up existing root; disposal and remount keep durable ent
   let flushes = 0
   const ctx = {
     get(name) {
-      if (name === 'profileContext') return { home: f.home }
+      if (name === 'profileContext') return { home: f.home, name: 'weir-it' }
       if (name === 'sessions') return { get: id => id === ID ? session : undefined, flush: async () => { flushes++; return true } }
       if (name === 'sessionPersistence') return { stat: async () => ({ header: session.header }) }
       if (name === 'agents') return { list: () => [agent], get: id => id === ID ? agent : undefined }
@@ -346,7 +346,7 @@ test('depth-zero fork resolves as its own root and starts as a snapshot of the s
   const id = 'session-fork'
   const dir = join(f.home, 'sessions', 'workspace', id)
   await fs.mkdir(dir)
-  await fs.writeFile(join(dir, 'session.v4.jsonl'), JSON.stringify({ type: 'session', version: 4, id, cwd: f.cwd, delegationDepth: 0, parentSession: ID }))
+  await fs.writeFile(join(dir, 'session.v4.jsonl'), JSON.stringify({ type: 'session', version: 4, id, cwd: f.cwd, delegationDepth: 0, parentSession: ID }) + '\n')
   const root = await resolveDurableRoot({ get: () => undefined }, { id }, { storage: f.storage, kernel: f.board, flushed: new WeakSet() })
   assert.equal(root, id)
   // The first resolution seeded the fork board from the source; from then on
@@ -423,7 +423,7 @@ test('seedFork from a delegated source ascends to the chain root board', async t
   // Two-level chain: the root owns the sidecar; the delegated child has none.
   const childDir = join(f.home, 'sessions', 'workspace', 'child-parent')
   await fs.mkdir(childDir)
-  await fs.writeFile(join(childDir, 'session.v4.jsonl'), JSON.stringify({ type: 'session', version: 4, id: 'child-parent', cwd: f.cwd, delegationDepth: 1, parentSession: ID }))
+  await fs.writeFile(join(childDir, 'session.v4.jsonl'), JSON.stringify({ type: 'session', version: 4, id: 'child-parent', cwd: f.cwd, delegationDepth: 1, parentSession: ID }) + '\n')
   const fork = await forkSession(f, 'session-fork', 'child-parent')
   assert.equal(await f.storage.seedFork('session-fork', 'child-parent', f.cwd), true)
   const record = JSON.parse(await fs.readFile(fork.side, 'utf8'))
@@ -475,7 +475,7 @@ test('seedFork leaves source bytes, writer authority and locks untouched', async
 
 test('unsafe generation numbers and relative header cwd cannot select a write target', async t => {
   const f = await fixture(t)
-  await fs.writeFile(f.log, JSON.stringify({ type: 'session', version: 4, id: ID, cwd: '../relative' }))
+  await fs.writeFile(f.log, JSON.stringify({ type: 'session', version: 4, id: ID, cwd: '../relative' }) + '\n')
   await assert.rejects(f.board.list(ID), /cwd mismatch/)
   await fs.writeFile(join(f.dir, 'session.v9007199254740993.jsonl'), '{}')
   await assert.rejects(f.board.list(ID), /generation number/)
@@ -493,7 +493,7 @@ async function mountedFixture(t) {
     const handlers = new Map(), provided = new Map()
     const ctx = {
       get(name) {
-        if (name === 'profileContext') return { home: f.home }
+        if (name === 'profileContext') return { home: f.home, name: 'weir-it' }
         if (name === 'agents') return { get: id => agents.get(id), list: () => [] }
         if (name === 'sessionPersistence') return { stat: async () => true }
         if (name === 'sessions') return { flush: async () => true }
@@ -743,4 +743,19 @@ test('mounted creation reserves source order synchronously and consecutive forks
   assert.deepEqual((await m.service.list({ agent: next })).entries.map(e => e.key), ['knowledge'])
   assert.deepEqual(await m.service.tokensOf(child.id), [])
   await m.dispose()
+})
+
+test('oversized valid sidecars are neither loaded nor replaced; oversized mutations leave tokens intact', async t => {
+  const f = await fixture(t)
+  await f.board.write(ID, entry)
+  await f.board.apply(ID, entry)
+  const before = await fs.readFile(f.side, 'utf8')
+  const content = 'a'.repeat(4 * 1024 * 1024)
+  await assert.rejects(f.board.write(ID, { ...entry, content }), /limit/)
+  assert.equal((await f.board.tokensOf(ID))[0].holder, ID)
+  assert.equal(await fs.readFile(f.side, 'utf8'), before)
+  const oversized = before.replace('durable body', content)
+  await fs.writeFile(f.side, oversized)
+  await assert.rejects(f.board.ensure(ID), /limit/)
+  assert.equal(await fs.readFile(f.side, 'utf8'), oversized)
 })

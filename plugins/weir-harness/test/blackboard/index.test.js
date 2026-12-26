@@ -339,7 +339,7 @@ describe('markPromoted tool execution (only armed roots)', () => {
     await fs.writeFile(join(dir, 'session.v4.jsonl'), JSON.stringify(header) + '\n')
     const live = new Map([['root', root.agent]])
     const services = {
-      profileContext: { home }, agents: live,
+      profileContext: { home, name: 'weir-it' }, agents: live,
       sessions: { flush: async () => true },
       sessionPersistence: { stat: async () => ({ header }) },
     }
@@ -599,7 +599,7 @@ it('root creation returns immediately, coalesces preparation and fences disposal
   const started = Promise.withResolvers(), pending = Promise.withResolvers()
   let stats = 0, flushes = 0
   const mount = mountStub({ kernel: null, services: {
-    profileContext: { home }, agents: { get: () => agent },
+    profileContext: { home, name: 'weir-it' }, agents: { get: () => agent },
     sessionPersistence: { stat() { stats++; started.resolve(); return pending.promise } },
     sessions: { flush() { flushes++; return true } },
   } })
@@ -625,7 +625,7 @@ it('closing detaches a pending host stat without resuming preparation', async ()
   agent.session.header.id = agent.id
   const started = Promise.withResolvers(), pending = Promise.withResolvers()
   const mount = mountStub({ kernel: null, services: {
-    profileContext: { home }, agents: { get: () => agent },
+    profileContext: { home, name: 'weir-it' }, agents: { get: () => agent },
     sessionPersistence: { stat() { started.resolve(); return pending.promise } },
   } })
   mount.handlers.get('agent/created')({ agent })

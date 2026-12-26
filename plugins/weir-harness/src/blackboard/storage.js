@@ -1,20 +1,19 @@
 // Session-adjacent storage. Never creates Session directories or touches the
 // host's session.lock. Missing logs preserve all sidecars (no automatic GC).
 import * as fs from 'node:fs/promises'
-import { constants } from 'node:fs'
-import { join, resolve, dirname, basename, isAbsolute } from 'node:path'
+import { join, dirname, basename } from 'node:path'
 import { hostname } from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { zstdDecompressSync } from 'node:zlib'
-import { ENTRY_TYPES, PROMOTION_DESTINATIONS, validateKey, validateSummary } from './kernel.js'
+import { createBackground } from '../background/index.js'
+import { boardResult } from '../background/board-contract.js'
+import { trusted, identity, owned } from './sidecar-files.js'
+export { trusted } from './sidecar-files.js'
+import { decodeRecord, SIDE, safeRead, sidecars, maxSize } from './sidecar-record.js'
+export { decodeRecord } from './sidecar-record.js'
 
-export const LOG = /^session\.v([1-9][0-9]*)\.jsonl(?:\.zstd)?$/
-const SIDE = /^session\.v[1-9][0-9]*\.jsonl(?:\.zstd)?_bb$/
+export { LOG } from '../background/board-contract.js'
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/
 const LOCK = 'weir-blackboard.lock'
-// The checked graph's global `process` contract (capabilities/store/checked-contract.d.ts)
-// is narrow by design; getuid is optional here and asserted locally (kernel.js:99 precedent).
-const uid = () => /** @type {any} */ (process).getuid?.()
 const code = error => error?.code
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -23,94 +22,9 @@ export function sessionId(id) {
   return id
 }
 
-// Recheck every ancestor; realpath alone would silently accept symlink aliases.
-export async function trusted(path, kind = 'file', absent = false, allowLinks = false) {
-  const absolute = resolve(path)
-  const parent = dirname(absolute)
-  if (parent !== absolute) await trusted(parent, 'directory')
-  let stat
-  try { stat = await fs.lstat(absolute) } catch (error) {
-    if (absent && code(error) === 'ENOENT') return false
-    throw error
-  }
-  if (stat.isSymbolicLink() || (kind === 'directory' ? !stat.isDirectory() : !stat.isFile())) throw new Error(`blackboard: untrusted ${kind}: ${absolute}`)
-  // System ancestors may be root-owned; Session files/directories must belong
-  // to this user (checked by the caller at the session boundary).
-  if (kind === 'file' && (!allowLinks && stat.nlink !== 1 || (uid() !== undefined && stat.uid !== uid()))) throw new Error(`blackboard: unsafe file ownership: ${absolute}`)
-  return stat
-}
-
 export async function locateSession(home, id, expectedCwd) {
-  sessionId(id)
-  if (typeof home !== 'string' || !home || !home.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(home)) throw new Error('blackboard: profileContext.home unavailable')
-  const root = join(home, 'sessions')
-  await trusted(root, 'directory')
-  const matches = []
-  for (const workspace of await fs.readdir(root)) {
-    const dir = join(root, workspace, id)
-    let stat
-    try { stat = await trusted(dir, 'directory') } catch (error) {
-      if (code(error) === 'ENOENT') continue
-      throw error
-    }
-    if (uid() !== undefined && stat.uid !== uid()) throw new Error('blackboard: foreign Session directory')
-    const logs = (await fs.readdir(dir)).filter(name => LOG.test(name))
-    // Highest generation is DSH's canonical selection. Same-version physical
-    // encodings are ambiguous: never guess which installation owns the log.
-    if (logs.some(name => !Number.isSafeInteger(Number(/** @type {RegExpExecArray} */ (LOG.exec(name))[1])))) throw new Error('blackboard: unsupported canonical generation number')
-    logs.sort((a, b) => Number(/** @type {RegExpExecArray} */ (LOG.exec(b))[1]) - Number(/** @type {RegExpExecArray} */ (LOG.exec(a))[1]))
-    if (!logs.length) continue
-    const name = logs[0]
-    if (logs[1] && /** @type {RegExpExecArray} */ (LOG.exec(logs[1]))[1] === /** @type {RegExpExecArray} */ (LOG.exec(name))[1]) throw new Error('blackboard: ambiguous canonical log')
-    const path = join(dir, name)
-    const logStat = await trusted(path)
-    const handle = await fs.open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
-    let bytes
-    try {
-      const opened = await handle.stat()
-      if (opened.dev !== logStat.dev || opened.ino !== logStat.ino || !opened.isFile()) throw new Error('blackboard: log changed')
-      bytes = await handle.readFile()
-    } finally { await handle.close() }
-    let header
-    try {
-      const text = name.endsWith('.zstd') ? zstdDecompressSync(bytes).toString('utf8') : bytes.toString('utf8')
-      header = JSON.parse(text.split('\n')[0])
-    } catch { throw new Error('blackboard: unreadable Session header') }
-    if (header.type !== 'session' || header.id !== id || typeof header.cwd !== 'string' || !isAbsolute(header.cwd) || header.version !== Number(/** @type {RegExpExecArray} */ (LOG.exec(name))[1]) || expectedCwd !== undefined && header.cwd !== expectedCwd) throw new Error('blackboard: Session header identity/cwd mismatch')
-    matches.push({ id, dir, identity: `${stat.dev}:${stat.ino}:${logStat.dev}:${logStat.ino}`, log: path, file: join(dir, name + '_bb'), header })
-  }
-  if (matches.length !== 1) throw new Error(`blackboard: ${matches.length ? 'ambiguous Session directories' : 'durable Session log unavailable; sidecars preserved'}`)
-  return matches[0]
-}
-
-export function decodeRecord(text, id) {
-  let record
-  try { record = JSON.parse(text) } catch { throw new Error('blackboard: corrupt sidecar') }
-  if (!record || record.schemaVersion !== 1 || record.rootSessionId !== id || !Number.isSafeInteger(record.revision) || record.revision < 0 || !Array.isArray(record.entries)) throw new Error('blackboard: unsupported/corrupt sidecar identity or schema')
-  const seen = new Set()
-  for (const e of record.entries) {
-    validateKey(e?.key)
-    validateSummary(e.summary)
-    if (seen.has(e.key) || !ENTRY_TYPES.includes(e.entryType) || typeof e.content !== 'string' || !e.content.trim() || !['readCount', 'subscribeCount', 'createdAt', 'updatedAt', 'revision'].every(k => Number.isSafeInteger(e[k]) && e[k] >= (k === 'revision' ? 1 : 0)) || e.promoted && (!PROMOTION_DESTINATIONS.includes(e.promoted.destination) || !Number.isSafeInteger(e.promoted.at) || e.promoted.at < 0)) throw new Error('blackboard: invalid durable entry')
-    if (e.supersedes !== undefined) {
-      if (!Array.isArray(e.supersedes)) throw new Error('blackboard: invalid durable supersedes')
-      const targets = new Set(e.supersedes.map(validateKey))
-      if (targets.size !== e.supersedes.length || targets.has(e.key)) throw new Error('blackboard: invalid durable supersedes')
-      // A target may have been deleted; only the public views hide it.
-    }
-    seen.add(e.key)
-  }
-  // Explicit field projection: never revive authorization or derived fields.
-  return {
-    schemaVersion: 1, rootSessionId: id, revision: record.revision,
-    entries: record.entries.map(e => ({
-      key: e.key, entryType: e.entryType, summary: e.summary, content: e.content,
-      readCount: e.readCount, subscribeCount: e.subscribeCount, revision: e.revision,
-      createdAt: e.createdAt, updatedAt: e.updatedAt,
-      ...(e.promoted ? { promoted: { destination: e.promoted.destination, at: e.promoted.at } } : {}),
-      ...(e.supersedes?.length ? { supersedes: [...e.supersedes].sort() } : {}),
-    })),
-  }
+  const storage = createBlackboardStorage({ home })
+  try { return await storage.locate(id, expectedCwd) } finally { await storage.close() }
 }
 
 // Only ESRCH proves death. A module reload/new nonce in the SAME live PID
@@ -127,26 +41,41 @@ const writerToken = globalThis[ownerKey] ??= randomUUID()
  * @param {object} [dependencies] test seams
  * @param {string} [dependencies.home] profile home; locateSession fail-closes on an unusable value
  * @param {(op: string, path: string) => unknown} [dependencies.hook] maintenance fault-injection seam
+ * @param {string} [dependencies.name] host profile name (standalone callers supply only a home)
  * @param {number} [dependencies.timeoutMs] writer-lock acquisition budget
  */
-export function createBlackboardStorage({ home, hook = async (_op, _path) => {}, timeoutMs = 5000 } = {}) {
+export function createBlackboardStorage({ home, name = 'standalone', hook = async (_op, _path) => {}, timeoutMs = 5000 } = {}) {
   const queue = new Map()
-  async function safeRead(path) {
-    await trusted(path, 'file', false, basename(path).startsWith(LOCK))
-    const fd = await fs.open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
-    try { return await fd.readFile('utf8') } finally { await fd.close() }
+  const tasks = createBackground({ profileContext: { home: home ?? '', name } })
+  async function inspect(op, id, cwd, options) {
+    if (!home) throw new Error('blackboard: profileContext.home unavailable')
+    const input = { sessionId: sessionId(id) }
+    const reply = await tasks.run(op, input, options)
+    if (!reply.ok) throw new Error(`blackboard: Session probe failed (${reply.code})`)
+    if (!boardResult(op, reply.value, input)) throw new Error('blackboard: untrusted Session result')
+    const value = reply.value.location ?? reply.value
+    if (value.issue) throw new Error(`blackboard: ${value.issue}`)
+    const { workspace, logName, header, bytesRead, outputBytes } = value
+    if (cwd !== undefined && header.cwd !== cwd) throw new Error('blackboard: Session header identity/cwd mismatch')
+    const dir = join(home, 'sessions', workspace, id), log = join(dir, logName)
+    const directory = owned(await trusted(dir, 'directory'))
+    const file = await trusted(log)
+    if (`${identity(directory)}:${identity(file)}` !== value.identity) throw new Error('blackboard: Session changed')
+    return { id, dir, identity: value.identity, log, file: log + '_bb', header, bytesRead, outputBytes, entryCount: reply.value.entryCount }
   }
+  function locate(id, cwd = undefined, options = {}) { return inspect('boardInspect', id, cwd, options) }
   async function syncDir(dir) {
     await hook('dir-fsync', dir)
     const fd = await fs.open(dir, 'r')
     try { await fd.sync() } finally { await fd.close() }
   }
   async function recheck(where) {
-    const current = await locateSession(home, where.id, where.header.cwd)
+    const current = await locate(where.id, where.header.cwd)
     if (current.file !== where.file || current.identity !== where.identity) throw new Error('blackboard: canonical log changed during commit')
   }
   /** @param {string} file @param {string} text @param {() => Promise<void>} [verify] */
   async function publish(file, text, verify = undefined, exclusive = false) {
+    if (Buffer.byteLength(text) > maxSize(file)) throw new Error('blackboard: publication size limit')
     await trusted(dirname(file), 'directory')
     await trusted(file, 'file', true)
     const temp = join(dirname(file), `weir-blackboard.${randomUUID()}.tmp`)
@@ -226,11 +155,11 @@ export function createBlackboardStorage({ home, hook = async (_op, _path) => {},
     return Object.assign(release, { verify: () => check() })
   }
   async function transact(id, cwd, action) {
-    let where = await locateSession(home, id, cwd)
+    let where = await locate(id, cwd)
     const release = await lock(where.dir)
     try {
       // Re-resolve under the version-independent lock, before reading candidates.
-      where = await locateSession(home, id, cwd)
+      where = await locate(id, cwd)
       const ownerPath = join(where.dir, 'weir-blackboard.writer')
       let owned = false
       if (await trusted(ownerPath, 'file', true)) {
@@ -240,11 +169,7 @@ export function createBlackboardStorage({ home, hook = async (_op, _path) => {},
         owned = owner.token === writerToken
       }
       if (!owned) await publish(ownerPath, JSON.stringify({ schemaVersion: 1, token: writerToken, host: hostname(), pid: process.pid }))
-      const records = []
-      for (const name of (await fs.readdir(where.dir)).filter(name => SIDE.test(name))) {
-        records.push({ path: join(where.dir, name), record: decodeRecord(await safeRead(join(where.dir, name)), id) })
-      }
-      if (records.some(row => JSON.stringify(row.record) !== JSON.stringify(records[0].record))) throw new Error('blackboard: conflicting sidecars; originals preserved')
+      const records = await sidecars(where)
       const previous = records[0]?.record ?? { schemaVersion: 1, rootSessionId: id, revision: 0, entries: [] }
       // Migrate the unchanged snapshot first, so a cleanup failure never
       // leaves a newer canonical record beside an older conflicting source.
@@ -282,14 +207,14 @@ export function createBlackboardStorage({ home, hook = async (_op, _path) => {},
     for (let hop = 0; hop < 64; hop++) {
       if (seen.has(hopId)) throw new Error('blackboard: cyclic Session parent chain')
       seen.add(hopId)
-      const located = await locateSession(home, hopId)
+      const located = await locate(hopId)
       const depth = located.header.delegationDepth ?? 0
       if (!Number.isSafeInteger(depth) || depth < 0) throw new Error('blackboard: invalid Session delegation depth')
       if (depth === 0) { source = located; break }
       hopId = sessionId(located.header.parentSession)
     }
     if (!source) throw new Error('blackboard: Session ancestry exceeds safety limit')
-    const child = await locateSession(home, id, cwd)
+    const child = await locate(id, cwd)
     // Two directories need two writer locks; taking them in deterministic
     // path-string order means single-lock users (transact) can never
     // deadlock with this pair. Distinct Session ids never share a directory.
@@ -299,26 +224,22 @@ export function createBlackboardStorage({ home, hook = async (_op, _path) => {},
     let releaseSecond
     try { releaseSecond = await lock(second, deadline) } catch (error) { await releaseFirst(); throw error }
     try {
-      const records = []
-      for (const name of (await fs.readdir(source.dir)).filter(name => SIDE.test(name))) {
-        records.push(decodeRecord(await safeRead(join(source.dir, name)), source.id))
-      }
+      const records = await sidecars(source)
       if (!records.length) return false
-      if (records.some(record => JSON.stringify(record) !== JSON.stringify(records[0]))) throw new Error('blackboard: conflicting sidecars; originals preserved')
       // Idempotence: any existing fork sidecar means the board is already
       // initialized — never overwrite or merge.
-      if ((await fs.readdir(child.dir)).some(name => SIDE.test(name))) return false
+      if ((await sidecars(child)).length) return false
       // Volatile state (tokens/subscriptions/timers) is never persisted, so
       // the snapshot carries durable entry fields only; the fork starts at
       // revision 0 under its own root identity.
-      const seeded = { schemaVersion: 1, rootSessionId: id, revision: 0, entries: structuredClone(records[0].entries) }
+      const seeded = { schemaVersion: 1, rootSessionId: id, revision: 0, entries: structuredClone(records[0].record.entries) }
       const encoded = JSON.stringify(decodeRecord(JSON.stringify(seeded), id)) + '\n'
       await publish(child.file, encoded, async () => {
         await recheck(source)
         await recheck(child)
         await releaseFirst.verify()
         await releaseSecond.verify()
-        if ((await fs.readdir(child.dir)).some(name => SIDE.test(name))) throw new Error('blackboard: fork already initialized')
+        if ((await sidecars(child)).length) throw new Error('blackboard: fork already initialized')
         current()
       }, true)
       return true
@@ -330,11 +251,12 @@ export function createBlackboardStorage({ home, hook = async (_op, _path) => {},
     }
   }
   return {
-    locate: (id, cwd) => locateSession(home, id, cwd),
+    locate, close: tasks.close,
+    async count(id, cwd, options = { timeoutMs: 1000 }) { return (await inspect('boardCount', id, cwd, options)).entryCount },
     seedFork,
     async releaseWriter(id, cwd) {
       let where
-      try { where = await locateSession(home, id, cwd) } catch { return }
+      try { where = await locate(id, cwd) } catch { return }
       const release = await lock(where.dir)
       try {
         const path = join(where.dir, 'weir-blackboard.writer')

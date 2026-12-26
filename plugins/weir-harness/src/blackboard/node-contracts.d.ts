@@ -13,3 +13,7 @@ declare module 'node:async_hooks' {
     disable(): void;
   }
 }
+
+declare module 'node:fs/promises' {
+  export function opendir(path: string): Promise<AsyncIterable<{ name: string }>>;
+}
