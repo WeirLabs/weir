@@ -391,6 +391,10 @@ export function createCapabilityMutationService(dependencies = {}) {
   const sample = observeOwner(dependencies, bridgeFor)
   const mutatePath = (sessionId, request, kind, signal) => run(sessionId, null, signal, async round => {
     if (!ensure()) throw unavailable()
+    const invalid = (code, message) => ({ status: 'validation-failed', saved: false, revision: null, paths: null, error: { code, message } })
+    if (!Number.isSafeInteger(request.expectedRevision) || request.expectedRevision < 0) return invalid('revision-invalid', 'expectedRevision must be a non-negative safe integer')
+    if (typeof request.path !== 'string' || request.path.length > 32768 || request.path.includes('\0')) return invalid('path-invalid', 'Invalid Skill scan path')
+    if (!request.path.trim()) return invalid('path-empty', 'Skill scan path cannot be empty')
     const first = await sample(sessionId, round)
     round.check()
     const key = JSON.stringify([first.profile?.home, first.profile?.name])

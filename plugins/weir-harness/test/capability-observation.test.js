@@ -7,6 +7,13 @@ function lease(id, release) {
   return { header: { id, cwd: '/workspace' }, events: [], projections: { values: { agentPreset: 'weir' } }, [Symbol.dispose]: release }
 }
 
+test('an empty path is rejected without reserving an observation', async () => {
+  let observations = 0
+  const service = createCapabilityMutationService({ observeSession() { observations++ } })
+  const result = await service.skillPathAdd('a', { path: ' ', expectedRevision: 0 })
+  assert.equal(result.error.code, 'path-empty')
+  assert.equal(observations, 0)
+})
 test('replacing the same Agent ID during observation revokes publication', async t => {
   t.after(feedCapabilityReadBridge({ readPresetId: 'weir' }))
   let agent = { id: 'a' }
