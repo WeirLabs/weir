@@ -67,3 +67,28 @@ test('permission command abort and timeout kill only their own child; excess dat
   assert.equal((await (await requests[2]).json()).value.state, 'unknown')
   for (const call of calls) call.child.emit('close')
 })
+
+test('a stalled icon process cannot delay delivery or apply a late icon', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const icons = mockCommands(), sent = []
+  const create = () => createNotifier({ platform: 'win32', env: { LOCALAPPDATA: 'C:\\Mock' }, execBranding: icons.execFile,
+    execFile(file, args, opts, cb) { sent.push(opts.env.DSH_NOTIFY_ICON_ICO); cb(null) },
+  })
+  const first = create()
+  first.send(note, options)
+  assert.deepEqual(sent, [''])
+  t.mock.timers.tick(5000)
+  assert.equal(icons.calls[0].child.kills, 1)
+  const second = create()
+  assert.equal(icons.calls.length, 1)
+  icons.calls[0].callback(null, '{"ico":true,"png":true}')
+  icons.calls[0].child.emit('close')
+  first.send(note, options)
+  assert.deepEqual(sent, ['', ''])
+  first.close()
+  second.close()
+  const third = create()
+  third.close()
+  assert.equal(icons.calls[1].child.kills, 1)
+  icons.calls[1].child.emit('close')
+})

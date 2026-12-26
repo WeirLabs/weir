@@ -1,6 +1,5 @@
-import { existsSync as exists, mkdirSync as mkdir, readFileSync as read, writeFileSync as write } from 'node:fs'
+// Pure asset selection; the filesystem adapter lives only in the helper process.
 import { dirname, join, win32 } from 'node:path'
-import { tmpdir } from 'node:os'
 
 export const WINDOWS_AUMID = 'DeepSeek.Harness.Weir'
 export const WINDOWS_DISPLAY_NAME = 'DeepSeek Harness'
@@ -88,15 +87,12 @@ function embeddedPng(ico) {
 /**
  * Resolve installed icon assets only; no assets are bundled and stale caches
  * are not used when the desktop installation has gone away.
- * @param {{ env?: Record<string, string | undefined>, resourcesPath?: string, execPath?: string, cacheDir?: string,
- *   existsSync?: (p: string) => boolean, readFileSync?: (p: string) => Uint8Array,
- *   writeFileSync?: (p: string, data: Uint8Array) => void, mkdirSync?: (p: string, options: { recursive: true }) => unknown }} [options]
- * @returns {WindowsBranding}
+ * @param {{ env: Record<string, string | undefined>, resourcesPath: string, execPath: string, cacheDir?: string,
+ *   read: (p: string) => Promise<Uint8Array | undefined>, write: (p: string, data: Uint8Array) => Promise<void>,
+ *   mkdir: (p: string) => Promise<unknown> }} options
+ * @returns {Promise<WindowsBranding>}
  */
-export function resolveWindowsBranding({
-  env = process.env, resourcesPath = /** @type {{ resourcesPath?: string }} */ (/** @type {unknown} */ (process)).resourcesPath,
-  execPath = process.execPath, cacheDir, existsSync = exists, readFileSync = read, writeFileSync = write, mkdirSync = mkdir,
-} = {}) {
+export async function resolveWindowsBranding({ env, resourcesPath, execPath, cacheDir, read, write, mkdir }) {
   const branding = { aumid: WINDOWS_AUMID, displayName: WINDOWS_DISPLAY_NAME }
   const dirs = new Set()
   if (resourcesPath) dirs.add(stripVerbatimPrefix(resourcesPath))
@@ -108,7 +104,7 @@ export function resolveWindowsBranding({
   if (env.DSH_INSTALL_DIR) {
     let dir = stripVerbatimPrefix(env.DSH_INSTALL_DIR)
     const api = pathApi(dir)
-    for (;;) {
+    for (let level = 0; level < 8; level++) {
       const parent = api.dirname(dir)
       if (parent === dir) break
       dirs.add(api.join(dir, 'resources'))
@@ -122,8 +118,8 @@ export function resolveWindowsBranding({
     for (const name of ['icon-windows.png', 'icon.png', 'icon.ico']) {
       const path = pathApi(dir).join(dir, name)
       try {
-        if (!existsSync(path)) continue
-        const bytes = readFileSync(path)
+        const bytes = await read(path)
+        if (!bytes || bytes.length > 2 * 1024 * 1024) continue
         if (name.endsWith('.ico')) {
           if (!isIco(bytes)) continue
           ico ??= bytes
@@ -139,21 +135,21 @@ export function resolveWindowsBranding({
     if (png && ico) break
   }
   if (!png && !ico) return branding
-  const base = stripVerbatimPrefix(env.LOCALAPPDATA || tmpdir())
+  if (!cacheDir && !env.LOCALAPPDATA) return branding
+  const base = stripVerbatimPrefix(env.LOCALAPPDATA || '')
   const directory = cacheDir ? stripVerbatimPrefix(cacheDir) : pathApi(base).join(base, 'DeepSeekHarness', 'weir-notify')
-  try { mkdirSync(directory, { recursive: true }) } catch { return branding }
+  try { await mkdir(directory) } catch { return branding }
   const api = pathApi(directory)
   /** @param {string} name @param {Uint8Array | undefined} bytes */
-  function cache(name, bytes) {
+  async function cache(name, bytes) {
     if (!bytes?.length) return undefined
     const path = api.join(directory, name)
     try {
-      let previous
-      try { if (existsSync(path)) previous = readFileSync(path) } catch { /* Replace an unreadable cache. */ }
-      if (!previous || !Buffer.from(bytes).equals(previous)) writeFileSync(path, bytes)
+      const previous = await read(path)
+      if (!previous || !Buffer.from(bytes).equals(previous)) await write(path, bytes)
       return path
     } catch { return undefined }
   }
-  const icoPath = cache('dsh-icon.ico', ico), pngPath = cache('dsh-icon.png', png)
+  const icoPath = await cache('dsh-icon.ico', ico), pngPath = await cache('dsh-icon.png', png)
   return { ...branding, ...(icoPath && { icoPath }), ...(pngPath && { pngPath }) }
 }

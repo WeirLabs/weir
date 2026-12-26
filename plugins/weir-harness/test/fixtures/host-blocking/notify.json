@@ -1,9 +1,1 @@
-[
-  "src/notify/windows-branding.js cache fs.existsSync existsSync ( path )",
-  "src/notify/windows-branding.js cache fs.readFileSync readFileSync ( path )",
-  "src/notify/windows-branding.js cache fs.writeFileSync writeFileSync ( path , bytes )",
-  "src/notify/windows-branding.js resolveWindowsBranding fs.existsSync existsSync ( path )",
-  "src/notify/windows-branding.js resolveWindowsBranding fs.mkdirSync mkdirSync ( directory , { recursive : true } )",
-  "src/notify/windows-branding.js resolveWindowsBranding fs.readFileSync readFileSync ( path )",
-  "src/notify/windows-branding.js resolveWindowsBranding open-loop for ( ; ; ) { const parent = api . dirname ( dir ) if ( parent === dir ) break dirs . add ( api . join ( dir , 'resources' ) ) if ( /[\\\\/]resources$/i . test ( dir ) ) dirs . add ( dir ) dir = parent }"
-]
+[]

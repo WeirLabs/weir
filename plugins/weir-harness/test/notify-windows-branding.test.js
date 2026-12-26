@@ -16,8 +16,8 @@ function files(initial = []) {
   const data = new Map(initial), writes = [], dirs = []
   return { data, writes, dirs, options: {
     env: {}, execPath: '', resourcesPath: '',
-    existsSync: p => data.has(p), readFileSync: p => data.get(p),
-    writeFileSync: (p, bytes) => { data.set(p, bytes); writes.push(p) }, mkdirSync: p => dirs.push(p),
+    read: async p => data.get(p),
+    write: async (p, bytes) => { data.set(p, bytes); writes.push(p) }, mkdir: async p => dirs.push(p),
   } }
 }
 const identity = { aumid: 'DeepSeek.Harness.Weir', displayName: 'DeepSeek Harness' }
@@ -46,33 +46,33 @@ test('Windows normal and UNC paths produce proper file URLs', () => {
   assert.equal(toFileUri('\\\\?\\UNC\\host\\share\\my icon.png'), 'file://host/share/my%20icon.png')
 })
 
-test('resolves Windows PNG ahead of generic assets and reuses valid cache contents', () => {
+test('resolves Windows PNG ahead of generic assets and reuses valid cache contents', async () => {
   const raw = png(128, 128)
   const f = files([['C:\\app\\resources\\icon-windows.png', raw], ['C:\\app\\resources\\icon.png', png(64, 64)]])
   const options = { ...f.options, resourcesPath: '\\\\?\\C:\\app\\resources', env: { LOCALAPPDATA: 'C:\\User Data' } }
-  const branding = resolveWindowsBranding(options)
+  const branding = await resolveWindowsBranding(options)
   assert.deepEqual(branding, { ...identity,
     icoPath: 'C:\\User Data\\DeepSeekHarness\\weir-notify\\dsh-icon.ico',
     pngPath: 'C:\\User Data\\DeepSeekHarness\\weir-notify\\dsh-icon.png' })
   assert.deepEqual(f.data.get(branding.icoPath), wrapPngAsIco(raw))
   assert.deepEqual(f.data.get(branding.pngPath), raw)
-  assert.deepEqual(resolveWindowsBranding(options), branding)
+  assert.deepEqual(await resolveWindowsBranding(options), branding)
   assert.equal(f.writes.length, 2)
 })
 
-test('finds an installed ICO and extracts its embedded PNG even when discovered through ancestors', () => {
+test('finds an installed ICO and extracts its embedded PNG even when discovered through ancestors', async () => {
   const raw = png(64, 64), ico = wrapPngAsIco(raw)
   const f = files([['C:\\app\\resources\\icon.ico', ico]])
-  const branding = resolveWindowsBranding({ ...f.options, env: { DSH_INSTALL_DIR: 'C:\\app\\resources\\app.asar\\dsh' }, cacheDir: 'C:\\cache' })
+  const branding = await resolveWindowsBranding({ ...f.options, env: { DSH_INSTALL_DIR: 'C:\\app\\resources\\app.asar\\dsh' }, cacheDir: 'C:\\cache' })
   assert.deepEqual(f.data.get(branding.icoPath), ico)
   assert.deepEqual(f.data.get(branding.pngPath), raw)
 })
 
-test('looks under executable resources and skips corrupt, missing and unwritable icons', () => {
+test('looks under executable resources and skips corrupt, missing and unwritable icons', async () => {
   const f = files([['C:\\app\\resources\\icon-windows.png', Buffer.alloc(2)], ['C:\\app\\resources\\icon.png', png(128, 128)]])
   const options = { ...f.options, execPath: 'C:\\app\\Desktop.exe', cacheDir: 'C:\\cache' }
-  assert.ok(resolveWindowsBranding(options).icoPath)
-  assert.deepEqual(resolveWindowsBranding({ ...options, writeFileSync() { throw Error('denied') }, cacheDir: 'C:\\denied' }), identity)
-  assert.deepEqual(resolveWindowsBranding({ ...options, existsSync() { return false } }), identity)
-  assert.deepEqual(resolveWindowsBranding({ ...options, mkdirSync() { throw Error('denied') } }), identity)
+  assert.ok((await resolveWindowsBranding(options)).icoPath)
+  assert.deepEqual(await resolveWindowsBranding({ ...options, write() { throw Error('denied') }, cacheDir: 'C:\\denied' }), identity)
+  assert.deepEqual(await resolveWindowsBranding({ ...options, read() { throw Error('denied') } }), identity)
+  assert.deepEqual(await resolveWindowsBranding({ ...options, mkdir() { throw Error('denied') } }), identity)
 })

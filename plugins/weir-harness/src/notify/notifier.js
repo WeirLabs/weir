@@ -5,7 +5,28 @@
 import { execFile as nodeExecFile } from 'node:child_process'
 import { buildCommand } from './commands.js'
 import { startCommand } from './command-budget.js'
-import { resolveWindowsBranding } from './windows-branding.js'
+import { stripVerbatimPrefix } from './windows-branding.js'
+import { fileURLToPath } from 'node:url'
+import { win32 } from 'node:path'
+
+function prepareIcons(execFile, env, signal, publish) {
+  if (!env.LOCALAPPDATA || !win32.isAbsolute(env.LOCALAPPDATA)) return
+  const directory = win32.join(stripVerbatimPrefix(env.LOCALAPPDATA), 'DeepSeekHarness', 'weir-notify')
+  const started = performance.now()
+  startCommand('branding', execFile, {
+    file: process.execPath, args: [fileURLToPath(new URL('./windows-icon-entry.js', import.meta.url))], timeout: 5000,
+    env: { ELECTRON_RUN_AS_NODE: '1', LOCALAPPDATA: env.LOCALAPPDATA, DSH_NODE_EXECUTABLE: env.DSH_NODE_EXECUTABLE,
+      DSH_INSTALL_DIR: env.DSH_INSTALL_DIR, WEIR_RESOURCES: process.resourcesPath },
+  }, signal, (error, stdout) => {
+    if (error || signal.aborted || performance.now() - started >= 5000) return
+    try {
+      const result = JSON.parse(stdout)
+      if (typeof result?.ico !== 'boolean' || typeof result?.png !== 'boolean') return
+      publish({ icoPath: result.ico ? win32.join(directory, 'dsh-icon.ico') : undefined,
+        pngPath: result.png ? win32.join(directory, 'dsh-icon.png') : undefined })
+    } catch { /* No verified cache, keep the default identity. */ }
+  })
+}
 
 /** A notification command that has not finished by now is abandoned. */
 const DELIVERY_TIMEOUT_MS = 10_000
@@ -21,10 +42,10 @@ const DELIVERY_TIMEOUT_MS = 10_000
  * @param {ExecFile} [options.execFile] - defaults to node:child_process execFile
  * @param {{ warn?: (message: string) => void } | undefined} [options.logger]
  * @param {Record<string, string | undefined>} [options.env] - base environment for the command
- * @param {typeof resolveWindowsBranding} [options.resolveBranding] - Windows-only icon discovery seam
+ * @param {ExecFile} [options.execBranding] - launches the fixed icon helper
  * @returns {{ supported: boolean, close():void, send(note: { title: string, body: string, urgent: boolean }, options: { sound: boolean }): boolean }}
  */
-export function createNotifier({ platform = process.platform, execFile = /** @type {ExecFile} */ (nodeExecFile), logger, env = process.env, resolveBranding = resolveWindowsBranding } = {}) {
+export function createNotifier({ platform = process.platform, execFile = /** @type {ExecFile} */ (nodeExecFile), logger, env = process.env, execBranding = nodeExecFile } = {}) {
   /** Distinct failure causes already reported (one warning per cause). */
   const reported = new Set()
   /** @param {string} cause */
@@ -36,7 +57,7 @@ export function createNotifier({ platform = process.platform, execFile = /** @ty
   const lifetime = new AbortController()
   let branding
   if (platform === 'win32') {
-    try { branding = resolveBranding({ env }) } catch { /* Brand name still works without an icon. */ }
+    try { prepareIcons(execBranding, env, lifetime.signal, value => { branding = value }) } catch { /* Optional. */ }
   }
   const supported = buildCommand(platform, { title: '', body: '', urgent: false }, { sound: false }) !== undefined
 
