@@ -1,0 +1,3 @@
+[
+  "src/todo-driver/projections.js indexTree open-loop while ( ! paths . has ( next . id ) ) { if ( next . status === 'retired' || chain . has ( next . id ) ) return null chain . add ( next . id ) if ( next . parent === null ) break next = tasks . get ( next . parent ) if ( ! next ) return null }"
+]

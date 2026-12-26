@@ -55,7 +55,9 @@ run test
 run exec node scripts/check-host-blocking.js --strict
 ```
 
-`test` 自动包含正反例与默认 CLI；`check` 仍只做类型检查。默认 CLI 对新增和 `stale`（未消费的旧项）均退出 1；`--strict` 不读基线，逐条打印文件、当前行和行为键，有命中就退出 1。严格模式在迁移期预计非零，不等于每项都已证实阻塞。按[开发说明 §3.12](development.md#312-宿主防阻塞边界)从注册入口核实调用者和执行进程，修复后从 `test/fixtures/host-blocking.json` 只删除对应旧项并重跑；禁止整表刷新或仅移动目录消警。必要的保留项变动须附边界证据及复验用例。
+`test` 自动包含正反例与默认 CLI；`check` 仍只做类型检查。默认 CLI 对错组、新增和 `stale`（未消费的旧项）均退出 1；`--strict` 不读基线，逐条打印文件、当前行和行为键，有命中就退出 1。严格模式在迁移期预计非零，不等于每项都已证实阻塞。
+
+按[开发说明 §3.12](development.md#312-宿主防阻塞边界)从注册入口核实调用者和执行进程。默认 CLI 只加载 `test/fixtures/host-blocking/*.json`，每个文件是行为键数组。修复 `src/taste/` 下的调用时，只从 `taste.json` 删除对应旧项并重跑；跨模块调用按命中位置归组，例如共享助手在 `shared.json` 收紧。禁止整表刷新或仅移动目录消警。必要的保留项变动须附边界证据及复验用例。
 
 ### 宿主故障探针
 

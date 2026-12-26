@@ -54,12 +54,26 @@ test('injected sync adapters and sqlite statements still execute in the host', (
 })
 
 test('baseline consumes a specific operation once, ignores formatting, rejects unused debt', () => {
-  const check = body => scanHost(['src/main.js'], () => `import fs from 'fs'; function load() { ${body} }`, debt)
-  const debt = scan(`import fs from 'fs'; function load() { fs.readFileSync(old) }`).map(h => h.key)
+  const check = body => scanHost(['src/shared/main.js'], () => `import fs from 'fs'; function load() { ${body} }`, { 'shared.json': debt })
+  const debt = ['src/shared/main.js load fs.readFileSync fs . readFileSync ( old )']
   assert.deepEqual(check('\n fs.readFileSync( old )'), [])
   assert.equal(check('fs.readFileSync(old); fs.readFileSync(old)').length, 1)
   assert.equal(check('fs.readFileSync(other)').length, 2)
   assert.equal(check('')[0].operation, 'stale')
+})
+
+test('a baseline file can only cover its own src directory', () => {
+  const file = 'src/shared/io.js'
+  const read = () => 'fs.readFileSync(path);'
+  const keys = ['src/shared/io.js <module> fs.readFileSync fs . readFileSync ( path )']
+  assert.throws(() => scanHost([file], read, { 'taste.json': keys }), /taste.json.*src\/shared/)
+  assert.deepEqual(scanHost([file], read, { 'shared.json': keys }), [])
+})
+
+test('a bare flag does not bound retries or spinning, even without a catch', () => {
+  const hits = scan(`while (running) await retry(); while (pending) { spin() }`)
+  assert.deepEqual(hits.map(h => h.operation), ['open-loop', 'open-loop'])
+  assert.deepEqual(scan(`while (cursor) { cursor = cursor.parent }`), [])
 })
 
 test('a local facade cannot hide an aliased builtin; unresolved imports fail closed', () => {

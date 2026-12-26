@@ -54,9 +54,17 @@ function dependency(node) {
   return node.source
 }
 
-export function scanHost(entries, read, baseline = []) {
+export function scanHost(entries, read, baseline = {}) {
   const hits = []
-  const pending = [...baseline]
+  const pending = []
+  for (const [name, keys] of Object.entries(baseline)) {
+    if (!Array.isArray(keys)) throw Error(name + ': expected an array of host guard keys')
+    for (const key of keys) {
+      const group = typeof key === 'string' && /^src\/([^/]+)\//.exec(key)?.[1]
+      if (!group || name !== group + '.json') throw Error(name + ': misplaced baseline key: ' + key)
+      pending.push(key)
+    }
+  }
   const files = new Set(entries)
   for (const file of files) {
     const source = read(file)
@@ -113,6 +121,12 @@ export function scanHost(entries, read, baseline = []) {
           report('open-loop')
         } else if (!node.update && ((clock && !yields) || body.type === 'EmptyStatement' || body.body?.length === 0)) {
           report('busy-wait')
+        } else if (!node.update && test.type === 'Identifier') {
+          // A bare flag supplies no budget. Distinguish a cursor advanced directly by the loop.
+          const statements = body.type === 'BlockStatement' ? body.body : [body]
+          const advances = statements.some(({ expression }) =>
+            expression?.type === 'AssignmentExpression' && expression.left.name === test.name)
+          if (!advances) report('open-loop')
         }
       }
       if (node.type !== 'CallExpression' && node.type !== 'NewExpression') return
@@ -126,14 +140,20 @@ export function scanHost(entries, read, baseline = []) {
 }
 
 if (import.meta.main) {
-  const { readFileSync } = await import('node:fs')
+  const { readFileSync, readdirSync } = await import('node:fs')
   const read = file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')
   const entries = Object.values(JSON.parse(read('package.json')).exports)
     .filter(path => path.startsWith('./src/')).map(path => path.slice(2))
   if (!entries.length) throw Error('No host exports found')
-  const baseline = process.argv.includes('--strict') ? [] : JSON.parse(read('test/fixtures/host-blocking.json'))
+  const baseline = {}
+  if (!process.argv.includes('--strict')) {
+    const dir = 'test/fixtures/host-blocking'
+    for (const name of readdirSync(new URL('../' + dir, import.meta.url)).sort()) {
+      if (name.endsWith('.json')) baseline[name] = JSON.parse(read(dir + '/' + name))
+    }
+  }
   const issues = scanHost(entries, read, baseline)
   for (const issue of issues) console.error(`${issue.file ? `${issue.file}:${issue.line}` : 'stale'} ${JSON.stringify(issue.key)}`)
-  console.log(`host guard: ${baseline.length} reviewed, ${issues.length} issues`)
+  console.log(`host guard: ${Object.values(baseline).flat().length} reviewed, ${issues.length} issues`)
   if (issues.length) process.exitCode = 1
 }
