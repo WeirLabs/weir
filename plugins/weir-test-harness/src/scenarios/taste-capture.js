@@ -82,11 +82,11 @@ async function run(ctx) {
       audits: rows.filter(row => row.type === captureFact && row.session === sessionId).map(row => row.data) }
     report[phase] = record
     if (sessionId && existsSync(join(store, 'taste.db'))) {
-      await inspect(broker => {
-        record.entries = broker.entries.list().map(({ entryId, prefer, status, reinforcements, userLocked }) => ({ entryId, prefer, status, reinforcements, userLocked }))
-        record.evidence = record.entries.flatMap(entry => broker.listEvidence(entry))
-        record.cursor = broker.entries.getCaptureCursor(sessionId)
-        record.suppressions = broker.listSuppressions().map(({ entryId }) => entryId)
+      await inspect(async broker => {
+        record.entries = (await broker.entries.list()).map(({ entryId, prefer, status, reinforcements, userLocked }) => ({ entryId, prefer, status, reinforcements, userLocked }))
+        record.evidence = (await Promise.all(record.entries.map(entry => broker.listEvidence(entry)))).flat()
+        record.cursor = await broker.entries.getCaptureCursor(sessionId)
+        record.suppressions = (await broker.listSuppressions()).map(({ entryId }) => entryId)
       })
     }
     return record
