@@ -14,6 +14,25 @@ const servers = ['official_eager', 'official_ondemand']
 const log = join(IT_ROOT, 'ws', 'connectors-server.jsonl')
 const record = entry => appendFileSync(join(IT_ROOT, 'ws', 'connectors-report.jsonl'), JSON.stringify(entry) + '\n')
 
+// Inventory is a snapshot, not a startup barrier. Only observe the fixture's default.
+export async function waitForClassicDiscovery(manager, readLog, cutoff, timeoutMs = 15000) {
+  const deadline = performance.now() + timeoutMs
+  const timeout = Error('Classic legacy_srv timed out waiting for mounted and fresh tools/list')
+  let timer
+  const expired = new Promise((_, reject) => { timer = setTimeout(() => reject(timeout), timeoutMs) })
+  try {
+    while (performance.now() < deadline) {
+      const { managed } = await Promise.race([manager.list(), expired])
+      if (managed.find(row => row.identity === 'legacy_srv')?.state === 'mounted'
+        && readLog().slice(cutoff).some(e => e.server === 'legacy_srv' && e.method === 'tools/list')
+        && performance.now() < deadline) return
+      await Promise.race([new Promise(resolve => setTimeout(resolve, 25)), expired])
+    }
+    throw timeout
+  } finally {
+    clearTimeout(timer)
+  }
+}
 export function apply(ctx, config) {
   if (process.env.WEIR_IT_MCP_CONNECTORS !== '1') return
   if (config?.scoped) return installTool(ctx)
@@ -105,8 +124,7 @@ function installTool(ctx) {
       if (op === 'disable') {
         const logLength = readJsonl(log).length
         await ctx.get('connectors').disable() // emits internal/service
-        // list awaits the manager's transition queue. Never call start/resume here.
-        await manager.list()
+        await waitForClassicDiscovery(manager, () => readJsonl(log), logLength)
         record({ op, sessionId, logLength, mode: manager.mcpMode(), mounted: [...manager.mounted.keys()],
           preserved: original.equals(readFileSync(registry)), errors: manager.startErrors })
         return { status: manager.mcpMode() }
