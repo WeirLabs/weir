@@ -10,9 +10,8 @@
 // durable-pending-notice (D1/D2/D4/D5/D6): the queued obligation is a durable
 // capability-store unit ({kind:'notice', sessionId} → sessions/<id>/notice.json),
 // not process memory — an Apply that was accepted is owed a notice even if the
-// host exits before the session's next request. The queue write happens inside
-// the engine's one non-yielding publication segment (commitSync), coalescing
-// with whatever is already pending through the unchanged mergeNetChanges; the
+// host exits before the session's next request. The synchronous publication registers an ordered
+// asynchronous write before invalidating the provider; the
 // obligation is cleared only AFTER the text has actually been injected, by
 // subtracting exactly the delivered names. Failing to read, write or clear
 // never fabricates a notice, never deletes a damaged unit and never touches the
@@ -133,30 +132,29 @@ function subtractDelivered(current, delivered) {
 /**
  * @typedef {{ added: string[], removed: string[] }} NetChange
  * @typedef {{ added: string[], removed: string[], revision: number }} PendingNotice
- * @typedef {{ read(unit: unknown): Promise<any>, readSync(unit: unknown): any,
- *   commit(unit: unknown, expectedRevision: number, mutate: (payload: unknown, info: { revision: number }) => unknown): Promise<any>,
- *   commitSync(unit: unknown, expectedRevision: number, mutate: (payload: unknown, info: { revision: number }) => unknown): any }} NoticeStore
+ * @typedef {{ read(unit: unknown): Promise<any>,
+ *   commit(unit: unknown, expectedRevision: number, mutate: (payload: unknown, info: { revision: number }) => unknown): Promise<any> }} NoticeStore
  */
 
 /**
- * The durable pending-notice queue + injection seam (12.4, made durable by
- * durable-pending-notice). One instance per host process:
- * - `queueSync` runs inside the Apply publication segment (no await allowed) and
- *   THROWS on any non-committed outcome, so the engine's existing catch degrades
- *   the response instead of silently dropping the obligation;
- * - `pending`/`deliver`/`clearDelivered` are the request-boundary side: read,
- *   inject, then clear;
- * - `has` is the synchronous diagnostic (`hasPendingNotification`).
- * A per-session mirror (D6) keeps the steady state free of extra disk reads: a
- * session is read on its first boundary of this process and after any local
- * write. A notice written by ANOTHER process is therefore not observed until the
- * next cold load — a stated limit, strictly better than the process Map it
- * replaces.
+ * Apply reserves its position before returning a Promise. The next request
+ * waits for that write (including failure), without holding up other sessions.
  * @param {{ store?: NoticeStore, audit?: (session: { id?: string } | null, type: string, data?: unknown) => void }} [options]
  */
 export function createSelectionNotifier({ store, audit: emitAudit = () => {} } = {}) {
   /** @type {Map<string, { net: NetChange, revision: number, present: boolean }>} */
   const mirror = new Map()
+  const tails = new Map()
+
+  /** @template T @param {string} id @param {() => Promise<T>} work @returns {Promise<T>} */
+  function ordered(id, work) {
+    const previous = tails.get(id) ?? Promise.resolve()
+    const run = previous.then(work)
+    const tail = run.then(done, done)
+    tails.set(id, tail)
+    function done() { if (tails.get(id) === tail) tails.delete(id) }
+    return run
+  }
 
   /** @param {string} sessionId */
   const unitOf = sessionId => ({ kind: 'notice', sessionId })
@@ -174,15 +172,13 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
 
   /**
    * Queue a net delta for a session, merged with whatever is already durable.
-   * Runs in the publication segment: no await, and a failed write THROWS so the
-   * engine can degrade the response (D2). Merging the same delta twice is a
-   * no-op — the merge absorbs it, so a double settle can never double-announce.
+   * Reject on failure so the engine can degrade the response.
    * @param {string} sessionId
    * @param {{ added?: string[], removed?: string[] }} delta
    * @param {{ revision?: number }} [info] the accepted revision (diagnosis/audit)
-   * @returns {NetChange}
+   * @returns {Promise<NetChange>}
    */
-  function queueSync(sessionId, delta, info = {}) {
+  async function queue(sessionId, delta, info = {}) {
     const acceptedRevision = typeof info.revision === 'number' ? info.revision : undefined
     if (!store) {
       note(sessionId, 'queue-failed', { status: 'unavailable', revision: acceptedRevision })
@@ -193,10 +189,10 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
     for (let attempt = 0; attempt < 2; attempt += 1) {
       let record
       try {
-        record = store.readSync(unitOf(sessionId))
-      } catch (error) {
+        record = await store.read(unitOf(sessionId))
+      } catch {
         note(sessionId, 'queue-failed', { status: 'read-failed', revision: acceptedRevision })
-        throw new Error(`capability notice queue failed: read-failed: ${error instanceof Error ? error.message : String(error)}`)
+        throw new Error('capability notice queue failed: read-failed')
       }
       if (record.kind !== 'ok' && record.kind !== 'absent') {
         // Never repaired by a rewrite: a damaged unit is reported and left alone.
@@ -211,7 +207,8 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
         note(sessionId, 'queued', { added: merged.added.length, removed: merged.removed.length, revision: acceptedRevision })
         return merged
       }
-      const result = store.commitSync(unitOf(sessionId), record.kind === 'ok' ? record.revision : 0, () => merged)
+      const result = await store.commit(unitOf(sessionId), record.revision, () => merged)
+        .catch(() => ({ status: 'write-failed' }))
       if (result.status === 'committed') {
         remember(sessionId, { net: merged, revision: result.revision, present: true })
         note(sessionId, 'queued', { added: merged.added.length, removed: merged.removed.length, revision: acceptedRevision })
@@ -360,19 +357,13 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
     return cleared.status === 'cleared' || cleared.status === 'absent' || cleared.status === 'empty' ? 'delivered' : 'clear-failed'
   }
 
-  /**
-   * Synchronous diagnostic: is a notice queued for this session? Answers from
-   * the mirror, else from one synchronous read — never a stale cache guess.
-   * @param {string} sessionId
-   */
-  function has(sessionId) {
-    const cached = mirror.get(sessionId)
-    if (cached) return cached.present && !isEmptyNet(cached.net)
-    if (!store) return false
-    let record
-    try { record = store.readSync(unitOf(sessionId)) } catch { return false }
-    return record.kind === 'ok' && !isEmptyNet(noticeNet(record.payload))
-  }
+  // Diagnostic only: never synchronously read a cold session.
+  const has = sessionId => !isEmptyNet(mirror.get(sessionId)?.net ?? NO_CHANGES)
 
-  return { queueSync, pending, clearDelivered, deliver, has }
+  return {
+    queue: (id, delta, info) => ordered(id, () => queue(id, delta, info)),
+    deliver: (id, messages) => ordered(id, () => deliver(id, messages)),
+    clearDelivered: (id, delivered, info) => ordered(id, () => clearDelivered(id, delivered, info)),
+    pending, has,
+  }
 }

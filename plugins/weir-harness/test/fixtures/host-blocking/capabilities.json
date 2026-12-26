@@ -3,8 +3,6 @@
   "src/capabilities/lifecycle-snapshot.js snapshotFor fs.readSync store . readSync ( { kind : 'selection' , sessionId } )",
   "src/capabilities/lifecycle-snapshot.js snapshotFromInherited fs.readSync store . readSync ( { kind : 'inherited' , sessionId } )",
   "src/capabilities/preset-package-install.js ensureDir open-loop while ( ! ( await exists ( current ) ) ) { missing . push ( current ) const parent = dirname ( current ) if ( parent === current ) break current = parent }",
-  "src/capabilities/selection-notify.js has fs.readSync store . readSync ( unitOf ( sessionId ) )",
-  "src/capabilities/selection-notify.js queueSync fs.readSync store . readSync ( unitOf ( sessionId ) )",
   "src/capabilities/skill-inventory.js findProjectRoot open-loop while ( true ) { try { await fs . access ( join ( current , '.git' ) ) ; return current } catch { } const parent = dirname ( current ) if ( parent === current ) return initial current = parent }",
   "src/capabilities/skill-office-adapter.js isOfficialOfficeSkillIdentity fs.realpathSync realpathSync ( locator )",
   "src/capabilities/skill-selection-plugin.js persistedSessionCwd fs.existsSync existsSync ( plainPath )",

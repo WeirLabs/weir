@@ -548,7 +548,7 @@ test('notice semantics: deltas queue durably into the notifier and net-merge acr
   // built once the fixture's store root exists.
   let notifier = null
   const { store, engine } = await fixture(t, {
-    engineOptions: { onAccepted: (sessionId, delta, info) => notifier.queueSync(sessionId, delta, info) },
+    engineOptions: { onAccepted: (sessionId, delta, info) => notifier.queue(sessionId, delta, info) },
   })
   notifier = createSelectionNotifier({ store })
   await engine.apply(auth, request({ selection: { skills: [alpha], mcpServers: ['mcp-a'] } }))
@@ -623,7 +623,7 @@ test('notice pin A (fixed in 5.3): the queued notice of a durably accepted Apply
   let notifier = null
   const { root, store, engine } = await restartedFixture(t, {
     seed: { skills: [alpha, beta], mcpServers: ['mcp-a'] },
-    engineOptions: { onAccepted: (sessionId, delta, info) => notifier.queueSync(sessionId, delta, info) },
+    engineOptions: { onAccepted: (sessionId, delta, info) => notifier.queue(sessionId, delta, info) },
   })
   notifier = createSelectionNotifier({ store })
   const response = await engine.apply(auth, request({ requestId: 'restart-notice', expectedRevision: 1, selection: { skills: [alpha], mcpServers: [] } }))
@@ -635,7 +635,7 @@ test('notice pin A (fixed in 5.3): the queued notice of a durably accepted Apply
   const restarted = createSelectionNotifier({
     store: openCapabilityStore({ root, platform: 'darwin', liveness: createStubLiveness() }),
   })
-  assert.equal(restarted.has(SESSION), true)
+  assert.equal(restarted.has(SESSION), false) // a cold diagnostic only reports observed obligations
   assert.deepEqual(await restarted.pending(SESSION), { added: [], removed: ['beta', 'mcp-a'], revision: 1 })
   // The notice unit is its OWN record: the accepted selection revision is not
   // touched by notice bookkeeping (the client's CAS token stays valid).
@@ -643,6 +643,47 @@ test('notice pin A (fixed in 5.3): the queued notice of a durably accepted Apply
 })
 
 // --- durable-pending-notice group 3: engine hook + durability (RED pre-fix) ---
+
+test('a request started at provider invalidation waits for its own slow notice, not another session', async t => {
+  const entered = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  const fs = createNodeFs()
+  const { store } = await fixture(t, { storeOptions: { fs: {
+    ...fs,
+    async rename(from, to) {
+      if (to.endsWith(join(SESSION, 'notice.json'))) {
+        entered.resolve()
+        await resume.promise
+      }
+      return fs.rename(from, to)
+    },
+  } } })
+  const notifier = createSelectionNotifier({ store })
+  const messages = []
+  let delivery, delivered = false
+  const inventory = async () => ({ complete: true, candidates: [candidateOf(alpha)] })
+  const provider = createSkillSelectionProvider({ inventory, readSelection: async () => [], control: {
+    invalidate() {
+      delivery ??= notifier.deliver(SESSION, messages).then(outcome => { delivered = true; return outcome })
+    },
+  } })
+  const engine = createApplyEngine({
+    store, provider, inventory, locateSession: session => ({ sessionId: session.id }),
+    ...applyEngineHooks({ ctx: { get() {}, emit() {} }, lifecycle: null, notifier }),
+  })
+  const apply = engine.apply(auth, request())
+  assert.equal(await Promise.race([entered.promise.then(() => 'writing'), apply.then(() => 'responded')]), 'writing')
+  try {
+    assert.equal(engine.fence.admit(SESSION), true)
+    assert.ok(delivery)
+    assert.equal((await engine.apply({ id: 'other' }, request())).status, 'applied')
+    assert.equal(delivered, false)
+    assert.deepEqual(messages, [])
+  } finally { resume.resolve() }
+  assert.equal((await apply).status, 'applied')
+  assert.equal(await delivery, 'delivered')
+  assert.match(messages[0].content[0].text, /Added: alpha/)
+})
 
 test('a delayed notification failure degrades only the response, not synchronous revocation or publication', async t => {
   const entered = Promise.withResolvers()

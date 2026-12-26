@@ -543,7 +543,7 @@ test('recovery-published from a fence lost after the commit computes the notice 
 test('notice pin B (fixed in 5.3): a duplicate replay after a restart delivers the durable notice and queues no second one', async t => {
   let notifier = null
   const { root, store, engine } = await fixture(t, {
-    engineOptions: { onAccepted: (sessionId, delta, info) => notifier.queueSync(sessionId, delta, info) },
+    engineOptions: { onAccepted: (sessionId, delta, info) => notifier.queue(sessionId, delta, info) },
   })
   notifier = createSelectionNotifier({ store })
   const first = await engine.apply(auth, request())
@@ -561,7 +561,7 @@ test('notice pin B (fixed in 5.3): a duplicate replay after a restart delivers t
     locateSession: async session => session?.id === SESSION ? { sessionId: SESSION, cwd: '/server-workspace' } : null,
     inventory: async () => ({ complete: true, candidates: [alpha, beta].map(candidateOf) }),
     provider: { acceptSelection: () => ({ accepted: true, conflicts: [] }) },
-    onAccepted: (sessionId, delta, info) => restarted.queueSync(sessionId, delta, info),
+    onAccepted: (sessionId, delta, info) => restarted.queue(sessionId, delta, info),
   })
   const replay = await replayed.apply(auth, request())
   assert.equal(replay.status, 'duplicate')
@@ -585,7 +585,7 @@ function noticeEngine(store, notifier) {
     locateSession: async session => session?.id === SESSION ? { sessionId: SESSION, cwd: '/server-workspace' } : null,
     inventory: async () => ({ complete: true, candidates: [alpha, beta].map(candidateOf) }),
     provider: { acceptSelection: () => ({ accepted: true, conflicts: [] }) },
-    onAccepted: (sessionId, delta, info) => notifier.queueSync(sessionId, delta, info),
+    onAccepted: (sessionId, delta, info) => notifier.queue(sessionId, delta, info),
   })
 }
 

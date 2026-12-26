@@ -733,7 +733,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
       /** Shared Apply entry (group 12 manager UI commits here). */
       applySelection: (session, request, options) => engineFor().apply(session, request, options),
       mcpOperations,
-      /** 12.4 diagnostics: whether a removal notice is queued for a session. */
+      /** 12.4 diagnostics: whether the local mirror has a queued notice. */
       hasPendingNotification: sessionId => notifier.has(sessionId),
     }
     mounted.set(ctx, face)
@@ -829,9 +829,9 @@ function syncMcpSession(ctx, sessionId, connectorsGate) {
  * (the manager reads the Apply response from its own call), and the wiring
  * pin says so explicitly. The notice hook queues the DURABLE obligation
  * (durable-pending-notice D2): `onAccepted` receives the accepted revision and
- * `queueSync` throws on a failed write, which the engine degrades — never an
+ * `queue` rejects on a failed write, which the engine degrades — never an
  * exception into the Apply result.
- * @param {{ ctx: any, lifecycle: any, connectorsGate?: { notifyChange: () => void }, audit?: (session: { id?: string } | null, type: string, data?: unknown) => void, notifier: { queueSync(sessionId: string, delta: { added: string[], removed: string[] }, info?: { revision?: number }): unknown } }} deps
+ * @param {{ ctx: any, lifecycle: any, connectorsGate?: { notifyChange: () => void }, audit?: (session: { id?: string } | null, type: string, data?: unknown) => void, notifier: { queue(sessionId: string, delta: { added: string[], removed: string[] }, info?: { revision?: number }): Promise<unknown> } }} deps
  */
 export function applyEngineHooks({ ctx, lifecycle, notifier, connectorsGate, audit = createAudit(ctx) }) {
   return {
@@ -850,7 +850,7 @@ export function applyEngineHooks({ ctx, lifecycle, notifier, connectorsGate, aud
       // engine's existing snapshot-publication-degraded semantics.
       syncMcpSession(ctx, sessionId, connectorsGate)
     },
-    onAccepted: (sessionId, delta, info) => notifier.queueSync(sessionId, delta, info),
+    onAccepted: (sessionId, delta, info) => notifier.queue(sessionId, delta, info),
     // The Apply-path convergence emission (5.2 parity with agent/created):
     // an accepted Apply re-emits the preset invalidation event so every
     // connected client drops cached capability state and refetches —

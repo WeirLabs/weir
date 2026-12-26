@@ -4,9 +4,6 @@
 // (a restarted host process) beside it — the guarantee is "the obligation
 // outlives the process that queued it", so a same-instance round trip proves
 // nothing.
-//
-// The pins are RED on the pre-change code: there is no durable queue, so
-// `queueSync`/`pending`/`clearDelivered` do not exist and nothing reaches disk.
 import { test, expect, storePlatformSkip } from './helpers.js'
 import assert from 'node:assert/strict'
 import { mkdtemp, readFile, realpath, rm, writeFile, mkdir } from 'node:fs/promises'
@@ -37,7 +34,7 @@ async function fixture(t) {
     assert.ok(root.startsWith(join(base, 'weir-notice-durable-')))
     await rm(root, { recursive: true, force: true })
   })
-  const store = openCapabilityStore({ root, platform: 'darwin', liveness: createStubLiveness() })
+  const store = openCapabilityStore({ root, platform: 'darwin', liveness: createStubLiveness(), deadlineMs: 50 })
   const emitted = []
   const audit = createAudit({ emit: (type, record) => emitted.push({ type, record }) })
   const open = () => openCapabilityStore({ root, platform: 'darwin', liveness: createStubLiveness() })
@@ -57,7 +54,7 @@ const noticeAudits = emitted => emitted.filter(entry => entry.type === `weir/${A
 
 test('2.1 a queued delta is durable: a fresh module instance over the same root reports the obligation', { skip }, async t => {
   const { store, notifier, restart } = await fixture(t)
-  notifier().queueSync(SESSION, { added: ['alpha', 'beta'], removed: [] })
+  await notifier().queue(SESSION, { added: ['alpha', 'beta'], removed: [] })
 
   // The record itself: a normal store unit under sessions/<id>/notice.json.
   const record = await store.read(unit)
@@ -75,28 +72,28 @@ test('2.1 a queued delta is durable: a fresh module instance over the same root 
 
 test('2.2 coalescing holds against the durable pending, including across a restart', { skip }, async t => {
   const { notifier, restart } = await fixture(t)
-  notifier().queueSync(SESSION, { added: ['x', 'y'], removed: [] })
+  await notifier().queue(SESSION, { added: ['x', 'y'], removed: [] })
   // A restarted process continues the same obligation instead of starting over.
   const restarted = restart()
-  restarted.queueSync(SESSION, { added: [], removed: ['x'] })
+  await restarted.queue(SESSION, { added: [], removed: ['x'] })
   // x was added then removed before the next request: net zero, out of both sets.
   expect(await restarted.pending(SESSION)).toEqual({ added: ['y'], removed: [], revision: 2 })
   // Re-queueing the same delta is a no-op — no new revision, no double announce.
-  restarted.queueSync(SESSION, { added: ['y'], removed: [] })
+  await restarted.queue(SESSION, { added: ['y'], removed: [] })
   expect(await restarted.pending(SESSION)).toEqual({ added: ['y'], removed: [], revision: 2 })
   // The last name nets out too: nothing is owed any more.
-  restarted.queueSync(SESSION, { added: [], removed: ['y'] })
+  await restarted.queue(SESSION, { added: [], removed: ['y'] })
   expect(await restarted.pending(SESSION)).toBeNull()
   expect(restarted.has(SESSION)).toBe(false)
   // Sessions are independent units.
-  restarted.queueSync(OTHER, { added: ['other'], removed: [] })
+  await restarted.queue(OTHER, { added: ['other'], removed: [] })
   expect(await restarted.pending(OTHER)).toEqual({ added: ['other'], removed: [], revision: 1 })
 })
 
 test('2.3 clear-on-delivery: the obligation outlives an unsent notice and is subtracted once delivered', { skip }, async t => {
   const { store, notifier, restart } = await fixture(t)
   const n = notifier()
-  n.queueSync(SESSION, { added: ['a'], removed: ['b'] })
+  await n.queue(SESSION, { added: ['a'], removed: ['b'] })
   // Reading is not delivering: the obligation is still there afterwards.
   const pending = await n.pending(SESSION)
   expect(pending.added).toEqual(['a'])
@@ -121,13 +118,13 @@ test('2.3 clear-on-delivery: the obligation outlives an unsent notice and is sub
 test('2.4 a lost clear race subtracts only the delivered names and leaves the concurrent delta pending', { skip }, async t => {
   const { notifier, restart } = await fixture(t)
   const n = notifier()
-  n.queueSync(SESSION, { added: ['alpha'], removed: [] })
+  await n.queue(SESSION, { added: ['alpha'], removed: [] })
   // The delivery read: revision 1, alpha owed.
   const delivered = await n.pending(SESSION)
   expect(delivered.revision).toBe(1)
   // Between the read and the clear CAS, another Apply merges its delta.
   const concurrent = restart()
-  concurrent.queueSync(SESSION, { added: ['beta'], removed: [] })
+  await concurrent.queue(SESSION, { added: ['beta'], removed: [] })
   expect(await concurrent.pending(SESSION)).toEqual({ added: ['alpha', 'beta'], removed: [], revision: 2 })
 
   // The clear CASes on the revision it read (1): it loses once, re-reads, and
@@ -139,7 +136,7 @@ test('2.4 a lost clear race subtracts only the delivered names and leaves the co
 
 test('2.4b a second consecutive clear conflict leaves the obligation intact (a repeat, never a loss)', { skip }, async t => {
   const { store, notifier } = await fixture(t)
-  notifier().queueSync(SESSION, { added: ['beta'], removed: [] })
+  await notifier().queue(SESSION, { added: ['beta'], removed: [] })
   // A store whose CAS can never win: both the attempt and its one retry conflict.
   let attempts = 0
   const contested = { ...store, commit: async () => { attempts += 1; return { status: 'revision-conflict', revision: 99 } } }
@@ -156,14 +153,14 @@ test('2.4b a second consecutive clear conflict leaves the obligation intact (a r
 test('2.5 fail-closed: a locked unit throws on queue, a corrupt unit is never rewritten or turned into a notice', { skip }, async t => {
   const { root, store, emitted, notifier } = await fixture(t)
   await mkdir(join(root, 'sessions', SESSION), { recursive: true })
-  // A live sync lock (the holder exists, so the lock is not reclaimable).
+  // A live lock (the holder exists, so the lock is not reclaimable).
   await writeFile(join(root, 'sessions', SESSION, 'notice.lock'), JSON.stringify({
     schemaVersion: 1, ownerToken: 'feedfacefeedface', pid: process.pid, host: hostname(),
     startIdentity: { osStart: null, bootNonce: 'sync-capture' }, acquiredAt: Date.now(), leaseUntil: Date.now() + 60_000,
   }))
   // The queue write FAILS LOUDLY so the engine can degrade the response; it must
   // never be mistaken for a successful queue.
-  assert.throws(() => notifier().queueSync(SESSION, { added: ['alpha'], removed: [] }), /locked/)
+  await assert.rejects(notifier().queue(SESSION, { added: ['alpha'], removed: [] }), /locked/)
   expect(noticeAudits(emitted).at(-1).outcome).toBe('queue-failed')
   expect(noticeAudits(emitted).at(-1).status).toBe('locked')
   // A delivery attempt against the locked unit delivers nothing, deletes nothing.
@@ -177,15 +174,26 @@ test('2.5 fail-closed: a locked unit throws on queue, a corrupt unit is never re
   expect(await notifier().deliver(SESSION, messages)).toBe('unreadable')
   expect(messages).toHaveLength(0)
   expect(await readFile(noticePath(root), 'utf8')).toBe('{')
-  assert.throws(() => notifier().queueSync(SESSION, { added: ['alpha'], removed: [] }), /corrupt/)
+  await assert.rejects(notifier().queue(SESSION, { added: ['alpha'], removed: [] }), /corrupt/)
   expect(await readFile(noticePath(root), 'utf8')).toBe('{')
   expect(noticeAudits(emitted).at(-1).outcome).toBe('queue-failed')
   expect(noticeAudits(emitted).at(-1).status).toBe('corrupt')
 
   // An unsupported store has no durable queue — and no silent in-memory fallback.
   const unsupported = createSelectionNotifier({ store: openCapabilityStore({ root, platform: 'freebsd', liveness: createStubLiveness() }) })
-  assert.throws(() => unsupported.queueSync(SESSION, { added: ['alpha'], removed: [] }), /unsupported/)
+  await assert.rejects(unsupported.queue(SESSION, { added: ['alpha'], removed: [] }), /unsupported/)
   expect(unsupported.has(SESSION)).toBe(false)
   expect(await unsupported.pending(SESSION)).toBeNull()
   void store
+})
+
+test('concurrent requests inject one durable notice only once', { skip }, async t => {
+  const { notifier, restart } = await fixture(t)
+  const n = notifier()
+  await n.queue(SESSION, { added: ['alpha'] })
+  const first = [], second = []
+  assert.deepEqual(await Promise.all([n.deliver(SESSION, first), n.deliver(SESSION, second)]), ['delivered', 'absent'])
+  assert.equal(first.length, 1)
+  assert.equal(second.length, 0)
+  assert.equal(await restart().pending(SESSION), null)
 })

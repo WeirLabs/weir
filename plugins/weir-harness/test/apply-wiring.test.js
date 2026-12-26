@@ -190,7 +190,7 @@ test('live visibility: committed Apply enable/disable syncs only the current ses
     locateSession: () => ({ sessionId: SESSION, cwd: '/server-workspace', presetId: 'weir' }),
     inventory: async () => ({ complete: true, candidates: [] }),
     provider: { acceptSelection: () => ({ accepted: true, conflicts: [] }) },
-    ...applyEngineHooks({ ctx, lifecycle, notifier: { queueSync() {} }, audit() {} }),
+    ...applyEngineHooks({ ctx, lifecycle, notifier: createSelectionNotifier({ store }), audit() {} }),
   })
 
   const enabled = await engine.apply(auth, { requestId: 'live-enable', expectedRevision: 0, selection: { skills: [], mcpServers: ['docs'] }, unresolved: [] })
@@ -243,7 +243,7 @@ test('live visibility: receipt recovery syncs after lifecycle publication and be
     locateSession: () => ({ sessionId: SESSION, cwd: '/server-workspace', presetId: 'weir' }),
     inventory: async () => ({ complete: true, candidates: [] }),
     provider: { acceptSelection: () => { order.push('provider'); return { accepted: true, conflicts: [] } } },
-    ...applyEngineHooks({ ctx, lifecycle, notifier: { queueSync() {} }, audit() {} }),
+    ...applyEngineHooks({ ctx, lifecycle, notifier: createSelectionNotifier({ store }), audit() {} }),
   })
 
   const pending = await engine.apply(auth, { requestId: 'live-recovery', expectedRevision: 0, selection: { skills: [], mcpServers: ['docs'] }, unresolved: [] })
@@ -272,7 +272,7 @@ test('live visibility: a sync failure keeps durable Apply acceptance and uses sn
     locateSession: () => ({ sessionId: SESSION, cwd: '/server-workspace', presetId: 'weir' }),
     inventory: async () => ({ complete: true, candidates: [] }),
     provider: { acceptSelection: () => { providerPublications++; return { accepted: true, conflicts: [] } } },
-    ...applyEngineHooks({ ctx, lifecycle, notifier: { queueSync() {} }, audit() {} }),
+    ...applyEngineHooks({ ctx, lifecycle, notifier: createSelectionNotifier({ store }), audit() {} }),
   })
   const result = await engine.apply(auth, { requestId: 'live-degraded', expectedRevision: 0, selection: { skills: [], mcpServers: ['docs'] }, unresolved: [] })
   expect(result.status).toBe('applied')
@@ -325,7 +325,7 @@ test('3.4 delivery seam: a pre-seeded obligation is injected once and cleared af
     // The obligation is pre-seeded exactly where the plugin's store resolves it.
     const store = openCapabilityStore({ root: join(root, 'weir', 'profiles', 'it', 'capabilities'), platform: 'darwin', liveness: createStubLiveness() })
     const notice = { kind: 'notice', sessionId: 'sess-deliver' }
-    assert.equal(store.commitSync(notice, 0, () => ({ added: ['alpha'], removed: ['beta'] })).status, 'committed')
+    assert.equal((await store.commit(notice, 0, () => ({ added: ['alpha'], removed: ['beta'] }))).status, 'committed')
     const stillPending = () => store.read(notice).then(record => record.payload)
 
     // A throwing push leaves the obligation pending (deliver-then-clear).

@@ -50,9 +50,9 @@ test('12.4 the advisory template states the change, the not-a-user-message mark,
 test('12.4 the notifier queues, merges and clears exactly once per session (durable)', { skip: storePlatformSkip }, async t => {
   const { store, reopen } = await noticeStore(t)
   const notifier = createSelectionNotifier({ store })
-  notifier.queueSync('s1', { added: ['a'] })
-  notifier.queueSync('s1', { removed: ['b'] })
-  notifier.queueSync('s2', { added: ['x'] })
+  await notifier.queue('s1', { added: ['a'] })
+  await notifier.queue('s1', { removed: ['b'] })
+  await notifier.queue('s2', { added: ['x'] })
   expect(notifier.has('s1')).toBe(true)
   // A restarted process reports the same obligation…
   const restarted = createSelectionNotifier({ store: reopen() })
