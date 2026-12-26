@@ -74,7 +74,7 @@ export function installBlackboardPersistenceProbe(ctx, tap) {
         const side = owner.target + '_bb'
         const before = readFileSync(side)
         let productRefused = false
-        try { await createBlackboardStorage({ home }).transact(owner.id, undefined, () => { throw new Error('must not reach candidate') }) } catch (error) { productRefused = /log unavailable/.test(String(error)) }
+        try { await createBlackboardStorage({ home, name: ctx.get('profileContext').name }).transact(owner.id, undefined, () => { throw new Error('must not reach candidate') }) } catch (error) { productRefused = /log unavailable/.test(String(error)) }
         const sidecarPreserved = readFileSync(side).equals(before)
         const second = await persistence.stat(owner.id)
         let ownerProcessAlive = true
