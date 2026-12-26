@@ -1,7 +1,7 @@
 import { describe, expect, it } from './helpers.js'
 import { PassThrough } from 'node:stream'
 import { apply, errorResponse, lspStatusFor, probeVersion, runInstall } from '../src/lsp/admin.js'
-import { jsonResponse, readJsonBody } from '../src/shared/http-json.js'
+import { jsonResponse } from '../src/shared/http-json.js'
 import { DEFAULT_SERVERS, displayInstallCommand, installSpecFor } from '../src/lsp/registry.js'
 import { augmentedPath, npmGlobalPrefix } from '../src/process/index.js'
 import { spawnArgv } from '../src/process/index.js'
@@ -58,11 +58,45 @@ function fakeSubprocess({ present = ['npm'], versions = {} } = {}) {
 }
 
 function fakeRequest(body) {
-  return {
-    json: async () => body,
-  }
+  return new Request('https://example.invalid/', { method: 'POST', body: JSON.stringify(body) })
 }
 
+it('unmount during installer discovery cannot launch a late installation', async () => {
+  const gate = Promise.withResolvers(), started = Promise.withResolvers(), endpoints = []
+  const subprocess = fakeSubprocess()
+  subprocess.resolveExecutable = () => { started.resolve(); return gate.promise }
+  const off = apply({ connection: { fetch: { register: route => endpoints.push(route) } }, subprocess }, { dirs: [] })
+  const response = endpoints[1].fetch(fakeRequest({ family: 'typescript' }))
+  await started.promise
+  off()
+  expect((await response).ok).toBe(false)
+  gate.resolve('/mock/npm')
+  await new Promise(resolve => setImmediate(resolve))
+  expect(subprocess.spawns).toHaveLength(0)
+})
+
+it('aborting an installation terminates its child and stops collecting output', async () => {
+  const endpoints = [], subprocess = fakeSubprocess(), controller = new AbortController()
+  const off = apply({ connection: { fetch: { register: route => endpoints.push(route) } }, subprocess }, { dirs: [] })
+  const response = endpoints[1].fetch(new Request(fakeRequest({ family: 'typescript' }), { signal: controller.signal }))
+  await new Promise(resolve => setImmediate(resolve))
+  controller.abort()
+  expect((await response).ok).toBe(false)
+  expect(subprocess.spawns[0].terminated).toBe(1)
+  expect(subprocess.spawns[0].stdout.listenerCount('data')).toBe(0)
+  off()
+})
+
+it('oversized installer output cannot yield successful HTTP results', async () => {
+  const endpoints = [], subprocess = fakeSubprocess()
+  const off = apply({ connection: { fetch: { register: route => endpoints.push(route) } }, subprocess }, { dirs: [] })
+  const response = endpoints[1].fetch(fakeRequest({ family: 'typescript' }))
+  await new Promise(resolve => setImmediate(resolve))
+  subprocess.spawns[0].finish(0, ['x'.repeat(512 * 1024)])
+  expect((await response).ok).toBe(false)
+  expect(subprocess.spawns[0].terminated).toBe(1)
+  off()
+})
 describe('lsp admin pure logic', () => {
   it('lspStatusFor reports installed/missing per family with versions', async () => {
     const subprocess = fakeSubprocess({ present: ['typescript-language-server', 'gopls'] })
@@ -182,11 +216,6 @@ describe('lsp admin pure logic', () => {
     expect(result.timedOut).toBe(true)
     expect(result.exitCode).toBe(null)
     expect(subprocess.spawns[0].terminated).toBe(1)
-  })
-
-  it('readJsonBody parses json requests and rejects garbage', async () => {
-    expect(await readJsonBody(fakeRequest({ family: 'lua' }))).toEqual({ family: 'lua' })
-    expect(await readJsonBody(fakeRequest(null))).toBe(null)
   })
 
   it('jsonResponse and errorResponse carry the wire shape', () => {

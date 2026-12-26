@@ -5,7 +5,7 @@
 // without them (headless).
 import { buildRegistry, displayInstallCommand, installSpecFor, languageIdsForFamily, serverForPlatform } from './registry.js'
 import { npmGlobalPrefix, resolveExecutable as extendedResolveExecutable, runBounded, spawnArgv } from '../process/index.js'
-import { jsonResponse, readJsonBody } from '../shared/http-json.js'
+import { adminRoutes, jsonResponse } from '../shared/http-json.js'
 
 const name = 'weir-lsp-admin'
 const inject = []
@@ -28,13 +28,60 @@ export function looksLikeVersion(line) {
   return true
 }
 
+// The process helper owns the execution deadline. Keep admission until the
+// actual child settles, even if cancellation already released the HTTP caller.
+const active = { probe: 0, install: 0 }
+function adminProcess(subprocess, kind, signal) {
+  return { spawn(spec) {
+    signal?.throwIfAborted()
+    if (active[kind] >= 8) throw new Error('LSP management busy')
+    const child = subprocess.spawn(spec)
+    active[kind]++
+    let stopped = false
+    const streams = [child.stdout, child.stderr].filter(Boolean)
+    const listeners = []
+    function cleanup() {
+      signal?.removeEventListener('abort', stop)
+      for (const [stream, listener] of listeners.splice(0)) stream.off('data', listener)
+      for (const stream of streams) stream.off('error', stop)
+    }
+    let rejectStop
+    const cancelled = new Promise((_, reject) => { rejectStop = reject })
+    function stop() {
+      if (stopped) return
+      stopped = true
+      cleanup()
+      rejectStop(new Error('LSP command interrupted; check current status'))
+      try { Promise.resolve(child.terminate?.()).catch(() => {}) } catch { /* best effort */ }
+    }
+    const done = Promise.resolve(child.done).finally(() => { active[kind]--; cleanup() })
+    for (const stream of streams) stream.on('error', stop)
+    signal?.addEventListener('abort', stop, { once: true })
+    if (signal?.aborted) stop()
+    let bytes = 256 * 1024, chunks = 4096
+    function output(stream) {
+      return stream && { on(event, listener) {
+        if (stopped) return
+        function consume(chunk) {
+          bytes -= typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.byteLength
+          if (bytes < 0 || --chunks < 0) return stop()
+          listener(chunk)
+        }
+        listeners.push([stream, consume])
+        stream.on(event, consume)
+      } }
+    }
+    return { stdout: output(child.stdout), stderr: output(child.stderr), done: Promise.race([done, cancelled]), terminate: stop }
+  } }
+}
 /** First plausible version line of `<executable> <versionArgs>` within the timeout. */
-export async function probeVersion(subprocess, executable, args = ['--version'], timeoutMs = VERSION_PROBE_TIMEOUT_MS) {
+export async function probeVersion(subprocess, executable, args = ['--version'], timeoutMs = VERSION_PROBE_TIMEOUT_MS, signal = undefined) {
   if (!Array.isArray(args) || args.length === 0) return null
   // unref: false — this settle is pinned to restore the host Timeout count
   // synchronously (lsp-admin-probe.test.js); a fired unref'd timer lingers
   // in getActiveResourcesInfo past the settle microtask (Node 24).
-  const { output } = await runBounded(subprocess, { argv: spawnArgv(executable, args), timeoutMs, unref: false })
+  const { output, timedOut } = await runBounded(adminProcess(subprocess, 'probe', signal), { argv: spawnArgv(executable, args), timeoutMs, unref: false })
+  if (timedOut) return null
   const first = output.split('\n').map((line) => line.trim()).find(looksLikeVersion)
   return first ?? null
 }
@@ -51,15 +98,17 @@ export async function lspStatusFor(registry, subprocess, options = {}) {
   const platform = options.platform ?? process.platform
   const servers = []
   for (const [family, entry] of Object.entries(registry)) {
+    options.signal?.throwIfAborted()
     const resolved = serverForPlatform(entry, platform)
     let installed = false
     let version = null
     try {
       const executable = await extendedResolveExecutable(subprocess, resolved.command, dirs)
+      options.signal?.throwIfAborted()
       installed = Boolean(executable)
       if (executable) {
         try {
-          version = await probeVersion(subprocess, executable, resolved.versionArgs ?? ['--version'], probeTimeoutMs)
+          version = await probeVersion(subprocess, executable, resolved.versionArgs ?? ['--version'], probeTimeoutMs, options.signal)
         } catch {
           version = null
         }
@@ -67,6 +116,7 @@ export async function lspStatusFor(registry, subprocess, options = {}) {
     } catch {
       // unresolvable command = not installed
     }
+    options.signal?.throwIfAborted()
     let installerAvailable = false
     const installerSpec = installSpecFor(resolved, platform)
     if (installerSpec) {
@@ -97,13 +147,14 @@ export async function lspStatusFor(registry, subprocess, options = {}) {
  * installer binary. `dirs` overrides the extra bin-directory scan (tests);
  * `platform` selects the family's platform row and its install spec (D2).
  */
-export async function runInstall(registry, subprocess, family, timeoutMs = DEFAULT_INSTALL_TIMEOUT_MS, dirs = undefined, platform = process.platform) {
+export async function runInstall(registry, subprocess, family, timeoutMs = DEFAULT_INSTALL_TIMEOUT_MS, dirs = undefined, platform = process.platform, signal = undefined) {
   const entry = registry[family]
   if (!entry) throw new Error(`lsp: unknown language family '${family}'`)
   const resolved = serverForPlatform(entry, platform)
   const spec = installSpecFor(resolved, platform)
   if (!spec) throw new Error(`lsp: no installer for '${family}' on this platform — ${resolved.installHint ?? 'see the install hint'}`)
   const executable = await extendedResolveExecutable(subprocess, spec.command, dirs).catch(() => undefined)
+  signal?.throwIfAborted()
   if (!executable) throw new Error(`lsp: installer '${spec.command}' not found on PATH — install it first`)
   // npm installs pin a user-writable prefix: the resolved npm may belong to
   // a root-owned global prefix (/usr/local — EACCES on install).
@@ -115,8 +166,8 @@ export async function runInstall(registry, subprocess, family, timeoutMs = DEFAU
     : (spec.args ?? [])
   // unref: true — an install promise nothing awaits must not pin the host
   // event loop for the whole deadline window (the doc :64 contract).
-  const { output, exitCode, timedOut } = await runBounded(subprocess, { argv: spawnArgv(executable, prefixArgs), timeoutMs, unref: true })
-  return { output: output.slice(-8000), exitCode, timedOut }
+  const { output, exitCode, timedOut } = await runBounded(adminProcess(subprocess, 'install', signal), { argv: spawnArgv(executable, prefixArgs), timeoutMs, unref: true })
+  return { output: output.length > 8000 ? '[truncated]\n' + output.slice(-7988) : output, exitCode, timedOut }
 }
 
 /**
@@ -141,47 +192,25 @@ export function registerLspAdminEndpoints(ctx, options = {}) {
   const registryProvider = typeof options.registry === 'function' ? options.registry : () => buildRegistry()
   const installTimeoutMs = options.installTimeoutMs ?? DEFAULT_INSTALL_TIMEOUT_MS
   const dirs = options.dirs ?? undefined
-  const disposers = []
-  disposers.push(
-    connection.fetch.register({
-      path: '/api/weir-lsp/status',
-      methods: ['POST'],
-      requestBody: 'buffered',
-      fetch: async () => {
-        try {
-          const servers = await lspStatusFor(registryProvider(), subprocess, { dirs })
-          return jsonResponse({ ok: true, value: { servers } })
-        } catch (error) {
-          return errorResponse(error instanceof Error ? error.message : String(error), 500)
-        }
-      },
-    }),
-  )
-  disposers.push(
-    connection.fetch.register({
-      path: '/api/weir-lsp/install',
-      methods: ['POST'],
-      requestBody: 'buffered',
-      fetch: async (request) => {
-        const body = await readJsonBody(request)
-        if (!body || typeof body.family !== 'string') return errorResponse('body needs { family }')
-        try {
-          const result = await runInstall(registryProvider(), subprocess, body.family, installTimeoutMs, dirs)
-          return jsonResponse({ ok: true, value: result })
-        } catch (error) {
-          return errorResponse(error instanceof Error ? error.message : String(error), 400)
-        }
-      },
-    }),
-  )
-  let disposed = false
-  return () => {
-    if (disposed) return
-    disposed = true
-    disposers.forEach((dispose) => {
-      if (typeof dispose === 'function') dispose()
-    })
-  }
+  const routes = adminRoutes(connection, 'weir-lsp')
+  routes.post('/api/weir-lsp/status', async (_, signal) => {
+    try {
+      const servers = await lspStatusFor(registryProvider(), subprocess, { dirs, signal })
+      return jsonResponse({ ok: true, value: { servers } })
+    } catch (error) {
+      return errorResponse(error instanceof Error ? error.message : String(error), 500)
+    }
+  }, 120_000)
+  routes.post('/api/weir-lsp/install', async (body, signal) => {
+    if (typeof body?.family !== 'string') return errorResponse('body needs { family }')
+    try {
+      const result = await runInstall(registryProvider(), subprocess, body.family, installTimeoutMs, dirs, process.platform, signal)
+      return jsonResponse({ ok: true, value: result })
+    } catch (error) {
+      return errorResponse(error instanceof Error ? error.message : String(error), 400)
+    }
+  }, installTimeoutMs + 1000)
+  return routes.close
 }
 
 /**

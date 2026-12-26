@@ -162,7 +162,7 @@ describe('permission endpoints', () => {
     }
     return { scope, routes, disposed }
   }
-  const post = (body) => ({ json: async () => body })
+  const post = body => new Request('https://example.invalid/', { method: 'POST', body: JSON.stringify(body) })
 
   it('registers a status and an action route, POST only', () => {
     const { scope, routes } = fakeScope()
@@ -243,11 +243,11 @@ describe('permission endpoints', () => {
     const { scope, routes } = fakeScope()
     const seen = []
     registerNotifyPermissionEndpoints(scope, { platform: 'darwin', execFile: fakeExec().execFile, channel: { pull: async (hold, signal) => { seen.push({ hold, signal }); return null }, ack: () => true } })
-    const signal = new AbortController().signal
-    await routes.get('/api/weir-notify/web/pull').fetch({ json: async () => ({}), signal })
+    const request = post({})
+    await routes.get('/api/weir-notify/web/pull').fetch(request)
     expect(seen).toHaveLength(1)
     expect(seen[0].hold).toBeUndefined()
-    expect(seen[0].signal).toBe(signal)
+    expect(seen[0].signal.aborted).toBe(false)
   })
 
   it('ack forwards the result, reports whether it matched, and rejects a malformed body', async () => {
