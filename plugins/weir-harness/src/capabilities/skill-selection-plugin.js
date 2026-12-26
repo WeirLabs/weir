@@ -136,7 +136,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           if (snapshot.roots.some(row => row.root.scope === 'weir-builtin' && !row.complete)) return snapshot
           return assertBuiltinSkillMigration(snapshot)
         })
-        const office = dependencies.office ?? createOfficeAdapter(ctx.skills, machineId, anchor, delivery)
+        const office = dependencies.office ?? createOfficeAdapter(ctx.skills, machineId, anchor, delivery, control.signal)
         const contexts = new Map()
         inventory = async (options, previous, context = {}) => {
           const key = JSON.stringify([options.scope?.session?.id, options.cwd])

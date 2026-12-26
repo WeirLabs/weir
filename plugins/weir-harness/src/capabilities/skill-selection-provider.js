@@ -106,7 +106,7 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
           // from an office denial placeholder (which never carries it).
           state.grants = new Map(matches.map(candidate => [skillIdentityKey(candidate.identity), candidate]))
           state.officeCurrent = matches.find(row => row.current)?.current
-          const candidates = [...matches.map(({ load, current, ...candidate }) => {
+          const candidates = [...matches.map(({ load, current, reader, ...candidate }) => {
             const view = { ...candidate, provider: SELECTION_PROVIDER, selected: true }
             if (current) issued.set(view, { state, current, selection: state.selected })
             return view
@@ -190,8 +190,11 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
         }
         const context = contextFor(state, until)
         if (options.signal) context.signal = AbortSignal.any([context.signal, options.signal])
+        const authorized = current.reader?.(options.scope)
+        if (authorized && !authorized()) return undefined
         const loaded = await current.load(options, context)
         if (!loaded || loaded.name !== current.name || epoch !== state.epoch || disposed || context.signal.aborted || !active(options.scope)) return undefined
+        if (authorized && !authorized()) return undefined
         return { ...loaded, provider: SELECTION_PROVIDER }
       } catch (error) {
         if (epoch !== state.epoch || disposed || options.signal?.aborted || !active(options.scope)) return undefined

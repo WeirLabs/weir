@@ -104,6 +104,18 @@ test('a cached Office candidate cannot load after discovery silently becomes inc
   assert.equal(await office.load({}), undefined)
 })
 
+test('Office requires the same complete listing after the upstream read', async t => {
+  for (const complete of [false, true]) {
+    const { adapter, upstream, raw } = await fixture(t)
+    const [office] = (await adapter({})).candidates
+    const get = upstream.get
+    upstream.get = async () => {
+      upstream.list = async () => ({ complete, candidates: [complete ? { ...raw, description: 'changed' } : raw] })
+      return get()
+    }
+    assert.equal(Boolean(await office.load({})), false)
+  }
+})
 test('an aborted upstream get stops waiting and cannot return a late body', async t => {
   const { adapter, upstream } = await fixture(t)
   const [office] = (await adapter({})).candidates
@@ -140,7 +152,7 @@ test('hung Office queries keep their slots after cancellation and reject excess 
   await assert.rejects(adapter({}), /busy/)
 })
 
-test('only delivered Office from the current selection lifts both gates', async t => {
+async function mounted(t) {
   const { adapter, root, anchor, providers } = await fixture(t)
   const roots = await resolveSkillRoots({ customSkillDirs: [root], includeDefaultRoots: false })
   const custom = (await discoverSkillInventory({ roots, machineId: 'machine' })).candidates[0].identity
@@ -161,10 +173,11 @@ test('only delivered Office from the current selection lifts both gates', async 
   let command
   const services = { profileContext: profile, commands: { register(def) { command = def.handler } },
     agents: { get: () => agent, list: () => [agent, sibling] }, tools: { guard(fn) { guard = fn } } }
+  const mount = new AbortController()
   const ctx = {
     get: key => services[key],
     effect: run => run(),
-    skills: { layers: { global: { providers } }, registerProvider(create) { provider = create({ invalidate: () => emit('skills/change') }) } },
+    skills: { layers: { global: { providers } }, registerProvider(create) { provider = create({ signal: mount.signal, invalidate: () => emit('skills/change') }) } },
     on(event, handler) {
       if (!handlers.has(event)) handlers.set(event, [])
       handlers.get(event).push(handler)
@@ -202,6 +215,37 @@ test('only delivered Office from the current selection lifts both gates', async 
     assert.ok(result.value.content)
     return (override = {}) => emit('tools/result', exec, { ...result, ...override })
   }
+  return { mount, agent, services, providers, load, checkAccess, handlers, emit, signal, root, command, provider, lookup, apply, official, custom, masks, execute }
+}
+
+test('a reader losing its live Agent during Office get receives no body', async t => {
+  const { providers, services, agent, load, checkAccess } = await mounted(t)
+  const upstream = providers.get('dsh-office').provider
+  const get = upstream.get
+  for (const owner of [undefined, { ...agent }]) {
+    upstream.get = async () => { services.agents.get = () => owner; return get() }
+    assert.equal(Boolean(await load()), false)
+    assert.equal(services.agents.get(), owner)
+    checkAccess(false)
+    services.agents.get = () => agent
+  }
+})
+
+for (const phase of ['before', 'after']) {
+  test(`provider cancellation ${phase} successful delivery closes both Office gates`, async t => {
+    const { mount, execute, checkAccess } = await mounted(t)
+    const deliver = await execute()
+    if (phase === 'before') mount.abort()
+    deliver()
+    if (phase === 'after') {
+      checkAccess(true)
+      mount.abort()
+    }
+    checkAccess(false)
+  })
+}
+test('only delivered Office from the current selection lifts both gates', async t => {
+  const { agent, services, providers, load, checkAccess, handlers, emit, signal, root, command, provider, lookup, apply, official, custom, masks, execute } = await mounted(t)
   const blocked = await execute()
   blocked({ isError: true })
   blocked()

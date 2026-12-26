@@ -75,6 +75,7 @@ Skill 侧保持**官方形状**：`skills` 注册表留在宿主层，Weir 在�
 - **挂载不抛出**：挂载路径只做同步、不会失败的登记（挂载抛错会让整个预设 broken、所有会话无法创建）；读取／解析失败 fail closed 为「空选择 + 可见错误状态」（`skillSelectionFor(ctx)` 可读出状态供管理器与 Badge 显示原因）。Apply 被接受后调用 `control.invalidate()`（带重入闸门：N 次连续失效与同步 raw→selected 回波只进入一次重枚举，在途枚举不得重发已被撤销的选择）。
 - **组合要求与宿主内置 Office 门控（DSH 0.3）**：宿主层 `skill-filesystem` 与 `tool-skill` 由 Weir patch 行显式 `disabled: true`，避免工作区技能进入全局层或预设模型目录被删除。预设不另挂 `skill-filesystem`。旧 `office-docx`／`office-pptx`／`office-xlsx` 已退役，不自动替换为 `office`。未选时以不可调用的同名条目遮蔽宿主技能。
 - **先选中，再加载**：[Office 适配器](../../plugins/weir-harness/src/capabilities/skill-office-adapter.js) 只认当前宿主全局 `dsh-office` 的原始完整清单。以 `profileContext.installAnchor` 核实安装包与配套 `dsh-skill-office` 资产，核对资源根、名称和实际返回的正文，保留原加载器追加的 Python 环境说明。信任宿主安装锚点及进程内注册机制；不认证插件二进制签名，不防已控制宿主进程的代码。
+- 正文读取前后都要核对当前 Agent、Session 和选择快照。原加载器返回后，在同一加载预算内复查同一登记的清单和安装资产；清单变得不完整、候选不一致或同编号 Agent 已被替换时，不返回旧正文。选择提供者的挂载信号撤销后，已加载和待交付的凭据同时失效，不等处置回调。
 - [选择插件](../../plugins/weir-harness/src/capabilities/skill-selection-plugin.js) 同时限制 `document_render`、`document_convert`、`document_recalculate` 的目录与调用。只在同一 Agent、挂载、选择快照和来源持续有效，且核实本次读取与成功 `skill` 回执或原生 `/office` 消息相符后开放。首次斜杠所在请求可能已生成目录，以下一请求为准。管理预读、历史声明、同名技能、失败或取消不授权。清单与回执正常回查不撤权；撤销后重选、重挂、重开或观察到来源失效均须重新加载。守卫只读内存，不轮询磁盘，不改存档。
 - **内置 Skill 迁移**：bundle 的 `skills` 目录由 provider 枚举并标注为 **Weir 内置**（不沿用宿主 `source:"bundled"` 与 bundled 根 rank 600）；首次运行迁移检查核对当前契约中的 11 个内置 Skill 均被发现，名称／来源标签／rank 与原 `customSkillDirs`（custom／rank 300）语义等价，不等价时 fail closed 并显示原因。`mcp-server-setup` 按同一目录、frontmatter 与英文模板契约纳入；目录变化必须显式评审，不再声称目录字节冻结。
 

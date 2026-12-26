@@ -114,6 +114,10 @@ export function officeDelivery(ctx, snapshot, sync) {
   return {
     preStep,
     changed: () => sync(),
+    reader(agent, source) {
+      const proof = { agent, session: agent.session, snapshot: snapshot(agent), source }
+      return () => valid(agent, proof)
+    },
     read(lookup, source, content) {
       const ticket = calls.getStore()
       if (!ticket || ticket.agent !== lookup.scope || ticket.signal !== lookup.signal) return
@@ -127,13 +131,14 @@ export function officeDelivery(ctx, snapshot, sync) {
     },
   }
 }
-export function createOfficeAdapter(skills, machineId, anchor, delivery = undefined) {
+export function createOfficeAdapter(skills, machineId, anchor, delivery = undefined, mount = undefined) {
   const pool = { active: 0, max: 8 }
   let generation = {}
   function revoke() {
     generation = {}
     delivery?.changed()
   }
+  mount?.addEventListener('abort', revoke, { once: true })
   const budgetFor = (options, context) => ({ owner: context.owner,
     until: Math.min(context.until ?? Infinity, performance.now() + 1500),
     signal: AbortSignal.any([options?.signal, context.signal].filter(Boolean)),
@@ -154,7 +159,7 @@ export function createOfficeAdapter(skills, machineId, anchor, delivery = undefi
     if (typeof providers?.get !== 'function') throw new Error('Office provider registry is unavailable')
     const registration = providers.get('dsh-office')
     const provider = registration?.provider
-    const current = () => epoch === generation && skills.layers.global.providers.get('dsh-office') === registration && registration.provider === provider
+    const current = () => !mount?.aborted && epoch === generation && skills.layers.global.providers.get('dsh-office') === registration && registration.provider === provider
     if (!provider) return { complete: true, candidates: [] }
     const packages = dirname(dirname(anchor))
     const root = join(packages, 'dsh-skill-office/assets')
@@ -176,7 +181,10 @@ export function createOfficeAdapter(skills, machineId, anchor, delivery = undefi
       const identity = createSkillIdentity({ scope: 'custom', root, name: raw.name, opaqueId: officeOpaqueId(machineId, root, raw.name, path) })
       const summary = { name: 'office', provider: 'dsh-office', source: 'bundled', description: raw.description,
         invocation: { modelInvocable: true, userInvocable: true }, resourceBase: { kind: 'directory', path: raw.resourceBase.path } }
-      candidates.push({ ...summary, rank: raw.rank, locator: path, status: 'parsed', path, identity, current,
+      const rank = raw.rank
+      const consistent = row => row && row.rank === rank && row.description === summary.description
+      candidates.push({ ...summary, rank, locator: path, status: 'parsed', path, identity, current,
+        reader: agent => delivery?.reader(agent, { identity, current }) ?? current,
         async load(lookup, context = {}) {
           let value
           try { return value = await load(lookup, context) }
@@ -187,13 +195,15 @@ export function createOfficeAdapter(skills, machineId, anchor, delivery = undefi
         const budget = budgetFor(lookup, context)
         if (!current() || (await verify(budget)).digest !== asset.digest || !current()) return undefined
         const candidate = await list(provider, lookup, budget, path)
-        if (!candidate || !current()) return undefined
+        if (!consistent(candidate) || !current()) return undefined
         const loaded = await limited(pool, budget.until, budget.signal, signal => provider.get(candidate, { ...lookup, signal }))
-        if (!matches(loaded, path)) return undefined
+        if (!current() || !matches(loaded, path) || loaded.description !== summary.description) return undefined
         const { content } = loaded
         if (typeof content !== 'string' || content.length > MAX_FILE || Buffer.byteLength(content) > MAX_FILE ||
           !content.startsWith(suffix, asset.length) || content.length <= asset.length + suffix.length ||
-          hash(content.slice(0, asset.length)) !== asset.digest || (await verify(budget)).digest !== asset.digest) return undefined
+          hash(content.slice(0, asset.length)) !== asset.digest) return undefined
+        const final = await list(provider, lookup, budget, path)
+        if (!consistent(final) || !current() || (await verify(budget)).digest !== asset.digest) return undefined
         check(budget.until, budget.signal)
         if (!current()) return undefined
         delivery?.read(lookup, { identity, current }, content)
