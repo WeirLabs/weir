@@ -74,7 +74,8 @@ export function untrackedCatalogEntries(entries, isTracked, spawnFactOf) {
     if (isTracked(entry.id)) continue
     const lane = spawnFactOf?.(entry.id)?.lane
     if (lane === 'one-shot' || lane === 'continuable') continue
-    untracked.push({ id: entry.id, label: entry.label ?? '', mode: entry.mode })
+    untracked.push({ id: entry.id, label: entry.label ?? '', mode: entry.mode,
+      ...(['running', 'inactive'].includes(entry.activity) ? { activity: entry.activity } : {}) })
   }
   return untracked
 }
@@ -118,6 +119,8 @@ export function createGroupCoordinator(deps, config = {}) {
   }
   /** @type {Map<string, ReturnType<typeof createGroupRecord>>} */
   const groups = new Map()
+  // Attach the suppression to this batch, never to a reusable group name.
+  const suppressSignal = new WeakSet()
   /** Settlement notices observed in the parent log, per member id (ordering gate). */
   const noticesSeen = new Set()
   const pendingSignals = new Map()
@@ -135,6 +138,7 @@ export function createGroupCoordinator(deps, config = {}) {
    * A settled group's name is reusable (a new group, not an insertion).
    */
   function assertGroupAvailable(name) {
+    if (meta?.unavailable) throw new Error('Supervision recovery unavailable; retry later.')
     if (groupLive(name)) {
       throw new Error(`delegate: group "${name}" is already live and does not accept insertion`)
     }
@@ -210,6 +214,10 @@ export function createGroupCoordinator(deps, config = {}) {
         ? null
         : {
             confidence: meta.confidence,
+            ...(meta.unavailable ? { unavailable: true } : {}),
+            ...(meta.incompleteTail ? { incompleteTail: true } : {}),
+            ...(deps.persistenceUncertain?.() ? { persistenceUncertain: true } : {}),
+            ...(deps.persistencePending?.() ? { persistencePending: true } : {}),
             untracked: [...(meta.untracked ?? [])],
             hydrated: meta.hydrated,
           },
@@ -238,26 +246,26 @@ export function createGroupCoordinator(deps, config = {}) {
    * Decide once per sealed batch. A replayed group fact suppresses signaling,
    * not settlement: the fact is written before any delivery, not as a receipt.
    * @param {ReturnType<typeof createGroupRecord> | undefined} entry
-   * @param {{ alreadyRecorded: boolean }} [replay] - omit for live settlement
+   * @param {boolean} [replay] - omit for live settlement
    */
   function settleGroup(entry, replay) {
     if (!entry?.sealed || entry.settled || entry.memberIds.length === 0) return
     if (!entry.memberIds.every((id) => isTerminalStatus(children.get(id)?.status))) return
     entry.settled = true
-    if (replay?.alreadyRecorded) return
-    deps.onFact?.({ kind: 'group-settled', group: entry.name })
+    if (suppressSignal.has(entry)) return
+    const confirmation = deps.onFact?.({ kind: 'group-settled', group: entry.name })
 
     // Only live batches wait for actual terminal notices. A cold batch enters
     // the same queue ready, without consuming (or pretending to have seen) any.
     const missing = new Set(replay ? [] : entry.memberIds.filter(id => !noticesSeen.delete(id)))
-    queueSignal(entry.name, renderGroupSettled(entry.name, entry.memberIds.length), missing)
+    queueSignal(entry.name, renderGroupSettled(entry.name, entry.memberIds.length), missing, confirmation)
   }
 
   /** Preserve same-name order even when an earlier batch needs the fallback. */
-  function queueSignal(name, text, missing) {
+  function queueSignal(name, text, missing, confirmation) {
     const queue = pendingSignals.get(name) ?? []
     pendingSignals.set(name, queue)
-    const delivery = { name, text, missing, ready: missing.size === 0 }
+    const delivery = { name, text, missing, confirmation, ready: missing.size === 0 }
     queue.push(delivery)
     for (const id of missing) pendingByMember.set(id, delivery)
     if (!delivery.ready) deps.schedule(SIGNAL_FALLBACK_MS, () => readySignal(delivery))
@@ -275,8 +283,8 @@ export function createGroupCoordinator(deps, config = {}) {
   function flushSignals(name) {
     const queue = pendingSignals.get(name)
     while (queue?.[0]?.ready) {
-      const { text } = queue.shift()
-      deps.notifyParent?.(text, name)
+      const { text, confirmation } = queue.shift()
+      deps.notifyParent?.(text, name, confirmation)
     }
     if (queue?.length === 0) pendingSignals.delete(name)
   }
@@ -476,7 +484,9 @@ export function createGroupCoordinator(deps, config = {}) {
         memberIds: group.memberIds ?? [],
       }))
     }
-    meta = { confidence: state.confidence ?? 'partial', untracked: state.untracked ?? [], hydrated: true }
+    meta = { unavailable: state.unavailable, incompleteTail: state.incompleteTail,
+      confidence: state.confidence ?? 'partial', untracked: state.untracked ?? [], hydrated: true }
+    if (meta.unavailable) return
     // A catalog orphan has no durable membership yet. Record the synthetic
     // group before its settle facts so a later replay can attach those facts.
     if (state.recoveredGroup) {
@@ -502,7 +512,9 @@ export function createGroupCoordinator(deps, config = {}) {
     for (const group of groups.values()) {
       // Replay already segmented spawn/seal/release by batch, so a same-name
       // fact belongs to this batch only if the replayer kept it.
-      settleGroup(group, { alreadyRecorded: state.persistedGroupSettled?.has(group.name) === true })
+      const unverified = group.memberIds.some(id => state.unverified?.has(id))
+      if (unverified || state.incompleteTail || state.persistedGroupSettled?.has(group.name)) suppressSignal.add(group)
+      if (!unverified || state.persistedGroupSettled?.has(group.name)) settleGroup(group, true)
     }
   }
 
@@ -524,6 +536,7 @@ export function createGroupCoordinator(deps, config = {}) {
     ownsChild,
     memberOf,
     snapshot,
+    observedReports: catalog => deps.observedReports?.(catalog) ?? [],
     untrackedAgainstCatalog,
   }
 }

@@ -32,13 +32,13 @@ test('supervision observers cannot disrupt settlement or peers', () => {
   assert.deepEqual(signals, [['root', 'child']])
 })
 
-test('the mounted supervision probe never rehydrates and terminal facts notify after state changes', async () => {
+test('the mounted supervision probe never rehydrates and terminal facts notify after state changes', async t => {
   const parent = { id: 'root', session: { id: 'root', header: {} } }
   let catalogReads = 0, auditWrites = 0
   const mount = mountSupervision({ ctx: {
     on: () => () => {}, get: key => key === 'agents' ? { get: () => parent } : undefined,
     subagents: { listDescendants: async () => { catalogReads++; return [] }, interrupt() {} },
-  }, audit: () => { auditWrites++ }, supervisionNow: () => ({}) })
+  }, audit: async () => { auditWrites++; return { ok: true } }, supervisionNow: () => ({}) })
   try {
     assert.equal(mount.statusFor({ ...target, agent: parent }), null)
     assert.equal(catalogReads + auditWrites, 0)
@@ -47,7 +47,7 @@ test('the mounted supervision probe never rehydrates and terminal facts notify a
     const signals = []
     onSupervisionSettled((root, child) => signals.push([root, child, mount.statusFor({ ...target, agent: parent }).children[0].status]))
     coordinator.terminate('child', 'done')
-    await Promise.resolve()
+    await t.waitFor(() => assert.ok(signals.length), { interval: 5 })
     assert.deepEqual(signals, [['root', 'child', 'terminated']])
     assert.equal(mount.statusFor({ ...target, agent: { ...parent } }), null)
     assert.equal(catalogReads, 1)

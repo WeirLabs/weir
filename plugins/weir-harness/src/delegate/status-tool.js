@@ -1,3 +1,4 @@
+import { recoveryRead } from '../shared/audit-recovery.js'
 // supervised_status: render the supervision registry (children/groups/untracked
 // catalog entries) for the main agent. Depth-0 only, like resume_agent and
 // terminate_agent. Pure-object ToolDefinition (no @deepseek-ai imports).
@@ -34,7 +35,12 @@ export function createStatusTool(deps) {
       if (depth >= 1) throw new Error('supervised_status: only the main agent may inspect supervised children')
       const coordinator = await deps.coordinatorFor(exec.agent)
       const value = collectStatus(coordinator)
-      value.untracked = await catalogUntracked(coordinator, exec.agent.id, deps.listDirectChildren)
+      const catalog = await recoveryRead(() => deps.listDirectChildren(exec.agent.id))
+      if (Array.isArray(catalog)) {
+        value.untracked = coordinator.untrackedAgainstCatalog(catalog)
+        const reports = coordinator.observedReports?.(catalog)
+        if (reports?.length) value.observations = reports
+      }
       return value
     },
   }
@@ -67,37 +73,26 @@ export function collectStatus(coordinator) {
   return { children, groups, untracked: null, meta: snap.meta ?? {} }
 }
 
-/**
- * Cross-check the DSH catalog: delegated children not tracked by the
- * coordinator (and not claimed by a spawn fact) are supervision orphans and
- * must be surfaced, never hidden.
- * @returns {Promise<object[] | null>} untracked rows, or null when the catalog is unavailable
- */
-export async function catalogUntracked(coordinator, parentId, listDirectChildren) {
-  let catalog
-  try {
-    catalog = await listDirectChildren(parentId)
-  } catch {
-    return null
-  }
-  if (!Array.isArray(catalog)) return null
-  return coordinator.untrackedAgainstCatalog(catalog)
-}
-
 /** Model-facing text rendering of the registry value. */
 export function renderStatus(value) {
   const lines = []
   const confidence = value.meta?.confidence
   lines.push(`Supervised registry of this session${confidence ? ` (rehydration confidence: ${confidence})` : ''}:`)
   lines.push('')
+  if (value.meta?.persistencePending) lines.push('Supervision persistence is pending. Lane release and signal delivery are not confirmed.')
+  if (value.meta?.persistenceUncertain) lines.push('Supervision persistence is uncertain. A terminal status does not confirm lane release or signal delivery.')
 
   const byId = new Map(value.children.map((child) => [child.id, child]))
   const renderChild = (child, indent = '') => {
     lines.push(`${indent}- ${child.name} (${child.id}) — ${child.status} — group "${child.group}" — retries ${child.retries}`)
     if (child.report) lines.push(`${indent}  report: ${child.report}`)
   }
-  if (value.children.length === 0) lines.push('No supervised children in this registry.')
-  if (value.groups.length === 0) lines.push('No supervised groups in this registry.')
+  if (value.meta?.unavailable || value.meta?.incompleteTail || (!value.children.length && (value.untracked?.length || value.untracked === null))) {
+    lines.push('Supervision is uncertain; membership may be incomplete. Retry after recovery.')
+  } else {
+    if (value.children.length === 0) lines.push('No supervised children in this registry.')
+    if (value.groups.length === 0) lines.push('No supervised groups in this registry.')
+  }
   for (const group of value.groups) {
     const members = group.memberIds.map((id) => byId.get(id)).filter(Boolean)
     const state = group.settled ? 'settled' : group.sealed ? 'sealed, not settled' : 'not sealed'
@@ -122,12 +117,16 @@ export function renderStatus(value) {
   } else if (value.untracked.length === 0) {
     lines.push('No untracked delegated children in the DSH catalog.')
   } else {
-    lines.push('Untracked delegated children in the DSH catalog (not supervised by this registry and not spawned by this session):')
+    lines.push('Untracked delegated children in the DSH catalog (supervision unknown):')
     for (const entry of value.untracked) {
       // The catalog mode is reported verbatim: DSH 0.2.1 reports every local
       // child as 'continuable' and may also report 'external'.
-      lines.push(`- ${entry.id} — label "${entry.label}" — mode ${entry.mode ?? 'unknown'}`)
+      lines.push(`- ${entry.id} — label "${entry.label}" — mode ${entry.mode ?? 'unknown'} — activity ${entry.activity ?? 'unknown'}`)
     }
+  }
+  if (value.observations?.length) {
+    lines.push('Read-only child log observations (supervision uncertain; not proof of membership or settlement):')
+    for (const { id, status, report } of value.observations) lines.push(`- ${id} — STATUS: ${status} — REPORT: ${report}`)
   }
   return lines.join('\n')
 }

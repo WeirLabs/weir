@@ -3,21 +3,25 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { TasteBroker, TASTE_DEFAULTS } from '../../src/taste/broker.js'
 import { apply as applyBroker } from '../../src/taste/broker-plugin.js'
 import { createTasteAudit } from '../../src/taste/audit.js'
 import { apply as applyRemote } from '../../src/taste/remote-plugin.js'
 import { TASTE_REMOTE_METHODS, createTasteRemoteService, tasteRemoteContribution } from '../../src/taste/remote.js'
 import { Config, FIELD_DEFAULTS, computeSections } from '../../src/settings/sections.js'
-import { AUDIT_SUBTYPES, AUDIT_TYPES } from '../../src/shared/audit.js'
+import { AUDIT_SUBTYPES, AUDIT_TYPES, flushAudit } from '../../src/shared/audit.js'
 
 const tuple = { when: 'During planning', prefer: 'Private preference prose', over: 'An alternate route', because: 'Private reasoning' }
 function fixture(t, options) {
   const home = mkdtempSync(join(tmpdir(), 'weir-taste-broker-'))
   const profileContext = { home, name: 'testing' }
   const broker = new TasteBroker({ profileContext, ...options })
-  t.after(async () => { await broker.close(); rmSync(home, { recursive: true, force: true }) })
+  t.after(async () => {
+    await broker.close()
+    await Promise.all([flushAudit(home), flushAudit(dirname(broker.databasePath()))])
+    rmSync(home, { recursive: true, force: true })
+  })
   return { broker, home, profileContext }
 }
 
@@ -79,8 +83,13 @@ test('taste audit mirrors only ids, actions, enums and counts, not prose, paths 
   audit('entry', { entryId: home, prefer: tuple.prefer, workspaceKey: home, status: tuple.because, count: 2 }, { session })
   assert.deepEqual(events.map(x => x.type), ['weir/taste/remember', 'weir/taste/recall', 'weir/taste/entry', 'weir/taste/session-toggle', 'weir/taste/entry'])
   assert.deepEqual(events.at(-1).record.data, { count: 2 })
+  const profile = dirname(broker.databasePath())
+  await Promise.all([flushAudit(home), flushAudit(profile)])
   const mirror = readFileSync(join(home, '.weir', 'audit.jsonl'), 'utf8')
-  const records = JSON.stringify(events) + mirror + readFileSync(join(broker.databasePath(), '..', '.weir', 'audit.jsonl'), 'utf8')
+  const profileMirror = readFileSync(join(profile, '.weir', 'audit.jsonl'), 'utf8')
+  assert.deepEqual(mirror.trim().split('\n').map(JSON.parse), [events[0].record, events[1].record, events[4].record])
+  assert.deepEqual(profileMirror.trim().split('\n').map(JSON.parse), [events[2].record, events[3].record])
+  const records = JSON.stringify(events) + mirror + profileMirror
   for (const secret of [tuple.prefer, tuple.because, home, 'DO NOT LOG THIS', 'preference']) assert.ok(!records.includes(secret), secret)
   assert.ok(mirror.includes(entry.entryId))
 })

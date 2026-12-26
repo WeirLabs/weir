@@ -6,8 +6,10 @@
 // offers no ignorable channel. So weir audit NEVER touches session.append:
 // it emits a runtime cordis event (observable in-process) and mirrors a
 // JSONL line to <session cwd>/.weir/audit.jsonl (best-effort durability).
-import { appendFileSync, mkdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { submitAudit } from '../background/audit-pool.js'
+export { flushAudit } from '../background/audit-pool.js'
+import { auditSnapshot } from './audit-snapshot.js'
+import { join } from 'node:path'
 
 /**
  * The single authoritative audit-type vocabulary (design D4). Emit sites
@@ -83,48 +85,50 @@ export const AUDIT_SUBTYPES = Object.freeze({
 
 /**
  * @param {{ emit: (type: string, record: object) => unknown }} ctx - plugin context
- * @returns {(session: { id?: string, header?: { cwd?: string } } | null, type: string, data?: unknown, options?: { root?: string }) => void} audit emitter bound to ctx
  */
 export function createAudit(ctx) {
-  /**
-   * Emit one audit record. Never throws: audit is log-only and must never
-   * break a turn.
-   * @param {{ id?: string, header?: { cwd?: string } } | null} session - optional session
-   * @param {string} type - event type WITHOUT the 'weir/' prefix
-   * @param {unknown} [data] - JSON-serializable payload
-   * @param {{ root?: string }} [options] - `root` anchors the JSONL mirror at a
-   *   directory other than the session cwd (worktree lanes audit at the main
-   *   repository root so one file holds every lane's history)
-   */
-  return function audit(session, type, data, options = {}) {
-    const fullType = `weir/${type}`
-    const record = {
-      time: Date.now(),
-      session: session?.id ?? null,
-      type: fullType,
-      data: jsonSafe(data),
-    }
-    try {
-      ctx.emit(fullType, record)
-    } catch {
-      // in-process observation must never break a turn
-    }
-    try {
-      const cwd = options.root ?? session?.header?.cwd
-      if (typeof cwd !== 'string' || cwd.length === 0) return
-      const file = join(cwd, '.weir', 'audit.jsonl')
-      mkdirSync(dirname(file), { recursive: true })
-      appendFileSync(file, `${JSON.stringify(record)}\n`)
-    } catch {
-      // best-effort durability must never break a turn
-    }
+  const counts = { dropped: 0, recursive: 0, emitFailed: 0, failed: 0, confirmed: 0 }
+  let emitting = false
+  function dropped(code) {
+    counts.dropped++
+    return Promise.resolve({ ok: false, code })
   }
-}
 
-function jsonSafe(value) {
-  try {
-    return value === undefined ? null : JSON.parse(JSON.stringify(value))
-  } catch {
-    return null
+  /** @param {any} session @param {string} type @param {unknown} [data] @param {{root?:string}} [options] */
+  function audit(session, type, data, options = {}) {
+    if (emitting) {
+      counts.recursive++
+      return dropped('RECURSIVE')
+    }
+    emitting = true
+    try {
+      if (typeof type !== 'string' || type.length > 256) return dropped('INVALID')
+      const fullType = `weir/${type}`
+      const id = session?.id
+      if (id != null && (typeof id !== 'string' || id.length > 4096)) return dropped('INVALID')
+      const record = { time: Date.now(), session: id ?? null, type: fullType, data: null }
+      let line
+      try {
+        record.data = auditSnapshot(data ?? null)
+        line = JSON.stringify(record)
+        record.data = JSON.parse(line).data
+      } catch { /* Emit a null payload but never persist a fictitious fact. */ }
+      const cwd = options.root ?? session?.header?.cwd
+      try {
+        const emitted = ctx.emit(fullType, record)
+        if (emitted instanceof Promise) emitted.catch(() => { counts.emitFailed++ })
+      } catch { counts.emitFailed++ }
+      if (line === undefined) return dropped('INVALID')
+      if (typeof cwd !== 'string' || !cwd || cwd.length > 4096) return dropped('NO_ROOT')
+      const critical = type === 'delegate/spawn' || type.startsWith('supervision/')
+      return submitAudit({ op: 'append', root: join(cwd, '.'), line }, undefined, critical).then(result => {
+        if (result.ok) counts.confirmed++
+        else if (result.code === 'BUSY' || result.code === 'INVALID') counts.dropped++
+        else counts.failed++
+        return result
+      }, () => dropped('UNAVAILABLE'))
+    } catch { return dropped('INVALID') }
+    finally { emitting = false }
   }
+  return Object.assign(audit, { stats: () => ({ ...counts }) })
 }

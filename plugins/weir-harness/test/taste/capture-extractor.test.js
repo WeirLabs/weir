@@ -2,10 +2,11 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { TasteBroker } from '../../src/taste/broker.js'
 import { createTasteAudit } from '../../src/taste/audit.js'
+import { flushAudit } from '../../src/shared/audit.js'
 import { EXTRACT_CONTRACT_VERSION, EXTRACT_SYSTEM } from '../../src/taste/capture/contract.js'
 import { isDegenerateCounterfactual, matchesSuppression, runExtraction } from '../../src/taste/capture/extractor.js'
 import { TasteNotificationFeed } from '../../src/taste/capture/notify.js'
@@ -23,7 +24,11 @@ function fixture(t, options = {}) {
   const audits = [], notifications = [], calls = []
   const audit = createTasteAudit({ emit: (type, record) => audits.push({ type, record }) })
   const broker = new TasteBroker({ profileContext: { home, name: 'profile' }, audit, onNotify: item => notifications.push(item), ...options })
-  t.after(async () => { await broker.close(); rmSync(home, { recursive: true, force: true }) })
+  t.after(async () => {
+    await broker.close()
+    await Promise.all([flushAudit(home), flushAudit(dirname(broker.databasePath()))])
+    rmSync(home, { recursive: true, force: true })
+  })
   function run(actions, overrides = {}) {
     const llm = { async *stream(request) {
       calls.push(request)
@@ -218,7 +223,10 @@ test('repository facts become pending suggestions without file writes; dismissal
   assert.equal((await broker.listDocSuggestions({ ownerId: doc.ownerId, status: 'dismissed' }))[0].suggestionId, doc.suggestionId)
   assert.equal(audits[0].type, 'weir/taste/capture')
   assert.deepEqual(audits[0].record.data, { action: 'extract', triggerKind: 'question_answer', outcome: 'success', created: 0, reinforced: 0, refined: 0, docSuggested: 1, filtered: 1 })
-  const auditText = JSON.stringify(audits) + readFileSync(join(home, '.weir', 'audit.jsonl'), 'utf8')
+  await flushAudit(home)
+  const disk = readFileSync(join(home, '.weir', 'audit.jsonl'), 'utf8')
+  assert.deepEqual(disk.trim().split('\n').map(JSON.parse), audits.map(event => event.record))
+  const auditText = JSON.stringify(audits) + disk
   for (const secret of [title, content, home, 'Private dialogue', action.targetDoc, 'absolute/path/file.md']) assert.ok(!auditText.includes(secret), secret)
 })
 

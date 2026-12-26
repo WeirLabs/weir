@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { TasteBroker } from '../../src/taste/broker.js'
 import { createTasteAudit } from '../../src/taste/audit.js'
+import { flushAudit } from '../../src/shared/audit.js'
 import { createTasteRemoteService } from '../../src/taste/remote.js'
 import { TasteContractError } from '../../src/taste/store/contracts.js'
 import { assertNoLocalPaths, canonicalJson, computeDecayHints, exportJsonBackup, exportMarkdown,
@@ -25,6 +26,7 @@ function fixture(t) {
   const brokers = []
   t.after(async () => {
     await Promise.all(brokers.map(broker => broker.close()))
+    await Promise.all(brokers.map(broker => flushAudit(dirname(broker.databasePath()))))
     rmSync(root, { recursive: true, force: true })
   })
   const device = (name, audit) => {
@@ -339,6 +341,7 @@ test('broker sync emits only action and numeric counts to the runtime and disk a
     { action: 'export-markdown', count: 1 }, { action: 'export-json', count: 1 }, { action: 'export-ops', count: 1 },
     { action: 'import-ops', count: 1, created: 0, merged: 0, skipped: 1, protectedCount: 0 }, { action: 'export-json', count: 2 },
   ])
+  await flushAudit(dirname(broker.databasePath()))
   const disk = readFileSync(join(dirname(broker.databasePath()), '.weir', 'audit.jsonl'), 'utf8')
   assert.deepEqual(disk.trim().split('\n').map(JSON.parse).filter(record => record.type === 'weir/taste/sync'), records)
   assert.doesNotMatch(JSON.stringify(records), /Use small modules|private-path|secret/)
