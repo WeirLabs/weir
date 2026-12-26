@@ -115,6 +115,8 @@ export function laneGitViolation(command) {
  * @property {string} lanePath - normalized absolute lane path
  * @property {string[] | null} scope
  * @property {boolean} readOnly
+ * @property {Function} [prove]
+ * @property {Function} [current]
  * @property {(path: string) => string} resolve - absolute, realpath'd, normalized path for a tool argument
  */
 
@@ -158,7 +160,50 @@ export function decideLaneCall(execution, spec) {
  */
 export function attachLaneGuard(agent, spec) {
   if (!agent?.ctx?.tools?.guard) throw new Error(`lane ${spec.laneId}: the child agent exposes no tool guard`)
-  return agent.ctx.tools.guard((/** @type {any} */ execution) => decideLaneCall(execution, spec))
+  const session = agent.session, cwd = session?.header?.cwd
+  const proofs = new WeakMap()
+  let active = true
+  const guarded = exec => SHELL_TOOLS.includes(exec.name) || PATH_WRITE_TOOLS.includes(exec.name)
+  const target = exec => SHELL_TOOLS.includes(exec.name) ? exec.arguments?.workdir : exec.arguments?.file_path
+  const denied = `lane ${spec.laneId}: no current path proof; use the lane workdir and absolute file paths under ${spec.lanePath}`
+  const valid = (exec, proof) => active && proof && exec.agent === agent && agent.session === session &&
+    session?.header?.cwd === cwd && !proof.signal?.aborted && !exec.signal?.aborted &&
+    exec.name === proof.name && exec.arguments === proof.args && target(exec) === proof.path &&
+    exec.arguments?.command === proof.command && spec.current?.() === true
+  // The synchronous denial hook runs AFTER policy and any approval. Never
+  // hand a Promise to it, or use a path cache shared between executions.
+  const offPrepare = agent.ctx.on?.('tools/pre-execute', async (exec, next) => {
+    if (exec.agent === agent && guarded(exec)) {
+      const proof = { signal: exec.signal, name: exec.name, path: target(exec), args: exec.arguments, command: exec.arguments?.command }
+      proofs.delete(exec)
+      try {
+        if (valid(exec, proof)) {
+          const result = await spec.prove?.(agent, proof.path, SHELL_TOOLS.includes(exec.name), exec.signal)
+          if (result && valid(exec, proof)) proofs.set(exec, { ...proof, result })
+        }
+      } catch { /* missing proof denies synchronously */ }
+    }
+    return next()
+  }, { prepend: true })
+  const offExecute = agent.ctx.on?.('tools/execute', async (exec, next) => {
+    const proof = proofs.get(exec)
+    proofs.delete(exec)
+    if (proof || guarded(exec)) {
+      if (!proof?.accepted || !valid(exec, proof)) throw new Error(denied)
+      const checked = await spec.prove?.(agent, proof.path, SHELL_TOOLS.includes(exec.name), exec.signal)
+      if (!valid(exec, proof) || JSON.stringify(checked) !== JSON.stringify(proof.result)) throw new Error(denied)
+    }
+    return next()
+  })
+  const offGuard = agent.ctx.tools.guard(exec => {
+    if (!guarded(exec) || (SHELL_TOOLS.includes(exec.name) && !exec.arguments?.workdir)) return decideLaneCall(exec, spec)
+    const proof = proofs.get(exec)
+    if (!valid(exec, proof) || proof.accepted) return denied
+    const refusal = decideLaneCall(exec, { ...spec, resolve: () => proof.result.path })
+    if (!refusal) proof.accepted = true
+    return refusal
+  })
+  return () => { active = false; offGuard?.(); offExecute?.(); offPrepare?.() }
 }
 
 /**

@@ -17,7 +17,7 @@ import { bareSetupCommand, setupMissingReason } from './pkgmgr.js'
 import { ensureExclude } from './exclude.js'
 import { renderChildContract, renderWatchHit } from './prompts.js'
 import { cardCopy, cardLocale, hasDirtyContent } from './cards.js'
-import { io } from './io.js'
+import { io, operation } from './io.js'
 import { CONFIG_FILE, approvalKey, pathKey, exists, saveLog } from './lane-core.js'
 
 const SETUP_TIMEOUT_MS = 600_000
@@ -298,9 +298,34 @@ export function createLaneWorkflows(core) {
     return answer?.answers?.find((/** @type {any} */ entry) => entry.id === 'abandon')?.selected?.[0] === copy.forceReclaim
   }
 
-  const bindingSpec = async (/** @type {any} */ lane, /** @type {boolean} */ readOnly) => ({
-    laneId: lane.id, lanePath: await pathKey(lane.path), scope: lane.scope?.length ? lane.scope : null, readOnly,
-  })
+  async function bindingSpec(repo, lane, readOnly) {
+    const original = await io('path', lane.path)
+    if (!original.directory || original.real !== lane.path || original.link) throw new Error('Unsafe lane root')
+    const lanePath = await pathKey(lane.path)
+    const scope = lane.scope?.length ? lane.scope : null
+    const lifetime = deps.lifetime?.()
+    const current = () => !lifetime?.aborted && deps.settings().enabled && core.repoCached({ header: { cwd: repo.cwd } }) === repo
+    return {
+      laneId: lane.id, lanePath, scope, readOnly, current,
+      async prove(agent, path, shell, signal) {
+        if (!current() || !agent.id || typeof path !== 'string' || !path || path.length > 4096 || path.split(/[\\/]/).includes('..')) return null
+        const cwd = agent.session?.header?.cwd
+        if (!cwd || !isAbsolute(cwd)) return null
+        const target = resolvePath(cwd, path)
+        return operation.run({ current, signal }, async () => {
+          const record = await laneOf(repo, lane.id)
+          if (record.path !== lane.path || record.branch !== lane.branch || record.createdAt !== lane.createdAt ||
+              (!readOnly && (record.state !== 'working' || record.boundChild !== agent.id || record.boundHostPid !== pid ||
+                JSON.stringify(record.scope?.length ? record.scope : null) !== JSON.stringify(scope)))) return null
+          const root = await io('path', lane.path)
+          if (root.identity !== original.identity || root.real !== original.real || root.link) return null
+          const verified = await io('path', target)
+          if (shell && !verified.directory || verified.link || verified.real !== target) return null
+          return { path: await pathKey(target), identity: verified.identity, exists: verified.exists }
+        })
+      },
+    }
+  }
 
   /** Read the current guard spec without refreshing or mutating the lane ledger.
    * @param {any} session @param {string} laneId
@@ -314,7 +339,7 @@ export function createLaneWorkflows(core) {
       const lane = await laneOf(repo, laneId)
       if (!isActive(lane) || !await exists(lane.path)) return null
       if (!readOnly && (!childId || lane.state !== 'working' || lane.boundChild !== childId)) return null
-      return { ...await bindingSpec(lane, readOnly), resolve: (path) => resolveArgPath(cwd, path) }
+      return { ...await bindingSpec(repo, lane, readOnly), resolve: (path) => resolveArgPath(cwd, path) }
     } catch (error) {
       const code = /** @type {any} */ (error)?.code
       if ([WORKTREE_CODES.UNKNOWN_LANE, WORKTREE_CODES.NOT_A_REPO, WORKTREE_CODES.WORKTREE_DISABLED].includes(code)) return null
@@ -332,7 +357,7 @@ export function createLaneWorkflows(core) {
     if (readOnly) {
       const lane = await laneOf(repo, laneId)
       if (!isActive(lane) && lane.state !== 'kept') throw new WorktreeError(WORKTREE_CODES.LANE_NOT_DISPATCHABLE, `lane ${laneId} is ${lane.state}`, { lane: laneId })
-      return { lane, repo, spec: await bindingSpec(lane, true), contract: renderChildContract(lane, { readOnly: true }), commit: async () => {}, rollback: async () => {} }
+      return { lane, repo, spec: await bindingSpec(repo, lane, true), contract: renderChildContract(lane, { readOnly: true }), commit: async () => {}, rollback: async () => {} }
     }
     const nonce = `pending:${randomUUID()}`
     /** @type {any} */
@@ -342,14 +367,18 @@ export function createLaneWorkflows(core) {
     // state; a standing refusal is re-thrown atomically inside apply below.
     const stuck = await laneOf(repo, laneId)
     if (stuck.state === 'working' && stuck.boundChild) await reconcileBinding(repo, stuck, parentSession)
-    const lane = await apply(repo, laneId, { type: 'bind', patch: { boundChild: nonce }, code: WORKTREE_CODES.LANE_NOT_DISPATCHABLE }, (current) => {
+    let spec
+    const lane = await apply(repo, laneId, async current => {
+      spec = await bindingSpec(repo, current, false)
+      return { type: 'bind', patch: { boundChild: nonce }, code: WORKTREE_CODES.LANE_NOT_DISPATCHABLE }
+    }, (current) => {
       if (current.state === 'working' && current.boundChild) throw new WorktreeError(WORKTREE_CODES.LANE_BUSY, `lane ${laneId} already has a bound worker (${current.boundChild})`, { lane: laneId, next: nextFor(current) })
       before = current
     })
     return {
       lane,
       repo,
-      spec: await bindingSpec(lane, false),
+      spec,
       transfer: (/** @type {string} */ fromChildId, /** @type {string} */ toChildId) => transferBinding(repo, laneId, fromChildId, toChildId),
       contract: renderChildContract(lane, { readOnly: false }),
       /**
