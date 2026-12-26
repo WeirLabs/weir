@@ -1,3 +1,4 @@
+import { flushAudit } from '../src/shared/audit.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
@@ -91,6 +92,7 @@ test('audit flows through the shared channel: cordis emit plus .weir/audit.jsonl
   assert.equal(emitted[0].type, 'weir/capability-apply')
   assert.equal(emitted[0].record.session, SESSION)
   assert.equal(emitted[0].record.data.revision, 1)
+  await flushAudit(root)
   const lines = readFileSync(join(root, '.weir', 'audit.jsonl'), 'utf8').trim().split('\n')
   assert.equal(lines.length, 1)
   const record = JSON.parse(lines[0])

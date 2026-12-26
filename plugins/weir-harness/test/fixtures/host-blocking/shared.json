@@ -1,4 +1,1 @@
-[
-  "src/shared/audit.js audit fs.appendFileSync appendFileSync ( file , `  ${ JSON . stringify ( record ) } \\n ` )",
-  "src/shared/audit.js audit fs.mkdirSync mkdirSync ( dirname ( file ) , { recursive : true } )"
-]
+[]

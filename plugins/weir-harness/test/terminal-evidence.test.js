@@ -97,3 +97,19 @@ describe('readChildFinalText', () => {
     expect(await readChildFinalText(sessionQuery, 'child-1')).toBeNull()
   })
 })
+
+it('caps oversized tail requests and cancellation does not cancel another subscriber', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'weir-budget-'))
+  mkdirSync(join(root, '.weir'))
+  const file = join(root, '.weir', 'audit.jsonl')
+  writeFileSync(file, '{"old":true}\n' + 'x'.repeat(300000) + '\n{"last":true}\n{"broken":')
+  const abort = new AbortController()
+  const pending = readAuditTail(file, undefined, abort.signal)
+  const active = readAuditTail(file, 1024 * 1024)
+  abort.abort()
+  expect((await pending).code).toBe('CANCELLED')
+  const result = await active
+  expect(result.records).toEqual([{ last: true }])
+  expect(result.partial).toBe(true)
+  expect((await readAuditTail(join(root, 'other'))).code).toBe('INVALID')
+})

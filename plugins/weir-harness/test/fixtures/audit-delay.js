@@ -14,7 +14,7 @@ fs.openSync = function (file, ...args) {
 }
 const original = fs[op]
 fs[op] = function (target, ...args) {
-  if (target === (op === 'mkdirSync' ? join(process.cwd(), '.weir') : op === 'readSync' ? descriptor : path) && !fs.existsSync('hit')) {
+  if (target === (op === 'mkdirSync' ? join(process.cwd(), '.weir') : op === 'readSync' || (op === 'appendFileSync' && typeof target === 'number') ? descriptor : path) && !fs.existsSync('hit')) {
     fs.writeFileSync('hit', String(process.pid))
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500)
   }

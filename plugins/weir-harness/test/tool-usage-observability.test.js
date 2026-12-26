@@ -296,3 +296,16 @@ test('the existing weir and weir-creative composition wiring shares cold-safe re
     for (const dispose of effects.reverse()) if (typeof dispose === 'function') dispose()
   }
 })
+
+test('oversized observations never invoke schema hooks or serialize tool output', () => {
+  const { records, emit } = fixture()
+  let visited = false
+  const huge = 'secret'.repeat(50000)
+  const schema = { description: huge, toJSON() { visited = true; return {} } }
+  emit('session/event', {}, { type: 'request/header', data: { header: { tools: [schema] } } })
+  const result = Object.freeze({ isError: true, get content() { visited = true; return huge }, error: { info: { code: huge } } })
+  emit('tools/result', { name: 'echo' }, result)
+  assert.equal(visited, false)
+  assert.equal(records.length, 1)
+  assert.deepEqual(records[0].data, { name: 'echo', isError: true })
+})

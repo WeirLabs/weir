@@ -9,16 +9,34 @@ for (const dir of [root, healthy]) {
   fs.mkdirSync(join(dir, '.weir'), { recursive: true })
   fs.writeFileSync(file(dir), '{"session":"p","type":"weir/supervision/spawn","data":{"kind":"spawn","group":"g","childId":"c"}}\n{"session":"p","type":"weir/supervision/seal","data":{"kind":"seal","group":"g","memberIds":["c"]}}\n')
 }
+if (route === 'fifo') {
+  // Fresh target; no reader will ever open this pipe.
+  fs.mkdirSync(join(root, 'pipe', '.weir'), { recursive: true })
+  cp.execFileSync('/usr/bin/mkfifo', [file(root + '/pipe')])
+}
 fs.writeFileSync('fault', op)
 const spawn = cp.spawn
 cp.spawn = (exe, argv, options) => spawn(exe, ['--import', new URL('./audit-delay.js', import.meta.url).href, ...argv], options)
 syncBuiltinESMExports()
 await import('./audit-delay.js')
 const { readAuditTail } = await import('../../src/shared/terminal-evidence.js')
-export async function second() { return (await readAuditTail(file(healthy))).records.length }
+const emitted = []
+const audit = (await import('../../src/shared/audit.js')).createAudit({ emit: type => emitted.push(type) })
+export async function second() {
+  if (route === 'write' || route === 'fifo') {
+    const receipts = await Promise.all([1, 2].map(n => audit(null, 'test', { n }, { root: healthy })))
+    return receipts.every(r => r?.ok) && (await readAuditTail(file(healthy))).records.slice(2).map(row => row.data.n)
+  }
+  return (await readAuditTail(file(healthy))).records.length }
 export default async function probe() {
   const start = performance.now()
   const timer = new Promise(resolve => setTimeout(() => resolve(performance.now() - start), 30))
+  if (route === 'write' || route === 'fifo') {
+    const done = audit(null, 'test', {}, { root: route === 'fifo' ? join(root, 'pipe') : root })
+    const immediate = emitted.length
+    const result = await done
+    return { elapsed: await timer, immediate, ok: result?.ok, hit: route === 'write' ? Number(fs.readFileSync('hit')) : null }
+  }
   if (route === 'binding') {
     const { createBindingLiveness } = await import('../../src/worktree/index.js')
     const probe = createBindingLiveness({ get: () => new Map() })

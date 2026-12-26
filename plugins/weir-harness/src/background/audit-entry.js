@@ -2,7 +2,7 @@
 import { Worker } from 'node:worker_threads'
 import { once } from 'node:events'
 import { join } from 'node:path'
-import { openSync, readSync, closeSync, statSync, lstatSync, constants } from 'node:fs'
+import { appendFileSync, mkdirSync, fstatSync, openSync, readSync, closeSync, statSync, lstatSync, constants } from 'node:fs'
 import { encode, frames } from './frame.js'
 import { validAudit } from './audit-contract.js'
 
@@ -17,7 +17,7 @@ frames(process.stdin, ({ id, ...request }) => {
   try {
     const dir = join(request.root, '.weir')
     const file = join(dir, 'audit.jsonl')
-    const value = tail(dir, file, request.maxBytes)
+    const value = request.op === 'append' ? append(dir, file, request.line) : tail(dir, file, request.maxBytes)
     process.stdout.write(encode({ id, ok: true, value }))
   } catch {
     process.stdout.write(encode({ id, ok: false, code: 'UNAVAILABLE' }))
@@ -50,4 +50,19 @@ function tail(dir, file, maxBytes) {
     try { records.push(JSON.parse(line)) } catch { partial = true }
   }
   return { records, partial, missing: false }
+}
+
+function append(dir, file, line) {
+  // Never follow a substituted audit symlink or write a special file.
+  const record = JSON.parse(line)
+  if (typeof record.type !== 'string' || !record.type.startsWith('weir/')) throw new Error()
+  mkdirSync(dir, { recursive: true })
+  if (!lstatSync(dir).isDirectory()) throw new Error()
+  const fd = openSync(file, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NONBLOCK | constants.O_NOFOLLOW, 0o600)
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.nlink !== 1) throw new Error()
+    appendFileSync(fd, line + '\n')
+  } finally { closeSync(fd) }
+  return true
 }

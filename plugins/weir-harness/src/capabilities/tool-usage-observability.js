@@ -1,3 +1,4 @@
+import { auditSnapshot } from '../shared/audit-snapshot.js'
 import { AUDIT_TYPES } from '../shared/audit.js'
 
 const COMMITTED_SESSION_EVENT = ['session', 'event'].join('/')
@@ -11,18 +12,23 @@ export function mountToolUsageObservability({ ctx, audit }) {
     const emit = (session, kind, data) => {
       const currentAudit = audits.values().next().value
       if (!currentAudit) return
-      try { currentAudit(session, `${AUDIT_TYPES.toolUsage}/${kind}`, data) } catch { /* audit never affects runtime behavior */ }
+      try {
+        const receipt = currentAudit(session, `${AUDIT_TYPES.toolUsage}/${kind}`, data)
+        if (receipt instanceof Promise) receipt.catch(() => {})
+      } catch { /* audit never affects runtime behavior */ }
     }
     const offRequest = root.on(COMMITTED_SESSION_EVENT, (session, event) => {
       if (event?.type !== 'request/header') return
       try {
         const header = event.data?.header
         if (!Array.isArray(header?.tools)) return
+        if (header.tools.length > 1024) throw new Error()
+        const budget = { units: 256 * 1024, nodes: 16384 }
         let schemaBytes = 0
         let deferredCount = 0
         let deferredSchemaBytes = 0
         for (const schema of header.tools) {
-          const serialized = JSON.stringify(schema)
+          const serialized = JSON.stringify(auditSnapshot(schema, budget))
           if (typeof serialized !== 'string') return
           const bytes = Buffer.byteLength(serialized)
           schemaBytes += bytes
@@ -34,8 +40,8 @@ export function mountToolUsageObservability({ ctx, audit }) {
         const config = header.config
         emit(session, 'request', {
           ...(Number.isSafeInteger(event.seq) ? { seq: event.seq } : {}),
-          ...(typeof config?.provider === 'string' ? { provider: config.provider } : {}),
-          ...(typeof config?.model === 'string' ? { model: config.model } : {}),
+          ...(typeof config?.provider === 'string' && config.provider.length <= 512 ? { provider: config.provider } : {}),
+          ...(typeof config?.model === 'string' && config.model.length <= 512 ? { model: config.model } : {}),
           schemaCount: header.tools.length,
           deferredCount,
           schemaBytes,
@@ -44,16 +50,16 @@ export function mountToolUsageObservability({ ctx, audit }) {
       } catch { /* malformed observations never affect the committed request */ }
     })
     const offResult = root.on('tools/result', (exec, result) => {
-      if (typeof exec?.name !== 'string') return
       try {
+        if (typeof exec?.name !== 'string' || exec.name.length > 512) return
         const agent = exec.agent
         const session = agent?.session ?? (typeof agent?.id === 'string' ? { id: agent.id } : null)
         const code = result?.error?.info?.code
         emit(session, 'result', {
           name: exec.name,
           isError: result?.isError === true,
-          ...(typeof code === 'string' ? { code } : {}),
-          ...(typeof exec.callId === 'string' ? { callId: exec.callId } : {}),
+          ...(typeof code === 'string' && code.length <= 128 ? { code } : {}),
+          ...(typeof exec.callId === 'string' && exec.callId.length <= 512 ? { callId: exec.callId } : {}),
         })
       } catch { /* observation never changes the frozen tool outcome */ }
     })

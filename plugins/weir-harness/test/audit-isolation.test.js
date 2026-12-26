@@ -25,3 +25,15 @@ for (const route of ['create', 'resume', 'mounted', 'first', 'binding']) {
     assert.equal(result.retry, route === 'binding' ? 'audit' : 'running')
   })
 }
+
+for (const op of ['appendFileSync', 'mkdirSync', 'openSync', 'fifo']) {
+  test(`audit ${op} emits immediately and another directory completes in order`, { skip: op === 'fifo' && process.platform === 'win32' }, async () => {
+    const fifo = op === 'fifo'
+    const { result, second, pid, heartbeats, secondBeforeResult } = await runFaultProbe(new URL('./fixtures/audit-host.js', import.meta.url), { input: { op, route: fifo ? 'fifo' : 'write' }, timeoutMs: 4000 })
+    assert.equal(result.immediate, 1)
+    assert.ok(result.elapsed < 600 && heartbeats > 0)
+    if (!fifo) assert.ok(result.hit > 0 && result.hit !== pid && secondBeforeResult)
+    assert.equal(result.ok, false)
+    assert.deepEqual(second, [1, 2])
+  })
+}
