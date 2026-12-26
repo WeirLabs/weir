@@ -116,7 +116,7 @@ test('manager arrival and accessor recovery are observed on every adjudication',
   } finally { release() }
 })
 
-test('bare manager denies by default and a late selection feed admits only while owned', async () => {
+function bareManager(registry = { read: async () => ({ kind: 'absent', revision: 0 }) }) {
   const runtime = createMcpRuntime()
   const token = runtime.begin('docs', { generation: 1, incarnation: 'inc-docs', operationId: 'op-docs' })
   runtime.finish(token, 'mounted', { generation: 1, incarnation: 'inc-docs' })
@@ -129,7 +129,7 @@ test('bare manager denies by default and a late selection feed admits only while
   }
   const dispose = createMcpManager({
     runtime,
-    registry: { read: async () => ({ kind: 'absent', revision: 0 }) },
+    registry,
     store: { read: async () => ({ kind: 'absent', revision: 0 }) },
     mount: {
       mounted: new Map([['docs', { generation: 1, state: 'mounted' }]]),
@@ -139,7 +139,57 @@ test('bare manager denies by default and a late selection feed admits only while
     listRows: () => [],
     listEntryIds: () => [],
   })(ctx, {})
-  const face = services.get('weirMcpManager')
+  return { face: services.get('weirMcpManager'), dispose }
+}
+
+test('Classic manager refuses a retired agent even across a registry read and same-ID replacement', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'weir-feed-session-'))
+  const id = 'same-session'
+  const old = { session: { id } }
+  const current = { session: { id } }
+  const store = openCapabilityStore({ root, platform: 'darwin' })
+  await store.commit({ kind: 'selection', sessionId: id }, 0, () => ({
+    skills: [], mcpServers: ['docs'], mcpIncarnations: { docs: 'inc-docs' },
+  }))
+  const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
+  const inventory = { kind: 'ok', revision: 1, enabled: ['docs'], servers: {
+    docs: { identity: 'docs', generation: 1, incarnation: 'inc-docs' },
+  } }
+  const registry = { read: async () => inventory }
+  const { face, dispose } = bareManager(registry)
+  const release = lifecycleFeedRegistry.register({ lifecycle, manager: () => face })
+  const access = async agent => ({
+    visible: face.gate.enabledFor(agent, 'docs'),
+    admitted: await face.gate.admit(agent, 'docs', 1),
+    permitted: (await face.gate.permit(agent, 'docs', 1)) !== null,
+  })
+  const denied = { visible: false, admitted: false, permitted: false }
+  const allowed = { visible: true, admitted: true, permitted: true }
+  try {
+    lifecycle.agentCreated({ agent: old })
+    expect(await access(old)).toEqual(denied)
+    await lifecycle.ready(id)
+    expect(await access(old)).toEqual(allowed)
+    const read = Promise.withResolvers()
+    registry.read = () => read.promise
+    const pending = face.gate.permit(old, 'docs', 1)
+    lifecycle.forget(old)
+    lifecycle.agentCreated({ agent: current })
+    await lifecycle.ready(id)
+    read.resolve(inventory)
+    expect({ old: await access(old), pending: await pending }).toEqual({ old: denied, pending: null })
+    expect(await access(current)).toEqual(allowed)
+    dispose()
+    expect(await access(current)).toEqual(denied)
+  } finally {
+    release()
+    dispose()
+    lifecycle.close()
+  }
+})
+
+test('bare manager denies by default and a late selection feed admits only while owned', async () => {
+  const { face, dispose } = bareManager()
   const agent = { session: { id: 'bare-session' } }
   let release = null
   try {

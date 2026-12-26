@@ -55,10 +55,10 @@ export function createMcpManager(dependencies = {}) {
     let paused = false
     const classic = (round = epoch) => active && !paused && round === epoch && !isConnectorsMode()
     const lifecycle = dependencies.lifecycle ?? {
-      snapshotFor(sessionId) {
+      snapshotFor(sessionId, agent) {
         if (!active) return null
         const owningLifecycle = lifecycleFeedRegistry.lifecycleFor(face)
-        return owningLifecycle?.snapshotFor?.(sessionId) ?? null
+        return owningLifecycle?.snapshotFor?.(sessionId, agent) ?? null
       },
     }
     const runtime = dependencies.runtime ?? createMcpRuntime()
