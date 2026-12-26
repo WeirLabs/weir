@@ -96,9 +96,10 @@ export function apply(ctx, config = {}) {
         const inventory = await selection.inventory(lookup)
         report.inventory = inventory.candidates.map(c => ({ name: c.name, provider: c.provider, source: c.source, rank: c.rank, scope: c.identity?.scope ?? null }))
         report.builtinMigration = checkBuiltinSkillMigration(inventory)
-        // Only an absent optional registration can skip. Failed verification is a failure.
-        const unavailable = office && !ctx.skills.layers.global.providers.get('dsh-office') ? officeUnavailable({ candidates: [] }) : null
-        if (unavailable) report.officeUnavailable = unavailable
+        if (office && ctx.skills.layers.global.providers.get('dsh-office') === undefined) {
+          lease = await registry.acquireScope(preset)
+          report.officeUnavailable = await officeUnavailable(ctx, { cwd: lookup.cwd, signal: exec.signal, preset: lease.key, agent })
+        }
         const exercise = async () => {
         const chosen = office ? 'office' : 'selected-fixture'
         const rejected = 'unselected-fixture'
@@ -166,8 +167,17 @@ export function apply(ctx, config = {}) {
         report.toolDescription = typeof tool.description === 'function' ? await tool.description({ agent }) : tool.description
         report.loads = {}
         for (const name of [chosen, rejected]) {
-          try { report.loads[name] = office && name === chosen ? await loadOffice() : await tool.execute({ name }, { ...exec, agent }) }
-          catch (error) { report.loads[name] = { error: error.message } }
+          try {
+            if (office && name === chosen) {
+              const { content } = await loadOffice()
+              report.loads[name] = { loaded: Boolean(content), environment: content.includes('## Python environment') }
+            } else {
+              const value = await tool.execute({ name }, { ...exec, agent })
+              report.loads[name] = office ? { loaded: true } : value
+            }
+          } catch (error) {
+            report.loads[name] = office ? { denied: error.message.includes('unknown or no longer available') } : { error: error.message }
+          }
         }
         if (office) {
           report.documentTools.loaded = documentTools()
@@ -191,9 +201,11 @@ export function apply(ctx, config = {}) {
           await apply([])
         }
         }
-        if (!unavailable) await exercise()
+        if (!report.officeUnavailable) await exercise()
         }
-      } catch (error) { report.error = error.stack ?? String(error) }
+      } catch (error) {
+        report.error = office ? (/^Office observation failed: [a-z-]+$/.test(error?.message) ? error.message : 'Office probe failed') : error.stack ?? String(error)
+      }
       finally {
         await lease?.[Symbol.asyncDispose]()
         await handle?.dispose()

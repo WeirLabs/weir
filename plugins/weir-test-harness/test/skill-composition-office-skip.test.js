@@ -12,7 +12,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { OFFICE_CANDIDATES, officeUnavailable } from '../src/office-availability.js'
+import { officeUnavailable } from '../src/office-availability.js'
 import { makeVerdicts } from '../src/run-verdict.js'
 import { makeRunView } from '../src/run-view.js'
 import { byId } from '../src/scenarios/index.js'
@@ -22,40 +22,67 @@ const office = byId('skill-composition-office')
 
 const candidate = (name, provider = 'filesystem') => ({ name, provider, source: 'custom', rank: 300 })
 
-describe('office availability gate (probe branch, D2)', () => {
-  it('requires only the RC1 bundled office skill', () => {
-    assert.deepEqual(OFFICE_CANDIDATES, ['office'])
-    const inventory = { candidates: [candidate('selected-fixture'), candidate('office', 'dsh-office')] }
-    assert.equal(officeUnavailable(inventory), null)
+describe('Office absence requires independent Host evidence', () => {
+  const preset = {}, agent = {}
+  const scopes = [undefined, preset, agent]
+  const observe = (fault = '') => {
+    const queries = []
+    const providers = new Map()
+    if (fault === 'registered') providers.set('dsh-office', {})
+    const skills = { layers: { global: { providers } }, async snapshot(options) {
+      assert.equal(options.scope, undefined)
+      if (fault === 'error') throw new Error('private')
+      const rows = [candidate('a'), candidate('b'), candidate('office-docx', 'legacy')]
+      if (fault === 'summary') rows.push(candidate('office', 'dsh-office'))
+      return { complete: fault !== 'partial', skills: rows }
+    } }
+    const tools = {
+      getAll(scope) { return fault === `list${scopes.indexOf(scope)}` ? [{ name: 'document_convert' }] : [] },
+      get(name, scope) {
+        queries.push([scope, name])
+        if (fault === 'conflict') throw new Error('private')
+        if (fault === `get${scopes.indexOf(scope)}` && name === 'document_render') return { name }
+      },
+    }
+    return { queries, result: officeUnavailable({ skills, tools }, { preset, agent, cwd: '/fixture' }) }
+  }
+  it('checks all three scopes and records observed providers, not a synthetic empty inventory', async () => {
+    const { queries, result } = observe()
+    const absent = await result
+    assert.deepEqual(absent.providers, ['filesystem', 'legacy'])
+    assert.deepEqual(absent.missing, ['office'])
+    for (const scope of scopes) assert.deepEqual(queries.filter(([s]) => s === scope).map(([, n]) => n).sort(),
+      ['document_convert', 'document_recalculate', 'document_render'])
   })
-
-  it('does not mistake a legacy format skill for office', () => {
-    const inventory = { candidates: [candidate('selected-fixture'), candidate('office-docx', 'dsh-office')] }
-    assert.deepEqual(officeUnavailable(inventory), { missing: ['office'], providers: ['filesystem', 'dsh-office'] })
-  })
-
-  it('reports office missing with only the actually observed providers', () => {
-    const inventory = { candidates: [candidate('selected-fixture'), candidate('unselected-fixture')] }
-    assert.deepEqual(officeUnavailable(inventory), { missing: ['office'], providers: ['filesystem'] })
-  })
-
-  it('tolerates nameless candidates and dedupes providers in first-seen order', () => {
-    const inventory = { candidates: [{ provider: 'filesystem' }, candidate('a', 'filesystem'), candidate('b', 'other'), candidate('c', 'filesystem')] }
-    assert.deepEqual(officeUnavailable(inventory), { missing: OFFICE_CANDIDATES, providers: ['filesystem', 'other'] })
-  })
+  for (const fault of ['partial', 'error', 'summary', 'registered', 'conflict', 'list0', 'list1', 'list2', 'get0', 'get1', 'get2']) {
+    it(`does not infer absence from ${fault}`, async () => {
+      await assert.rejects(observe(fault).result, /Office observation/)
+    })
+  }
 })
 
 describe('OFFICE assert with an officeUnavailable report (D3)', () => {
+  it('fails rather than skipping an unsupported absence marker', t => {
+    const ws = mkdtempSync(join(tmpdir(), 'office-gap-'))
+    t.after(() => rmSync(ws, { recursive: true, force: true }))
+    const checks = []
+    writeFileSync(join(ws, 'skill-composition-office.json'), JSON.stringify({ mode: 'OFFICE', officeVersion: 4,
+      officeUnavailable: { missing: ['office'], providers: [] } }))
+    office.assert({ ws, code: 0, skip: () => assert.fail('unverified skip'), check: (_, ok) => checks.push(ok) })
+    assert.ok(checks.includes(false))
+  })
   it('emits exactly one skip carrying the missing/providers evidence, and zero checks', () => {
     const dir = mkdtempSync(join(tmpdir(), 'weir-office-skip-'))
     try {
       const report = {
         mode: 'OFFICE',
+        officeVersion: 4,
         roster: { id: 'weir-it-selection' },
         created: 'weir-it-selection',
         inventory: [candidate('selected-fixture')],
         builtinMigration: { ok: true },
-        officeUnavailable: { missing: ['office'], providers: ['filesystem'] },
+        officeUnavailable: { missing: ['office'], providers: ['filesystem'], registered: false, complete: true,
+          tools: { host: { listed: 0, missing: 3 }, preset: { listed: 0, missing: 3 }, agent: { listed: 0, missing: 3 } } },
       }
       writeFileSync(join(dir, 'skill-composition-office.json'), JSON.stringify(report, null, 2))
       const checks = []
