@@ -98,15 +98,19 @@ export function strictMcpClientConfig(client, { probe = false } = {}) {
   return { ...client, failOnStartupError: true, ...(reconnect ? { reconnect } : {}) }
 }
 
-async function bounded(promise, timeoutMs, code, label) {
-  let timer
+async function bounded(promise, timeoutMs, code, label, signal) {
+  let timer, abort
   const timeout = new Promise((_, reject) => {
+    abort = () => reject(Object.assign(new Error('MCP startup cancelled'), { code }))
+    if (signal?.aborted) return abort()
+    signal?.addEventListener('abort', abort, { once: true })
     timer = setTimeout(() => reject(Object.assign(new Error(`${label} timed out after ${timeoutMs}ms`), { code })), timeoutMs)
   })
   try {
     return await Promise.race([Promise.resolve(promise), timeout])
   } finally {
     clearTimeout(timer)
+    signal?.removeEventListener('abort', abort)
   }
 }
 
@@ -238,6 +242,23 @@ export function createMcpMount({
     return { status: 'cleaned', removed, groupId }
   }
 
+  // Removal can erase the only Loader reference before closure is proved.
+  // Keep the original verifier and captured fibers on this exact claim.
+  async function confirmRemoval(groupId, context, record, removed) {
+    if (record?.verifyClose) {
+      try {
+        const verification = track(record, record.verifyClose())
+        context.slot?.track(verification)
+        if (await bounded(verification, cleanupTimeoutMs, 'cleanup-timeout', `MCP close confirmation ${groupId}`) !== true) {
+          return failedCleanup(groupId, 'cleanup-unknown', new Error('MCP transport closure could not be confirmed'), record)
+        }
+      } catch (cause) {
+        return failedCleanup(groupId, 'cleanup-unknown', cause, record)
+      }
+    }
+    return finishCleaned(groupId, context, record, removed)
+  }
+
   /**
    * Capture and settle group/client/descendant fibers BEFORE removing rows.
    * remove() is not the barrier: its return does not await async plugin
@@ -250,6 +271,11 @@ export function createMcpMount({
       return failedCleanup(groupId, 'cleanup-unknown', new Error('cannot dispose a foreign active MCP mount owner'))
     }
     const tree = context.tree ?? record?.tree ?? residueTree(groupId)
+    if (record?.disposal) {
+      try { return await bounded(record.disposal, cleanupTimeoutMs, 'cleanup-timeout', `MCP disposal ${groupId}`) }
+      catch (cause) { return failedCleanup(groupId, 'cleanup-unknown', cause, record) }
+    }
+    if (record) ownership.transition(record, 'disposing')
     if (record?.pending.size) {
       try {
         await bounded(Promise.allSettled([...record.pending]), cleanupTimeoutMs, 'cleanup-timeout', `MCP pending create/disposal ${groupId}`)
@@ -259,52 +285,63 @@ export function createMcpMount({
       if (record.pending.size > 0) return failedCleanup(groupId, 'cleanup-unknown', new Error('MCP create/disposal has not settled'), record)
     }
     const captured = entriesWithTree(tree, groupId)
+    if (record?.captured && captured?.some(entry => !record.captured.includes(entry))) {
+      return failedCleanup(groupId, 'cleanup-unknown', new Error('MCP Loader entries no longer match the captured mount'), record)
+    }
     if (captured?.length === 0) {
       if (context.requireCapture === true && context.createTimedOut === true && record?.pending.size) {
         return failedCleanup(groupId, 'cleanup-unknown', new Error('MCP create settlement is not proven'), record)
       }
-      return finishCleaned(groupId, context, record, false)
+      return confirmRemoval(groupId, context, record, false)
     }
     if (captured === null && (context.requireCapture === true || context.createTimedOut === true)) {
       return failedCleanup(groupId, 'cleanup-unknown', new Error('cannot capture Loader fibers for disposal'), record)
     }
+    const retain = context.slot?.track ?? (value => value)
     const fibers = (captured ?? []).map(entry => entry?.fiber).filter(Boolean)
-    const disposals = fibers.map((fiber, index) => {
-      try {
-        const disposal = track(record, fiber.dispose?.())
-        return bounded(disposal, cleanupTimeoutMs, 'cleanup-timeout', `MCP disposal ${groupId}[${index}]`)
-      } catch (cause) {
-        return Promise.reject(cause)
-      }
+    if (record) {
+      record.captured ??= captured
+      const { confirmClosed } = context
+      record.verifyClose ??= typeof confirmClosed === 'function'
+        ? () => confirmClosed({ groupId, entries: captured, fibers })
+        : () => fibers.every(fiber => fiber.uid === null || fiber.state === 4 || fiber.state === 5)
+    }
+    const disposals = fibers.map(fiber => {
+      try { return track(record, fiber.dispose?.()) }
+      catch (cause) { return Promise.reject(cause) }
     })
-    const settled = await Promise.allSettled(disposals)
-    const rejected = settled.find(result => result.status === 'rejected')
-    if (rejected) {
-      const status = rejected.reason?.code === 'cleanup-timeout' ? 'cleanup-unknown' : 'cleanup-failed'
-      return failedCleanup(groupId, status, rejected.reason, record)
+    // Keep a single continuation on the raw work. A timeout is not evidence
+    // that the transport stopped, nor should recovery issue another dispose.
+    const finish = async () => {
+      const settled = await Promise.allSettled(disposals)
+      const rejected = settled.find(result => result.status === 'rejected')
+      if (rejected) return failedCleanup(groupId, 'cleanup-failed', rejected.reason, record)
+      if (record && ownership.forGroup(groupId) !== record) {
+        return failedCleanup(groupId, 'cleanup-unknown', new Error('MCP mount ownership changed'))
+      }
+      const current = entriesWithTree(tree, groupId)
+      if (current?.some(entry => !captured?.includes(entry))) {
+        return failedCleanup(groupId, 'cleanup-unknown', new Error('MCP Loader entries changed during disposal'), record)
+      }
+      try { await track(record, tree.remove(groupId)) }
+      catch (cause) { return failedCleanup(groupId, 'cleanup-failed', cause, record) }
+      const remaining = entriesWithTree(tree, groupId)
+      if (remaining?.length || remaining === null && context.requireCapture === true) {
+        return failedCleanup(groupId, 'cleanup-unknown', new Error('MCP Loader row removal could not be confirmed'), record)
+      }
+      return confirmRemoval(groupId, context, record, true)
+    }
+    const disposal = retain(finish())
+    if (record) {
+      record.disposal = disposal
+      const done = () => { record.disposal = null }
+      disposal.then(done, done)
     }
     try {
-      const removing = track(record, tree.remove(groupId))
-      await bounded(removing, cleanupTimeoutMs, 'cleanup-timeout', `MCP Loader remove ${groupId}`)
+      return await bounded(disposal, cleanupTimeoutMs, 'cleanup-timeout', `MCP disposal ${groupId}`)
     } catch (cause) {
-      const status = cause?.code === 'cleanup-timeout' ? 'cleanup-unknown' : 'cleanup-failed'
-      return failedCleanup(groupId, status, cause, record)
+      return failedCleanup(groupId, 'cleanup-unknown', cause, record)
     }
-    const remaining = entriesWithTree(tree, groupId)
-    let closeConfirmed = remaining === null ? true : remaining.length === 0
-    if (typeof context.confirmClosed === 'function') {
-      try {
-        closeConfirmed = closeConfirmed && await bounded(context.confirmClosed({ groupId, entries: captured, fibers }), cleanupTimeoutMs, 'cleanup-timeout', `MCP close confirmation ${groupId}`) === true
-      } catch (cause) {
-        return failedCleanup(groupId, 'cleanup-unknown', cause, record)
-      }
-    } else if (captured !== null) {
-      closeConfirmed = closeConfirmed && fibers.every(fiber => fiber.uid === null || fiber.state === 4 || fiber.state === 5)
-    }
-    if (!closeConfirmed || remaining === null && context.requireCapture === true) {
-      return failedCleanup(groupId, 'cleanup-unknown', new Error('MCP transport closure or Loader row removal could not be confirmed'), record)
-    }
-    return finishCleaned(groupId, context, record, true)
   }
 
   function identityForGroup(groupId) {
@@ -357,7 +394,7 @@ export function createMcpMount({
       }
       const cleanup = await disposeGroup(id, {
         tree, identity: resolved.identity, secretBearing: false,
-        afterCleanup: context.afterCleanup,
+        afterCleanup: context.afterCleanup, slot: context.slot,
         requireCapture: isSuffixedMcpGroupId(id) || tree.scoped === true,
       })
       if (cleanup.status === 'cleaned') swept.push(id)
@@ -373,14 +410,24 @@ export function createMcpMount({
     return (await sweepResidueDetailed(candidateIds, context)).swept
   }
 
+  function ownedResidues() {
+    return ownership.records().filter(record => record.holder === holder && record.state !== 'mounted')
+  }
+
   async function mountOne(input) {
     const { identity, generation, fiberOf, probe = false, secretBearing = false } = input
     if (!isSegment(identity)) throw new TypeError(`invalid MCP server identity: ${JSON.stringify(identity)}`)
+    const tree = treeFor(secretBearing)
+    const residue = ownership.records().find(record => record.identity === identity && record.state !== 'mounted'
+      && (record.holder === holder || record.tree?.source === tree.source))
+    if (residue) {
+      const status = residue.state === 'cleanup-failed' ? 'cleanup-failed' : 'cleanup-unknown'
+      throw new McpLifecycleError(status, new Error('MCP replacement requires confirmed cleanup'), { status, action: 'recover-residue' })
+    }
     const previous = mounted.get(identity)
     if (!probe && (previous?.state === 'cleanup-failed' || previous?.state === 'cleanup-unknown')) {
       throw new McpLifecycleError(previous.state, new Error(`same-name MCP replacement is blocked while ${identity} is ${previous.state}`), { status: previous.state, action: 'recover-residue' })
     }
-    const tree = treeFor(secretBearing)
     let record = null
     let options = null
     let bridgeReady = false
@@ -408,23 +455,30 @@ export function createMcpMount({
       // beforeCreate callback yielded. Never dispose that row as our residue.
       const collision = entriesWithTree(tree, options.id)
       if (collision?.length) throw Object.assign(new Error(`MCP Loader group ${options.id} was claimed by another owner`), { code: 'duplicate-mcp-group-owner' })
+      const signal = input.slot?.signal
+      signal?.throwIfAborted()
       createStarted = true
       // The claim above occupies the actual ID synchronously before this call;
       // its original promise remains tracked even if the bounded wait times out.
-      const creating = track(record, tree.create(options))
-      await bounded(creating, startupTimeoutMs, 'startup-timeout', `MCP Loader create ${identity}`)
-      await bounded(tree.await(), startupTimeoutMs, 'startup-timeout', `MCP Loader await ${identity}`)
+      const retain = input.slot?.track ?? (value => value)
+      const creating = retain(track(record, tree.create(options)))
+      await bounded(creating, startupTimeoutMs, 'startup-timeout', `MCP Loader create ${identity}`, signal)
+      // Manager resolves and awaits the exact client fiber. A tree-wide wait
+      // would also wait on unrelated clients in this revision.
+      if (!input.clientReadiness) await bounded(retain(tree.await()), startupTimeoutMs, 'startup-timeout', `MCP Loader await ${identity}`, signal)
       const fiber = typeof fiberOf === 'function'
-        ? await bounded(fiberOf(options.id, { tree, owner: record.owner }), startupTimeoutMs, 'startup-timeout', `MCP client readiness ${identity}`)
+        ? await bounded(retain(fiberOf(options.id, { tree, owner: record.owner })), startupTimeoutMs, 'startup-timeout', `MCP client readiness ${identity}`, signal)
         : { state: 'running' }
       if (fiber === null || fiber === undefined) throw new Error('mcp-mount-error: client entry has no fiber after loader.await()')
       if (fiber.state !== undefined && !['running', 'active', 2].includes(fiber.state)) throw new Error(`mcp-mount-error: client fiber is not ready (state ${String(fiber.state)})`)
       const clientEntry = tree.store?.[`${options.id}-client`]
       if (clientEntry?.error) throw clientEntry.error
-      if (typeof input.readback === 'function') await input.readback(attempt())
+      if (typeof input.readback === 'function') await bounded(retain(input.readback(attempt())), startupTimeoutMs, 'startup-timeout', `MCP readback ${identity}`, signal)
       const discovery = typeof input.discovery === 'function' ? await input.discovery(attempt()) : { toolCount: null, toolNamesPreview: [], truncated: false }
+      signal?.throwIfAborted()
       const result = { status: 'mounted', groupId: options.id, identity, generation, probe, discovery, execution: input.execution ?? null }
       if (!probe) mounted.set(identity, { groupId: options.id, generation, state: 'mounted' })
+      record.captured = entriesWithTree(tree, options.id)
       ownership.transition(record, 'mounted')
       succeeded = true
       return result
@@ -435,13 +489,23 @@ export function createMcpMount({
           afterCleanup: bridgeReady ? input.afterCleanup : null,
         }, record, false)
       } else if (options) {
-        cleanup = await disposeGroup(options.id, {
-          tree, identity, generation, probe, secretBearing,
+        const context = {
+          tree, identity, generation, probe, secretBearing, slot: input.slot,
           confirmClosed: input.confirmClosed,
           createTimedOut: cause?.code === 'startup-timeout' && createStarted,
           requireCapture: cause?.code === 'startup-timeout' && createStarted,
           afterCleanup: bridgeReady ? input.afterCleanup : null,
-        })
+        }
+        const pendingCreate = record.pending.size > 0
+        cleanup = await disposeGroup(options.id, context)
+        // A late create has no live manager left to trigger recovery. Retain
+        // the slot for one compensation, never guess an ID from the identity.
+        if (input.slot && pendingCreate && cleanup.status === 'cleanup-unknown') {
+          const compensation = Promise.allSettled([...record.pending]).then(() => {
+            if (ownership.forGroup(options.id) === record) return disposeGroup(options.id, context)
+          })
+          input.slot.track(compensation)
+        }
       }
       if (!probe && cleanup && cleanup.status !== 'cleaned') mounted.set(identity, { groupId: options.id, generation, state: cleanup.status })
       const diagnostic = mcpDiagnostic(cause, { secrets: input.secrets, action: cleanup?.status === 'cleaned' ? 'retry' : 'recover-residue' })
@@ -500,7 +564,7 @@ export function createMcpMount({
     const cleanup = await disposeGroup(ready.groupId, {
       tree: record?.tree ?? treeFor(Boolean(input.secretBearing)), identity, generation: ready.generation,
       probe: true, secretBearing: Boolean(input.secretBearing), confirmClosed: input.confirmClosed,
-      requireCapture: true, afterCleanup: input.afterCleanup,
+      requireCapture: true, afterCleanup: input.afterCleanup, slot: input.slot,
     })
     if (cleanup.status !== 'cleaned') return { status: cleanup.status, identity, generation: ready.generation, cleanup, diagnostic: cleanup.diagnostic }
     return { ...ready, status: 'mounted', cleanup }
@@ -533,6 +597,6 @@ export function createMcpMount({
 
   return {
     mount, unmount, probe, sweepResidue, sweepResidueDetailed, disposeGroup,
-    mounted, entriesFor, identityForGroup, listRows, treeForGroup, ownership, message,
+    mounted, entriesFor, identityForGroup, listRows, treeForGroup, ownership, ownedResidues, message,
   }
 }

@@ -65,7 +65,7 @@ export function createMcpRuntime() {
       && (state.incarnation ?? null) === (value.incarnation ?? null)
   }
   return {
-    begin, finish, restore, snapshot, enabledFor, registrationFor, permit, assertPermit,
+    begin, current, finish, restore, snapshot, enabledFor, registrationFor, permit, assertPermit,
     beforeRead: enabledFor,
     afterRead: enabledFor,
     states,
