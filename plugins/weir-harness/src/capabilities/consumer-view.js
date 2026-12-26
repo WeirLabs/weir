@@ -19,7 +19,7 @@ export const SKILL_VIEW_REASONS = Object.freeze({
 })
 
 /**
- * @param {{ provider: { list(options: unknown): Promise<{ candidates?: unknown[], complete?: boolean }> } }} input
+ * @param {{ provider: { acceptedSelection?(options: unknown): unknown, get?(candidate: unknown, options: unknown): Promise<any>, list(options: unknown): Promise<{ candidates?: unknown[], complete?: boolean }> } }} input
  */
 export function createSkillConsumerView({ provider }) {
   /**
@@ -31,7 +31,10 @@ export function createSkillConsumerView({ provider }) {
    * @returns {Promise<Map<string, { name: string, selected: boolean, available: boolean, invocable: boolean, reason: string|null }>>}
    */
   async function conclusions(options, names, purpose = 'model') {
-    const result = await provider.list(options)
+    return evaluate(await provider.list(options), names, purpose).out
+  }
+
+  function evaluate(result, names, purpose) {
     const byName = new Map()
     for (const candidate of result?.candidates ?? []) {
       const name = /** @type {{ name?: unknown }} */ (candidate)?.name
@@ -61,7 +64,7 @@ export function createSkillConsumerView({ provider }) {
             : purpose === 'model' ? SKILL_VIEW_REASONS.notModelInvocable : SKILL_VIEW_REASONS.notUserInvocable,
       })
     }
-    return out
+    return { out, byName }
   }
 
   /**
@@ -72,5 +75,60 @@ export function createSkillConsumerView({ provider }) {
     return (await conclusions(options, [name], purpose)).get(name)
   }
 
-  return { conclusions, conclusion }
+  async function preflightLoadSkills(items, exec) {
+    const names = [...new Set(items.flatMap(item => item.load_skills ?? []))]
+    if (!names.length) return
+    const { agent, signal } = exec
+    const options = { cwd: agent?.session?.header?.cwd, scope: { session: { id: agent?.id } } }
+    const reject = reason => {
+      throw new Error(`delegate: load_skills preflight rejected the whole batch (zero spawned): ${reason}`)
+    }
+    if (!agent?.session?.id || agent.session.id !== agent.id) reject('missing session authority')
+    // Apply publishes a fresh frozen array even when the names did not change.
+    const selection = provider.acceptedSelection(options)
+    function check() {
+      signal?.throwIfAborted()
+      if (provider.acceptedSelection(options) !== selection) throw new Error('delegate: load_skills selection changed')
+    }
+    check()
+    const timeout = AbortSignal.timeout(15_000)
+    const readSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+    async function bounded(operation) {
+      readSignal.throwIfAborted()
+      let abort
+      const cancelled = new Promise((_, reject) => {
+        abort = () => reject(readSignal.reason)
+        readSignal.addEventListener('abort', abort, { once: true })
+      })
+      try { return await Promise.race([operation(), cancelled]) }
+      finally { readSignal.removeEventListener('abort', abort) }
+    }
+    const snapshot = await bounded(() => provider.list(options))
+    check()
+    const { out, byName } = evaluate(snapshot, names, 'model')
+    const failures = [...out.values()].filter(v => !v.invocable)
+    if (failures.length) reject(failures.map(v => `"${v.name}" ${v.reason}`).join(', '))
+    if (!snapshot.complete) reject('incomplete selection')
+    return {
+      check,
+      async verify() {
+        // The selection provider drops its cached result on source change,
+        // even when accepted identities remain the same.
+        if (await bounded(() => provider.list(options)) !== snapshot) reject('skill inventory changed')
+        check()
+      },
+      async read(name) {
+        check()
+        const candidate = byName.get(name)
+        const loaded = candidate?.identity && await bounded(() => provider.get(candidate, { ...options, signal: readSignal }))
+        check()
+        if (loaded?.provider !== SKILL_VIEW_PROVIDER || loaded.name !== name || typeof loaded.content !== 'string') {
+          reject(`"${name}" body unavailable`)
+        }
+        return loaded.content
+      },
+    }
+  }
+
+  return { conclusions, conclusion, preflightLoadSkills }
 }

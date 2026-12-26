@@ -180,8 +180,13 @@ const apply = (ctx, config = {}) => {
   ctx.tools.register(
     createDelegateTool({
       resolveTarget: targetResolver.resolveTarget,
-      loadSkill,
-      preflightLoadSkills,
+      loadSkill: (name, plan) => plan.read(name),
+      preflightLoadSkills(items, exec) {
+        if (!items.some(item => item.load_skills?.length)) return
+        const provider = skillSelectionFor(ctx)?.provider
+        if (!provider) throw new Error('delegate: load_skills selection unavailable (zero spawned)')
+        return createSkillConsumerView({ provider }).preflightLoadSkills(items, exec)
+      },
       subagents: ctx.subagents,
       agents: ctx.get('agents'),
       jobs: delegateJobs,
@@ -212,29 +217,6 @@ const apply = (ctx, config = {}) => {
       listDirectChildren: (parentId) => listDirectChildren(ctx.subagents, parentId),
     }),
   )
-
-  async function loadSkill(skillName) {
-    const skill = await ctx.skills.get(skillName)
-    if (!skill) throw new Error(`delegate: unknown_skill "${skillName}" in load_skills`)
-    return skill.content
-  }
-
-  // Task 7.1/7.2: the delegate side of the unified consumer view. load_skills
-  // are preflighted as ONE batch against the preset-layer selection view
-  // (parent session, model purpose) — any failure rejects the entire batch
-  // with zero spawns, before any group record or child exists.
-  const selection = skillSelectionFor(ctx)
-  const consumerView = selection?.provider ? createSkillConsumerView({ provider: selection.provider }) : null
-  async function preflightLoadSkills(items, exec) {
-    const names = [...new Set(items.flatMap(item => item.load_skills ?? []))]
-    if (names.length === 0 || !consumerView) return
-    const options = { cwd: exec.agent?.session?.header?.cwd, scope: { session: { id: exec.agent?.id } } }
-    const verdicts = await consumerView.conclusions(options, names, 'model')
-    const failures = [...verdicts.values()].filter(verdict => !verdict.invocable)
-    if (failures.length > 0) {
-      throw new Error(`delegate: load_skills preflight rejected the whole batch (zero spawned): ${failures.map(failure => `"${failure.name}" ${failure.reason}`).join(', ')}`)
-    }
-  }
 
   const offStatusProbe = registerStatusProbe('delegate', mount.statusFor)
   return () => {

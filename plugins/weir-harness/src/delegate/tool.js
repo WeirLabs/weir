@@ -31,7 +31,7 @@ Start each prompt with TASK: <imperative>, then specify DELIVERABLE, SCOPE, VERI
  * @property {(target: { category?: string, agent?: string, model?: string }, parentRoute?: { provider?: string, model?: string }) => Promise<{
  *   persona: string, agentOptions?: object, toolFilter?: { allow?: string[], deny?: string[] },
  *   label: string, categoryName?: string, readOnly?: boolean }>} resolveTarget
- * @property {(skillName: string) => Promise<string>} loadSkill
+ * @property {(skillName: string, plan: any) => Promise<string>} loadSkill
  * @property {object} subagents - ctx.subagents
  * @property {object | undefined} jobs - ctx.jobs when mounted
  * @property {(parentAgent: object) => object} coordinatorFor - supervised group coordinator for one parent agent
@@ -127,7 +127,27 @@ async function dispatch(items, batch, background, groupName, deps, exec) {
   // Batch preflight (task 7.2): one snapshot revision for the whole
   // batch, ANY load_skills failure rejects everything with zero spawns —
   // a supervision group name is never sealed by a rejected batch.
-  await deps.preflightLoadSkills?.(items, exec)
+  const plan = await deps.preflightLoadSkills?.(items, exec)
+  const bodies = new Map()
+  let remaining = 1024 * 1024
+  for (const item of items) {
+    for (const name of item.load_skills ?? []) {
+      if (!bodies.has(name)) {
+        const body = await deps.loadSkill(name, plan)
+        bodies.set(name, { body, bytes: Buffer.byteLength(body) })
+      }
+      const { bytes } = bodies.get(name)
+      remaining -= bytes
+      if (bytes > 256 * 1024 || remaining < 0) {
+        throw new Error('delegate: load_skills body rejected (zero spawned): skill body byte budget exceeded')
+      }
+    }
+  }
+  if (bodies.size) {
+    await plan?.verify?.()
+    // Per-dispatch data must not snapshot live route or policy services.
+    deps = Object.assign(Object.create(deps), { bodies, checkSkills: plan?.check })
+  }
   for (const item of items) assertCurrent(item.assignment, deps, exec.agent)
 
   // Supervised group lane: all items of this call form one supervised group.
@@ -203,7 +223,7 @@ function withDelegateLabel(error, label) {
 async function buildPrompt(item, deps) {
   const blocks = []
   for (const skillName of item.load_skills ?? []) {
-    const body = await deps.loadSkill(skillName)
+    const body = deps.bodies.get(skillName).body
     blocks.push({ type: 'text', text: `<skill name="${skillName}">\n${body}\n</skill>` })
   }
   blocks.push({ type: 'text', text: item.prompt })
@@ -227,6 +247,18 @@ function tasteTargetOf(item) {
   return item.agent ? { targetKind: 'agent', targetName: item.agent } : { targetKind: 'category', targetName: item.category }
 }
 
+// The adapter calls check after asynchronous preparation and again during
+// creation. Preserve timeline and escalation guards at both boundaries.
+function launch(assignment, lane, deps) {
+  if (!deps.checkSkills) return spawnGuardedChild(assignment, lane, deps)
+  const check = () => {
+    deps.checkSkills()
+    if (assignment.check) assignment.check()
+    else assertCurrent(assignment.timeline, deps, assignment.parent)
+  }
+  return spawnGuardedChild({ ...assignment, check }, lane, deps)
+}
+
 async function spawnForeground(item, deps, exec) {
   const target = await deps.resolveTarget(item, parentRouteOf(exec))
   try {
@@ -240,7 +272,7 @@ async function spawnForegroundResolved(item, deps, exec, target) {
   const blocks = await buildPrompt(item, deps)
   const binding = await laneBindingFor(target, item, deps, exec)
   const prompt = withLaneContract(blocks, binding)
-  const started = await spawnBound(binding, () => spawnGuardedChild({ target, timeline: item.assignment, name: item.name, tasteTarget: tasteTargetOf(item), prompt, parent: exec.agent, signal: exec.signal, label: laneLabel(target.label, binding), laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps), (child) => child.id)
+  const started = await spawnBound(binding, () => launch({ target, timeline: item.assignment, name: item.name, tasteTarget: tasteTargetOf(item), prompt, parent: exec.agent, signal: exec.signal, label: laneLabel(target.label, binding), laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps), (child) => child.id)
   const result = await withEscalation(started, item, target, deps, exec, binding)
   const laneOutcome = await settleLane(binding, result.id, deps, exec.agent)
   return {
@@ -274,7 +306,7 @@ async function spawnContinuableResolved(item, deps, exec, target) {
   await laneBindingFor(target, item, deps, exec) // no worktree here, but enforce Worktree mode
   const prompt = await buildPrompt(item, deps)
   try {
-    const started = await spawnGuardedChild({ target, timeline: item.assignment, name: item.name, tasteTarget: tasteTargetOf(item), prompt, parent: exec.agent, signal: exec.signal }, continuableLane(), deps)
+    const started = await launch({ target, timeline: item.assignment, name: item.name, tasteTarget: tasteTargetOf(item), prompt, parent: exec.agent, signal: exec.signal }, continuableLane(), deps)
     deps.timeline?.publish(exec.agent, item, started, 'continuable')
     return {
       childId: started.childId, label: target.label, ...referenceOf(item),
@@ -375,7 +407,7 @@ function spawnBackground({ item, target, prompt: blocks }, binding, deps, exec, 
         /** @type {any} */
         let started
         try {
-          started = await spawnBound(binding, () => spawnGuardedChild({ target, timeline: item.assignment, name: item.name, tasteTarget: tasteTargetOf(item), prompt, parent, signal: abort.signal, label, laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps), (child) => child.id)
+          started = await spawnBound(binding, () => launch({ target, timeline: item.assignment, name: item.name, tasteTarget: tasteTargetOf(item), prompt, parent, signal: abort.signal, label, laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps), (child) => child.id)
           handle.updateProgress(`${label}: running`)
           const result = await withEscalation(started, item, target, deps, { agent: parent, signal: abort.signal, jobId: handle.id }, binding)
           // The lane is checked BEFORE the job settles, so the built-in
@@ -460,7 +492,7 @@ async function delivery(started, item, originalTarget, deps, exec, binding, row)
     }
     const prompt = withLaneContract(await buildPrompt(escalatedItem, deps), binding)
     // The replacement uses the same lane guard and a fresh runtime name.
-    const respawned = await spawnGuardedChild({ target, timeline: item.assignment, check, tasteTarget: tasteTargetOf(escalatedItem), prompt, parent: exec.agent, signal: exec.signal, label: `${laneLabel(target.label, binding)} (escalated)`, laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps)
+    const respawned = await launch({ target, timeline: item.assignment, check, tasteTarget: tasteTargetOf(escalatedItem), prompt, parent: exec.agent, signal: exec.signal, label: `${laneLabel(target.label, binding)} (escalated)`, laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps)
     try {
       await binding?.transfer?.(started.id, respawned.id)
     } catch (error) {
@@ -503,7 +535,7 @@ async function spawnSupervisedGroup(groupName, items, deps, exec) {
     const lane = supervisedLane({ coordinator, groupName, members: spawned })
     const outcomes = await Promise.allSettled(plans.map(async ({ item, target, prompt }, index) => {
       const binding = bindings[index]
-      const started = await spawnGuardedChild({
+      const started = await launch({
         target, timeline: item.assignment, name: item.name, tasteTarget: tasteTargetOf(item), parent: exec.agent, signal: exec.signal,
         prompt: withLaneContract(prompt, binding), label: laneLabel(target.label, binding), laneGuard: laneGuardOf(binding, deps, exec),
       }, lane, deps)
