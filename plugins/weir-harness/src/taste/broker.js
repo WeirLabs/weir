@@ -273,9 +273,10 @@ export class TasteBroker {
     if (first) this.matching.decorate(target, entry.ownerId)
     const state = acknowledgeInSession && this.#sessionBaselines.get(session)
     if (state) {
-      const selected = this.#selectTier1(this.#tier1Inputs(session)).linesById.get(entry.entryId)
-      // Only acknowledge the saved revision, not a concurrent edit or a change to another entry.
-      if (selected?.entry.revision === entry.revision) state.delivered.linesById.set(entry.entryId, selected)
+      // A concurrent startup refresh can publish the saved revision after the
+      // tool receipt. Keep the exact acknowledgment until it becomes visible.
+      if (state.acknowledged.size >= 128) state.acknowledged.delete(state.acknowledged.keys().next().value)
+      state.acknowledged.set(entry.entryId, entry.revision)
     }
     this.#audit('remember', { action: 'remember', entryId: entry.entryId, ownerId: entry.ownerId, revision: entry.revision }, session)
     return entry
@@ -321,7 +322,7 @@ export class TasteBroker {
     const state = this.#sessionBaselines.get(session)
     if (state) return state.frozenText
     const { text, ...delivered } = this.#selectTier1(this.#tier1Inputs(session))
-    if (session) this.#sessionBaselines.set(session, { frozenText: text, delivered })
+    if (session) this.#sessionBaselines.set(session, { frozenText: text, delivered, acknowledged: new Map() })
     return text
   }
 
@@ -332,7 +333,13 @@ export class TasteBroker {
     if (Object.keys(inputs).every(key => inputs[key] === state.delivered[key])) return null
     const { linesById } = this.#selectTier1(inputs)
     const nextDelivered = { ...inputs, linesById }
-    const text = renderTasteDelta(state.delivered, nextDelivered, { maxChars: inputs.hotMaxTokens * 4 })
+    const previous = { ...state.delivered, linesById: new Map(state.delivered.linesById) }
+    for (const [id, revision] of state.acknowledged) {
+      const selected = linesById.get(id)
+      if (selected?.entry.revision === revision) previous.linesById.set(id, selected)
+      if (selected?.entry.revision >= revision) state.acknowledged.delete(id)
+    }
+    const text = renderTasteDelta(previous, nextDelivered, { maxChars: inputs.hotMaxTokens * 4 })
     if (text) return { text, nextDelivered }
     state.delivered = nextDelivered
     return null
