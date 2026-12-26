@@ -27,9 +27,64 @@ window.__ModuleLoader__.load({
         error.code = typeof failure?.code === "string" && failure.code ? failure.code : "TASTE_REMOTE_FAILED";
         throw error;
       }
-      return service?.ok === true ? service.value : service;
+      if (service?.ok !== true || !Object.hasOwn(service, "value")) {
+        throw Object.assign(new Error("Missing Taste receipt"), { code: "UNKNOWN" });
+      }
+      return service.value;
     }
 
+    // The gateway may not propagate cancellation to the operation. Stop waiting
+    // locally as well; a late reply has no authority over a new subscription.
+    exports.request = async (connection, method, args, signal, timeout = 6500) => {
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      signal?.addEventListener("abort", cancel);
+      const timer = setTimeout(cancel, timeout);
+      try {
+        signal?.throwIfAborted();
+        const cancelled = new Promise((_, reject) => controller.signal.addEventListener("abort", () =>
+          reject(Object.assign(new Error("Taste request interrupted"), { code: "UNKNOWN" }))));
+        return await Promise.race([tasteRpc(connection, method, args, controller.signal), cancelled]);
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", cancel);
+      }
+    };
+    // Only follow a live preparation. No changes are delivered by the readiness RPC itself.
+    exports.followReadiness = (rpc, signal, retry, publish, refresh) => {
+      const deadline = performance.now() + 6500;
+      let timer, remaining = 12, refreshScope = retry?.part === "matching";
+      let recover = retry?.part === "storage";
+      signal.addEventListener("abort", () => clearTimeout(timer));
+      const check = async action => {
+        try {
+          const time = deadline - performance.now();
+          if (time <= 0) throw new Error("Readiness expired");
+          const snapshot = await rpc(action ? "retry" : "readiness", action ?? {}, signal, time);
+          if (signal.aborted) return;
+          const { matching, storage } = snapshot;
+          publish(snapshot);
+          if (storage.state === "ready" && recover) {
+            refresh(retry.keys); recover = false;
+          }
+          if (!retry && storage.state !== "unavailable" && matching.state === "idle" && matching.retryable && !action) {
+            refreshScope = true;
+            return check({ part: "matching", generation: matching.generation });
+          }
+          if (matching.state === "ready" && refreshScope) {
+            refresh(["inventory", "overview"]); refreshScope = false;
+          }
+          if (matching.state === "loading" || storage.state === "loading") {
+            refreshScope ||= matching.state === "loading";
+            if (remaining-- > 0) timer = setTimeout(() => check(), 500);
+            else publish({ ...snapshot, expired: true });
+          }
+        } catch {
+          if (!signal.aborted) publish({ failed: true });
+        }
+      };
+      void check(retry?.retryable ? { part: retry.part, generation: retry.generation } : undefined);
+    };
     function matchesQuery(entry, query) {
       const needle = typeof query === "string" ? query.trim().toLowerCase() : "";
       if (!needle) return true;
@@ -361,6 +416,18 @@ window.__ModuleLoader__.load({
     const dictionaries = {
       en: {
         tasteHistoryFailed: "Auto-answer history could not be loaded.",
+        tasteHistoryLoading: "Loading auto-answer history…",
+        tasteMatching: "Matching workspaces…",
+        tasteMatchingFailed: "Workspace matching is unavailable. Confirmed links still apply.",
+        tasteStorageFailed: "Preference storage is unavailable.",
+        tasteInventoryFailed: "Local workspaces could not be loaded.",
+        tasteScopeLoading: "Reading workspace scope…",
+        tasteOverviewFailed: "Session scope could not be loaded.",
+        tasteNotificationsFailed: "Notifications could not be loaded.",
+        tasteToggleLoading: "Reading auto-answer…",
+        tasteWriteUnknown: "Change pending confirmation. Refresh to check.",
+        tasteLegacyLoading: "Checking legacy preferences…",
+        tasteLegacyFailed: "Legacy preferences could not be read.",
         tasteNotifications: "Notifications · {count}",
         tasteLocate: "View",
         tasteMissing: "This item is no longer available.",
@@ -649,6 +716,18 @@ window.__ModuleLoader__.load({
       },
       zh: {
         tasteHistoryFailed: "代答记录加载失败。",
+        tasteHistoryLoading: "正在读取代答记录…",
+        tasteMatching: "正在匹配工作区…",
+        tasteMatchingFailed: "工作区匹配暂不可用，已确认的关联仍生效。",
+        tasteStorageFailed: "偏好存储暂不可用。",
+        tasteInventoryFailed: "本机工作区读取失败。",
+        tasteScopeLoading: "正在读取工作区范围…",
+        tasteOverviewFailed: "会话范围读取失败。",
+        tasteNotificationsFailed: "通知读取失败。",
+        tasteToggleLoading: "正在读取自动代答…",
+        tasteWriteUnknown: "更改结果待核对，请刷新查看。",
+        tasteLegacyLoading: "正在检查旧版偏好…",
+        tasteLegacyFailed: "旧版偏好读取失败。",
         tasteNotifications: "通知 {count}",
         tasteLocate: "查看",
         tasteMissing: "找不到该条目，可能已被移除。",

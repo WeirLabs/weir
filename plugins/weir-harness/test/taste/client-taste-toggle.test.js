@@ -141,6 +141,46 @@ async function mountToggle(t, { defaultEnabled = true, language = 'zh', initialS
   return { broker, calls, settingsBus, render, settle, findAll, cleanup }
 }
 
+test('a toggle read failure cannot look off; late settings results cannot replace another session', async t => {
+  const gate = Promise.withResolvers()
+  let reads = 0
+  const h = await mountToggle(t, { language: 'en', rpcOverride(name, args) {
+    if (name !== 'sessionAutoAnswer' || args.sessionId !== 'root-a') return
+    if (++reads === 1) return { ok: true, value: { enabled: false } }
+    return gate.promise
+  } })
+  await h.settle()
+  assert.equal(h.findAll(n => n.role === 'switch').length, 0)
+  assert.match(textOf(h.render()), /retry/i)
+  h.settingsBus.notify()
+  await h.settle({ sessionId: 'root-b' })
+  gate.resolve({ ok: true, value: { ok: true, value: { enabled: false } } })
+  await h.settle()
+  assert.equal(h.findAll(n => n.role === 'switch')[0]['aria-checked'], true)
+  assert.ok(h.calls.filter(c => c.args.sessionId === 'root-a').at(-1).signal.aborted)
+})
+test('a pending toggle never invents a value; unknown receipt offers only a read and cleanup stops updates', async t => {
+  const gate = Promise.withResolvers()
+  const h = await mountToggle(t, { rpcOverride: name => name === 'setSessionAutoAnswer' ? gate.promise : undefined })
+  assert.match(textOf(h.render()), /读取/)
+  await h.settle()
+  const sw = () => h.findAll(n => n.role === 'switch')[0]
+  const pending = sw().onClick()
+  h.render()
+  assert.equal(sw()['aria-checked'], true)
+  gate.resolve({ ok: true, value: { ok: false, error: { code: 'UNKNOWN' } } })
+  await pending
+  assert.match(textOf(h.render()), /待核对/)
+  assert.equal(sw(), undefined)
+  await h.findAll(n => n.type === 'button')[0].onClick()
+  await h.settle()
+  assert.equal(sw()['aria-checked'], true)
+  assert.equal(h.calls.filter(c => c.name === 'setSessionAutoAnswer').length, 1)
+  h.cleanup()
+  const count = h.calls.length
+  h.settingsBus.notify()
+  assert.equal(h.calls.length, count)
+})
 test('toggle renders switch with default true, persists per-session state, and isolates sessions', async t => {
   const h = await mountToggle(t, { defaultEnabled: true, language: 'zh', initialSessionId: 'root-a' })
   let tree = await h.settle()

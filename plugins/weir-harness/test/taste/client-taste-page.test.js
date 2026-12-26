@@ -84,7 +84,7 @@ async function mount(t, { bound = true, registry = true, language = 'en', visual
       if (!element || typeof element !== 'object') return element
       const { elementType, props } = element
       if (typeof elementType === 'function') {
-        const key = `${path}/${elementType.name}`
+        const key = `${path}/${elementType.name}:${element.key ?? ''}`
         let record = runtimes.get(key)
         if (!record) {
           const instance = makeReactRuntime()
@@ -194,6 +194,215 @@ async function mount(t, { bound = true, registry = true, language = 'en', visual
   return { action, invoke, review, search, broker, workspaces, legacy, calls, counts, refreshes, props, one, all, button, click, tab, dialog, syncDialog, group, radio, choose, focused: () => focused, confirm, render, settle, row, select, change, fields, save, selectField, cleanup }
 }
 
+test('a burst of sidebar notifications queues one latest refresh behind a slow list', async t => {
+  const gate = Promise.withResolvers()
+  const h = await mount(t, { beforeRpc: name => name === 'listEntries' ? gate.promise : undefined })
+  const listeners = new Set()
+  h.props.subscribePendingChanges = fn => { listeners.add(fn); return () => listeners.delete(fn) }
+  await h.settle()
+  for (let i = 0; i < 20; i++) for (const listener of listeners) listener()
+  const lists = () => h.calls.filter(c => c.name === 'listEntries').length
+  assert.equal(lists(), 1)
+  gate.resolve()
+  await h.settle()
+  assert.equal(lists(), 2)
+})
+test('expired matching rechecks readiness without a forbidden retry or an endless spinner', async t => {
+  const h = await mount(t)
+  await h.broker.createEntry(tuple)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const call = h.props.connection.rpc.call
+  let checks = 0, ready = false
+  h.props.connection.rpc.call = async (...args) => {
+    if (args[1] !== 'weirTaste/readiness') return call(...args)
+    checks++
+    return { ok: true, value: { ok: true, value: { storage: h.broker.readiness().storage,
+      matching: { state: ready ? 'ready' : 'loading', retryable: false, generation: 1 } } } }
+  }
+  await h.settle()
+  for (let i = 0; i < 20; i++) { t.mock.timers.tick(500); await new Promise(resolve => setImmediate(resolve)) }
+  await h.settle()
+  assert.ok(checks <= 13)
+  assert.match(textOf(h.one(n => n.role === 'alert', 'matching timeout')), /matching/)
+  ready = true
+  await h.click('Retry')
+  assert.equal(h.calls.filter(c => c.name === 'retry').length, 0)
+  assert.equal(h.calls.filter(c => c.name === 'listWorkspaces').length, 2)
+})
+test('session subscription switches scope even when the previous session is busy reading', async t => {
+  const h = await mount(t)
+  let sessionId = 'fixture-session'
+  const listeners = new Set()
+  h.props.getSessionId = () => sessionId
+  h.props.subscribePendingChanges = fn => { listeners.add(fn); return () => listeners.delete(fn) }
+  await h.settle()
+  const start = h.calls.length
+  sessionId = 'next-session'
+  for (const listener of listeners) listener()
+  await h.settle()
+  assert.deepEqual(h.calls.slice(start).filter(c => c.name === 'overview').map(c => c.args.sessionId), ['next-session'])
+})
+test('hiding stops readiness reads and showing resumes one visible refresh, not a poll after unmount', async t => {
+  const h = await mount(t)
+  const doc = new EventTarget(), previous = globalThis.document
+  globalThis.document = doc
+  t.after(() => { globalThis.document = previous })
+  const listeners = new Set()
+  h.props.subscribePendingChanges = fn => { listeners.add(fn); return () => listeners.delete(fn) }
+  await h.settle()
+  doc.visibilityState = 'hidden'
+  doc.dispatchEvent(new Event('visibilitychange'))
+  const before = h.calls.length
+  for (const listener of listeners) listener()
+  await h.settle()
+  assert.equal(h.calls.length, before)
+  doc.visibilityState = 'visible'
+  doc.dispatchEvent(new Event('visibilitychange'))
+  await h.settle()
+  assert.equal(h.calls.slice(before).filter(c => c.name === 'listEntries').length, 1)
+  h.cleanup()
+  assert.equal(listeners.size, 0)
+  const after = h.calls.length
+  doc.dispatchEvent(new Event('visibilitychange'))
+  assert.equal(h.calls.length, after)
+})
+test('lost edit acknowledgement leaves the draft for comparison and refresh never resubmits', async t => {
+  const h = await mount(t)
+  await h.broker.createEntry(tuple)
+  const call = h.props.connection.rpc.call
+  h.props.connection.rpc.call = async (...args) => {
+    const result = await call(...args)
+    return args[1] === 'weirTaste/updateEntry' ? { ok: true, value: { ok: false, error: { code: 'UNKNOWN' } } } : result
+  }
+  await h.settle()
+  await h.invoke(h.action('edit-row'))
+  h.change(h.fields()[0], 'Check this edit')
+  await h.save()
+  assert.match(textOf(h.one(n => n.role === 'alert', 'unconfirmed')), /pending confirmation/)
+  assert.equal(h.fields()[0].value, 'Check this edit')
+  await h.click('Refresh')
+  assert.ok(h.row('Check this edit'))
+  assert.equal(h.calls.filter(c => c.name === 'updateEntry').length, 1)
+})
+test('legacy inspection errors retry inside Data & Sync without reloading cards', async t => {
+  let fail = true
+  const h = await mount(t, { seedLegacy: true, beforeRpc(name) { if (fail && name === 'inspectLegacyDecision') throw Error() } })
+  await h.settle()
+  await h.click('Data & Sync')
+  assert.match(textOf(h.one(n => n.role === 'alert', 'legacy failure', h.syncDialog())), /legacy/i)
+  fail = false
+  await h.click('Retry', h.syncDialog())
+  assert.match(textOf(h.syncDialog()), /Import/)
+  assert.equal(h.calls.filter(c => c.name === 'inspectLegacyDecision').length, 2)
+  assert.equal(h.calls.filter(c => c.name === 'listEntries').length, 1)
+})
+test('a stalled inventory expires locally, retry wins over late data, and session switches clear the old view', async t => {
+  const gate = Promise.withResolvers()
+  const h = await mount(t)
+  await h.broker.createEntry(tuple)
+  await h.broker.reconcileWorkspaces()
+  const call = h.props.connection.rpc.call
+  const signals = []
+  h.props.connection.rpc.call = async (...args) => {
+    if (args[1] === 'weirTaste/listWorkspaces') {
+      signals.push(args[3])
+      if (signals.length === 1) return gate.promise
+    }
+    return call(...args)
+  }
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await h.settle()
+  t.mock.timers.tick(10000)
+  await h.settle()
+  assert.match(textOf(h.one(n => n.role === 'alert', 'inventory failure')), /workspaces/i)
+  assert.ok(signals[0].aborted)
+  await h.click('Retry')
+  gate.resolve({ ok: true, value: { ok: true, value: { defaultTarget: { scope: 'global' }, workspaces: [], owners: [] } } })
+  await h.settle()
+  assert.equal(signals.length, 2)
+  await h.click('+ New preference')
+  assert.ok(h.all(n => n.type === 'select' && n.value === 'workspace:workspace-a').length)
+  h.props.getSessionId = () => 'other-session'
+  h.render()
+  assert.equal(h.fields().length, 0)
+  assert.equal(h.all(n => n.role === 'meter').length, 0)
+  assert.equal(h.all(n => n.className === 'weir-taste-row').length, 0)
+  h.cleanup()
+  assert.ok(signals.at(-1).aborted)
+})
+test('storage recovery retries the failed generation without replaying other reads or writes', async t => {
+  const h = await mount(t)
+  await h.broker.createEntry(tuple)
+  await h.broker.reconcileWorkspaces()
+  const call = h.props.connection.rpc.call
+  let unavailable = true
+  const retries = []
+  h.props.connection.rpc.call = async (...args) => {
+    const [, name, payload] = args
+    if (name === 'weirTaste/retry') {
+      retries.push(payload.args.args)
+      unavailable = false
+    }
+    if (unavailable && name === 'weirTaste/readiness') return { ok: true, value: { ok: true, value: {
+      ...h.broker.readiness(), storage: { state: 'unavailable', generation: 3, retryable: true },
+    } } }
+    if (unavailable && name === 'weirTaste/listEntries') return { ok: true, value: { ok: false, error: { code: 'STORE_UNAVAILABLE' } } }
+    return call(...args)
+  }
+  await h.settle()
+  assert.match(textOf(h.one(n => n.role === 'alert', 'storage failure')), /storage/)
+  await h.click('Retry')
+  assert.deepEqual(retries, [{ part: 'storage', generation: 3 }])
+  assert.ok(h.row(tuple.prefer))
+  assert.equal(h.calls.filter(c => c.name === 'autoAnswerHistory').length, 1)
+})
+test('matching retry uses the displayed generation and updates scope without replacing a focused draft', async t => {
+  const h = await mount(t, { language: 'zh' })
+  await h.broker.createEntry(tuple)
+  const call = h.props.connection.rpc.call
+  let matching = { state: 'unavailable', generation: 9, retryable: true }
+  const attempts = []
+  h.props.connection.rpc.call = async (...args) => {
+    const [, name, payload] = args
+    if (name === 'weirTaste/retry') {
+      attempts.push(payload.args.args)
+      matching = { state: 'loading', generation: 10, retryable: false }
+    } else if (name !== 'weirTaste/readiness') return call(...args)
+    return { ok: true, value: { ok: true, value: { storage: h.broker.readiness().storage, matching } } }
+  }
+  await h.settle()
+  assert.match(textOf(h.one(n => n.role === 'alert', 'matching failure')), /工作区匹配/)
+  h.change(h.search(), 'changes')
+  await h.click('重试')
+  assert.deepEqual(attempts, [{ part: 'matching', generation: 9 }])
+  assert.match(textOf(h.render()), /正在匹配工作区/)
+  await h.invoke(h.action('edit-row'))
+  h.change(h.fields()[0], '草稿')
+  const field = h.fields()[0].target
+  assert.equal(h.focused(), field)
+  matching = { ...matching, state: 'ready' }
+  await t.waitFor(() => assert.equal(h.calls.filter(c => c.name === 'listWorkspaces').length, 2))
+  assert.doesNotMatch(textOf(await h.settle()), /正在匹配工作区/)
+  assert.equal(h.search().value, 'changes')
+  assert.equal(h.fields()[0].value, '草稿')
+  assert.equal(h.focused(), field)
+  assert.equal(h.calls.filter(c => c.name === 'listEntries').length, 1)
+})
+test('cold page shows confirmed cards before scope and history without claiming an empty view', async t => {
+  const gate = Promise.withResolvers()
+  const h = await mount(t, { beforeRpc(name) { if (['overview', 'listWorkspaces', 'autoAnswerHistory'].includes(name)) return gate.promise } })
+  await h.broker.createEntry(tuple)
+  assert.match(textOf(h.render()), /Loading preferences/)
+  await h.settle()
+  assert.ok(h.row(tuple.prefer))
+  assert.equal(h.button('+ New preference').disabled, true)
+  const waiting = textOf(await h.tab('Auto-answer history'))
+  assert.match(waiting, /Loading auto-answer history/)
+  assert.doesNotMatch(waiting, /No auto-answer history|Auto-answer history0/)
+  gate.resolve()
+  assert.match(textOf(await h.settle()), /No auto-answer history/)
+  assert.ok(!h.button('+ New preference').disabled)
+})
 test('four tabs show real counts with workspace scope, readable text, and no internal identifiers', async t => {
   const h = await mount(t, { language: 'zh' })
   const active = await h.broker.createEntry({ ...tuple, scope: 'workspace', sessionId: 'fixture-session' })
