@@ -1,3 +1,4 @@
+import { flushAudit } from '../src/shared/audit.js'
 // capability-manager-ux tasks 6.1-6.3 (design D6): the version-2 preset
 // package — pack (origin split), validate (atomic gate, bounds), the
 // two-phase import plan, and the confirmed install discipline (temp-name →
@@ -567,6 +568,7 @@ test('preset-import v2: dry-run zero writes; confirmed installs; enabled set unt
   expect(after).toEqual(before)
 
   // the install outcome was audited through the shared channel
+  await flushAudit(root)
   const auditLog = readFileSync(join(root, '.weir', 'audit.jsonl'), 'utf8')
   expect(auditLog).toContain('weir/capability-preset-import')
   expect(auditLog).toContain('"outcome":"installed"')

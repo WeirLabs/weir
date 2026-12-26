@@ -1,4 +1,5 @@
 import { exact } from './validation.js'
+import { auditResult } from './audit-contract.js'
 import { validResult } from './contract.js'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -7,7 +8,9 @@ import { encode, frames } from './frame.js'
 export const fail = code => ({ ok: false, code })
 
 export function start(lane, exited) {
-  const child = spawn(process.execPath, [fileURLToPath(new URL('./entry.js', import.meta.url)), lane], {
+  const entry = lane === 'audit' ? new URL('./audit-entry.js', import.meta.url) : new URL('./entry.js', import.meta.url)
+  const validate = lane === 'audit' ? auditResult : validResult
+  const child = spawn(process.execPath, [fileURLToPath(entry), lane], {
     env: { ELECTRON_RUN_AS_NODE: '1' }, stdio: ['pipe', 'pipe', 'ignore', 'pipe'], windowsHide: true,
   })
   let pending, dead = false, sequence = 0
@@ -57,7 +60,7 @@ export function start(lane, exited) {
       return
     }
     if (result.ok === false && ['UNAVAILABLE', 'CONFLICT'].includes(result.code)) return finish(fail(result.code))
-    if (pending.approve || !exact(result, ['id', 'ok', 'value']) || result.ok !== true || !validResult(pending.message, result.value)) return failed()
+    if (pending.approve || !exact(result, ['id', 'ok', 'value']) || result.ok !== true || !validate(pending.message, result.value)) return failed()
     finish({ ok: true, value: result.value })
   }, failed)
   // Request timers retain live calls, not idle processes or their pipes.

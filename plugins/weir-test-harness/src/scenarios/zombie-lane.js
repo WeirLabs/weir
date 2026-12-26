@@ -38,6 +38,17 @@ const LANE_ROOT = join(WS, '.weir', 'worktrees')
 const LEDGER = join(LANE_ROOT, 'lanes.json')
 const AUDIT = join(WS, '.weir', 'audit.jsonl')
 
+// A resumed transcript contains the original healthy check and every prior
+// restart. Only this boot's observations and the actual ledger count.
+function observeRecovery(history, prompt, laneId, marker, success) {
+  const current = history.slice(history.lastIndexOf(prompt))
+  const lane = JSON.parse(readFileSync(LEDGER, 'utf8')).lanes.find(row => row.id === laneId)
+  const checked = lane?.state === 'landable' && lane.boundChild === null &&
+    readJsonl(AUDIT).some(row => row.type === 'weir/worktree/checked' && row.data?.lane === laneId && row.session === lane.ownerSession)
+  if (checked && current.includes(marker)) return textChunks(success)
+  const wait = waitForMarker(current, 'WAITING_FOR_COLD_LEDGER')
+  return wait.state === 'wait' ? wait.chunks : textChunks('cold terminal lane did not settle')
+}
 function decide(options, obs) {
   const history = obs?.transcript ?? transcript(options)
   const lastTool = lastOfRole(options, 'tool')
@@ -49,8 +60,9 @@ function decide(options, obs) {
     return shellCall('stay-busy', { seconds: 20 }, 'Wait for the parent interruption')
   }
   if (history.includes(ABORT_RESTART)) {
-    if (!lastTool.includes('Supervised registry of this session')) return toolCallChunks('supervised_status', {})
-    return textChunks(lastTool.includes('terminated') ? 'COLD_PARENT_ABORT_RECOVERED' : 'parent abort not recovered')
+    const current = history.slice(history.lastIndexOf(ABORT_RESTART))
+    if (!current.includes('Supervised registry of this session')) return toolCallChunks('supervised_status', {})
+    return observeRecovery(history, ABORT_RESTART, ABORT_LANE, 'terminated', 'COLD_PARENT_ABORT_RECOVERED')
   }
   if (history.includes(ABORT_SEED)) {
     if (lastTool.includes(`lane ${ABORT_LANE}: ready`)) return toolCallChunks('delegate', {
@@ -61,8 +73,7 @@ function decide(options, obs) {
     return toolCallChunks('worktree_open', { title: 'Zombie parent abort', scope: ['abort-note.txt'] })
   }
   if (history.lastIndexOf(RECOVER_PROMPT) > history.lastIndexOf(REHYDRATE_PROMPT)) {
-    const verdict = waitForMarker(history, `[worktree] lane ${LANE_A} landable`)
-    return verdict.state === 'wait' ? verdict.chunks : textChunks(verdict.state === 'advance' ? 'COLD_TERMINAL_LANE_SETTLED' : 'cold terminal lane did not settle')
+    return observeRecovery(history, RECOVER_PROMPT, LANE_A, `[worktree] lane ${LANE_A} landable`, 'COLD_TERMINAL_LANE_SETTLED')
   }
   if (history.includes(COLD_ABANDON_PROMPT)) {
     if (lastTool.includes(`lane ${LANE_C}: abandoned`)) return textChunks('COLD_ZOMBIE_RECONCILED')
@@ -79,7 +90,7 @@ function decide(options, obs) {
   // Phase 2: rebuild bookkeeping once; never wait for a forbidden handoff.
   if (history.includes(REHYDRATE_PROMPT)) {
     // The adopted phase-1 log already has tool results, but no registry read.
-    if (!history.includes('Supervised registry of this session')) return toolCallChunks('supervised_status', {})
+    if (!history.slice(history.lastIndexOf(REHYDRATE_PROMPT)).includes('Supervised registry of this session')) return toolCallChunks('supervised_status', {})
     return textChunks('phase2 cold lane remains bound pending explicit reconciliation')
   }
   // Phase 1 child (supervised lane worker): report and settle.

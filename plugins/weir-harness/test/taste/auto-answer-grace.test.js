@@ -2,11 +2,12 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { getEventListeners } from 'node:events'
 import { TasteBroker } from '../../src/taste/broker.js'
 import { createTasteAudit } from '../../src/taste/audit.js'
+import { flushAudit } from '../../src/shared/audit.js'
 import { computeGraceDurationMs } from '../../src/taste/auto-answer/grace-card.js'
 import { questionCallId } from '../../src/taste/auto-answer/hook.js'
 import { apply as applyTaste } from '../../src/taste/index.js'
@@ -21,18 +22,23 @@ const route = { provider: 'mock', model: 'small' }
 const rootSessionId = 'root-1'
 const ids = { sessionId: rootSessionId, callId: 'call-1' }
 
-function directory(t) {
+function directory(t, close) {
   const home = mkdtempSync(join(tmpdir(), 'weir-taste-grace-'))
-  t.after(() => rmSync(home, { recursive: true, force: true }))
+  t.after(async () => {
+    await close?.()
+    rmSync(home, { recursive: true, force: true })
+  })
   return home
 }
 
 async function fixture(t, options = {}) {
-  const home = directory(t)
+  const home = directory(t, async () => {
+    await broker.close()
+    await Promise.all([flushAudit(home), flushAudit(dirname(broker.databasePath()))])
+  })
   const events = [], captures = [], live = new Map()
   const broker = new TasteBroker({ profileContext: { home, name: 'testing' }, agents: live,
     audit: createTasteAudit({ emit: (type, record) => events.push({ type, ...record }) }), ...options })
-  t.after(() => broker.close())
   const entry = await broker.entries.create({ ...tuple, status: 'trial', actor: 'auto_extract' })
   const agent = { status: 'running', session: { id: rootSessionId, header: { id: rootSessionId, cwd: home },
     requestHeader: () => ({ config: route }), snapshotEvents: () => [], append: () => assert.fail('Unexpected append') } }
@@ -206,6 +212,9 @@ test('database open recovers crashed countdown and held rows, but never forges a
 test('feedback is persisted once, promotes a cited trial on request, and safely steers its owner', async t => {
   const { broker, input, agent, entry, events, home, captures } = await fixture(t)
   const { answer, card } = await openCard(broker, input)
+  const mirror = () => readFileSync(join(home, '.weir', 'audit.jsonl'), 'utf8')
+  await flushAudit(home)
+  assert.deepEqual(mirror().trim().split('\n').map(JSON.parse), events)
   await broker.applyCaseNow(card)
   await answer
   const ack = await broker.acknowledgeCase({ ...card, promoteTrial: true })
@@ -228,7 +237,10 @@ test('feedback is persisted once, promotes a cited trial on request, and safely 
   assert.equal(captures[0].excerpt, note)
   assert.equal((await broker.entries.get(entry.entryId)).overriddenCount, 1)
   await assert.rejects(broker.correctCase({ ...card, note }), { code: 'CASE_CONFLICT' })
-  const audit = JSON.stringify(events) + readFileSync(join(home, '.weir', 'audit.jsonl'), 'utf8')
+  await flushAudit(home)
+  const disk = mirror()
+  assert.deepEqual(disk.trim().split('\n').map(JSON.parse), events)
+  const audit = JSON.stringify(events) + disk
   for (const privateValue of [home, questions[0].question, tuple.prefer, rationale, note]) assert.equal(audit.includes(privateValue), false)
   assert.deepEqual(events.map(event => event.data.action), ['start', 'apply-now', 'acknowledge', 'correct'])
 })

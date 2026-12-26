@@ -125,9 +125,11 @@
 
 车道的 `boundChild` 正常由绑定工人的结算清零（宿主检查随之触发）。当属主会话死亡/失联、或宿主重启导致结算 fact 无人送达时，绑定可能残留为「僵尸」——车道卡 `working`，abandon/check/再绑定均被 `LANE_BUSY` 拒绝。三层防护：
 
-1. **对账放行（自动，保守）**：`worktree_abandon`、`worktree_check`、再绑定三处因 `LANE_BUSY` 拒绝之前，宿主对绑定做只读活性对账（`bindingLiveness`）：终态铁证（审计尾窗内的 terminate fact、或 status 为 `completed`/`terminated` 的 settle fact，或子会话日志末尾的 `STATUS: completed` 报告）**且**属主会话与 boundChild 均无存活证据（agents 注册表查询，不命中只证明不在线、不证明死亡）时才结清绑定、放行原操作，并写审计 `worktree/reconcile-binding`（车道、被清子代理、所用证据）。**blocked 不是终态铁证**——blocked 成员随时可能被 `resume_agent` 续推，只有 blocked 证据且双方无存活证据时拒绝原样维持，逃生门是第 3 层的 force-reclaim 卡。任一方在线或缺铁证同样维持拒绝——064 教训：不在线不等于死亡，可冷恢复的 continuable 子代理绝不会被误清。审计尾窗有界（256KB），铁证滚出窗口时退化为「无铁证维持拒绝」，不会错放。
+1. **对账放行（自动，保守）**：`worktree_abandon`、`worktree_check`、再绑定因 `LANE_BUSY` 拒绝之前，宿主对绑定做只读活性对账。双方均无在线证据且审计读取完整时，核对同一属主和工人最后一条相关事实：terminate 或 `completed`/`terminated` 的 settle 才是终态，较新的 resume、spawn 或 blocked 不放行。无对应事实时，只接受身份匹配、最新回合已提交且没有后续输入的子日志 `STATUS: completed`。仅有旧助手文本、审计读取失败、文件替换或 256 KiB 尾窗不完整均不放行。子日志订阅最多等待 600 ms。放行走正常结算检查，并写 `worktree/reconcile-binding`。
 2. **重启后的终态交接**：监督重建独立于结算审计去重。有可信 profile 记录且与当前 `working` 绑定、车道属主、路径和范围完全匹配时，宿主还须确认该子代是目录中唯一匹配的非活动直接子代、本进程没有活的子代化身、绑定记录中的旧宿主进程已确认退出，并读到与终态一致的已提交回合。仅有 `STATUS` 文本或审计、blocked、在线或未知活性、争议绑定均不放行。若最新匹配的已提交子代回合明确为 `aborted{parent}`，即使无 `STATUS` 或 terminate fact，确证原宿主退出并匹配属主与绑定后也可补记一次终止并运行检查；用户取消或未知取消原因不能替代此证据。恢复写入者会在同一账本锁内先声明当前宿主持有，避免与回收竞态；旧账本没有宿主证明时保守保留绑定。回收成功走普通宿主检查，重复启动不会重复交接；手工故障处理仍见第 1、3 层。
 3. **强制回收（用户兜底）**：对账未放行时，abandon 确认卡展示对账结论（哪方被判存活、缺什么证据）并提供 force-reclaim 选项；用户显式确认后才结清绑定，审计记录 `forced: true`。check/再绑定不提供强制面——放弃车道是唯一逃生门。
+
+在线受监督交接需同一运行已结束且关键追加得到确认；写回账本前在锁内复查属主、唯一绑定、宿主 PID、当前运行和车道配置。冷恢复补记父中断时，锁内等待终止事实的明确回执，复核宿主退出、冷状态和当前配置再清绑定。恢复出的 completed 同样需先确认；已存在的终态不重复追加。丢回执不等于回滚，不盲目重写，也不凭审计授权子代执行。
 
 **绑定 commit 权威化（与上面三层正交）**：上述回收路径清掉预留时，`delegate` 侧可能正握着一个尚未 commit 的旧预留（子代理 spawn 途中）。绑定 commit 在账本锁内做 CAS——`boundChild` 仍等于预留 nonce **且**车道仍是 `working` 才把 nonce 换成真实 childId；任一不满足即以 `LANE_RESERVATION_LOST` 拒绝，绝不让旧预留静默空转。拒绝时 `delegate` 先拆除刚 spawn 的子代理（一次性 `dispose`、受监督成员走既有组回滚的 `terminate`）再上浮错误——未授权的子代理绝不运行。commit 的成功与拒绝都写 `worktree/bind` 审计（载荷含车道、nonce、childId 与 `outcome: committed/refused`）。预留的两个合法清除者（force-reclaim 卡、`/worktree reconcile --rebuild`）语义不变；对账 `missing` 把车道转 `abandoned` 时即使 nonce 未清，commit 也因状态非 `working` 而拒绝。
 

@@ -24,7 +24,8 @@ import { DEFAULT_ROOT } from './rules.js'
 import { LANES_CONTEXT_NAME, LANES_CONTEXT_ORDER, LANES_SECTION_NAME, LANES_SECTION_TEXT, LANES_VARIABLE_NAME } from './prompts.js'
 import { DEFAULT_WATCH_TIMEOUT_MINUTES } from './watches.js'
 import { APPROVE_MODES, WORKTREE_PROJECTION_KEY, foldWorktreeState, initialWorktreeState, worktreeStateSchema, worktreeView, worktreeViewSchema } from './projection.js'
-import { isTerminalStatus, parseTerminalStatus, readAuditTail, readChildFinalText } from '../shared/terminal-evidence.js'
+import { recoveryRead } from '../shared/audit-recovery.js'
+import { isTerminalStatus, latestCommittedTurn, readAuditTail } from '../shared/terminal-evidence.js'
 import { liveProjection } from '../shared/session-state.js'
 
 const name = 'weir-worktree'
@@ -419,28 +420,32 @@ export function createBindingLiveness(ctx) {
       // a terminate fact, or a settle fact whose status is completed or
       // terminated (resumable-lane-workers D6): a blocked settle is a
       // stand-by, not a death certificate — the member may still be resumed.
-      const records = readAuditTail(join(context.root, '.weir', 'audit.jsonl'))
-      const fact = records.find((record) =>
-        (record?.type === 'weir/supervision/terminate'
-          || (record?.type === 'weir/supervision/settle' && isTerminalStatus(record?.data?.status)))
-        && record?.data?.childId === boundChild)
-      if (fact) {
+      const { records, code, partial } = await readAuditTail(join(context.root, '.weir', 'audit.jsonl'))
+      const fact = records.findLast(record => record?.session === ownerSession && record?.data?.childId === boundChild &&
+        ['weir/supervision/spawn', 'weir/supervision/resume', 'weir/supervision/settle', 'weir/supervision/terminate'].includes(record.type))
+      if (!code && !partial && fact && fact.type === `weir/supervision/${fact.data.kind}` &&
+          (fact.data.kind === 'terminate' || (fact.data.kind === 'settle' && isTerminalStatus(fact.data.status)))) {
         terminalEvidence = { source: 'audit', detail: `${fact.type} (childId ${boundChild})` }
-      } else {
-        // Ironclad (b): a STATUS: completed report as the child's final word
-        // (blocked is, again, not terminal).
+      } else if (!code && !partial && !fact && ownerSession) {
+        // A previous assistant message is not a completed turn. Never fall
+        // back across a newer resume, a damaged tail or a failed probe.
         const sessionQuery = ctx.get?.('sessionQuery')
         if (sessionQuery?.readSession) {
           try {
-            const terminal = parseTerminalStatus(await readChildFinalText(sessionQuery, boundChild))
-            if (terminal?.status === 'completed') terminalEvidence = { source: 'session-log', detail: `terminal STATUS: ${terminal.status}` }
-          } catch {
-            // an unreadable child log is no evidence — the refusal stands
-          }
+            const read = await recoveryRead(() => sessionQuery.readSession(boundChild))
+            const turn = latestCommittedTurn(read)
+            if (read?.session?.id === boundChild && read.session.parentSession === ownerSession && read.session.origin === 'subagent' &&
+                turn?.reason?.kind === 'completed' && !turn.laterInput && turn.terminal?.status === 'completed') {
+              terminalEvidence = { source: 'session-log', detail: 'terminal STATUS: completed' }
+            }
+          } catch { /* A missing or unreadable log is not evidence. */ }
         }
       }
     }
-    return { childAlive, ownerAlive, terminalEvidence }
+    const active = ctx.get?.('agents')
+    const childNow = childAlive || active?.get?.(boundChild) != null
+    const ownerNow = ownerAlive || (ownerSession != null && active?.get?.(ownerSession) != null)
+    return { childAlive: childNow, ownerAlive: ownerNow, terminalEvidence: childNow || !active?.get ? null : terminalEvidence }
   }
 }
 

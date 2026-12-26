@@ -52,6 +52,7 @@ export function createResumeTool({ coordinatorFor }) {
       if (isRecord(args) && !nonBlank(args.context)) issues.push('context must be a non-empty string. Describe what changed to unblock the child.')
       if (issues.length) throw argumentError('RESUME_AGENT_INVALID_ARGUMENTS', issues, 'No child was resumed.')
       const coordinator = await coordinatorFor(exec.agent)
+      if (exec.signal?.aborted || coordinator.snapshot?.().meta?.unavailable) throw new Error('Supervision recovery unavailable or cancelled; no action taken.')
       try {
         return await coordinator.resume(args.agent, args.context, ...exec.toolStep ? [exec.toolStep] : [])
       } catch (error) {
@@ -89,6 +90,7 @@ export function createTerminateTool({ coordinatorFor }) {
       if (isRecord(args) && args.reason !== undefined && typeof args.reason !== 'string') issues.push('reason: supply a string or omit it.')
       if (issues.length) throw argumentError('TERMINATE_AGENT_INVALID_ARGUMENTS', issues, 'No child was interrupted or marked terminated.')
       const coordinator = await coordinatorFor(exec.agent)
+      if (exec.signal?.aborted || coordinator.snapshot?.().meta?.unavailable) throw new Error('Supervision recovery unavailable or cancelled; no action taken.')
       try {
         return coordinator.terminate(args.agent, nonBlank(args.reason) ? args.reason : undefined)
       } catch (error) {

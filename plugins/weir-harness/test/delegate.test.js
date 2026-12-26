@@ -1,3 +1,4 @@
+import { flushAudit } from '../src/shared/audit.js'
 import assert from 'node:assert/strict'
 import { describe, expect, it } from './helpers.js'
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'
@@ -1214,7 +1215,8 @@ describe('delegate plugin apply', () => {
 })
 
 describe('supervised groups (mount layer)', () => {
-  const execStub = () => ({ agent: { id: 'parent-session', session: { id: 'parent-session', header: { delegationDepth: 0 } } }, signal: new AbortController().signal })
+  const rootAgent = { id: 'parent-session', session: { id: 'parent-session', header: { delegationDepth: 0 } } }
+  const execStub = () => ({ agent: rootAgent, signal: new AbortController().signal })
 
   function groupHarness(config = {}, settingsService = undefined) {
     const registered = []
@@ -1395,7 +1397,9 @@ describe('supervised groups (mount layer)', () => {
   it('delivers one group-settled signal via deferred followup after every settlement notice', async () => {
     const followedUp = []
     const { tools, handlers, childIds } = groupHarness()
-    const parentExec = () => ({ agent: { id: 'parent-session', status: 'idle', session: { id: 'parent-session', header: { delegationDepth: 0 }, requestContext: () => undefined }, followup: (message) => followedUp.push(message) }, signal: new AbortController().signal })
+    const cwd = mkdtempSync(join(tmpdir(), 'weir-signal-'))
+    const agent = { id: 'parent-session', status: 'idle', session: { id: 'parent-session', header: { cwd, delegationDepth: 0 }, requestContext: () => undefined }, followup: (message) => followedUp.push(message) }
+    const parentExec = () => ({ agent, signal: new AbortController().signal })
     const notice = (childId) => handlers['session/event']({ id: 'parent-session' }, { type: 'user/message', data: { source: { kind: 'subagent-settled', senderSessionId: childId }, message: { content: [] } } })
     await tools.delegate.execute(
       { group: 'scan', tasks: [
@@ -1418,6 +1422,7 @@ describe('supervised groups (mount layer)', () => {
     notice(childIds()[0])
     expect(followedUp).toHaveLength(0)
     notice(childIds()[1])
+    await flushAudit(cwd)
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(followedUp).toHaveLength(1)
     expect(followedUp[0].content[0].text).toContain('supervised_group_settled')
@@ -1429,7 +1434,8 @@ describe('supervised groups (mount layer)', () => {
   it('steers the group-settled signal into the current turn after every settlement notice', async () => {
     const steered = []
     const { tools, handlers, childIds } = groupHarness()
-    const busyExec = () => ({ agent: { id: 'parent-session', status: 'streaming', session: { id: 'parent-session', header: { delegationDepth: 0 }, requestContext: () => undefined }, steer: (message) => steered.push(message) }, signal: new AbortController().signal })
+    const cwd = mkdtempSync(join(tmpdir(), 'weir-signal-'))
+    const busyExec = () => ({ agent: { id: 'parent-session', status: 'streaming', session: { id: 'parent-session', header: { cwd, delegationDepth: 0 }, requestContext: () => undefined }, steer: (message) => steered.push(message) }, signal: new AbortController().signal })
     const notice = (childId) => handlers['session/event']({ id: 'parent-session' }, { type: 'user/message', data: { source: { kind: 'subagent-settled', senderSessionId: childId }, message: { content: [] } } })
     await tools.delegate.execute(
       { group: 'scan', tasks: [
@@ -1446,6 +1452,7 @@ describe('supervised groups (mount layer)', () => {
     expect(steered).toHaveLength(0) // ordering gate
     notice(childIds()[0])
     notice(childIds()[1])
+    await flushAudit(cwd)
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(steered).toHaveLength(1)
     expect(steered[0].content[0].text).toContain('supervised_group_settled')
@@ -1455,7 +1462,9 @@ describe('supervised groups (mount layer)', () => {
   it('emits no parent signal while the group is still open (blocked member)', async () => {
     const followedUp = []
     const { tools, handlers, childIds } = groupHarness()
-    const parentExec = () => ({ agent: { id: 'parent-session', status: 'idle', session: { id: 'parent-session', header: { delegationDepth: 0 }, requestContext: () => undefined }, followup: (message) => followedUp.push(message) }, signal: new AbortController().signal })
+    const cwd = mkdtempSync(join(tmpdir(), 'weir-signal-'))
+    const agent = { id: 'parent-session', status: 'idle', session: { id: 'parent-session', header: { cwd, delegationDepth: 0 }, requestContext: () => undefined }, followup: (message) => followedUp.push(message) }
+    const parentExec = () => ({ agent, signal: new AbortController().signal })
     await tools.delegate.execute(
       { group: 'scan', tasks: [
         { category: 'quick', prompt: 'TASK: a', name: 'alpha' },
@@ -1474,7 +1483,9 @@ describe('supervised groups (mount layer)', () => {
   it('group-settled signal fires after termination once both notices are observed', async () => {
     const followedUp = []
     const { tools, handlers, childIds } = groupHarness()
-    const parentExec = () => ({ agent: { id: 'parent-session', status: 'idle', session: { id: 'parent-session', header: { delegationDepth: 0 }, requestContext: () => undefined }, followup: (message) => followedUp.push(message) }, signal: new AbortController().signal })
+    const cwd = mkdtempSync(join(tmpdir(), 'weir-signal-'))
+    const agent = { id: 'parent-session', status: 'idle', session: { id: 'parent-session', header: { cwd, delegationDepth: 0 }, requestContext: () => undefined }, followup: (message) => followedUp.push(message) }
+    const parentExec = () => ({ agent, signal: new AbortController().signal })
     const notice = (childId) => handlers['session/event']({ id: 'parent-session' }, { type: 'user/message', data: { source: { kind: 'subagent-settled', senderSessionId: childId }, message: { content: [] } } })
     await tools.delegate.execute(
       { group: 'scan', tasks: [
@@ -1491,6 +1502,7 @@ describe('supervised groups (mount layer)', () => {
     expect(followedUp).toHaveLength(0) // ordering gate
     notice(childIds()[0])
     notice(childIds()[1])
+    await flushAudit(cwd)
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(followedUp).toHaveLength(1)
     expect(followedUp[0].content[0].text).toContain('supervised_group_settled')
