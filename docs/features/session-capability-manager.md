@@ -121,6 +121,7 @@ Skill 侧保持**官方形状**：`skills` 注册表留在宿主层，Weir 在�
 根会话与普通分叉可以先建立。权限未确认时不开放受管能力，只有确认记录缺席才能进入初始策略：
 
 - **先限制，再按会话准备**（[lifecycle-snapshot.js](<../../plugins/weir-harness/src/capabilities/lifecycle-snapshot.js>)、[lifecycle-preload.js](<../../plugins/weir-harness/src/capabilities/lifecycle-preload.js>)）：挂载不遍历历史会话。根会话的 `agent/created` 不等待磁盘，登记后同步返回 `undefined`，不截断后续监听。按 `selection → inherited` 异步恢复，只有前者确实缺席才读后者。`snapshotFor` 和 `peek` 只看内存，返回 `null` 表示没有可用快照，**不证明没有记录**。Skill 目录与首步可等本次准备；未确认或失败时不开放 Skill、Office、受管 MCP 工具、资源或说明。Classic 和 Connectors 都不借用父会话选择；不干预非受管服务。根会话仍可普通对话。准备结算后刷新本挂载的目录、文档工具和 MCP 可见性。新 Apply、替换会话和卸载使旧准备失效。
+- **默认值清除与显式空集不同**：清除后新根恢复内置 Skill 和该模式的 MCP 基线；保存空集则两者均不启用。清单不完整时根可在后续读取重试。仍在本挂载、但尚未确认初始集合的源不是从未初始化的源；分叉不得套用另一工作区的基线。
 - **存储边界**：每挂载最多 32 项待确认准备，从登记起限 5 秒。选择、继承、工作区默认与 MCP 注册表的异步单元读写限普通文件、2 MiB，每次含排队和锁等待默认 5 秒，同一 JS 环境最多 64 项。写入前复验锁令牌及原记录摘要。交付 `rename` 后超时不等于回滚；底层操作仍占名额，未结算时同进程不能靠重读认定缺席。待结果可查后按原 request ID 核对 Apply。通知仍使用独立预算与顺序。以上不保证终止内核中未返回的操作，也不覆盖技能目录、工作区规范化和 Office 身份探测。
 - **子代理持久捕获**：真正委派子代理要求父选择已在内存就绪，否则拒绝创建。其自身继承仍在 `agent/created` 内用阻塞式同步 I/O（`writeFileSync` + `fsyncSync`，经 `sessions/<id>/inherited.json` 与锁约定）捕获父已接受快照。捕获**并非**与宿主会话发布原子。预留 ID 的异步写入和读回入口只产生候选，不构成启动证明；派发、恢复与私有回执还需一起切换。
 - **创建时继承**（6.3）：创建取父快照逐字（叠加委派约束 `allowSkills`/`allowMcpServers`，只缩不扩）；显式 resume／escalation 取「子原快照 ∩ 当前父快照」——被移除的能力不恢复、父新增的能力不下发；向仍存活子代理发消息（无 `agent/created`）不重新捕获，存活子代理的快照不被父的后续编辑改动。
@@ -130,8 +131,9 @@ Skill 侧保持**官方形状**：`skills` 注册表留在宿主层，Weir 在�
   只有在没有已解析或在途的源快照，且受支持存储已确认源的两份记录均缺席时才跳过捕获，该 depth-0 fork 执行一次普通根初始化并发布自身 revision-0 快照；不支持的存储、损坏、未知版本或不可读记录都不是「真实缺席」，也不把父缺席写成成功空继承。
 
   捕获失败依旧走**根失败语义**：监听器不抛出、会话照常创建、blocked 空视图 + 分类 reason，hint 点名恢复动作（Capabilities 面板显式 Apply）；绝不回退全量目录、绝不拒创建用户主会话。回执的 `revision` **仍只来自 accepted 记录**（缺席即 0，首次显式 Apply 必须用 0）：inherited 的 revision 只是继承单元版本，绝不当作 CAS token。
+  恢复必须经过同一挂载的 Apply 事务。直接写入选择文件不会刷新已阻断的视图。`/capabilities apply` 在清单读取、排队和存储交付前复核原 Agent、会话、挂载与取消信号；失效时不再提交。交付后的取消不代表回滚：结果不明时需核实回执，已确认落地的选择仍然有效；原实例失效时不向替代实例发布旧命令的视图。
 - **fail closed 双规则**（6.4，每种情形恰好一条规则）：①根会话／已存在会话的选择记录不可读／损坏／未知版本 → 监听器**不抛出**，会话照常创建／恢复，视图为空 + 分类 reason/hint（`policy-unreadable:*`），原文件绝不改写；恢复 = 人工修复记录 + 新 Apply。②子代理的父快照不可读或无法捕获 → 监听器抛出拒创建，父会话继续并经委派结果得知原因。插件 dispose／reload 窗口保守拒绝（denials-only）。
-- **降级列表保真**：选择视图错误态下 `/capabilities list` 回退到全量原始库存——选择标记全 false、scope/provenance/conflict 标签保留（不降级为 unknown/other），错误状态随行；Apply 以全量库存映射名称不受影响，因此 blocked 会话在面板勾选 + Apply 即可自愈（`resume-incarnation` 集成场景 10/10 钉住全链）。
+- **降级列表保真**：选择视图错误态下 `/capabilities list` 回退到全量原始库存——选择标记全 false、scope/provenance/conflict 标签保留（不降级为 unknown/other），错误状态随行。来源捕获失败且自身选择缺席时可显式 Apply 恢复；自身选择损坏仍需先人工修复。`capabilities-command.test.js` 验证列表、提示、回执及命令恢复；`resume-incarnation` 使用合成化身驱动真实挂载的 Apply 引擎，核对当前视图与重建后的冷读，不代表 GUI 点击或进程重启。
 - **初始化优先级**（6.5，[initial-selection.js](<../../plugins/weir-harness/src/capabilities/initial-selection.js>)）：新根会话无 accepted 记录时——保存的工作区默认（含显式空集）逐字胜出并报告缺失项（默认不可解码则 fail closed `workspace-default-unavailable`）；无默认时内置 Skill 基线 + 组合中已启用的 managed MCP；历史内容不构成授权，本路径零持久化；闸门对 `weir` 和 `weir-creative` 分别生效。**已解析的初始集合同时作为可继承的 revision-0 内存快照发布**（`initialSelection` 完成时对同一份 Skill/MCP 结果发布 `{ revision: 0, captured: null }`；不新增 `initial.json` 之类持久格式——发布前 `peek` 该会话是否已出现 accepted／inherited 快照，迟到的初始解析绝不覆盖它们；未完整形成的初始结果（库存不完整）不发布），因此未显式 Apply 的源会话被 Fork 时同样能继承同一集合。默认记录中的**纯名称字符串条目**（旧客户端草稿的 wire 形态，即 `default-save from:'draft'` 写入的记录）按实时库存**唯一名称**绑定为完整 identity（`bindDefaultSkillNames`）；无法绑定的条目（库存中已不存在或同名歧义）逐项报告为 missing，绝不猜测、绝不让整个默认 fail closed；identity 形态的条目（`from:'applied'` 写入）在库存**完整**时按精确 identity 核对，宿主升级后被移除的条目同样逐项报告为 missing 并从本会话初始集合排除（记录逐字不改写）；库存不完整时逐字保留、不做排除（不完整视图不是缺席证据）。
 
 ### 预设与默认值

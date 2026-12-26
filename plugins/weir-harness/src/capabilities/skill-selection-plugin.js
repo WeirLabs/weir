@@ -15,7 +15,7 @@ import { createPresetInvalidation, emitPresetSelected } from './preset-invalidat
 import { createLifecycleSnapshots } from './lifecycle-snapshot.js'
 import { lifecycleFeedRegistry } from './lifecycle-feed.js'
 import { classifySelectionFailure } from './selection-status.js'
-import { resolveInitialSelection, baselineSkillIdentities, bindDefaultSkillNames } from './initial-selection.js'
+import { usesBuiltinBaseline, resolveInitialSelection, baselineSkillIdentities, bindDefaultSkillNames } from './initial-selection.js'
 import { partitionUnresolvedSkills, hostBundleSkillRoots } from './skill-applicability.js'
 import { workspaceKeyOf, createPresetVerbs } from './preset-library.js'
 import { createDefaultsVerbs } from './defaults-transaction.js'
@@ -157,7 +157,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           // a baseline or a name binding derived from an incomplete inventory is
           // a best-effort view, never an inheritable set (D2).
           let complete = true
-          if (defaultsRecord.kind === 'absent') {
+          if (usesBuiltinBaseline(defaultsRecord)) {
             const snapshot = await inventory(options)
             complete = snapshot?.complete !== false
             // Baseline scopes are row-configurable (default builtin-only);
@@ -432,7 +432,21 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         }
 
         /** apply: the manager editor's commit (12.3). */
-        const applyVerb = async (draft, { agent, options }) => {
+        const applyVerb = async (draft, { agent, options, signal }) => {
+          const session = agent.session
+          const id = agent.id
+          const owner = lifetime(agent)
+          const controller = agent.controller
+          let registryRequired = false
+          const owns = () => {
+            try {
+              const agents = ctx.get?.('agents')
+              return !owner.signal.aborted && lifecycle?.active?.(agent) !== false && agent.controller === controller && !controller?.signal?.aborted &&
+                agent.id === id && agent.session === session && session?.id === id && (agents?.get ? agents.get(id) === agent : !registryRequired)
+            } catch { return false }
+          }
+          const current = () => !signal?.aborted && owns()
+          const stale = { kind: 'error', text: JSON.stringify({ status: 'rejected', reason: 'owner-changed' }) }
           // The client sends {requestId, expectedRevision, skills:
           // [identities or names], mcpServers: [names]} as JSON text after
           // the verb; identities match exactly and names must match one
@@ -440,7 +454,10 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           try {
             // The full inventory (not the effective selection): an Apply may
             // name any discovered candidate, selected or not.
+            registryRequired = Boolean(ctx.get?.('agents')?.get)
+            if (!current()) return stale
             const inventoryResult = await inventory(options)
+            if (!current()) return stale
             const candidates = Array.isArray(inventoryResult?.candidates) ? inventoryResult.candidates : []
             const byKey = new Map()
             const parsedByName = new Map()
@@ -509,7 +526,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
             const response = await face.applySelection(
               { sessionId: agent.id, cwd: agent.session?.header?.cwd, presetId: 'weir' },
               { requestId: draft.requestId, expectedRevision: draft.expectedRevision, selection: { skills: identities, mcpServers: draft.mcpServers ?? [] }, unresolved: [] },
-              options,
+              { current, owns },
             )
             return { kind: 'success', text: JSON.stringify(skipped.length > 0 ? { ...response, skipped } : response) }
           } catch (cause) {
@@ -611,7 +628,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
               try { spec = JSON.parse(rawInput.slice(head.length + 1)) }
               catch { return { kind: 'error', text: entry.usage } }
             }
-            return entry.run(spec, { agent, options })
+            return entry.run(spec, { agent, options, signal: invocation.signal })
           },
         }), 'weir-capabilities-command')
       }

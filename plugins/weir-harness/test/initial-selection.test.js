@@ -321,12 +321,25 @@ test('fork: an incomplete inventory is never published as an inheritable initial
     get(name) { return name === 'profileContext' ? { home: dir, name: 'it' } : undefined },
   }
   createSkillSelectionPlugin({
-    inventory: async () => ({ complete: false, candidates: [candidateOf(builtinA)] }),
+    inventory: async () => ({ complete, candidates: [candidateOf(alpha), candidateOf(builtinA)] }),
     office: async () => ({ complete: true, candidates: [] }),
     lifecycle,
   })(ctx)
-  await provider.list(options('sess-partial', null))
+  const store = openCapabilityStore({ root: rootOf(dir), platform: 'darwin' })
+  await store.commit({ kind: 'defaults', workspaceKey: 'ws-1' }, 0, () => ({ skills: [alpha], mcpServers: [] }))
+  let complete = false
+  const parent = options('sess-partial', 'ws-1')
+  lifecycle.agentCreated({ agent: parent.scope })
+  await lifecycle.ready('sess-partial')
+  await provider.list(parent)
   expect(lifecycle.snapshotFor('sess-partial')).toBeNull()
+  complete = true
+  const fork = options('fork-partial', 'ws-2')
+  fork.scope.session.header = { delegationDepth: 0, parentSession: 'sess-partial' }
+  const visible = async view => (await provider.list(view)).candidates.filter(c => c.invocation.modelInvocable).map(c => c.name)
+  expect(await visible(fork)).toEqual([])
+  expect(await visible(parent)).toEqual(['alpha'])
+  expect(await visible(fork)).toEqual([])
 })
 
 test('fork: a depth-0 fork with no effective snapshot resolves its own root initialization', { skip: storePlatformSkip }, async () => {
@@ -403,3 +416,16 @@ for (const readPresetId of ['weir', 'weir-creative']) {
     expect((await face.provider.list(view)).complete).toBe(false)
   })
 }
+
+test('mounted: clearing a saved empty default restores the baseline only for new roots', { skip: storePlatformSkip }, async () => {
+  const dir = home()
+  const store = openCapabilityStore({ root: rootOf(dir), platform: 'darwin' })
+  const unit = { kind: 'defaults', workspaceKey: 'ws-1' }
+  const provider = mount(dir, { inventoryCandidates: [candidateOf(alpha), candidateOf(builtinA)] })
+  const visible = async id => (await provider.list(options(id, 'ws-1'))).candidates.filter(c => c.invocation.modelInvocable).map(c => c.name)
+  expect((await store.commit(unit, 0, () => ({ skills: [], mcpServers: [] }))).status).toBe('committed')
+  expect(await visible('empty')).toEqual([])
+  expect((await store.commit(unit, 1, () => ({ cleared: true }))).status).toBe('committed')
+  expect(await visible('cleared')).toEqual(['deep-work'])
+  expect(await visible('empty')).toEqual([])
+})

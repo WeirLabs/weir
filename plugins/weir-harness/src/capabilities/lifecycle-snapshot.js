@@ -107,6 +107,9 @@ export function createLifecycleSnapshots(options = {}) {
     const fork = parentId !== sessionId && (parentId != null || header.isSeeded === true)
     const source = fork && isSegment(parentId) ? peek(parentId) : null
     const preparing = fork && !source ? pending.get(parentId) : null
+    // A live source whose initial inventory was incomplete can retry for
+    // itself. This fork cannot substitute its own workspace's baseline.
+    const unresolvedSource = fork && !source && !preparing && owners.has(parentId)
     const deadline = performance.now() + 5000
     if (pending.size >= 32) return Promise.resolve(markBlocked(sessionId, 'unreadable', fork))
     const ticket = {}
@@ -119,7 +122,7 @@ export function createLifecycleSnapshots(options = {}) {
       check()
       if (own) return own
       if (fork) {
-        if (!isSegment(parentId)) throw new Error('missing source')
+        if (!isSegment(parentId) || unresolvedSource) throw new Error('missing or unresolved source')
         if (preparing) await preparing.promise
         const parent = source ?? (preparing ? preparing.produced : await readEffective(store, parentId, check))
         check()

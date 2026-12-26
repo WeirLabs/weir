@@ -189,7 +189,7 @@ export function digestApplyRequest(normalized) {
 
 /**
  * @param {{
- *   store: { read(unit: unknown): Promise<any>, commit(unit: unknown, expectedRevision: number, mutate: (payload: unknown, info: { revision: number }) => unknown, request?: { requestId?: string, requestDigest?: string }): Promise<any> },
+ *   store: { read(unit: unknown): Promise<any>, commit(unit: unknown, expectedRevision: number, mutate: (payload: unknown, info: { revision: number }) => unknown, request?: { requestId?: string, requestDigest?: string, check?: () => void }): Promise<any> },
  *   locateSession: (authSession: unknown) => Promise<{ sessionId: string, workspaceKey?: string, presetId?: string, cwd?: string } | null> | { sessionId: string, workspaceKey?: string, presetId?: string, cwd?: string } | null,
  *   inventory: (options: { cwd?: string, scope: { session: { id: string } } }) => Promise<{ complete: boolean, candidates: any[] }>,
  *   provider: { acceptSelection(identities: unknown[], options?: unknown): { accepted: boolean, conflicts?: unknown[] } },
@@ -233,7 +233,7 @@ export function createApplyEngine(options) {
    * write whose fence was lost before publication), otherwise the transaction-
    * start store read (the commit threw or its outcome is unknown: this process
    * never observed the locked record, so no committed-over proof exists).
-   * @type {Map<string, { lease: { release(): void }, requestId: string, requestDigest: string, prepared: { handles: unknown[], identities: unknown[], view: unknown }, payload: unknown, basisSets: { skills: unknown[], mcpServers: string[] }, drainHandle: { abort(): void } | null, viewOptions: unknown }>}
+   * @type {Map<string, { lease: { release(): void }, requestId: string, requestDigest: string, prepared: { handles: unknown[], identities: unknown[], view: unknown }, payload: unknown, basisSets: { skills: unknown[], mcpServers: string[] }, drainHandle: { abort(): void } | null, viewOptions: unknown, owns?: () => boolean }>}
    */
   const blocked = new Map()
 
@@ -308,9 +308,10 @@ export function createApplyEngine(options) {
    *   source of session/workspace/preset location
    * @param {unknown} request - client request; only requestId, expectedRevision,
    *   selection and unresolved are read — never cwd, scope roots or server config
+   * @param {{current?: () => boolean, owns?: () => boolean}} guard - trusted invocation only, never read from request
    * @returns {Promise<ApplyResult>}
    */
-  async function apply(authSession, request) {
+  async function apply(authSession, request, guard = {}) {
     // Step 1: locate server-side from the authenticated session.
     let located
     try {
@@ -322,16 +323,19 @@ export function createApplyEngine(options) {
       return { status: 'rejected', reason: 'unauthenticated:session-unavailable', step: 1 }
     }
     const { sessionId } = located
-    return serialize(sessionId, () => transact(sessionId, located, request))
+    return serialize(sessionId, () => transact(sessionId, located, request, guard))
   }
 
-  /** @param {string} sessionId @param {{ cwd?: string }} located @param {unknown} request @returns {Promise<ApplyResult>} */
-  async function transact(sessionId, located, request) {
+  /** @param {string} sessionId @param {{ cwd?: string }} located @param {unknown} request @param {{current?: () => boolean, owns?: () => boolean}} guard @returns {Promise<ApplyResult>} */
+  async function transact(sessionId, located, request, { current = () => true, owns = () => true }) {
+    const stale = /** @type {const} */ ({ status: 'rejected', reason: 'owner-changed', step: 1 })
+    if (!current()) return stale
     const unit = { kind: 'selection', sessionId }
     const viewOptions = { ...(located.cwd === undefined ? {} : { cwd: located.cwd }), scope: { session: { id: sessionId } } }
 
     // Step 1 (continued): read the latest accepted revision, the authority.
     const record = await store.read(unit)
+    if (!current()) return stale
     if (record.kind === 'unsupported') return { status: 'rejected', reason: `unsupported:${record.reason}`, step: 1 }
     if (record.kind !== 'ok' && record.kind !== 'absent') return { status: 'rejected', reason: `policy-unreadable:${record.kind}`, step: 1 }
 
@@ -346,6 +350,7 @@ export function createApplyEngine(options) {
     let unmet
     try {
       unmet = await conditions()
+      if (!current()) return stale
     } catch (error) {
       unmet = [`conditions-unavailable:${message(error)}`]
     }
@@ -356,6 +361,7 @@ export function createApplyEngine(options) {
     let snapshot
     try {
       snapshot = await inventory(viewOptions)
+      if (!current()) return stale
     } catch (error) {
       return { status: 'rejected', reason: `inventory-unavailable:${message(error)}`, step: 2 }
     }
@@ -374,12 +380,13 @@ export function createApplyEngine(options) {
 
     let mcpIncarnations
     if (resolveMcpServers || mcpRegistry) {
-      let current
-      try { current = resolveMcpServers ? await resolveMcpServers() : await mcpRegistry.read() } catch (error) {
+      let registry
+      try { registry = resolveMcpServers ? await resolveMcpServers() : await mcpRegistry.read() } catch (error) {
         return { status: 'rejected', reason: `mcp-registry-unavailable:${message(error)}`, step: 2 }
       }
-      if (current.kind !== 'ok' && current.kind !== 'absent') return { status: 'rejected', reason: `mcp-registry-unavailable:${current.kind}`, step: 2 }
-      const servers = current.kind === 'ok' ? current.servers : {}
+      if (!current()) return stale
+      if (registry.kind !== 'ok' && registry.kind !== 'absent') return { status: 'rejected', reason: `mcp-registry-unavailable:${registry.kind}`, step: 2 }
+      const servers = registry.kind === 'ok' ? registry.servers : {}
       const missingMcp = normalized.mcpServers.filter(identity => !Object.hasOwn(servers, identity))
       if (missingMcp.length) return { status: 'rejected', reason: 'unregistered-mcp', step: 2, missing: missingMcp }
       mcpIncarnations = Object.fromEntries(normalized.mcpServers.map(identity => [identity, servers[identity].incarnation ?? null]))
@@ -390,7 +397,10 @@ export function createApplyEngine(options) {
     let prepared
     try {
       const matched = normalized.skills.map(key => /** @type {unknown[]} */ (byKey.get(key))[0])
-      if (verifyContent) for (const candidate of matched) await verifyContent(candidate)
+      if (verifyContent) for (const candidate of matched) {
+        await verifyContent(candidate)
+        if (!current()) return stale
+      }
       prepared = {
         handles: matched.map(candidate => Object.freeze({
           identityKey: skillIdentityKey(candidate.identity),
@@ -429,13 +439,25 @@ export function createApplyEngine(options) {
 
     // Step 5: durable CAS write of selection + receipt through the group-2 store.
     let result
+    // A local guard refusal before handoff proves non-delivery. An arbitrary
+    // exception (including timeout after handoff) still needs receipt proof.
+    const expired = new Error('Apply ownership expired')
+    let handed = false
+    const check = () => { if (!current()) throw expired }
+    check.handoff = () => { check(); handed = true }
     try {
-      result = await store.commit(unit, normalized.expectedRevision, () => payload, { requestId: normalized.requestId, requestDigest })
-    } catch {
+      check()
+      result = await store.commit(unit, normalized.expectedRevision, () => payload, { requestId: normalized.requestId, requestDigest, check })
+    } catch (cause) {
+      if (!handed && cause === expired) {
+        drainHandle?.abort()
+        lease.release()
+        return stale
+      }
       // The write outcome is UNKNOWN: stay blocked (fence held, gates closed)
       // and let a receipt query confirm the authority; never roll back on a guess.
       trace('indeterminate', { sessionId })
-      blocked.set(sessionId, { lease, requestId: normalized.requestId, requestDigest, prepared, payload, basisSets: previousSets, drainHandle, viewOptions })
+      blocked.set(sessionId, { lease, requestId: normalized.requestId, requestDigest, prepared, payload, basisSets: previousSets, drainHandle, viewOptions, owns })
       return { status: 'indeterminate', step: 5 }
     }
     trace('commit', { sessionId, status: result.status })
@@ -486,7 +508,7 @@ export function createApplyEngine(options) {
         // authority from durable evidence. The entry carries the basis this
         // transaction would have published with (D4).
         trace('indeterminate', { sessionId, reason: 'fence-lost-before-publish' })
-        blocked.set(sessionId, { lease, requestId: normalized.requestId, requestDigest, prepared, payload, basisSets, drainHandle, viewOptions })
+        blocked.set(sessionId, { lease, requestId: normalized.requestId, requestDigest, prepared, payload, basisSets, drainHandle, viewOptions, owns })
         return { status: 'indeterminate', step: 5 }
       }
       // Synchronous publication segment: no await between the snapshot swap,
@@ -498,6 +520,7 @@ export function createApplyEngine(options) {
       await publishAccepted({
         sessionId,
         revision: result.revision,
+        owns,
         payload,
         prepared,
         viewOptions,
@@ -522,7 +545,7 @@ export function createApplyEngine(options) {
         ...(warnings.length ? { warnings } : {}),
       }
       trace('response', { sessionId, revision: result.revision })
-      followup(sessionId, response, located.presetId)
+      followup(sessionId, response, owns() ? located.presetId : undefined)
       return response
     }
 
@@ -532,13 +555,14 @@ export function createApplyEngine(options) {
     const KNOWN_UNCOMMITTED = new Set(['duplicate', 'request-conflict', 'revision-conflict', 'locked', 'unreadable', 'unsupported', 'write-failed'])
     if (!KNOWN_UNCOMMITTED.has(result.status)) {
       trace('indeterminate', { sessionId, status: result.status })
-      blocked.set(sessionId, { lease, requestId: normalized.requestId, requestDigest, prepared, payload, basisSets: previousSets, drainHandle, viewOptions })
+      blocked.set(sessionId, { lease, requestId: normalized.requestId, requestDigest, prepared, payload, basisSets: previousSets, drainHandle, viewOptions, owns })
       return { status: 'indeterminate', step: 5 }
     }
     drainHandle?.abort()
     lease.release()
     trace('fence-release', { sessionId })
 
+    if (!handed && result.error === expired) return stale
     switch (result.status) {
       case 'duplicate': {
         // The same accepted request: return the original receipt, never a
@@ -612,7 +636,7 @@ export function createApplyEngine(options) {
    *   lease: { release(): void }, settle?: (() => void) | null,
    *   degraded: (code: string, error?: unknown) => void }} segment
    */
-  function publishAccepted({ sessionId, revision, payload, prepared, viewOptions, basisSets, lease, settle = null, degraded }) {
+  function publishAccepted({ sessionId, revision, payload, prepared, viewOptions, basisSets, lease, settle = null, degraded, owns = () => true }) {
     // The accepted set, not the transaction-start read, owns restoration. This
     // runs only after a durable commit (or receipt proof), inside the held fence
     // and before lifecycle publication/manager synchronization. A reopen failure
@@ -626,6 +650,14 @@ export function createApplyEngine(options) {
       }
     }
     const notice = enqueueNotice(sessionId, revision, basisSets, payload, degraded)
+    // A late cancellation cannot undo acceptance. A retired owner, however,
+    // cannot publish into the new incarnation's provider or lifecycle.
+    if (!owns()) {
+      degraded('snapshot-publication-degraded')
+      lease.release()
+      settle?.()
+      return notice
+    }
     snapshots.set(sessionId, { revision, selection: structuredClone(payload), handles: prepared.handles, view: prepared.view })
     // Task 6.1: load the accepted selection into the shared lifecycle memory
     // snapshot inside the SAME non-async segment (committed or recovered), so
@@ -736,6 +768,7 @@ export function createApplyEngine(options) {
           viewOptions: pending.viewOptions,
           basisSets: pending.basisSets,
           lease: pending.lease,
+          owns: pending.owns,
           settle: () => blocked.delete(sessionId),
           degraded: (code, error) => {
             warnings.push(code)
