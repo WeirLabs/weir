@@ -1,7 +1,7 @@
 import { describe, expect, it } from './helpers.js'
 import { PassThrough } from 'node:stream'
 import { apply, errorResponse, lspStatusFor, probeVersion, runInstall } from '../src/lsp/admin.js'
-import { jsonResponse, readJsonBody } from '../src/shared/http-json.js'
+import { jsonResponse } from '../src/shared/http-json.js'
 import { DEFAULT_SERVERS, displayInstallCommand, installSpecFor } from '../src/lsp/registry.js'
 import { augmentedPath, npmGlobalPrefix } from '../src/process/index.js'
 import { spawnArgv } from '../src/process/index.js'
@@ -46,8 +46,11 @@ function fakeSubprocess({ present = ['npm'], versions = {} } = {}) {
         get terminated() {
           return terminated
         },
+        exit: (exitCode = 0) => resolveDone({ exitCode }),
         finish(exitCode = 0, lines = []) {
           for (const line of lines) stdout.write(line + '\n')
+          stdout.end()
+          stderr.end()
           resolveDone({ exitCode })
         },
       }
@@ -58,11 +61,128 @@ function fakeSubprocess({ present = ['npm'], versions = {} } = {}) {
 }
 
 function fakeRequest(body) {
-  return {
-    json: async () => body,
-  }
+  return new Request('https://example.invalid/', { method: 'POST', body: JSON.stringify(body) })
 }
 
+it('unmount during installer discovery cannot launch a late installation', async () => {
+  const gate = Promise.withResolvers(), started = Promise.withResolvers(), endpoints = []
+  const subprocess = fakeSubprocess()
+  subprocess.resolveExecutable = () => { started.resolve(); return gate.promise }
+  const off = apply({ connection: { fetch: { register: route => endpoints.push(route) } }, subprocess }, { dirs: [] })
+  const response = endpoints[1].fetch(fakeRequest({ family: 'typescript' }))
+  await started.promise
+  off()
+  expect((await response).ok).toBe(false)
+  gate.resolve('/mock/npm')
+  await new Promise(resolve => setImmediate(resolve))
+  expect(subprocess.spawns).toHaveLength(0)
+})
+
+it('aborting an installation terminates its child and stops collecting output', async () => {
+  const endpoints = [], subprocess = fakeSubprocess(), controller = new AbortController()
+  const off = apply({ connection: { fetch: { register: route => endpoints.push(route) } }, subprocess }, { dirs: [] })
+  const response = endpoints[1].fetch(new Request(fakeRequest({ family: 'typescript' }), { signal: controller.signal }))
+  await new Promise(resolve => setImmediate(resolve))
+  controller.abort()
+  expect((await response).ok).toBe(false)
+  expect(subprocess.spawns[0].terminated).toBe(1)
+  expect(subprocess.spawns[0].stdout.listenerCount('data')).toBe(0)
+  off()
+})
+
+it('oversized installer output cannot yield successful HTTP results', async () => {
+  const endpoints = [], subprocess = fakeSubprocess()
+  const off = apply({ connection: { fetch: { register: route => endpoints.push(route) } }, subprocess }, { dirs: [] })
+  const response = endpoints[1].fetch(fakeRequest({ family: 'typescript' }))
+  await new Promise(resolve => setImmediate(resolve))
+  subprocess.spawns[0].finish(0, ['x'.repeat(512 * 1024)])
+  expect((await response).ok).toBe(false)
+  expect(subprocess.spawns[0].terminated).toBe(1)
+  off()
+})
+
+it('an installer exit still collects both pipe tails through EOF', async () => {
+  const subprocess = fakeSubprocess()
+  const pending = runInstall(DEFAULT_SERVERS, subprocess, 'typescript', 5000, [])
+  await new Promise(resolve => setImmediate(resolve))
+  const child = subprocess.spawns[0]
+  child.exit()
+  await new Promise(resolve => setImmediate(resolve))
+  child.stdout.end('first\n')
+  await new Promise(resolve => setImmediate(resolve))
+  child.stderr.end('last\n')
+  expect(await pending).toEqual({ output: 'first\nlast\n', exitCode: 0, timedOut: false })
+})
+
+for (const mode of ['premature close', 'late error', 'late overflow']) {
+  it(`rejects installer ${mode} after a successful exit`, async () => {
+    const endpoints = [], subprocess = fakeSubprocess()
+    const off = apply({ connection: { fetch: { register: route => endpoints.push(route) } }, subprocess },
+      { dirs: [], installTimeoutMs: 300 })
+    try {
+      const response = endpoints[1].fetch(fakeRequest({ family: 'typescript' }))
+      await new Promise(resolve => setImmediate(resolve))
+      const child = subprocess.spawns[0]
+      child.stdout.end('partial')
+      child.exit()
+      await new Promise(resolve => setImmediate(resolve))
+      if (mode === 'late overflow') child.stderr.end(Buffer.alloc(300000))
+      else child.stderr.destroy(mode === 'late error' ? Error('late pipe error') : undefined)
+      expect((await response).ok).toBe(false)
+      await new Promise(resolve => setImmediate(resolve))
+      for (const pipe of [child.stdout, child.stderr]) expect(pipe.listenerCount('error')).toBe(0)
+    } finally { off() }
+  })
+}
+
+it('rejects incomplete probe output when a requested pipe is missing', async () => {
+  const stdout = new PassThrough()
+  stdout.end('v1.2.3')
+  const subprocess = { spawn: () => ({ stdout, done: Promise.resolve(0) }) }
+  await expect(async () => probeVersion(subprocess, '/mock/server')).rejects.toThrow(/interrupted/)
+})
+it('a failed launch rejects promptly but stalled raw pipes still get closed', async () => {
+  const stdout = new PassThrough(), stderr = new PassThrough()
+  const subprocess = { spawn: () => ({ stdout, stderr, done: Promise.reject(Error('spawn failed')) }) }
+  await expect(async () => probeVersion(subprocess, '/mock/server')).rejects.toThrow(/spawn failed/)
+  stderr.destroy(Error('late failure'))
+  await new Promise(resolve => setTimeout(resolve, 500))
+  expect(stdout.destroyed).toBe(true)
+  for (const pipe of [stdout, stderr]) expect(pipe.listenerCount('error')).toBe(0)
+})
+for (const mode of ['cancel', 'timeout', 'overflow', 'pipe failure']) {
+  it(`guards both installer pipes before and after exit following ${mode}`, async () => {
+    const endpoints = [], subprocess = fakeSubprocess(), controller = new AbortController()
+    const off = apply({ connection: { fetch: { register: route => endpoints.push(route) } }, subprocess },
+      { dirs: [], installTimeoutMs: mode === 'timeout' ? 30 : 5000 })
+    const response = endpoints[1].fetch(new Request(fakeRequest({ family: 'typescript' }), { signal: controller.signal }))
+    await new Promise(resolve => setImmediate(resolve))
+    const child = subprocess.spawns[0]
+    let stops = 0
+    child.terminate = () => { stops++ }
+    const guard = setTimeout(() => controller.abort(), 2000)
+    try {
+      if (mode === 'cancel') controller.abort()
+      if (mode === 'overflow') child.stdout.write(Buffer.alloc(300000))
+      if (mode === 'pipe failure') child.stdout.emit('error', Error('read failed'))
+      const body = await (await response).json()
+      expect(mode === 'timeout' ? body.value.timedOut : !body.ok).toBe(true)
+      child.stderr.emit('error', Error('late stderr'))
+      child.stdout.emit('error', Error('late stdout'))
+      child.exit(1)
+      await new Promise(resolve => setImmediate(resolve))
+      child.stderr.destroy(Error('stderr after exit'))
+      child.stdout.destroy(Error('stdout after exit'))
+      expect(stops).toBe(1)
+    } finally {
+      clearTimeout(guard)
+      child.finish(1)
+      off()
+    }
+    await new Promise(resolve => setImmediate(resolve))
+    for (const pipe of [child.stdout, child.stderr]) expect(pipe.listenerCount('error')).toBe(0)
+  })
+}
 describe('lsp admin pure logic', () => {
   it('lspStatusFor reports installed/missing per family with versions', async () => {
     const subprocess = fakeSubprocess({ present: ['typescript-language-server', 'gopls'] })
@@ -182,11 +302,6 @@ describe('lsp admin pure logic', () => {
     expect(result.timedOut).toBe(true)
     expect(result.exitCode).toBe(null)
     expect(subprocess.spawns[0].terminated).toBe(1)
-  })
-
-  it('readJsonBody parses json requests and rejects garbage', async () => {
-    expect(await readJsonBody(fakeRequest({ family: 'lua' }))).toEqual({ family: 'lua' })
-    expect(await readJsonBody(fakeRequest(null))).toBe(null)
   })
 
   it('jsonResponse and errorResponse carry the wire shape', () => {

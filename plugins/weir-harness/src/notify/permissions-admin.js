@@ -4,7 +4,7 @@
 // connection service resolves from that scope (S20). The platform and the
 // process spawner are injected for tests.
 import { execFile as nodeExecFile } from 'node:child_process'
-import { jsonResponse, readJsonBody } from '../shared/http-json.js'
+import { adminRoutes, jsonResponse, wireAdmin } from '../shared/http-json.js'
 import { ACTIONS, readNotificationPermission, runPermissionAction, SENDER } from './permissions.js'
 
 const STATUS_PATH = '/api/weir-notify/permissions/status'
@@ -37,76 +37,39 @@ export function registerNotifyPermissionEndpoints(scope, { platform = process.pl
     return () => {}
   }
   const mac = platform === 'darwin'
-  const disposers = [
-    connection.fetch.register({
-      path: STATUS_PATH,
-      methods: ['POST'],
-      requestBody: 'buffered',
-      fetch: async () => {
-        if (!mac) return jsonResponse({ ok: true, value: { supported: false, platform } })
-        try {
-          const permission = await readNotificationPermission({ execFile })
-          return jsonResponse({ ok: true, value: { supported: true, platform, sender: SENDER, ...permission } })
-        } catch (/** @type {any} */ error) {
-          return failure('internal', error?.message ?? String(error), 500)
-        }
-      },
-    }),
-    connection.fetch.register({
-      path: ACTION_PATH,
-      methods: ['POST'],
-      requestBody: 'buffered',
-      fetch: async (/** @type {any} */ request) => {
-        if (!mac) return failure('unsupported', `permission actions are only available on macOS (host is ${platform})`, 400)
-        const body = await readJsonBody(request)
-        const action = body?.action
-        if (typeof action !== 'string' || !ACTIONS.includes(action)) {
-          return failure('invalid', `body needs { action } with one of: ${ACTIONS.join(', ')}`, 400)
-        }
-        try {
-          await runPermissionAction(action, { execFile, sendTest })
-          return jsonResponse({ ok: true, value: { action } })
-        } catch (/** @type {any} */ error) {
-          return failure('failed', error?.message ?? String(error), 500)
-        }
-      },
-    }),
-  ]
+  const routes = adminRoutes(connection, 'weir-notify')
+  routes.post(STATUS_PATH, async (_, signal) => {
+    if (!mac) return jsonResponse({ ok: true, value: { supported: false, platform } })
+    const permission = await readNotificationPermission({ execFile, signal })
+    return jsonResponse({ ok: true, value: { supported: true, platform, sender: SENDER, ...permission } })
+  }, 9000)
+  routes.post(ACTION_PATH, async (body, signal) => {
+    if (!mac) return failure('unsupported', `permission actions are only available on macOS (host is ${platform})`, 400)
+    const action = body?.action
+    if (typeof action !== 'string' || !ACTIONS.includes(action)) {
+      return failure('invalid', `body needs { action } with one of: ${ACTIONS.join(', ')}`, 400)
+    }
+    try {
+      await runPermissionAction(action, { execFile, sendTest, signal })
+      return jsonResponse({ ok: true, value: { action } })
+    } catch (/** @type {any} */ error) {
+      return failure('failed', error?.message ?? String(error), 500)
+    }
+  }, 9000)
   if (channel) {
-    disposers.push(
-      // The page's long poll: answers a note, or null after the hold time.
-      connection.fetch.register({
-        path: PULL_PATH,
-        methods: ['POST'],
-        requestBody: 'buffered',
-        fetch: async (/** @type {any} */ request) => {
-          try {
-            const pulled = await channel.pull(undefined, request?.signal)
-            return jsonResponse({ ok: true, value: pulled })
-          } catch (/** @type {any} */ error) {
-            return failure('internal', error?.message ?? String(error), 500)
-          }
-        },
-      }),
-      // The page reports what the browser did with a note it took.
-      connection.fetch.register({
-        path: ACK_PATH,
-        methods: ['POST'],
-        requestBody: 'buffered',
-        fetch: async (/** @type {any} */ request) => {
-          const body = await readJsonBody(request)
-          if (typeof body?.id !== 'string' || typeof body?.result !== 'string') return failure('invalid', 'body needs { id, result }', 400)
-          return jsonResponse({ ok: true, value: { matched: channel.ack(body.id, body.result) } })
-        },
-      }),
-    )
+    routes.post(PULL_PATH, async (_, signal) => {
+      try {
+        return jsonResponse({ ok: true, value: await channel.pull(undefined, signal) })
+      } catch (/** @type {any} */ error) {
+        return failure('internal', error?.message ?? String(error), 500)
+      }
+    }, 22000)
+    routes.post(ACK_PATH, async body => {
+      if (typeof body?.id !== 'string' || typeof body?.result !== 'string') return failure('invalid', 'body needs { id, result }', 400)
+      return jsonResponse({ ok: true, value: { matched: channel.ack(body.id, body.result) } })
+    })
   }
-  let disposed = false
-  return () => {
-    if (disposed) return
-    disposed = true
-    for (const dispose of disposers) if (typeof dispose === 'function') dispose()
-  }
+  return routes.close
 }
 
 /**
@@ -119,10 +82,5 @@ export function registerNotifyPermissionEndpoints(scope, { platform = process.pl
  * @returns {() => void}
  */
 export function wireNotifyPermissions(ctx, deps) {
-  let off = () => {}
-  ctx.inject?.(['connection'], (/** @type {any} */ scope) => {
-    off = registerNotifyPermissionEndpoints(scope, deps)
-    return off
-  })
-  return () => off()
+  return wireAdmin(ctx, ['connection'], scope => registerNotifyPermissionEndpoints(scope, deps))
 }

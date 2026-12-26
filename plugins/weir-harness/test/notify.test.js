@@ -678,19 +678,24 @@ test('Windows custom identity sends data only and falls back through the same gu
   assert.match(script, /Show-Toast \$customAppId\s+\} catch \{[^}]+Show-Toast '\{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7\}\\WindowsPowerShell\\v1.0\\powershell.exe'/)
 })
 
-test('Windows resolves branding once and warns once for a successful fallback', () => {
+test('Windows uses a completed background icon only for future deliveries and warns once for fallback', () => {
   const calls = [], warnings = []
-  let resolved = 0
-  const notifier = createNotifier({ platform: 'win32', env: {}, logger: { warn: message => warnings.push(message) },
-    resolveBranding: () => { resolved++; return { aumid: 'DeepSeek.Test', displayName: 'Test', icoPath: 'C:\\test.ico' } },
+  let resolved = 0, complete
+  const notifier = createNotifier({ platform: 'win32', env: { LOCALAPPDATA: 'C:\\Test' }, logger: { warn: message => warnings.push(message) },
+    execBranding: (file, args, options, callback) => { resolved++; complete = callback },
     execFile: (_file, _args, options, callback) => {
       calls.push(options.env.DSH_NOTIFY_ICON_ICO)
       callback(null, '', 'Custom toast identity failed; using PowerShell: cannot register\n')
     },
   })
-  for (let i = 0; i < 2; i++) assert.equal(notifier.send({ title: 'T', body: 'B', urgent: false }, { sound: true }), true)
+  assert.equal(notifier.send({ title: 'T', body: 'B', urgent: false }, { sound: true }), true)
+  assert.deepEqual(calls, [''])
+  complete(null, JSON.stringify({ ico: true, png: false }))
+  assert.equal(calls.length, 1)
+  assert.equal(notifier.send({ title: 'T', body: 'B', urgent: false }, { sound: true }), true)
   assert.equal(resolved, 1)
-  assert.deepEqual(calls, ['C:\\test.ico', 'C:\\test.ico'])
+  assert.deepEqual(calls, ['', 'C:\\Test\\DeepSeekHarness\\weir-notify\\dsh-icon.ico'])
+  notifier.close()
   assert.equal(warnings.length, 1)
 })
 

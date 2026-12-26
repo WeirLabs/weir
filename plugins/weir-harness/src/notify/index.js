@@ -555,10 +555,12 @@ const apply = (ctx, config = {}, { platform = process.platform } = {}) => {
         : notifier.send(TEST_NOTE, { sound: true }),
   })
   return () => {
+    const drained = notifier.drainAndClose()
+    channel?.close()
     offWire()
     offEndpoints()
     offStatusEndpoints()
-    channel?.close()
+    return drained
   }
 }
 
