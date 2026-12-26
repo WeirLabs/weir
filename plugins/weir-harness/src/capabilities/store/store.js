@@ -235,6 +235,9 @@ export function openCapabilityStore(options) {
         }
         if (current.revision !== expectedRevision) return { status: 'revision-conflict', revision: current.revision }
         const revision = current.revision + 1
+        // Notice mutation may inject a message, so checking only before
+        // rename would catch a lost lock after the first irreversible step.
+        if (check && !await lock.owns(dir, layout.name, acquired.token)) return { status: 'locked', reason: 'lock-changed' }
         check?.()
         const payload = await mutate(current.kind === 'ok' ? current.payload : undefined, { revision: current.revision })
         check?.()
@@ -267,6 +270,7 @@ export function openCapabilityStore(options) {
           await fs.unlink(temp).catch(() => {})
           if (hasCode(error, 'EXDEV')) return { status: 'unsupported', reason: 'cross-device' }
           const settled = await readRecord(record, maxBytes).catch(() => null)
+          if (check && (!settled || !['ok', 'absent'].includes(settled.kind))) throw new Error('publication unknown')
           if (settled?.kind !== 'ok' || settled.digest !== next.digest) return { status: 'write-failed', error }
         }
         // The payload the CAS replaced, read under this same lock — the only

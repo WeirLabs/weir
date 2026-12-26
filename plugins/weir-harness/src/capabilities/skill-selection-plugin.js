@@ -356,6 +356,13 @@ export function createSkillSelectionPlugin(dependencies = {}) {
       return sharedStore
     }
     const notifier = createSelectionNotifier({ store: storeFor(), audit })
+    const noticeAgents = new WeakMap()
+    function lifetime(agent) {
+      if (!noticeAgents.has(agent)) noticeAgents.set(agent, new AbortController())
+      return noticeAgents.get(agent)
+    }
+    ctx.on?.('agent/disposed', ({ agent }) => { if (agent) lifetime(agent).abort() })
+    ctx.effect?.(() => () => notifier.close(), 'weir-selection-notices')
     let sharedEngine = null
     const engineFor = () => {
       if (sharedEngine) return sharedEngine
@@ -656,7 +663,14 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         // leaves it pending for the next safe boundary instead of dropping it.
         // Delivery is advisory: it never throws into the request and never
         // affects an accepted commit.
-        const outcome = await notifier.deliver(agent?.id, messages, signal)
+        if (!agent?.id) return next()
+        const session = agent.session
+        const owner = lifetime(agent).signal
+        const current = () => {
+          const agents = ctx.get?.('agents')
+          return agent.session === session && (!agents?.get || agents.get(agent.id) === agent)
+        }
+        const outcome = await notifier.deliver(agent.id, messages, signal ? AbortSignal.any([signal, owner]) : owner, current)
         if (outcome === 'injection-failed' || outcome === 'clear-failed') {
           ctx.logger?.warn?.(`selection notification delivery: ${outcome}`)
         }

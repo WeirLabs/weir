@@ -423,3 +423,94 @@ test('a retained notifier with a warm empty view cannot miss a different mountâ€
   assert.equal(await retained.deliver(SESSION, messages), 'delivered')
   assert.match(messages[0].content[0].text, /Added: beta\./)
 })
+
+test('closing a notifier invalidates a stuck commit before injection and leaves the next mount the obligation', { skip }, async t => {
+  const { root, notifier, restart } = await fixture(t)
+  await notifier().queue(SESSION, { added: ['alpha'] })
+  const raw = createNodeFs(), entered = Promise.withResolvers(), release = Promise.withResolvers()
+  let reads = 0
+  const store = openCapabilityStore({ root, platform: 'darwin', liveness: createStubLiveness(), fs: {
+    ...raw,
+    async readText(path, limit) {
+      const text = await raw.readText(path, limit)
+      if (path === noticePath(root) && ++reads === 2) {
+        entered.resolve()
+        await release.promise
+      }
+      return text
+    },
+  } })
+  const n = createSelectionNotifier({ store }), messages = []
+  const task = n.deliver(SESSION, messages)
+  await entered.promise
+  n.close()
+  try {
+    assert.equal(await Promise.race([task, delay(300, 'waiting')]), 'cancelled')
+    await assert.rejects(n.queue(SESSION, { added: ['stale'] }), /cancelled/)
+  } finally { release.resolve() }
+  assert.deepEqual((await restart().pending(SESSION)).added, ['alpha'])
+  assert.deepEqual(messages, [])
+  assert.equal(n.has(SESSION), false)
+})
+
+test('a lost commit response requires authoritative reconciliation, not replay or cached absence', { skip }, async t => {
+  const { store } = await fixture(t)
+  let writes = 0
+  const n = createSelectionNotifier({ store: { ...store, async commit(...args) {
+    const result = await store.commit(...args)
+    if (++writes === 1) throw new Error('lost response')
+    return result
+  } } })
+  assert.equal(await n.pending(SESSION), null)
+  await assert.rejects(n.queue(SESSION, { added: ['alpha'] }), /unknown/)
+  assert.deepEqual((await n.pending(SESSION)).added, ['alpha'])
+  assert.equal(writes, 1)
+  assert.equal(await n.deliver(SESSION, []), 'delivered')
+  assert.equal(writes, 2)
+})
+
+test('same-generation diagnostic readers share one physical read without sharing cancellation', { skip }, async t => {
+  const { store, notifier } = await fixture(t)
+  await notifier().queue(SESSION, { added: ['alpha'] })
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  let reads = 0
+  const n = createSelectionNotifier({ store: { ...store, async read(unit) {
+    reads++
+    entered.resolve()
+    await release.promise
+    return store.read(unit)
+  } } })
+  const controller = new AbortController()
+  const cancelled = assert.rejects(n.pending(SESSION, controller.signal), /cancelled/)
+  const other = n.pending(SESSION)
+  await entered.promise
+  controller.abort()
+  await cancelled
+  release.resolve()
+  assert.deepEqual((await other).added, ['alpha'])
+  assert.equal(reads, 1)
+})
+
+test('a replaced lock during the CAS read prevents injection and is not released by the former owner', { skip }, async t => {
+  const { root, notifier, restart } = await fixture(t)
+  await notifier().queue(SESSION, { added: ['alpha'] })
+  const raw = createNodeFs(), lock = join(root, 'sessions', SESSION, 'notice.lock')
+  let reads = 0
+  const store = openCapabilityStore({ root, platform: 'darwin', liveness: createStubLiveness(), fs: {
+    ...raw,
+    async readText(path, limit) {
+      const text = await raw.readText(path, limit)
+      if (path === noticePath(root) && ++reads === 2) {
+        const owner = JSON.parse(await readFile(lock, 'utf8'))
+        await writeFile(lock, JSON.stringify({ ...owner, ownerToken: 'feedface' }))
+      }
+      return text
+    },
+  } })
+  const messages = []
+  assert.equal(await createSelectionNotifier({ store }).deliver(SESSION, messages), 'unreadable')
+  assert.equal(reads, 2)
+  assert.deepEqual(messages, [])
+  assert.equal(JSON.parse(await readFile(lock, 'utf8')).ownerToken, 'feedface')
+  assert.deepEqual((await restart().pending(SESSION)).added, ['alpha'])
+})

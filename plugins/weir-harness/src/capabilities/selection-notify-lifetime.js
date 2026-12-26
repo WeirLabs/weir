@@ -19,7 +19,7 @@ export class NoticeStopped extends Error {}
 // Diagnostic reads wait for earlier publications but never delay new ones.
 // Only the real operation advances the tail. In particular neither a timeout
 // nor an abort allows a second writer past an unconfirmed rename.
-export async function scheduleNotice(target, work, { signal, timeoutMs, diagnostic = false }) {
+export async function scheduleNotice(target, work, { signal, timeoutMs, diagnostic = false, current }) {
   const budget = timeoutMs > 0 && timeoutMs <= 5000 ? timeoutMs : 5000
   const end = performance.now() + budget
   if (signal?.aborted) throw new NoticeStopped('cancelled')
@@ -33,7 +33,7 @@ export async function scheduleNotice(target, work, { signal, timeoutMs, diagnost
     stopped.reject(failure)
   }
   function check() {
-    if (signal?.aborted) stop('cancelled')
+    if (signal?.aborted || current && !current()) stop('cancelled')
     if (performance.now() >= end) stop('timeout')
     if (failure) throw failure
   }

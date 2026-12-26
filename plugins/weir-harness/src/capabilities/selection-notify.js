@@ -159,6 +159,8 @@ function subtractDelivered(payload, revision, delivered, observed) {
 export function createSelectionNotifier({ store, timeoutMs = 5000, audit: emitAudit = () => {} } = {}) {
   /** @type {Map<string, { net: NetChange, revision: number, present: boolean, version: object }>} */
   const mirror = new Map()
+  const mount = new AbortController()
+  const coldReads = new Map()
   const target = id => JSON.stringify([store?.support?.root, id])
   // A push cannot be rolled back if persisting its clear subsequently fails.
   // Keep one acknowledgement until we reconcile with the durable revision.
@@ -222,6 +224,7 @@ export function createSelectionNotifier({ store, timeoutMs = 5000, audit: emitAu
       try {
         record = await store.read(unitOf(sessionId))
       } catch {
+        check()
         note(sessionId, 'queue-failed', { status: 'read-failed', revision: acceptedRevision })
         throw new Error('capability notice queue failed: read-failed')
       }
@@ -241,7 +244,8 @@ export function createSelectionNotifier({ store, timeoutMs = 5000, audit: emitAu
       }
       check()
       const result = await store.commit(unitOf(sessionId), record.revision, (previous, { revision }) => noticePayload(previous, revision, merged), { check })
-        .catch(() => ({ status: 'write-failed' }))
+        .catch(() => ({ status: 'unknown' }))
+      if (result.status === 'unknown') noticeVersion(target(sessionId), true)
       check()
       if (result.status === 'committed') {
         remember(sessionId, { net: merged, revision: result.revision, present: true })
@@ -259,9 +263,8 @@ export function createSelectionNotifier({ store, timeoutMs = 5000, audit: emitAu
   /**
    * Load what the durable unit says about this session, distinguishing the three
    * outcomes the boundary must not conflate (D5): nothing owed, an obligation,
-   * or a unit that cannot be read. Never throws — a read failure is reported and
-   * delivers nothing, because the notice is advisory and must not block a
-   * request. One cold read per session per process, then the mirror.
+   * or a unit that cannot be read. Concurrent readers of the same generation
+   * share the I/O, never the subscriber's signal or delivery permission.
    * @param {string} sessionId
    * @param {() => void} check
    * @returns {Promise<{ kind: 'owed', net: NetChange, revision: number } | { kind: 'none' } | { kind: 'unreadable', status: string }>}
@@ -276,8 +279,14 @@ export function createSelectionNotifier({ store, timeoutMs = 5000, audit: emitAu
     if (!store) return { kind: 'none' }
     let record
     try {
-      record = await store.read(unitOf(sessionId))
+      let read = coldReads.get(version)
+      if (!read) {
+        read = store.read(unitOf(sessionId)).finally(() => coldReads.delete(version))
+        coldReads.set(version, read)
+      }
+      record = await read
     } catch {
+      check()
       note(sessionId, 'unreadable', { status: 'read-failed' })
       return { kind: 'unreadable', status: 'read-failed' }
     }
@@ -339,6 +348,7 @@ export function createSelectionNotifier({ store, timeoutMs = 5000, audit: emitAu
         try {
           record = await store.read(unitOf(sessionId))
         } catch {
+          check()
           note(sessionId, 'clear-failed', { status: 'read-failed' })
           return { status: 'read-failed' }
         }
@@ -361,7 +371,8 @@ export function createSelectionNotifier({ store, timeoutMs = 5000, audit: emitAu
       }
       check()
       const result = await store.commit(unitOf(sessionId), expected, (payload, { revision }) =>
-        subtractDelivered(payload, revision, owed, observed), { check }).catch(() => ({ status: 'write-failed' }))
+        subtractDelivered(payload, revision, owed, observed), { check }).catch(() => ({ status: 'unknown' }))
+      if (result.status === 'unknown') noticeVersion(target(sessionId), true)
       check()
       if (result.status === 'committed') {
         remember(sessionId, { net: noticeNet(result.payload), revision: result.revision, present: true })
@@ -403,6 +414,7 @@ export function createSelectionNotifier({ store, timeoutMs = 5000, audit: emitAu
       let result
       try {
         result = await store.commit(unitOf(sessionId), state.revision, () => {
+          if (acknowledgements.size >= 64) throw new NoticeStopped('busy')
           check()
           injecting = true
           if (!Array.isArray(messages)) throw new TypeError('messages is not an array')
@@ -415,14 +427,16 @@ export function createSelectionNotifier({ store, timeoutMs = 5000, audit: emitAu
           note(sessionId, 'delivered', counts)
           return NO_CHANGES
         }, { check })
-      } catch {
+      } catch (error) {
+        if (error instanceof NoticeStopped) throw error
         check()
         if (injecting && !injected) {
           note(sessionId, 'injection-failed', counts)
           return 'injection-failed'
         }
-        result = { status: 'write-failed' }
+        result = { status: 'unknown' }
       }
+      if (result.status === 'unknown') noticeVersion(target(sessionId), true)
       if (injected && result.status === 'committed') acknowledgements.delete(sessionId)
       check()
       if (result.status === 'committed') {
@@ -441,8 +455,9 @@ export function createSelectionNotifier({ store, timeoutMs = 5000, audit: emitAu
   // Diagnostic only: never synchronously read a cold session.
   const has = sessionId => !isEmptyNet(known(sessionId)?.net ?? NO_CHANGES)
 
-  async function submit(id, outcome, work, signal = undefined, diagnostic = false) {
-    try { return await scheduleNotice(target(id), work, { timeoutMs, signal, diagnostic }) }
+  async function submit(id, outcome, work, { signal, diagnostic, current } = {}) {
+    const active = signal ? AbortSignal.any([mount.signal, signal]) : mount.signal
+    try { return await scheduleNotice(target(id), work, { timeoutMs, signal: active, diagnostic, current }) }
     catch (error) {
       if (error instanceof NoticeStopped) {
         if (error.message === 'unknown') noticeVersion(target(id), true)
@@ -454,13 +469,22 @@ export function createSelectionNotifier({ store, timeoutMs = 5000, audit: emitAu
 
   return {
     queue: (id, delta, info) => submit(id, 'queue-failed', check => queue(id, check, delta, info)),
-    async deliver(id, messages, signal) {
-      try { return await submit(id, 'unreadable', check => deliver(id, messages, check), signal) }
-      catch { return signal?.aborted ? 'cancelled' : 'unreadable' }
+    async deliver(id, messages, signal, current = () => true) {
+      try {
+        return await submit(id, 'unreadable', check => deliver(id, messages, check), { signal, current })
+      } catch (error) {
+        return signal?.aborted || mount.signal.aborted || error instanceof NoticeStopped && error.message === 'cancelled' ? 'cancelled' : 'unreadable'
+      }
     },
     clearDelivered: (id, delivered, info) => submit(id, 'clear-failed', check => clearDelivered(id, check, delivered, info))
       .catch(() => ({ status: 'unreadable' })),
-    pending: (id, signal) => submit(id, 'unreadable', check => pending(id, check), signal, true),
+    pending: (id, signal) => submit(id, 'unreadable', check => pending(id, check), { signal, diagnostic: true }),
     has,
+    close() {
+      mount.abort()
+      mirror.clear()
+      coldReads.clear()
+      acknowledgements.clear()
+    },
   }
 }

@@ -376,3 +376,38 @@ test('3.4 delivery seam: a pre-seeded obligation is injected once and cleared af
     host.restore()
   }
 })
+
+test('disposed agents and unmounted selection rows cannot inject into a late request', { skip }, async t => {
+  const base = await realpath(tmpdir())
+  const home = await mkdtemp(join(base, 'weir-notice-dispose-'))
+  t.after(async () => {
+    assert.equal(dirname(resolve(home)), base)
+    assert.ok(home.startsWith(join(base, 'weir-notice-dispose-')))
+    await rm(home, { recursive: true, force: true })
+  })
+  const profileContext = { home, name: 'it' }
+  const store = openCapabilityStore({ profileContext, liveness: createStubLiveness() })
+  const notice = { kind: 'notice', sessionId: SESSION }
+  assert.equal((await store.commit(notice, 0, () => ({ added: ['alpha'], removed: [] }))).status, 'committed')
+  const listeners = [], disposals = []
+  const ctx = {
+    skills: { registerProvider(create) { create({ invalidate() {} }) }, layers: { global: { providers: new Map() } } },
+    on(name, handler) { listeners.push({ name, handler }) },
+    effect(fn) { const dispose = fn(); if (typeof dispose === 'function') disposals.push(dispose) },
+    get(name) { if (name === 'profileContext') return profileContext },
+    emit() {}, logger: { warn() {}, debug() {} },
+  }
+  createSkillSelectionPlugin()(ctx, { machineId: 'weir-it-machine', includeDefaultRoots: false, customSkillDirs: [], dshHome: home })
+  const preStep = listeners.find(row => row.name === 'agent/pre-step').handler
+  const agent = { id: SESSION }, messages = []
+  const beforeDispose = preStep({ agent, messages }, () => 'next')
+  for (const row of listeners.filter(row => row.name === 'agent/disposed')) row.handler({ agent })
+  await beforeDispose
+  assert.deepEqual(messages, [])
+  const beforeUnmount = preStep({ agent: { id: SESSION }, messages }, () => 'next')
+  for (const dispose of disposals) dispose()
+  await beforeUnmount
+  await preStep({ agent: { id: SESSION }, messages }, () => 'next')
+  assert.deepEqual(messages, [])
+  assert.equal((await store.read(notice)).revision, 1)
+})
