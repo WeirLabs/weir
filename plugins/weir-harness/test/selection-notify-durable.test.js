@@ -238,3 +238,15 @@ test('a stale delivery clears retained names but not removals and additions recr
   await restart().clearDelivered(SESSION, sent)
   assert.deepEqual((await restart().pending(SESSION)).added, ['alpha', 'beta'])
 })
+
+test('independent notice readers must win the unit lock and revision before injecting', { skip }, async t => {
+  const { notifier, restart } = await fixture(t)
+  const a = notifier(), b = restart()
+  await a.queue(SESSION, { added: ['alpha'] })
+  assert.ok(await b.pending(SESSION))
+  const first = [], second = []
+  const outcomes = await Promise.all([a.deliver(SESSION, first), b.deliver(SESSION, second)])
+  assert.equal(first.length + second.length, 1)
+  assert.deepEqual(outcomes.sort(), ['absent', 'delivered'])
+  assert.equal(await restart().pending(SESSION), null)
+})

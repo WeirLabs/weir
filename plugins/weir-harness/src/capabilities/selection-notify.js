@@ -357,25 +357,43 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
    * @returns {Promise<'absent'|'delivered'|'injection-failed'|'clear-failed'|'unreadable'>}
    */
   async function deliver(sessionId, messages) {
-    const state = await loadPending(sessionId)
-    // A unit that cannot be read delivers nothing and deletes nothing (D5).
-    if (state.kind === 'unreadable') return 'unreadable'
-    // Nothing owed — including an empty unit, which holds no names to clear.
-    if (state.kind !== 'owed') return 'absent'
-    const owed = state.net
-    const text = notificationText(owed)
-    /* c8 ignore next */
-    if (text === null) return 'absent'
-    try {
-      if (!Array.isArray(messages)) throw new TypeError('messages is not an array')
-      messages.push(userTextMessage(text, NOTIFY_SOURCE))
-    } catch (error) {
-      note(sessionId, 'injection-failed', { added: owed.added.length, removed: owed.removed.length, status: error instanceof Error ? error.message : String(error) })
-      return 'injection-failed'
+    if (!store) return 'absent'
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const state = await loadPending(sessionId)
+      if (state.kind === 'unreadable') return 'unreadable'
+      if (state.kind !== 'owed') return 'absent'
+      const counts = { added: state.net.added.length, removed: state.net.removed.length }
+      // A second reader can have the same cached obligation. Only the winner
+      // of the locked CAS may push; throwing from mutate aborts the clear.
+      let injecting = false, injected = false
+      let result
+      try {
+        result = await store.commit(unitOf(sessionId), state.revision, () => {
+          injecting = true
+          if (!Array.isArray(messages)) throw new TypeError('messages is not an array')
+          messages.push(userTextMessage(notificationText(state.net), NOTIFY_SOURCE))
+          injected = true
+          return NO_CHANGES
+        })
+      } catch {
+        if (injecting && !injected) {
+          note(sessionId, 'injection-failed', counts)
+          return 'injection-failed'
+        }
+        result = { status: 'write-failed' }
+      }
+      if (injected) note(sessionId, 'delivered', counts)
+      if (result.status === 'committed') {
+        remember(sessionId, { net: NO_CHANGES, revision: result.revision, present: true })
+        note(sessionId, 'cleared', { ...counts, revision: result.revision })
+        return 'delivered'
+      }
+      mirror.delete(sessionId)
+      if (!injected && result.status === 'revision-conflict' && attempt === 0) continue
+      note(sessionId, injected ? 'clear-failed' : 'unreadable', { ...counts, status: result.status })
+      return injected ? 'clear-failed' : 'unreadable'
     }
-    note(sessionId, 'delivered', { added: owed.added.length, removed: owed.removed.length })
-    const cleared = await clearDelivered(sessionId, owed, { revision: state.revision })
-    return cleared.status === 'cleared' || cleared.status === 'absent' || cleared.status === 'empty' ? 'delivered' : 'clear-failed'
+    return 'unreadable'
   }
 
   // Diagnostic only: never synchronously read a cold session.
