@@ -524,7 +524,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
             })
             if (unknown.length > 0) return { kind: 'error', text: JSON.stringify({ status: 'missing', missing: unknown, ...(skipped.length > 0 ? { skipped } : {}) }) }
             const response = await face.applySelection(
-              { sessionId: agent.id, cwd: agent.session?.header?.cwd, presetId: 'weir' },
+              { sessionId: agent.id, cwd: agent.session?.header?.cwd, presetId: config.readPresetId ?? 'weir' },
               { requestId: draft.requestId, expectedRevision: draft.expectedRevision, selection: { skills: identities, mcpServers: draft.mcpServers ?? [] }, unresolved: [] },
               { current, owns },
             )

@@ -564,6 +564,7 @@ const writeSkill = (dir, name) => {
 /** Mount the /capabilities command over a hermetic two-workspace fixture. */
 const mountApply = (root, { customSkillDirs = [], supplementalSkillDirs = [], agentsHome, inventory, sessionId = 'sess-ws-b', config = {} } = {}) => {
   const registeredCommands = []
+  const selected = []
   let provider
   const ctx = {
     skills: {
@@ -572,6 +573,7 @@ const mountApply = (root, { customSkillDirs = [], supplementalSkillDirs = [], ag
       layers: { global: { providers: new Map() } },
     },
     on() {},
+    emit(event, ...args) { if (event === 'agent-preset/selected') selected.push(args) },
     effect(fn) { fn(); return () => {} },
     logger: { warn() {} },
     get(name) {
@@ -591,7 +593,7 @@ const mountApply = (root, { customSkillDirs = [], supplementalSkillDirs = [], ag
   const command = registeredCommands.find(entry => entry.name === 'capabilities')
   const agent = { id: sessionId, session: { id: sessionId, header: { cwd: root } } }
   const call = async rawInput => JSON.parse((await command.handler({ agent, rawInput })).text)
-  return { command, agent, call }
+  return { command, agent, call, selected }
 }
 
 const identityOf = (listing, name, scope) =>
@@ -925,7 +927,7 @@ test('preset applicability: identity-shaped Creative entries skip with the prese
       supplementalSkillDirs: [supplemental],
       agentsHome: host.agentsHome,
       sessionId: 'sess-creative',
-      config: { baselineScopes: ['weir-builtin', 'custom'] },
+      config: { readPresetId: 'weir-creative', baselineScopes: ['weir-builtin', 'custom'] },
     })
     const creativeIdentity = identityOf(await creative.call('list'), 'creative-only', 'custom')
     expect(creativeIdentity === null).toBe(false)
@@ -966,12 +968,13 @@ test('preset applicability: identity-shaped Creative entries skip with the prese
 
     // The unchanged reference resolves in the creative session it belongs to —
     // lossless because nothing was rewritten for applicability.
-    const inCreative = await creative.call(`apply ${JSON.stringify({ requestId: 'supp-4', expectedRevision: 0, skills: [creativeIdentity], mcpServers: [] })}`)
+    const inCreative = await creative.call(`apply ${JSON.stringify({ requestId: 'supp-4', expectedRevision: 0, skills: [creativeIdentity], mcpServers: [], presetId: 'weir' })}`)
     expect(inCreative.status).toBe('applied')
     expect(inCreative.skipped).toBeUndefined()
     // The apply RESPONSE reports identities (the engine's effective set); the
     // receipt reports names.
     expect(inCreative.effective.skills.map(skill => skill.name)).toEqual(['creative-only'])
+    expect(creative.selected).toEqual([['sess-creative', 'weir-creative']])
   } finally {
     host.restore()
   }
