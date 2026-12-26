@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { PAGE } from '../background/taste-contract.js'
 import { Matching } from './matching.js'
-import { TasteStorage, entryOperations, caseOperations } from './storage.js'
+import { TasteStorage, entryOperations, caseOperations, waitForPreparation } from './storage.js'
 import { dirname, isAbsolute, join } from 'node:path'
 import { LIVE_STATUSES, TASTE_CATEGORIES, TASTE_SCOPES, TASTE_TIERS, TasteContractError, canonicalEnum, canonicalText } from './store/contracts.js'
 import { TasteWorkspaces } from './workspaces.js'
@@ -34,6 +34,9 @@ export class TasteBroker {
   #closing
   #storePath
   #defaults = new Map()
+  #intent = 0
+  #floor = 0
+  #choices = new Map()
 
   constructor({ profileContext, config, agents, sessionQuery, workspaceRegistry, llm, debounceMs, onNotify, audit = () => {} } = {}) {
     this.profileContext = profileContext
@@ -45,7 +48,10 @@ export class TasteBroker {
     this.audit = audit
     this.#storePath = this.config().tasteStorePath
     this.#storage = new TasteStorage(profileContext, this.#storePath, count => this.#audit('recover', { action: 'interrupt', count }))
-    this.workspaces.realpath = path => this.#storage.probe('workspaceRealpath', path)
+    this.workspaces.realpath = (path, request) => this.#storage.probe('workspaceRealpath', path, request && {
+      timeoutMs: Math.min(500, request.deadline - performance.now()), isCurrent: request.isCurrent,
+    })
+    this.workspaces.open = () => !this.#closed
     this.matching = new Matching(this.#storage, this.workspaces)
     this.#entries = entryOperations(this.#storage, this.workspaces, this.matching)
     this.#autoAnswerStore = caseOperations(this.#storage)
@@ -83,6 +89,7 @@ export class TasteBroker {
   get graceCoordinator() { this.entries; return this.#graceCoordinator }
   close() {
     this.#closed = true
+    this.workspaces.queries.close()
     this.#sessionBaselines = new WeakMap()
     this.#defaults.clear()
     this.notifications.close()
@@ -152,14 +159,16 @@ export class TasteBroker {
   }
 
   async listWorkspaces({ sessionId } = {}) {
-    const target = await this.workspaces.targetForId(sessionId)
-    return this.#workspaceOperation('tasteInventory', { target })
+    const request = this.workspaces.request()
+    const target = await this.workspaces.targetForId(sessionId, undefined, request)
+    return this.#workspaceOperation('tasteInventory', { target }, false, request)
   }
 
-  #workspaceOperation(op, input, refresh = false) {
+  #workspaceOperation(op, input, refresh = false, request = this.workspaces.request()) {
     const targets = this.workspaces.registered()
     const key = JSON.stringify(targets)
-    return this.#storage.run(op, { ...input, targets }, { refresh, isCurrent: () => JSON.stringify(this.workspaces.registered()) === key })
+    return this.#storage.run(op, { ...input, targets }, { refresh, deadline: request.deadline,
+      isCurrent: () => request.isCurrent() && JSON.stringify(this.workspaces.registered()) === key })
   }
 
   previewWorkspaceBinding(binding) { return this.#workspaceOperation('tastePreview', { binding }) }
@@ -179,10 +188,11 @@ export class TasteBroker {
   }
 
   async overview({ sessionId } = {}) {
-    const target = await this.workspaces.targetForId(sessionId)
+    const request = this.workspaces.request()
+    const target = await this.workspaces.targetForId(sessionId, undefined, request)
     const { tasteLearningEnabled, tasteAutoAnswerDefault, tasteHotMaxEntries, tasteHotMaxTokens } = this.config()
     return this.#storage.run('tasteOverview', { target, config: { tasteLearningEnabled, tasteAutoAnswerDefault, tasteHotMaxEntries, tasteHotMaxTokens } },
-      { isCurrent: () => this.workspaces.current(target) })
+      { deadline: request.deadline, isCurrent: () => request.isCurrent() && this.workspaces.current(target) })
   }
 
   async #export(format, writeFile, action, sinceUpdatedAt = 0) {
@@ -228,10 +238,11 @@ export class TasteBroker {
   }
 
   async createEntry({ entry, target, sessionId, ...fields }) {
-    const input = entry ?? fields
-    const workspace = target === undefined ? await this.workspaces.targetForId(sessionId) : this.workspaces.selection(target)
+    const request = this.workspaces.request()
+    const fieldsToSave = structuredClone(editableOf(entry ?? fields))
+    const workspace = target === undefined ? await this.workspaces.targetForId(sessionId, undefined, request) : this.workspaces.selection(target)
     if (sessionId && target === undefined && !workspace) throw new TasteContractError('WORKSPACE_NOT_FOUND', 'Workspace unavailable.')
-    return this.#entryMutation('create', this.entries.create(editableOf(input), { target: workspace }))
+    return this.#entryMutation('create', this.entries.create(fieldsToSave, { target: workspace, request }))
   }
 
   async updateEntry({ entryId, patch, expectedRevision, target, adopt = false }) {
@@ -370,50 +381,83 @@ export class TasteBroker {
     return this.#storage.run('tasteSlice', { childId }, { deadline: performance.now() + 500 })
   }
 
-  async #rootSessionId({ sessionId, rootSessionId }) {
-    if (sessionId === undefined) return canonicalText(rootSessionId, 'rootSessionId', 128)
-    const id = canonicalText(sessionId, 'sessionId', 128)
-    try {
-      const lineage = await this.sessionQuery?.traceSession(id)
-      if (lineage?.complete) return lineage.root.header.id
-    } catch { /* Do not create a child row on tracing failure. */ }
-    throw new TasteContractError('SESSION_UNAVAILABLE', 'The root session could not be resolved.')
+  async #rootSessionId({ sessionId, rootSessionId }, request) {
+    const id = sessionId === undefined ? canonicalText(rootSessionId, 'rootSessionId', 128) : canonicalText(sessionId, 'sessionId', 128)
+    const source = request.pin(id)
+    let root = id
+    if (sessionId !== undefined) {
+      const lineage = await this.workspaces.queries.run('traceSession', id, request.deadline, request.isCurrent)
+      request.check()
+      const traced = lineage?.root?.header
+      if (lineage?.complete !== true || !traced?.id || traced.origin === 'subagent' || (traced.delegationDepth ?? 0) !== 0) {
+        throw new TasteContractError('SESSION_UNAVAILABLE')
+      }
+      root = canonicalText(traced.id, 'rootSessionId', 128)
+    }
+    const header = root === id ? source : request.pin(root)
+    if ((header?.delegationDepth ?? 0) > 0 || header?.origin === 'subagent') throw new TasteContractError('SESSION_UNAVAILABLE')
+    return root
   }
 
   async sessionAutoAnswer(args) {
-    const rootSessionId = await this.#rootSessionId(args)
-    const row = await this.#storage.run('tasteToggle', { rootSessionId })
+    const request = this.workspaces.request()
+    const rootSessionId = await this.#rootSessionId(args, request)
+    const row = await this.#storage.run('tasteToggle', { rootSessionId }, request)
+    request.check()
     if (row) return row
     const pending = this.#defaults.get(rootSessionId)
-    if (pending) return this.#fillDefault(rootSessionId, pending)
+    if (pending) {
+      const result = await waitForPreparation(this.#fillDefault(rootSessionId, pending, request.deadline), request.deadline)
+      request.check()
+      return result
+    }
     return { rootSessionId, enabled: this.config().tasteAutoAnswerDefault, source: 'fallback' }
   }
   async setSessionAutoAnswer(args) {
-    const rootSessionId = await this.#rootSessionId(args)
-    const result = await this.entries.setSessionAutoAnswer(rootSessionId, args.enabled)
+    const order = ++this.#intent
+    const { enabled } = args
+    const request = this.workspaces.request()
+    const rootSessionId = await this.#rootSessionId(args, request)
+    request.check()
+    // Order at ingress, not when a child finally resolves to its root. Eviction
+    // must also fence unresolved older intents, never revive one.
+    if (order <= this.#floor || order < this.#choices.get(rootSessionId)) throw new TasteContractError('STALE')
+    this.#choices.set(rootSessionId, order)
+    if (this.#choices.size > 128) {
+      this.#floor = Math.min(...this.#choices.values())
+      for (const [id, n] of this.#choices) if (n === this.#floor) this.#choices.delete(id)
+    }
+    const result = await this.#storage.run('tasteSetToggle', { rootSessionId, enabled }, {
+      deadline: request.deadline,
+      isCurrent: () => !this.#closed && request.isCurrent() && this.#choices.get(rootSessionId) === order,
+    })
     this.#defaults.delete(rootSessionId)
     this.#audit('session-toggle', { rootSessionId, action: result.enabled ? 'enable' : 'disable' })
     return result
   }
   async initSessionAutoAnswerDefault(session) {
     const id = session?.id ?? session?.header?.id
-    if (!this.#defaults.has(id)) {
+    if (this.#closed) throw new TasteContractError('STORE_CLOSED')
+    if (this.#defaults.get(id)?.session !== session) {
       if (this.#defaults.size >= 128) throw new TasteContractError('BUSY', 'Too many pending session defaults.')
-      this.#defaults.set(id, { session, enabled: this.config().tasteAutoAnswerDefault })
+      const registered = this.agents?.get?.(id)?.session === session
+      this.#defaults.set(id, { session, registered, enabled: this.config().tasteAutoAnswerDefault })
     }
     return this.#fillDefault(id, this.#defaults.get(id))
   }
 
-  #fillDefault(id, record) {
+  #fillDefault(id, record, deadline = performance.now() + 5000) {
     if (record.flight) return record.flight
     record.failed = false
     record.flight = this.#storage.run('tasteDefault', { rootSessionId: id, enabled: record.enabled }, {
-      isCurrent: () => this.#defaults.get(id) === record && this.current(record.session),
+      deadline, isCurrent: () => this.#defaults.get(id) === record && this.current(record.session) &&
+        (!record.registered || this.agents?.get?.(id)?.session === record.session),
     }).then(result => {
-      this.#defaults.delete(id)
+      if (this.#defaults.get(id) === record) this.#defaults.delete(id)
       this.#audit('session-toggle', { rootSessionId: id, action: 'initialize' }, record.session)
       return result
     }, error => {
+      if (['STALE', 'DENIED'].includes(error.code) && this.#defaults.get(id) === record) this.#defaults.delete(id)
       record.failed = true
       record.flight = undefined
       throw error
@@ -426,19 +470,21 @@ export class TasteBroker {
     return info
   }
   async importLegacyDecision({ sessionId } = {}) {
-    const deadline = performance.now() + 5000
-    const target = await this.workspaces.targetForId(sessionId)
+    const request = this.workspaces.request()
+    const { deadline } = request
+    const target = await this.workspaces.targetForId(sessionId, undefined, request)
     if (sessionId && !target) throw new TasteContractError('WORKSPACE_NOT_FOUND')
-    const plan = await this.#storage.inspectLegacy()
+    const plan = await this.#storage.inspectLegacy(request)
     if (!plan.ok) return plan
     const paths = []
     for (const root of plan.roots) {
+      request.check()
       const path = await this.#storage.probe('workspaceRealpath', root, { timeoutMs: Math.min(500, deadline - performance.now()) })
       paths.push([root, path ?? null])
     }
     const targets = this.workspaces.registered()
     const result = await this.#storage.run('tasteLegacyImport', { targets, target, paths, fingerprint: plan.fingerprint },
-      { deadline, refresh: true, isCurrent: () => JSON.stringify(targets) === JSON.stringify(this.workspaces.registered()) })
+      { deadline, refresh: true, isCurrent: () => request.isCurrent() && JSON.stringify(targets) === JSON.stringify(this.workspaces.registered()) })
     this.#audit('migration', { action: 'import', outcome: result.ok ? 'success' : 'unavailable', imported: result.imported, skipped: result.skipped })
     return result
   }
@@ -489,48 +535,89 @@ export class TasteBroker {
     })
   }
 
-  #caseTarget(row) { return this.workspaces.targetForId(row.rootSessionId, row.workspaceKey || undefined) }
+  #caseTarget(row, request = this.workspaces.request()) {
+    if (this.agents?.get?.(row.rootSessionId)?.session) {
+      request.pin(row.rootSessionId)
+      return this.#liveCaseTarget(row)
+    }
+    return this.workspaces.targetForId(row.rootSessionId, row.workspaceKey || undefined, request)
+  }
 
   #liveCaseTarget(row, fallback = null) {
     const session = this.agents?.get?.(row.rootSessionId)?.session
     return session ? this.workspaces.targetForSession(session) : fallback
   }
 
-  async #publicCase(row) {
+  async #publicCase(row, request = this.workspaces.request()) {
     if (!row) return null
+    if (this.#closed) return this.#redactedCase(row)
+    const target = await this.#caseTarget(row, request)
+    request.check()
+    return this.#projectCase(row, target)
+  }
+
+  #redactedCase({ workspaceKey, ...result }) { return { ...result, ownerId: null, citedEntries: [] } }
+  #projectCase(row, target) {
     const { workspaceKey, ...result } = row
-    const live = this.#liveCaseTarget(row)
-    const target = this.#closed ? null : live ?? await this.#caseTarget(row)
-    if (this.#closed) return { ...result, ownerId: null, citedEntries: [] }
     const view = this.#runtimeView(this.#liveCaseTarget(row, target))
     return { ...result, ownerId: view.ownerId, citedEntries: this.#visibleCitations(row, view) }
   }
 
   async autoAnswerHistory({ sessionId, limit } = {}) {
-    return Promise.all((await this.autoAnswerStore.listCases({ rootSessionId: sessionId, limit })).map(row => this.#publicCase(row)))
+    const request = this.workspaces.request()
+    if (sessionId) request.pin(sessionId)
+    const rows = await this.autoAnswerStore.listCases({ rootSessionId: sessionId, limit }, request)
+    const key = row => JSON.stringify([row.rootSessionId, row.workspaceKey])
+    const targets = new Map()
+    for (const row of rows) {
+      if (!targets.has(key(row))) targets.set(key(row), await this.#caseTarget(row, request))
+    }
+    request.check()
+    return rows.map(row => this.#projectCase(row, targets.get(key(row))))
   }
-  async caseForCall({ sessionId, callId }) { return this.#publicCase(await this.autoAnswerStore.caseForCall({ rootSessionId: sessionId, callId })) }
-  async getAutoAnswerCase({ caseId }) { return this.#publicCase(await this.autoAnswerStore.getCase(caseId)) }
+  async caseForCall({ sessionId, callId }) {
+    const request = this.workspaces.request()
+    request.pin(sessionId)
+    return this.#publicCase(await this.autoAnswerStore.caseForCall({ rootSessionId: sessionId, callId }, request), request)
+  }
+  async getAutoAnswerCase({ caseId }) {
+    const request = this.workspaces.request()
+    return this.#publicCase(await this.autoAnswerStore.getCase(caseId, request), request)
+  }
   async waitForCase({ sessionId, callId, afterUpdatedAt }, signal) {
     return this.#publicCase(await this.graceCoordinator.waitForCase({ rootSessionId: sessionId, callId, afterUpdatedAt }, signal))
   }
-  async applyCaseNow(args) { return this.#publicCase(await this.graceCoordinator.applyNow(args)) }
-  async holdCase(args) { return this.#publicCase(await this.graceCoordinator.hold(args)) }
-  async submitHeldCase(args) { return this.#publicCase(await this.graceCoordinator.submitHeld(args)) }
-  async #feedbackEntryIds({ caseId }) {
-    const row = await this.autoAnswerStore.getCase(caseId)
+  // An acknowledged mutation is still a success if optional enrichment fails.
+  async #receipt(row) {
+    try { return await this.#publicCase(row) }
+    catch { return this.#redactedCase(row) }
+  }
+  async applyCaseNow(args) { return this.#receipt(await this.graceCoordinator.applyNow(args)) }
+  async holdCase(args) { return this.#receipt(await this.graceCoordinator.hold(args)) }
+  async submitHeldCase(args) { return this.#receipt(await this.graceCoordinator.submitHeld(args)) }
+  async #feedback({ caseId }) {
+    const request = this.workspaces.request()
+    const row = await this.autoAnswerStore.getCase(caseId, request)
     if (!row) throw new TasteContractError('CASE_CONFLICT')
-    const target = row && await this.#caseTarget(row)
-    return () => this.#visibleCitations(row, this.#runtimeView(this.#liveCaseTarget(row, target)))
-      .map(entry => entry.entryId)
+    const target = await this.#caseTarget(row, request)
+    request.check()
+    const view = this.#runtimeView(target)
+    const ids = this.#visibleCitations(row, view).map(entry => entry.entryId)
+    const isCurrent = () => request.isCurrent() && this.#runtimeView(target).ownerId === view.ownerId
+    const entryIdsFor = () => this.autoAnswerStore.feedbackIds(ids, { deadline: request.deadline, isCurrent })
+    const receipt = saved => {
+      try { if (isCurrent()) return this.#projectCase(saved, target) } catch { /* Already committed. */ }
+      return this.#redactedCase(saved)
+    }
+    return { entryIdsFor, receipt }
   }
-  async acknowledgeCase(args) {
-    const entryIdsFor = await this.#feedbackEntryIds(args)
-    return this.#publicCase(await this.graceCoordinator.acknowledgeCase(args, entryIdsFor))
+  async acknowledgeCase({ caseId, promoteTrial }) {
+    const { entryIdsFor, receipt } = await this.#feedback({ caseId })
+    return receipt(await this.graceCoordinator.acknowledgeCase({ caseId, promoteTrial }, entryIdsFor))
   }
-  async correctCase(args) {
-    const entryIdsFor = await this.#feedbackEntryIds(args)
-    const result = await this.graceCoordinator.correctCase(args, entryIdsFor)
-    return { case: await this.#publicCase(result.case), delivered: result.delivered }
+  async correctCase({ caseId, note }) {
+    const { entryIdsFor, receipt } = await this.#feedback({ caseId })
+    const result = await this.graceCoordinator.correctCase({ caseId, note }, entryIdsFor)
+    return { case: receipt(result.case), delivered: result.delivered }
   }
 }
