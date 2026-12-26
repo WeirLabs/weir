@@ -12,7 +12,7 @@ const missingWorkspace = () => new TasteContractError('WORKSPACE_NOT_FOUND', 'Th
 const sameTarget = (a, b) => a?.workspaceId === b?.workspaceId && a?.path === b?.path
 const bindingColumns = 'owner_id AS ownerId, workspace_id AS workspaceId, path'
 
-function readBindings(db) { return db.prepare(`SELECT ${bindingColumns} FROM workspace_bindings`).all() }
+function readBindings(db) { return db.prepare(`SELECT ${bindingColumns}, source FROM workspace_bindings ORDER BY owner_id`).all() }
 function bindingFor(db, target) {
   return target ? db.prepare(`SELECT ${bindingColumns} FROM workspace_bindings WHERE path=?
     AND (workspace_id IS ? OR (workspace_id IS NULL AND source <> 'git'))`)
@@ -194,34 +194,66 @@ export class TasteWorkspaces {
     return targets
   }
 
-  #commitReconciliation(db, session) {
+  #snapshot(db, session) {
     const registry = this.registry()
-    // A Git match made without the registry is provisional. Once the registry
-    // publishes, reconsider it using all registered targets, not just its cwd.
-    if (registry) db.exec("DELETE FROM workspace_bindings WHERE workspace_id IS NULL AND source='git'")
     const bindings = readBindings(db)
     const targets = this.#targets(registry, bindings, session)
-    const active = new Map(bindings.map(binding => [binding.ownerId, activeBinding(binding, targets, Boolean(registry))]))
-    for (const binding of bindings) {
-      const target = active.get(binding.ownerId)
-      if (target?.workspaceId != null && binding.workspaceId === null) writeBinding(db, binding.ownerId, target, 'session')
+    const version = db.prepare("SELECT value FROM meta WHERE key='store_version'").get().value
+    return { registered: Boolean(registry), targets, bindings, owners: listOwners(db), version }
+  }
+
+  #prepare(db, session) {
+    // A Git match made without the registry is provisional. Once the registry
+    // publishes, reconsider it using all registered targets, not just its cwd.
+    if (this.registry()) db.exec("DELETE FROM workspace_bindings WHERE workspace_id IS NULL AND source='git'")
+    const snapshot = this.#snapshot(db, session)
+    if (snapshot.registered) {
+      for (const binding of snapshot.bindings) {
+        if (binding.workspaceId !== null) continue
+        const target = activeBinding(binding, snapshot.targets, true)
+        if (!target) continue
+        writeBinding(db, binding.ownerId, target, 'session')
+        binding.workspaceId = target.workspaceId
+        binding.source = 'session'
+      }
     }
-    const hintedTargets = Map.groupBy(targets, target => gitMatchHint(target.path))
+    return snapshot
+  }
+
+  #discover({ targets, bindings, owners }) {
+    const active = new Set(bindings.filter(row => targets.some(target => sameTarget(row, target))).map(row => row.ownerId))
     // v1/v3 had only an opaque digest. Only a digest independently derived
     // from an actual origin can qualify it as a Git candidate. A path hash
     // is never manufactured here or copied into the portable hint field.
-    const hintedOwners = Map.groupBy(listOwners(db), owner => owner.gitHint ?? owner.ownerId)
-    for (const [hint, owners] of hintedOwners) {
+    const hintedOwners = Map.groupBy(owners, owner => owner.gitHint ?? owner.ownerId)
+    const candidates = [...hintedOwners].filter(([hint, group]) =>
+      hint.startsWith('repo_') && group.length === 1 && !active.has(group[0].ownerId))
+    if (!candidates.length) return []
+    const matches = []
+    const hintedTargets = Map.groupBy(targets, target => gitMatchHint(target.path))
+    for (const [hint, owners] of candidates) {
       const matching = hintedTargets.get(hint)
-      if (owners.length !== 1 || matching?.length !== 1) continue
+      if (matching?.length !== 1) continue
       const [owner] = owners, [target] = matching
       // Include occupied workspaces/owners in the ambiguity counts. Also never
       // inherit an old registration merely because a replacement uses its path.
-      if (active.get(owner.ownerId) || bindings.some(row => row.path === target.path || (target.workspaceId !== null && row.workspaceId === target.workspaceId))) continue
-      if (owner.gitHint === null) putOwner(db, { ...owner, gitHint: hint })
-      writeBinding(db, owner.ownerId, target, 'git')
+      if (bindings.some(row => row.path === target.path || (target.workspaceId !== null && row.workspaceId === target.workspaceId))) continue
+      matches.push({ owner, target, hint })
     }
+    return matches
   }
 
-  reconcile(database, { session } = {}) { return database.write(db => this.#commitReconciliation(db, session)) }
+  async reconcile(database, { session } = {}) {
+    const snapshot = await database.write(db => this.#prepare(db, session))
+    // Discovery still uses the synchronous Git reader, but never under a write lock.
+    const matches = this.#discover(snapshot)
+    if (!matches.length) return
+    return database.write(db => {
+      if (JSON.stringify(snapshot) !== JSON.stringify(this.#snapshot(db, session))) return
+      for (const { owner, target, hint } of matches) {
+        if (owner.gitHint === null) putOwner(db, { ...owner, gitHint: hint })
+        writeBinding(db, owner.ownerId, target, 'git')
+      }
+    })
+  }
 }
