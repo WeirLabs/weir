@@ -178,7 +178,10 @@ test('a same-PID different nonce is never proof a writer or lock died', async t 
   await assert.rejects(f.board.list(ID), /live\/unknown/)
   assert.equal(await fs.realpath(join(f.dir, 'weir-blackboard.lock')), join(f.dir, 'weir-blackboard.lock')); await fs.unlink(join(f.dir, 'weir-blackboard.lock'))
   await fs.writeFile(join(f.dir, 'weir-blackboard.writer'), JSON.stringify({ schemaVersion: 1, host: hostname(), pid: process.pid, token: 'old-module' }))
-  await assert.rejects(f.board.list(ID), /another live/)
+  // The writer check must reach the critical section even on a busy CI host.
+  const storage = createBlackboardStorage({ home: f.home })
+  t.after(() => storage.close())
+  await assert.rejects(storage.transact(ID, f.cwd, assert.fail), /another live/)
 })
 
 test('remote audit does not count and delayed rejection cannot report success', async t => {
@@ -758,4 +761,40 @@ test('oversized valid sidecars are neither loaded nor replaced; oversized mutati
   await fs.writeFile(f.side, oversized)
   await assert.rejects(f.board.ensure(ID), /limit/)
   assert.equal(await fs.readFile(f.side, 'utf8'), oversized)
+})
+
+for (const stage of ['initial', 'update', 'migration']) test(`${stage} publication preserves a competing sidecar installed during fsync`, async t => {
+  let target
+  const other = JSON.stringify({ schemaVersion: 1, rootSessionId: ID, revision: 99, entries: [] })
+  const f = await fixture(t, { hook: async (op, path) => {
+    if (op === 'rename' && path === target) await fs.writeFile(target, other)
+  } })
+  if (stage !== 'initial') await f.board.write(ID, entry)
+  target = f.side
+  if (stage === 'migration') {
+    const log = join(f.dir, 'session.v5.jsonl')
+    await fs.writeFile(log, JSON.stringify({ type: 'session', version: 5, id: ID, cwd: f.cwd }) + '\n')
+    target = log + '_bb'
+  }
+  await assert.rejects(f.board.write(ID, { ...entry, key: 'more' }))
+  assert.equal(await fs.readFile(target, 'utf8'), other)
+  if (stage === 'migration') assert.equal(JSON.parse(await fs.readFile(f.side)).entries[0].key, entry.key)
+})
+
+test('a replaced publication temp is neither committed nor removed', async t => {
+  let temp, armed = false
+  const f = await fixture(t, { hook: async (op, path) => {
+    if (armed && op === 'file-fsync') {
+      temp = path
+      await fs.writeFile(path + '.replacement', 'foreign')
+      assert.equal(await fs.realpath(path), path)
+      await fs.rename(path + '.replacement', path)
+    }
+  } })
+  await f.board.write(ID, entry)
+  const original = await fs.readFile(f.side)
+  armed = true
+  await assert.rejects(f.board.write(ID, { ...entry, key: 'another' }))
+  assert.deepEqual(await fs.readFile(f.side), original)
+  assert.equal(await fs.readFile(temp, 'utf8'), 'foreign')
 })

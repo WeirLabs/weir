@@ -1,4 +1,5 @@
 // Loaded only by the probe process.
+import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { constants, createZstdDecompress } from 'node:zlib'
 import { CHUNK, INPUT_LIMIT, LOG, HEADER_LIMIT, issues, boardResult } from '../background/board-contract.js'
@@ -57,6 +58,7 @@ export async function inspectHeader(root, sessionId) {
     let match
     for (const workspace of await names(root, 4096)) {
       const base = join(root, workspace), dir = join(base, sessionId)
+      if ((await lstat(base)).isFile()) continue // e.g. Finder metadata, never a candidate
       const stat = await trusted(dir, 'directory', true)
       if (!stat) continue
       owned(stat)

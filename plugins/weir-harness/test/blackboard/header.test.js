@@ -51,3 +51,10 @@ test('status inspects existing generations without writer, migration or empty ma
   await fs.writeFile(old, '{')
   await assert.rejects(storage.count('root', home))
 })
+
+test('unrelated non-directory metadata in sessions does not break healthy roots', async t => {
+  const { home, log, storage, header } = await fixture(t, false)
+  await fs.writeFile(log, JSON.stringify(header) + '\n')
+  await fs.writeFile(join(home, 'sessions', '.DS_Store'), '')
+  assert.equal((await storage.locate('root', home)).log, log)
+})

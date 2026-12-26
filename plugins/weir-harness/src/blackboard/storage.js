@@ -71,7 +71,7 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
   }
   async function recheck(where) {
     const current = await locate(where.id, where.header.cwd)
-    if (current.file !== where.file || current.identity !== where.identity) throw new Error('blackboard: canonical log changed during commit')
+    if (current.file !== where.file || current.identity !== where.identity || JSON.stringify(current.header) !== JSON.stringify(where.header)) throw new Error('blackboard: canonical log changed during commit')
   }
   /** @param {string} file @param {string} text @param {() => Promise<void>} [verify] */
   async function publish(file, text, verify = undefined, exclusive = false) {
@@ -79,13 +79,19 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
     await trusted(dirname(file), 'directory')
     await trusted(file, 'file', true)
     const temp = join(dirname(file), `weir-blackboard.${randomUUID()}.tmp`)
-    let renamed = false
+    let renamed = false, created
     try {
       await hook('create', temp)
       const fd = await fs.open(temp, 'wx', 0o600)
-      try { await fd.writeFile(text); await hook('file-fsync', temp); await fd.sync() } finally { await fd.close() }
+      try {
+        created = identity(await fd.stat())
+        await fd.writeFile(text)
+        await hook('file-fsync', temp)
+        await fd.sync()
+      } finally { await fd.close() }
       await hook('rename', file)
       await trusted(file, 'file', true)
+      if (identity(await trusted(temp)) !== created || await safeRead(temp, maxSize(file)) !== text) throw new Error('blackboard: publication temp changed')
       await verify?.()
       if (exclusive) {
         await fs.link(temp, file) // atomic no-replace
@@ -98,7 +104,10 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
         if (await safeRead(file) !== text) throw error
       }
     } finally {
-      if (!renamed) await fs.unlink(temp).catch(() => {})
+      if (!renamed && created) {
+        const stat = await trusted(temp, 'file', true)
+        if (stat && identity(stat) === created) await fs.unlink(temp)
+      }
     }
   }
   async function lock(dir, deadline = performance.now() + timeoutMs) {
@@ -155,27 +164,41 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
     return Object.assign(release, { verify: () => check() })
   }
   async function transact(id, cwd, action) {
-    let where = await locate(id, cwd)
+    const where = await locate(id, cwd)
+    if (where.header.delegationDepth !== 0) throw new Error('blackboard: not a Session root')
     const release = await lock(where.dir)
     try {
       // Re-resolve under the version-independent lock, before reading candidates.
-      where = await locate(id, cwd)
+      const verifyLock = async () => { await recheck(where); await release.verify() }
+      await verifyLock()
       const ownerPath = join(where.dir, 'weir-blackboard.writer')
-      let owned = false
-      if (await trusted(ownerPath, 'file', true)) {
-        let owner
-        try { owner = JSON.parse(await safeRead(ownerPath)) } catch { throw new Error('blackboard: corrupt writer authority') }
-        if (owner.schemaVersion !== 1 || owner.token !== writerToken && !dead(owner)) throw new Error('blackboard: authority belongs to another live/unknown writer')
-        owned = owner.token === writerToken
-      }
-      if (!owned) await publish(ownerPath, JSON.stringify({ schemaVersion: 1, token: writerToken, host: hostname(), pid: process.pid }))
       const records = await sidecars(where)
+      const priorOwner = await trusted(ownerPath, 'file', true) ? await safeRead(ownerPath) : null
+      let owner
+      if (priorOwner !== null) {
+        try { owner = JSON.parse(priorOwner) } catch { throw new Error('blackboard: corrupt writer authority') }
+        if (owner?.schemaVersion !== 1 || owner.token !== writerToken && !dead(owner)) throw new Error('blackboard: authority belongs to another live/unknown writer')
+      }
+      const writer = JSON.stringify({ schemaVersion: 1, token: writerToken, host: hostname(), pid: process.pid })
+      if (owner?.token !== writerToken) await publish(ownerPath, writer, async () => {
+        await verifyLock()
+        if (priorOwner !== null && await safeRead(ownerPath) !== priorOwner) throw new Error('blackboard: writer changed')
+      }, priorOwner === null)
+      const verifyOwner = async () => {
+        await verifyLock()
+        if (await safeRead(ownerPath) !== writer) throw new Error('blackboard: writer changed')
+      }
       const previous = records[0]?.record ?? { schemaVersion: 1, rootSessionId: id, revision: 0, entries: [] }
       // Migrate the unchanged snapshot first, so a cleanup failure never
       // leaves a newer canonical record beside an older conflicting source.
-      if (!records.some(row => row.path === where.file)) await publish(where.file, JSON.stringify(previous) + '\n')
+      if (!records.some(row => row.path === where.file)) await publish(where.file, JSON.stringify(previous) + '\n', async () => {
+        await verifyOwner()
+        if (JSON.stringify(await sidecars(where)) !== JSON.stringify(records)) throw new Error('blackboard: migration source changed')
+      }, true)
       for (const row of records) if (row.path !== where.file) {
         if (!SIDE.test(basename(row.path)) || dirname(row.path) !== where.dir) throw new Error('blackboard: unsafe migration path')
+        await verifyOwner()
+        if (JSON.stringify(decodeRecord(await safeRead(where.file), id)) !== JSON.stringify(previous)) throw new Error('blackboard: revision conflict')
         if (JSON.stringify(decodeRecord(await safeRead(row.path), id)) !== JSON.stringify(previous)) throw new Error('blackboard: migration source changed')
         await fs.unlink(row.path)
       }
@@ -184,8 +207,11 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
       const changed = JSON.stringify(entries) !== JSON.stringify(previous.entries)
       const next = { ...previous, revision: previous.revision + (changed ? 1 : 0), entries }
       const encoded = JSON.stringify(decodeRecord(JSON.stringify(next), id)) + '\n'
-      if (JSON.stringify(decodeRecord(await safeRead(where.file), id)) !== JSON.stringify(previous)) throw new Error('blackboard: revision conflict')
-      const verify = async () => { await recheck(where); await release.verify() }
+      const verify = async () => {
+        await verifyOwner()
+        const live = await sidecars(where)
+        if (live.length !== 1 || live[0].path !== where.file || JSON.stringify(live[0].record) !== JSON.stringify(previous)) throw new Error('blackboard: revision conflict')
+      }
       if (changed) await publish(where.file, encoded, verify)
       else await verify()
       return result.publish()

@@ -5,7 +5,7 @@ import { names, readTrusted } from './sidecar-files.js'
 export const SIDE = /^session\.v[1-9][0-9]*\.jsonl(?:\.zstd)?_bb$/
 
 const MAX_RECORD = 4 * 1024 * 1024
-export const maxSize = path => SIDE.test(basename(path)) ? MAX_RECORD : 4096
+export const maxSize = path => SIDE.test(basename(path)) || basename(path).endsWith('.tmp') ? MAX_RECORD : 4096
 
 export async function safeRead(path, remaining = maxSize(path)) {
   return readTrusted(path, async (fd, stat) => {
