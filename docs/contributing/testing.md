@@ -74,6 +74,7 @@ pnpm --filter weir-harness exec node --test test/host-fault-probe.test.js test/w
 ## 4. 集成装置要点
 
 - **运行根**：默认 `<仓库根>/.weir/it-root`，从包位置解析而非 cwd，因此 lane 内运行自动落在 lane 内；产物不入库。显式设置 `WEIR_IT_ROOT` 会绕过并发咨询锁——调用方自负隔离。
+- **安装版的写入拒绝检查**：运行器会清空测试根，只能指向本轮新建并确认真实路径、内容为空的目录。完整集成或 `hashline`、`editlock-hashline-negatives` 需让根目录位于工作区、`/tmp` 和 `TMPDIR` 之外，且没有 Git 祖先。macOS 可用 `R=$(mktemp -d /private/var/tmp/it-XX.XXXXXX)`，检查后设 `WEIR_IT_ROOT="$R"`、`DSH_PROFILE_DIR="$R/home/profiles/weir-it"`；另用 `/private/tmp` 下新建的短目录隔离 HOME、TMPDIR 和其余测试环境，取消 `WEIR_IT_RECORD`。把测试根也放进 `/private/tmp`（即 `/tmp`），本应被拒绝的测试文件就可能处于宿主允许写入的范围，后续版本冲突检查也会失真。请同时核对拒绝、原文件未变与过期版本三项，不要为此更改系统权限。
 - **运行时覆盖**：`WEIR_IT_DSH_EXEC` 指定自包含 CLI launcher（如安装版桌面 CLI）；另有 `WEIR_IT_NODE`/`WEIR_IT_DSH`/`WEIR_IT_PNPM` 用于验证非安装版的 DSH 树。都不设时由 `src/launcher.js` 自动发现。
 - **场景**：权威来源是 `src/scenarios/index.js` 的有序 `SCENARIOS`；新增场景 = 新增场景模块 + 索引登记一处。未知场景 id 是响亮失败，不是静默跳过。
 - **镜像**：装置生成的 profile 名为 `weir-it`，只存在于测试根目录；它镜像生产预设的组合与 realm 结构，生产 `cordis.patch.yml` 与测试 patch 必须同步演进。
