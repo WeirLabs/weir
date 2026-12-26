@@ -126,8 +126,12 @@ test('blocked remote and command list share sanitized diagnostics without a seco
     })(harness.ctx, { readPresetId: 'weir', machineId: 'test' })
     const agent = { id: 'blocked', session: { id: 'blocked', header: { cwd: root } } }
     harness.fireCreated({ agent })
+    // Creation prepares its own inventory outside either list request.
+    await skillSelectionFor(harness.ctx).lifecycle.ready(agent.id)
     const service = createCapabilityReadService({ sessionQuery: () => harness.ctx.get('sessionQuery') })
+    const beforeRemote = scans
     const remote = JSON.parse(JSON.stringify(await service.list(agent.id)))
+    expect(scans - beforeRemote).toBe(1)
     expect(remote.skills).toEqual([
       { entryName: 'empty.md', reason: 'invalid-frontmatter', scope: 'project', status: 'unparsed', selected: false, identity: null },
       { entryName: 'debugging', reason: 'invalid-frontmatter', scope: 'user', status: 'unparsed', selected: false, identity: null },
