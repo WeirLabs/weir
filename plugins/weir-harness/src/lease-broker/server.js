@@ -18,7 +18,7 @@ import { unlinkSync } from 'node:fs'
 import { homedir as osHomedir, tmpdir as osTmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
-import { EVENTS, PROTOCOL, validateFrame } from './protocol.js'
+import { EVENTS, frameReader, MAX_FRAME_BYTES, PROTOCOL, validateFrame } from './protocol.js'
 
 /** Desktop uses its own executable for the broker. The Windows updater waits only 10s for it to exit. */
 export const DEFAULT_IDLE_MS = 2_000
@@ -148,7 +148,21 @@ export async function startServer({
   function writeFrame(socket, payload) {
     if (!socket || socket.destroyed) return false
     try {
-      socket.write(`${JSON.stringify(payload)}\n`)
+      const line = JSON.stringify(payload)
+      if (Buffer.byteLength(line) > MAX_FRAME_BYTES) {
+        // Never turn a known refusal into an outage (managed writes degrade
+        // on transport failure). Only explanatory details may be omitted.
+        if (payload.ok === false) {
+          const refusal = JSON.stringify({ ok: false, error: { code: payload.error.code }, reqId: payload.reqId })
+          if (Buffer.byteLength(refusal) <= MAX_FRAME_BYTES) {
+            socket.write(`${refusal}\n`)
+            return true
+          }
+        }
+        socket.destroy()
+        return false
+      }
+      socket.write(`${line}\n`)
       return true
     } catch {
       return false
@@ -275,12 +289,12 @@ export async function startServer({
     broker.connect(connectionId)
     socket.setEncoding('utf8')
     const state = { connectionId, greeted: false, closing: false }
-    let buffered = ''
     let cleaned = false
 
     function cleanup() {
       if (cleaned) return
       cleaned = true
+      reader.close()
       clients.delete(connectionId)
       try {
         broker.disconnect(connectionId)
@@ -290,20 +304,12 @@ export async function startServer({
       scheduleIdle()
     }
 
+    const reader = frameReader((line) => {
+      handleLine(socket, state, line)
+      return !state.closing && !socket.destroyed
+    }, () => socket.destroy())
     socket.on('data', (chunk) => {
-      if (state.closing) return
-      buffered += chunk
-      let index = buffered.indexOf('\n')
-      while (index >= 0) {
-        const line = buffered.slice(0, index)
-        buffered = buffered.slice(index + 1)
-        if (line.trim() !== '') handleLine(socket, state, line)
-        if (state.closing) {
-          buffered = ''
-          return
-        }
-        index = buffered.indexOf('\n')
-      }
+      if (!state.closing && !socket.destroyed) reader.read(chunk)
     })
     socket.on('error', cleanup)
     socket.on('close', cleanup)

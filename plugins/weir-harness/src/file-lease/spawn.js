@@ -52,6 +52,9 @@ export function spawnDaemon({ entryUrl = DEFAULT_ENTRY_URL, env } = {}) {
       stdio: 'ignore',
       windowsHide: true,
     })
+    // spawn can fail asynchronously. Keep listening even after close; only
+    // the socket handshake establishes availability, never a child event.
+    child.on('error', () => {})
     // The client is not the daemon's supervisor: nothing here may keep this
     // process alive, and nothing here waits for the daemon to become reachable.
     child.unref()
