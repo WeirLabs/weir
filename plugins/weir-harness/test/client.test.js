@@ -1556,6 +1556,32 @@ describe('weir settings client half', () => {
     expect(capabilityModel.dictionaries.en['capability.serverSameName']).toContain('{names}')
     expect(capabilityModel.dictionaries.zh['capability.serverMissing']).toContain('{names}')
   })
+  it('shows the scoped Taste badge before notifications and clears it before the next session responds', async () => {
+    const { surface, reactStub } = await loadEntry()
+    const base = makeCtx()
+    const notices = Promise.withResolvers(), next = Promise.withResolvers()
+    const reply = value => ({ ok: true, value: { ok: true, value } })
+    base.connection.rpcBehavior = (_, endpoint, payload) => endpoint === 'weirTaste/listNotifications' ? notices.promise :
+      payload.args.args.sessionId === 'a' ? reply({ counts: { trial: 2 } }) : next.promise
+    surface.apply(base.ctx)
+    for (const inject of base.slotInjects) inject.fn()
+    const panel = base.slotRegistrations.find(item => item.definition.name === 'sidebar.panellist' && item.definition.id === 'weir-taste')
+    const toggle = base.slotRegistrations.find(item => item.definition.id === 'weir-taste-auto-answer')
+    const badge = () => { reactStub.begin(); const item = panel.component({ size: 16 }).children[1]; return item.__type(item) }
+    toggle.definition.inject('a')
+    badge()
+    await flush()
+    expect(badge()?.children).toBe('2')
+    toggle.definition.inject('b')
+    expect(badge()).toBe(null)
+    next.resolve(reply({ counts: { trial: 5 } }))
+    await flush()
+    expect(badge()?.children).toBe('5')
+    notices.resolve(reply([]))
+    await flush()
+    expect(badge()?.children).toBe('5')
+    base.effectCleanups.get('ui-weir-settings: pending preferences')()
+  })
   it('registers Taste lazily, follows the selected session, and refreshes its polite badge only while visible', async t => {
     const { surface, reactStub, asyncCalls, dispatchWindowEvent } = await loadEntry()
     const base = makeCtx()
@@ -2642,6 +2668,9 @@ describe('weir settings client half', () => {
     'tasteChainEffort', 'tasteChainIncomplete', 'tastePageTitle', 'tastePageSummaryGlobal',
     'tastePageSummaryWorkspace', 'tastePageSummaryAll', 'tasteNewPreference', 'tasteLoadFailed',
     'tasteRetry', 'tasteActionFailed', 'tasteRevisionConflict', 'tasteConfirmChanged', 'tasteDialogFailed',
+    'tasteHistoryLoading', 'tasteMatching', 'tasteMatchingFailed', 'tasteStorageFailed', 'tasteInventoryFailed',
+    'tasteScopeLoading', 'tasteOverviewFailed', 'tasteNotificationsFailed', 'tasteToggleLoading', 'tasteWriteUnknown',
+    'tasteLegacyLoading', 'tasteLegacyFailed',
     'tasteTabActive', 'tasteTabPending', 'tasteTabInactive', 'tasteLegacyBannerTitle',
     'tasteLegacyBannerBody', 'tasteLegacyImportButton', 'tasteLegacyConfirmTitle', 'tasteLegacyConfirmBody',
     'tasteLegacyConfirmAction', 'tasteLegacyResult', 'tasteLegacyReviewButton',

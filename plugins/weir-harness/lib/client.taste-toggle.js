@@ -18,90 +18,49 @@ window.__ModuleLoader__.load({
       const ui = props.ui;
       const t = props.t ?? ((key) => key);
 
-      const [state, setState] = react.useState({ sessionId: "", enabled: null, error: false });
-      const [pending, setPending] = react.useState(false);
-      const pendingRef = react.useRef(false);
-      const generationRef = react.useRef(0);
-
-      const load = react.useCallback(async () => {
-        if (!sessionId || typeof model?.tasteRpc !== "function") return;
-        const generation = ++generationRef.current;
+      const [state, setState] = react.useState({});
+      const active = react.useRef(null);
+      const run = react.useCallback(async (previous) => {
+        const write = typeof previous === "boolean";
+        if (!sessionId || active.current) return;
+        const controller = new AbortController();
+        active.current = controller;
+        const { signal } = controller;
+        setState({ sessionId, enabled: previous, pending: true });
         try {
-          const result = await model.tasteRpc(connection, "sessionAutoAnswer", { sessionId });
-          if (generation !== generationRef.current) return;
-          if (typeof result?.enabled === "boolean") {
-            setState({ sessionId, enabled: result.enabled, error: false });
-          } else {
-            setState((current) => ({ sessionId, enabled: current.sessionId === sessionId ? current.enabled : null, error: true }));
-          }
-        } catch {
-          if (generation !== generationRef.current) return;
-          setState((current) => ({ sessionId, enabled: current.sessionId === sessionId ? current.enabled : null, error: true }));
+          const result = write
+            ? await model.request(connection, "setSessionAutoAnswer", { sessionId, enabled: !previous }, signal)
+            : await model.request(connection, "sessionAutoAnswer", { sessionId }, signal);
+          if (typeof result?.enabled !== "boolean") throw Object.assign(new Error(), { code: "UNKNOWN" });
+          if (!signal.aborted) setState({ sessionId, enabled: result.enabled });
+        } catch (error) {
+          if (signal.aborted) return;
+          const unknown = write && ["UNKNOWN", "PENDING"].includes(error.code);
+          setState({ sessionId, enabled: unknown ? undefined : previous, error: true, unknown });
+        } finally {
+          if (active.current === controller) active.current = null;
         }
-      }, [sessionId, model, connection]);
-
+      }, [sessionId, connection, model]);
       react.useEffect(() => {
-        if (!sessionId) {
-          generationRef.current += 1;
-          setState({ sessionId: "", enabled: null, error: false });
-          return undefined;
-        }
-        setState((current) => (current.sessionId === sessionId ? current : { sessionId, enabled: null, error: false }));
-        void load();
-        const unsubscribe = settingsBus?.subscribe?.(() => {
-          if (!pendingRef.current) void load();
-        });
+        if (!sessionId) { setState({}); return; }
+        const refresh = () => { if (globalThis.document?.visibilityState !== "hidden") void run(); };
+        const unsubscribe = settingsBus?.subscribe(refresh);
+        globalThis.document?.addEventListener?.("visibilitychange", refresh);
+        refresh();
         return () => {
-          generationRef.current += 1;
+          active.current?.abort(); active.current = null;
+          globalThis.document?.removeEventListener?.("visibilitychange", refresh);
           unsubscribe?.();
         };
-      }, [sessionId, load, settingsBus]);
-
+      }, [run, settingsBus, sessionId]);
       if (!sessionId) return null;
-
-      const currentEnabled = state.sessionId === sessionId ? state.enabled : null;
-      const hasError = state.sessionId === sessionId && state.error === true;
-      if (currentEnabled === null && !hasError) return null;
-
-      const checked = currentEnabled === true;
-      const onClick = async () => {
-        if (pendingRef.current || !sessionId || typeof model?.tasteRpc !== "function") return;
-        if (currentEnabled === null) {
-          pendingRef.current = true;
-          setPending(true);
-          try {
-            await load();
-          } finally {
-            pendingRef.current = false;
-            setPending(false);
-          }
-          return;
-        }
-        const next = !checked;
-        const generation = ++generationRef.current;
-        pendingRef.current = true;
-        setPending(true);
-        setState({ sessionId, enabled: next, error: false });
-        try {
-          const result = await model.tasteRpc(connection, "setSessionAutoAnswer", { sessionId, enabled: next });
-          if (generation !== generationRef.current) return;
-          const persisted = typeof result?.enabled === "boolean" ? result.enabled : next;
-          setState({ sessionId, enabled: persisted, error: false });
-        } catch {
-          if (generation !== generationRef.current) return;
-          setState({ sessionId, enabled: checked, error: true });
-        } finally {
-          pendingRef.current = false;
-          setPending(false);
-        }
-      };
-
-      const label = hasError && currentEnabled === null
-        ? t("tasteToggleError")
-        : t(checked ? "tasteToggleOn" : "tasteToggleOff");
-      const title = hasError
-        ? t("tasteToggleError")
-        : t(checked ? "tasteToggleTitleOn" : "tasteToggleTitleOff");
+      const { enabled: checked, pending, error: hasError, unknown } = state.sessionId === sessionId ? state : {};
+      if (typeof checked !== "boolean") return h("span", { className: "weir-taste-toggle-wrap", role: "status", children:
+        hasError ? h("button", { type: "button", className: "weir-taste-toggle", onClick: () => run(),
+          children: unknown ? t("tasteWriteUnknown") : t("tasteToggleError") }) : t("tasteToggleLoading") });
+      const onClick = () => run(checked);
+      const label = t(checked ? "tasteToggleOn" : "tasteToggleOff");
+      const title = hasError ? t("tasteToggleError") : t(checked ? "tasteToggleTitleOn" : "tasteToggleTitleOff");
 
       return hs("span", {
         className: "weir-taste-toggle-wrap",
