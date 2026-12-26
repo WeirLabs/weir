@@ -5,6 +5,30 @@ const failure = code => new TasteContractError(code, code === 'PENDING' || code 
   ? 'Taste write pending confirmation. Refresh before making another change.'
   : `Taste operation unavailable (${code}).`)
 
+// Only detach from shared preparation, never race a dispatched mutation.
+const subscribers = new WeakMap()
+export function waitForPreparation(promise, deadline) {
+  const remaining = deadline - performance.now()
+  if (remaining <= 0) { promise.catch(() => {}); return Promise.reject(failure('TIMEOUT')) }
+  let group = subscribers.get(promise)
+  if (!group) {
+    group = new Set()
+    subscribers.set(promise, group)
+    const settle = (error, value) => { for (const finish of group) finish(error, value) }
+    promise.then(value => settle(null, value), error => settle(error))
+  }
+  if (group.size >= 32) return Promise.reject(failure('BUSY'))
+  return new Promise((resolve, reject) => {
+    const finish = (error, value) => {
+      clearTimeout(timer)
+      group.delete(finish)
+      if (error) reject(error)
+      else resolve(value)
+    }
+    const timer = setTimeout(() => finish(failure('TIMEOUT')), Math.ceil(remaining))
+    group.add(finish)
+  })
+}
 export class TasteStorage {
   #tasks
   #roots = new Map()
@@ -80,7 +104,7 @@ export class TasteStorage {
   async ready(existingOnly = false, deadline = performance.now() + 5000) {
     if (this.#closed) throw failure('STORE_CLOSED')
     if (this.#opening) {
-      if (await this.#opening || existingOnly) return this.#ready
+      if (await waitForPreparation(this.#opening, deadline) || existingOnly) return this.#ready
     }
     if (this.#ready && this.#state === 'ready') return true
     if (!this.#opening) {
@@ -106,7 +130,7 @@ export class TasteStorage {
     if (!this.#closed && epoch === this.#epoch) this.#snapshot = snapshot
   }
 
-  inspectLegacy() { return this.#run('tasteLegacy', {}) }
+  inspectLegacy(options) { return this.#run('tasteLegacy', {}, options) }
 
   async run(op, input, options = {}) {
     const deadline = options.deadline ?? performance.now() + 5000
@@ -127,10 +151,14 @@ export function entryOperations(storage, workspaces, matching) {
   const run = storage.run.bind(storage)
   const change = (op, input, options) => run(op, input, { refresh: true, ...options })
   return Object.freeze({
-    async create(fields, { target = null } = {}) {
-      await matching.confirm(target)
+    async create(fields, { target = null, request = workspaces.request() } = {}) {
+      request.check()
+      await waitForPreparation(matching.confirm(target), request.deadline)
+      request.check()
       const first = target && !storage.snapshot.bindings.some(b => b.path === target.path)
-      const entry = await change('tasteCreate', { target, fields }, { isCurrent: () => workspaces.current(target) })
+      const entry = await change('tasteCreate', { target, fields }, {
+        deadline: request.deadline, isCurrent: () => request.isCurrent() && workspaces.current(target),
+      })
       if (first) matching.decorate(target, entry.ownerId)
       return entry
     },
@@ -171,18 +199,24 @@ export function entryOperations(storage, workspaces, matching) {
 
 export function caseOperations(storage) {
   const run = storage.run.bind(storage)
+  const feedback = new WeakMap()
   async function guarded(op, input, guard, refresh) {
-    try { return await run(op, input, { isCurrent: guard, refresh }) }
+    const request = feedback.get(input.effect?.ids)
+    const isCurrent = request ? () => request.isCurrent() && guard() : guard
+    try { return await run(op, input, { isCurrent, refresh, deadline: request?.deadline }) }
     catch (err) {
       if (['STALE', 'DENIED'].includes(err.code)) return null
       throw err
     }
   }
   return Object.freeze({
+    // The coordinator passes these exact ids to transitionCase. Keep their
+    // authority local; never serialize it or accept it from RPC arguments.
+    feedbackIds(ids, request) { feedback.set(ids, request); return ids },
     createCase: (fields, { guard, proof = null } = {}) => guarded('tasteCreateCase', { fields, proof }, guard, false),
-    getCase: caseId => run('tasteCase', { caseId }),
-    listCases: filter => run('tasteCases', { filter }),
-    caseForCall: filter => run('tasteCall', { filter }),
+    getCase: (caseId, options) => run('tasteCase', { caseId }, options),
+    listCases: (filter, options) => run('tasteCases', { filter }, options),
+    caseForCall: (filter, options) => run('tasteCall', { filter }, options),
     applied: (rootSessionId, calls) => run('tasteApplied', { rootSessionId, calls }),
     transitionCase: (caseId, expectedStates, patch, { guard, effect = null, proof = null } = {}) =>
       guarded('tasteTransition', { caseId, expectedStates, patch, effect, proof }, guard, effect !== null),

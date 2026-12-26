@@ -1,3 +1,4 @@
+import { SessionQueries } from './session-query.js'
 import { basename } from 'node:path'
 import { TasteContractError, canonicalText } from './store/contracts.js'
 const sessionIdOf = session => session?.id ?? session?.header?.id
@@ -9,7 +10,7 @@ export class TasteWorkspaces {
   constructor({ getRegistry, agents, sessionQuery }) {
     this.getRegistry = getRegistry
     this.agents = agents
-    this.sessionQuery = sessionQuery
+    this.queries = new SessionQueries(sessionQuery)
   }
 
   registry() { return this.getRegistry() }
@@ -34,30 +35,58 @@ export class TasteWorkspaces {
     return this.#registered(registry).find(target => target.path === path) ?? null
   }
 
-  async #rootHeader(id) {
-    const live = this.agents?.get?.(id)?.session?.header
-    const header = live ?? (await this.sessionQuery?.readSession?.(id))?.session
-    if (header && (header.delegationDepth ?? 0) < 1 && header.origin !== 'subagent') return { id, header }
-    const lineage = await this.sessionQuery?.traceSession?.(id)
-    return lineage?.complete && lineage.root?.header ? { id: lineage.root.header.id, header: lineage.root.header } : null
+  request(deadline = performance.now() + 5000) {
+    const registry = JSON.stringify(this.registered())
+    const checks = [() => this.open() && registry === JSON.stringify(this.registered())]
+    const isCurrent = () => checks.every(check => check())
+    const check = () => {
+      if (performance.now() >= deadline) throw new TasteContractError('TIMEOUT')
+      if (!isCurrent()) throw new TasteContractError('STALE')
+    }
+    const pin = id => {
+      const live = () => this.agents?.get?.(id)?.session
+      const session = live()
+      const version = s => JSON.stringify([s?.header?.id, s?.header?.cwd, s?.header?.delegationDepth,
+        s?.header?.origin, s?.header?.createdAt, this.registry() && this.#member(this.registry(), id)])
+      const before = version(session)
+      checks.push(() => {
+        const next = live()
+        // Header-only projections have no Session identity. Actual Sessions
+        // carry their own id; never adopt a replacement with the same id.
+        return (next === session || (session && next && !session.id && !next.id)) && version(next) === before
+      })
+      return session?.header
+    }
+    return { deadline, isCurrent, check, pin }
   }
 
-  async targetForId(id, cwd) {
-    const registry = this.registry()
-    if (typeof id === 'string' && id) {
-      try {
-        const live = this.agents?.get?.(id)?.session?.header
-        const member = registry && (live?.delegationDepth ?? 0) < 1 && live?.origin !== 'subagent' && this.#member(registry, id)
-        if (member) return member
-        const root = await this.#rootHeader(id)
-        if (root) {
-          const rootMember = registry && this.#member(registry, root.id)
-          if (rootMember) return rootMember
-          cwd = root.header.cwd
-        } else if (cwd === undefined || this.agents?.get?.(id)?.session) return null
-      } catch { return null }
+  async targetForId(id, cwd, request = this.request()) {
+    const { check, deadline, isCurrent, pin } = request
+    check()
+    if (id != null && id !== '') {
+      id = canonicalText(id, 'sessionId', 128)
+      const live = pin(id)
+      const member = this.registry() && (live?.delegationDepth ?? 0) < 1 && live?.origin !== 'subagent' && this.#member(this.registry(), id)
+      if (member) return member
+      let header = live ?? (await this.queries.run('readSession', id, deadline, isCurrent))?.session
+      check()
+      if (header?.id && header.id !== id) throw new TasteContractError('STALE')
+      if (!header || (header.delegationDepth ?? 0) > 0 || header.origin === 'subagent') {
+        const lineage = await this.queries.run('traceSession', id, deadline, isCurrent)
+        check()
+        const root = lineage?.complete === true && lineage.root?.header
+        if (root?.id) {
+          header = pin(root.id) ?? root
+          if ((header.delegationDepth ?? 0) > 0 || header.origin === 'subagent') throw new TasteContractError('SESSION_UNAVAILABLE')
+          const owner = this.registry() && this.#member(this.registry(), root.id)
+          if (owner) return owner
+        } else if (header) throw new TasteContractError('SESSION_UNAVAILABLE')
+      }
+      if (header) cwd = header.cwd
     }
-    return this.resolvePath(cwd)
+    const target = await this.resolvePath(cwd, request)
+    check()
+    return target
   }
 
   selection(target) {
@@ -86,13 +115,14 @@ export class TasteWorkspaces {
   }
 
   #paths = new Map()
-  async resolvePath(cwd) {
+  async resolvePath(cwd, request) {
     if (!cwd) return null
     const registry = this.registry()
     const known = registry && this.#registered(registry).find(target => target.path === cwd)
     if (known) return known
     const key = JSON.stringify(this.registered())
-    const path = await this.realpath(cwd)
+    const path = await this.realpath(cwd, request)
+    request?.check()
     if (!path || key !== JSON.stringify(this.registered())) return null
     if (this.#paths.size >= 128) this.#paths.delete(this.#paths.keys().next().value)
     this.#paths.set(cwd, path)
