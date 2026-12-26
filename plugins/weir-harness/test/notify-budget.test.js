@@ -92,3 +92,20 @@ test('a stalled icon process cannot delay delivery or apply a late icon', t => {
   assert.equal(icons.calls[1].child.kills, 1)
   icons.calls[1].child.emit('close')
 })
+
+test('late child and pipe errors during disposal do not escape or retain listeners', () => {
+  const { calls, execFile } = mockCommands()
+  const notifier = createNotifier({ platform: 'linux', execFile(...args) {
+    const child = execFile(...args)
+    child.stdout = new EventEmitter()
+    return child
+  } })
+  notifier.send(note, options)
+  notifier.close()
+  const { child } = calls[0]
+  child.emit('error', Error('late kill'))
+  child.stdout.emit('error', Error('late read'))
+  child.emit('close')
+  assert.equal(child.listenerCount('error'), 0)
+  assert.equal(child.stdout.listenerCount('error'), 0)
+})

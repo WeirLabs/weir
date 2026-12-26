@@ -27,7 +27,7 @@ export function startCommand(kind, execFile, { file, args, timeout, env }, signa
     settled = true
     clearTimeout(timer)
     signal?.removeEventListener('abort', stop)
-    if (stdout.length > MAX_OUTPUT || stderr.length > MAX_OUTPUT) done(new Error('Command output exceeded limit'), '', '')
+    if (typeof stdout !== 'string' || typeof stderr !== 'string' || stdout.length > MAX_OUTPUT || stderr.length > MAX_OUTPUT || Buffer.byteLength(stdout) > MAX_OUTPUT || Buffer.byteLength(stderr) > MAX_OUTPUT) done(new Error('Command output exceeded limit'), '', '')
     else done(error, stdout, stderr)
   }
   function stop() {
@@ -49,7 +49,10 @@ export function startCommand(kind, execFile, { file, args, timeout, env }, signa
     finish(error)
     return false
   }
+  const sources = [child, child?.stdin, child?.stdout, child?.stderr].filter(Boolean)
+  for (const source of sources) source.on?.('error', stop)
   child?.once?.('close', () => {
+    for (const source of sources) source.off?.('error', stop)
     release()
     finish(new Error('Command closed without a result'))
   })
