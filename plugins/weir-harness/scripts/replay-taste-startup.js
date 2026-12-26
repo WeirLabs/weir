@@ -61,7 +61,7 @@ async function exercise(mode) {
   await dispose()
   const log = message => fs.writeSync(1, `${message}\n`)
   const fifo = join(rows.at(-1).path, '.git', 'config')
-  if (['fifo', 'slow', 'denied'].includes(mode)) {
+  if (['fifo', 'slow', 'denied', 'timeout'].includes(mode)) {
     // Leave a real candidate after the fast path lands.
     rows.shift()
     if (mode === 'fifo') {
@@ -105,6 +105,20 @@ async function exercise(mode) {
   }
   const settled = () => broker.readiness().matching.generation > prior && ['ready', 'unavailable'].includes(broker.readiness().matching.state)
   await waitUntil(settled)
+  if (mode === 'timeout') {
+    assert.equal(broker.readiness().storage.state, 'ready')
+    const { generation, state } = broker.readiness().matching
+    assert.equal(state, 'unavailable')
+    const saved = await broker.createEntry({ target: { scope: 'workspace', workspaceId: 'w1' },
+      entry: { when: 'Drafting', prefer: 'Outline', over: 'Prose', because: 'Review' } })
+    assert.equal(saved.ownerId, before.owners.find(owner => owner.workspaceId === 'w1').ownerId)
+    const retry = { part: 'matching', generation }
+    broker.retry(retry)
+    broker.retry(retry)
+    await waitUntil(settled)
+    assert.equal(broker.readiness().matching.generation, generation + 1)
+    assert.equal(broker.readiness().matching.state, 'unavailable')
+  }
   if (mode === 'recover') {
     assert.equal(warnings, 1)
     const old = broker.readiness().matching.generation
@@ -129,7 +143,7 @@ async function exercise(mode) {
     if (mode === 'denied') assert.ok(records().includes('denied'))
     const { owners } = await broker.listWorkspaces()
     assert.deepEqual(owners.map(o => o.workspaceId), [null, 'w1', 'w2'])
-  } else if (!['slow', 'open'].includes(mode)) assert.deepEqual(await broker.listWorkspaces(), before)
+  } else if (!['slow', 'open', 'timeout'].includes(mode)) assert.deepEqual(await broker.listWorkspaces(), before)
   await dispose()
   const heartbeatMs = await heartbeat
   assert.ok(heartbeatMs < 300)

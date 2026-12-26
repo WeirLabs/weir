@@ -15,3 +15,10 @@ test('EPERM at the final workspace vetoes an earlier match without leaking detai
   assert.ok(result.scans > 0 && result.reads > 0)
   assert.equal(result.closed, true)
 })
+
+
+test('stuck Git target times out without blocking a confirmed save or being reprobed by repeated retry', () => {
+  const result = JSON.parse(replay('timeout'))
+  assert.equal(result.scans, 1)
+  assert.equal(result.closed, true)
+})

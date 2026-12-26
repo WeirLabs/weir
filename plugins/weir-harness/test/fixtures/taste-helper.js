@@ -23,6 +23,7 @@ fs.lstatSync = (path, ...rest) => {
   if (path === fault) mark('fault')
   if (basename(path) === '.git') {
     mark('scan')
+    if (mode === 'timeout') wait(Infinity)
     if (first && ['manual', 'late', 'slow'].includes(mode)) wait(mode === 'slow' ? 350 : 150)
     first = false
   }
