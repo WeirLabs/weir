@@ -183,6 +183,7 @@ describe('child-composition cold resume', () => {
     }
     return { cwd, file, authority, fresh, boot, spawn }
   }
+  const shellGuard = { bash: { allow: ['ls', 'private-old'], gitAllow: [], deny: ['touch'] } }
   const resume = (boot, agent) => boot.handlers['agent/created']({ agent, source: 'resume' })
 
   it('retains only the reference privately and refuses a cold start without current authorization', async t => {
@@ -200,16 +201,24 @@ describe('child-composition cold resume', () => {
     assert.deepEqual(applied.restrictions, [{ deny: tools }])
   })
 
-  it('replays a read-only receipt with the live shell guard or removes the shell when disabled', (t) => {
+  it('replays a read-only receipt with the live shell guard or removes the shell when disabled', async (t) => {
     const f = fixture(t)
-    f.spawn({ target: { kind: 'agent', name: 'finder' }, readOnly: true, toolFilter: { allow: ['read', 'bash'] } })
+    f.spawn({ target: { kind: 'agent', name: 'finder' }, readOnly: true, shellGuard, toolFilter: { allow: ['read', 'bash'] } })
     const { agent, applied } = f.fresh()
-    const live = f.boot({ robash: () => ({ enabled: true, lists: { bash: { allow: ['ls'], gitAllow: [], deny: ['touch'] } } }) })
+    await flushAudit(f.cwd)
+    assert.doesNotMatch(readFileSync(f.file, 'utf8'), /private-old/)
+    const policy = { enabled: true, lists: { bash: { allow: ['ls', 'new'], gitAllow: [], deny: ['touch'] } } }
+    const live = f.boot({ robash: () => policy })
     assert.equal(resume(live, agent), undefined)
     assert.equal(sectionOf(applied).text, 'WORKER')
     assert.deepEqual(applied.restrictions, [{ allow: ['read', 'bash'] }])
     assert.equal(applied.guards[0]({ name: 'bash', arguments: { command: 'ls' } }), undefined)
     assert.match(applied.guards[0]({ name: 'bash', arguments: { command: 'touch disposable.txt' } }), /explicitly denied/)
+    assert.match(applied.guards[0]({ name: 'bash', arguments: { command: 'private-old' } }), /read-only/)
+    assert.match(applied.guards[0]({ name: 'bash', arguments: { command: 'new' } }), /read-only/)
+    policy.enabled = false
+    assert.match(applied.guards[0]({ name: 'bash', arguments: { command: 'ls' } }), /read-only/)
+    policy.enabled = true
     agent.ctx.tools.guard = () => { throw new Error('guard unavailable') }
     assert.throws(() => resume(live, agent), /guard unavailable.*Re-delegate/)
     const disabled = f.fresh()
@@ -252,7 +261,7 @@ describe('child-composition cold resume', () => {
 
   it('refuses parseable receipts that contradict the role, allowlist, or lane', (t) => {
     const f = fixture(t)
-    f.spawn({ target: { kind: 'agent', name: 'finder' }, readOnly: true, toolFilter: { allow: ['read', 'bash'] } })
+    f.spawn({ target: { kind: 'agent', name: 'finder' }, readOnly: true, shellGuard, toolFilter: { allow: ['read', 'bash'] } })
     const receipt = JSON.parse(readFileSync(f.authority, 'utf8'))
     for (const patch of [
       { toolFilter: { allow: ['read', 'write'] } },

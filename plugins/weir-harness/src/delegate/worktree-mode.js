@@ -24,6 +24,8 @@ import { decideModeCall } from '../worktree/guard.js'
  * @returns {() => void} dispose
  */
 export function attachWorktreeModeGuard(ctx, deps) {
+  let closed = false
+  const disposed = new WeakSet()
   /** @param {any} execution @param {any} [owner] - the agent a per-agent guard was attached to */
   const decide = (execution, owner) => {
     const agent = execution?.agent ?? owner
@@ -31,12 +33,20 @@ export function attachWorktreeModeGuard(ctx, deps) {
     // Per-agent guards apply along the scope chain: judge only the owner's own calls.
     if (owner && execution?.agent && execution.agent !== owner) return undefined
     if ((agent.session?.header?.delegationDepth ?? 0) !== 0) return undefined
-    const lanes = deps.lanes()
-    if (!lanes?.modeOf?.(agent.session)) return undefined
+    let mode
+    if (!closed && !disposed.has(agent)) {
+      try { mode = deps.lanes()?.modeOf?.(agent.session) } catch { /* No proof of mode off. */ }
+    }
+    if (mode === false) return undefined
+    if (mode !== true) return decideModeCall(execution, () => 'mode unavailable')
+      ? 'Worktree mode cannot be verified; writes and shell calls are unavailable' : undefined
     return decideModeCall(execution, (command, shell, allowLiteralCommand) => {
-      const lists = deps.robash()?.lists
-      if (!lists?.[shell]) return 'the command whitelist is unavailable'
-      return shell === 'pwsh' ? checkPwshCommand(command, lists.pwsh) : checkBashCommand(command, lists.bash, { allowLiteralCommand })
+      const unavailable = 'the command whitelist is unavailable'
+      try {
+        const lists = deps.robash()?.lists
+        if (!lists?.[shell] || lists.revoked) return unavailable
+        return shell === 'pwsh' ? checkPwshCommand(command, lists.pwsh) : checkBashCommand(command, lists.bash, { allowLiteralCommand })
+      } catch { return unavailable }
     })
   }
 
@@ -45,13 +55,13 @@ export function attachWorktreeModeGuard(ctx, deps) {
   const scopeGuard = ctx.tools?.guard?.((/** @type {any} */ execution) => decide(execution))
   if (typeof scopeGuard === 'function') disposers.push(scopeGuard)
 
-  /** @type {Map<string, () => void>} */
+  /** @type {Map<object, () => void>} */
   const attached = new Map()
   /** @param {any} agent */
   const attach = (agent) => {
-    if (!agent?.ctx?.tools?.guard || attached.has(agent.id)) return
+    if (closed || !agent?.ctx?.tools?.guard || attached.has(agent)) return
     if ((agent.session?.header?.delegationDepth ?? 0) !== 0) return
-    attached.set(agent.id, agent.ctx.tools.guard((/** @type {any} */ execution) => decide(execution, agent)))
+    attached.set(agent, agent.ctx.tools.guard((/** @type {any} */ execution) => decide(execution, agent)))
   }
   try {
     for (const agent of ctx.get?.('agents')?.roots?.() ?? []) attach(agent)
@@ -60,10 +70,13 @@ export function attachWorktreeModeGuard(ctx, deps) {
   }
   const offCreated = ctx.on?.('agent/created', (/** @type {any} */ { agent }) => attach(agent))
   const offDisposed = ctx.on?.('agent/disposed', (/** @type {any} */ { agent }) => {
-    attached.get(agent?.id)?.()
-    attached.delete(agent?.id)
+    if (!agent) return
+    disposed.add(agent)
+    attached.get(agent)?.()
+    attached.delete(agent)
   })
   return () => {
+    closed = true
     offCreated?.()
     offDisposed?.()
     for (const dispose of attached.values()) dispose?.()

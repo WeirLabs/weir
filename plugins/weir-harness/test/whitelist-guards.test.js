@@ -179,3 +179,94 @@ test('missing, invalid UTF-8, malformed and oversized defaults never publish par
     assert.doesNotMatch(warnings[i], /PRIVATE|SyntaxError|ENOENT/)
   }
 })
+
+test('live children need both launch and current authority; lost or disabled settings never admit a shell', async t => {
+  const file = path()
+  write(file, 'old', 'shared')
+  const config = { robashDefaultsPath: file }
+  const { main, child, update, dispose } = mount(t, config)
+  const pending = child()
+  await t.waitFor(() => assert.ok(main('old')))
+  const first = child()
+  assert.equal(first('old'), true)
+  write(file, 'new', 'shared')
+  config.robashDefaultsReload = 0
+  update()
+  assert.equal(first('old'), false)
+  assert.equal(first('shared'), false)
+  await t.waitFor(() => assert.ok(main('new')))
+  assert.equal(pending('old'), false)
+  assert.equal(first('old'), false)
+  assert.equal(first('new'), false)
+  assert.equal(first('shared'), true)
+  assert.equal(first('shared | new'), false)
+  const second = child()
+  assert.equal(second('new'), true)
+  config.robashDeny = '["shared"]'
+  config.robashPwshDeny = '["get-content"]'
+  update()
+  assert.equal(first('shared'), false)
+  assert.equal(first('GC', 'pwsh'), false)
+  config.robashEnabled = false
+  update()
+  assert.equal(second('new'), false)
+  assert.equal(main('unknown'), false)
+  config.robashEnabled = true
+  update()
+  const last = child()
+  assert.equal(last('new'), true)
+  const done = dispose()
+  assert.equal(main('new'), false)
+  assert.equal(last('new'), false)
+  update()
+  await done
+  assert.equal(last('new'), false)
+})
+
+test('an unavailable policy, missing mode provider or disposed guard never permits a stale call', async t => {
+  const file = path()
+  write(file, 'reader')
+  const { settings } = mount(t, { robashDefaultsPath: file })
+  await t.waitFor(() => assert.ok(settings.get('robash').ready))
+  let service = settings, mode = true, guard
+  const overlay = createSettingsOverlay({ settings: { get: key => service?.get(key) }, platform: 'darwin', config: {} })
+  const off = attachWorktreeModeGuard({ tools: { guard(fn) { guard = fn; return () => {} } } }, {
+    lanes: () => mode === undefined ? undefined : { modeOf: () => mode }, robash: overlay.robashNow,
+  })
+  const check = (name = 'bash') => guard({ name, arguments: { command: 'reader' }, agent: { session: { header: {} } } })
+  assert.equal(check(), undefined)
+  service = undefined
+  assert.ok(check())
+  assert.ok(check('write'))
+  assert.equal(check('read'), undefined)
+  service = settings
+  mode = undefined
+  assert.ok(check())
+  assert.ok(check('write'))
+  mode = false
+  assert.equal(check(), undefined)
+  mode = true
+  off()
+  assert.ok(check())
+})
+
+test('a retained policy cannot authorize a main guard after replacement or disposal', async t => {
+  const file = path()
+  write(file, 'old')
+  const config = { robashDefaultsPath: file }
+  const { main, settings, update, dispose } = mount(t, config)
+  await t.waitFor(() => assert.ok(main('old')))
+  const overlay = createSettingsOverlay({ settings, config: {}, platform: 'linux' })
+  const saved = overlay.robashNow()
+  let guard
+  t.after(attachWorktreeModeGuard({ tools: { guard(fn) { guard = fn; return () => {} } } }, {
+    lanes: () => ({ modeOf: () => true }), robash: () => saved,
+  }))
+  const check = () => guard({ name: 'bash', agent: { session: { header: {} } }, arguments: { command: 'old' } })
+  assert.equal(check(), undefined)
+  config.robashDeny = '["old"]'
+  update()
+  assert.ok(check())
+  await dispose()
+  assert.ok(check())
+})
