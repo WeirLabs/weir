@@ -1,8 +1,9 @@
 // Private to the fixed helper. A directory is one job, never one spawn per file.
-import { constants, open, opendir, realpath, stat, lstat } from 'node:fs/promises'
+import { constants, open, opendir, readdir, realpath, stat, lstat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
-import { parseSkillText } from './frontmatter.js'
+import { createRequire } from 'node:module'
+import { parseFrontmatter, parseSkillText } from './frontmatter.js'
 import { MAX_FRAME } from '../background/frame.js'
 import { MAX_ENTRIES, MAX_FILE, locatorFor } from './skill-source-contract.js'
 
@@ -14,39 +15,88 @@ function requireSame(a, b) {
   if (!same(a, b)) throw new Error('changed')
 }
 
-async function readSkill(file, budget, expected = undefined) {
+// Electron synthesizes a fresh inode for each virtual stat. Pin the physical
+// container for this helper's lifetime (Electron also caches archive handles).
+const archive = process.versions.electron && process.resourcesPath && join(process.resourcesPath, 'app.asar')
+const preset = archive && join(archive, 'dsh/node_modules/@deepseek-ai/dsh-agent-preset/skills')
+const members = ['dsh-doc', 'dsh-upgrade-plugin']
+let pinned
+async function rootInfo(root) {
+  if (root !== preset) return info(root)
+  const physical = createRequire(import.meta.url)('original-fs').promises
+  const current = await physical.lstat(archive, { bigint: true })
+  if (!current.isFile() || await physical.realpath(archive) !== archive || await realpath(root) !== root ||
+      !(await lstat(root)).isDirectory()) throw new Error('changed')
+  pinned ??= current
+  requireSame(pinned, current)
+  return current
+}
+
+async function memberInfo(file) {
+  if (!members.some(name => file === join(preset, name, 'SKILL.md'))) throw new Error('changed')
+  const physical = createRequire(import.meta.url)('original-fs').promises
+  try {
+    await physical.lstat(archive + '.unpacked' + file.slice(archive.length))
+    throw new Error('changed')
+  } catch (error) { if (error.code !== 'ENOENT') throw error }
+  if (await realpath(file) !== file) throw new Error('changed')
+  return lstat(file, { bigint: true })
+}
+
+async function readSource(root, file, budget, expected = undefined) {
   const path = await realpath(file)
   if (expected && expected.path !== path) throw new Error('changed')
-  const before = await info(path)
+  const before = root === preset ? await memberInfo(file) : await info(path)
   if (!before.isFile()) throw new Error('not-regular')
   if (before.size > MAX_FILE || before.size > budget.left) throw new Error('too-large')
   const size = Number(before.size)
   budget.left -= size
   const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW)
   try {
-    requireSame(before, await handle.stat({ bigint: true }))
+    const opened = await handle.stat({ bigint: true })
+    if (!opened.isFile() || opened.size !== before.size) throw new Error('changed')
+    if (root !== preset) requireSame(before, opened)
     const buffer = Buffer.alloc(size + 1)
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
     if (bytesRead !== size) throw new Error('changed')
     const bytes = buffer.subarray(0, size)
     const digest = createHash('sha256').update(bytes).digest('hex')
-    if (expected && expected.digest !== digest) throw new Error('changed')
-    requireSame(before, await handle.stat({ bigint: true }))
-    requireSame(before, await info(file))
+    if (expected?.digest !== undefined && expected.digest !== digest) throw new Error('changed')
+    requireSame(opened, await handle.stat({ bigint: true }))
+    if (root === preset) {
+      const after = await memberInfo(file)
+      if (!after.isFile() || after.size !== before.size) throw new Error('changed')
+    } else requireSame(before, await info(file))
     if (path !== await realpath(file)) throw new Error('changed')
-    const text = new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(bytes)
-    let parsed
-    try { parsed = parseSkillText(text) } catch { throw new Error('invalid-frontmatter') }
-    return { path, digest, parsed }
+    return { path, digest, bytes }
   } finally { await handle.close() }
+}
+
+async function readSkill(root, file, budget, expected = undefined) {
+  const { path, digest, bytes } = await readSource(root, file, budget, expected)
+  const text = new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(bytes)
+  let parsed
+  try { parsed = parseSkillText(text) } catch { throw new Error('invalid-frontmatter') }
+  return { path, digest, parsed }
+}
+
+export async function supplemental(root, name) {
+  const base = await realpath(root)
+  if (base === preset && root !== base) return false
+  const before = await rootInfo(root)
+  const file = locatorFor(base, name, true).path
+  const { bytes } = await readSource(root, file, { left: MAX_FILE }, { path: file })
+  const text = new TextDecoder('utf8', { fatal: true }).decode(bytes)
+  requireSame(before, await rootInfo(root))
+  return parseFrontmatter(text)?.data?.name === name && await realpath(root) === base
 }
 
 export async function load(input) {
   const { root, base, leaf, nested, name } = input
   if (await realpath(root) !== base) throw new Error('changed')
-  const before = await info(root)
-  const { parsed } = await readSkill(locatorFor(root, leaf, nested).path, { left: MAX_FILE }, input)
-  requireSame(before, await info(root))
+  const before = await rootInfo(root)
+  const { parsed } = await readSkill(root, locatorFor(root, leaf, nested).path, { left: MAX_FILE }, input)
+  requireSame(before, await rootInfo(root))
   if (parsed.name !== name || await realpath(root) !== base) throw new Error('changed')
   return { name, content: parsed.content }
 }
@@ -59,10 +109,12 @@ export async function scan({ root, expected, skipSystem }) {
   const base = await realpath(root)
   const key = process.platform === 'win32' ? base.replaceAll('\\', '/').toLowerCase() : base
   if (key !== expected) throw new Error('changed')
-  const before = await info(base)
-  if (!before.isDirectory()) throw new Error('not a directory')
+  const before = await rootInfo(base)
+  if (base === preset ? root !== base : !before.isDirectory()) throw new Error('not a directory')
   const entries = []
-  for await (const entry of await opendir(base)) {
+  const directory = base === preset ? await readdir(base, { withFileTypes: true }) : await opendir(base)
+  for await (const entry of directory) {
+    if (base === preset && (!entry.isDirectory() || !members.includes(entry.name))) throw new Error('changed')
     if (entries.length >= MAX_ENTRIES || entry.name.includes('\ufffd')) throw new Error('directory limit')
     entries.push(entry)
   }
@@ -77,7 +129,7 @@ export async function scan({ root, expected, skipSystem }) {
       const type = entry.isSymbolicLink() ? await stat(join(base, leaf)) : entry
       nested = type.isDirectory()
       if (!nested && !leaf.endsWith('.md')) continue
-      const { path, digest, parsed } = await readSkill(locatorFor(base, leaf, nested).path, budget)
+      const { path, digest, parsed } = await readSkill(base, locatorFor(base, leaf, nested).path, budget)
       const { content, ...fields } = parsed
       const reply = { id: Number.MAX_SAFE_INTEGER, ok: true, value: { name: fields.name, content } }
       if (Buffer.byteLength(JSON.stringify(reply)) + 1 > MAX_FRAME) throw new Error('too-large')
@@ -92,7 +144,7 @@ export async function scan({ root, expected, skipSystem }) {
     if (remaining < 0) throw new Error('metadata limit')
     rows.push(row)
   }
-  requireSame(before, await info(root))
+  requireSame(before, await rootInfo(root))
   if (base !== await realpath(root)) throw new Error('changed')
   return { base, rows }
 }

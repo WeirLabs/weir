@@ -1,7 +1,6 @@
 import { validRequest, validReply } from './skill-source-contract.js'
-import { scan, load } from './skill-source-files.js'
-import { parseFrontmatter } from './frontmatter.js'
-import { constants, open, access, lstat, realpath, stat } from 'node:fs/promises'
+import { scan, load, supplemental } from './skill-source-files.js'
+import { constants, access, lstat, realpath, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { once } from 'node:events'
@@ -62,29 +61,6 @@ async function directory(root) {
     if (['EPERM', 'EACCES'].includes(error.code)) return { code: 'path-unreadable' }
     throw error
   }
-}
-
-function unchanged(a, b) {
-  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.ctimeMs === b.ctimeMs && a.mtimeMs === b.mtimeMs
-}
-
-async function supplemental(root, name) {
-  const base = await realpath(root)
-  const file = join(base, name, 'SKILL.md')
-  const path = await realpath(file)
-  if (path !== file) return false
-  const before = await stat(path)
-  if (!before.isFile() || before.size > 2 * 1024 * 1024) return false
-  const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW)
-  try {
-    if (!unchanged(before, await handle.stat())) return false
-    const bytes = Buffer.alloc(before.size + 1)
-    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0)
-    if (bytesRead !== before.size || !unchanged(before, await handle.stat())) return false
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, bytesRead))
-    return parseFrontmatter(text)?.data?.name === name && await realpath(root) === base &&
-      await realpath(file) === path && unchanged(before, await stat(path))
-  } finally { await handle.close() }
 }
 
 function probe(input) {
