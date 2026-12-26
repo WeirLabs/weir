@@ -81,7 +81,40 @@ test('dispatch replay requires every preset, original shell wake and joined work
     return failed
   }
   assert.deepEqual(replay(() => {}), [])
+  // Keep the RC4 event order but delay spawn until after the tool receipt.
+  const delayed = ({ collect }) => {
+    const call = collect.results.find(r => r.name === 'delegate')
+    const start = collect.events.find(e => e.session === collect.activations[0].id && e.type === 'turn/start')
+    call.effects.spawns = []
+    call.effects.spawnFacts = []
+    start.spawnFacts = [{ childId: collect.activations[0].id, lane: 'one-shot', jobId: call.value.jobs[0].job_id }]
+    return { call, start }
+  }
+  assert.deepEqual(replay(delayed), [])
+  for (const mutate of [
+    ({ start }, row) => { start.at = row.children[0].at + 1 },
+    ({ start }, row) => { row.events.splice(row.events.indexOf(start), 1); row.events.push(start) },
+    ({ start }, row) => row.events.push(start),
+    ({ start }) => { delete start.spawnFacts },
+    ({ start }) => { start.spawnFacts = [] },
+    ({ start }) => start.spawnFacts.push(start.spawnFacts[0]),
+    ({ start }) => { start.spawnFacts[0].jobId = 'foreign' },
+    ({ start }) => { start.spawnFacts[0].childId = 'foreign' },
+    ({ call }) => call.effects.children.push('foreign'),
+    ({ call }, row) => call.effects.children.push(row.activations[0].id),
+    ({ call }) => call.effects.spawns.push('foreign'),
+    ({ call, start }) => {
+      call.effects.spawns.push(start.session)
+      call.effects.spawnFacts.push({ ...start.spawnFacts[0], jobId: 'foreign' })
+    },
+    ({ call }) => { call.effects.jobs = [] },
+  ]) {
+    const failed = replay(rows => mutate(delayed(rows), rows.collect))
+    assert.ok(failed.some(title => title.startsWith('weir/collect: first preflight')), String(mutate))
+  }
   for (const [prefix, mutate] of [
+    ['weir/collect: first preflight', ({ collect }) => { collect.results.find(r => r.name === 'delegate').effects.spawns = [] }],
+    ['weir/boundary: first preflight', ({ boundary }) => { boundary.results[4].effects.spawns.push('leaked') }],
     ['complete isolated', (_, records, roots) => records.splice(records.indexOf(roots.find(r => r.preset === 'weir-creative')))],
     ['complete isolated', (_, records, roots) => { roots[1].session = roots[0].session }],
     ['weir/follow: Desktop target', ({ follow }) => { follow.versions[1].version = '0.3.0-rc.2' }],
