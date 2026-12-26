@@ -408,6 +408,25 @@ test('recovery-published queues exactly one notice computed against the captured
   assert.deepEqual(deltas, [{ sessionId: SESSION, delta: { added: ['beta'], removed: ['alpha', 'mcp-a'] } }])
 })
 
+test('recovered publication reports an asynchronous notice failure once, without revoking the landed policy', async t => {
+  const { store } = await fixture(t)
+  const warnings = []
+  const { state, engine } = lossyEngine(store, [], {
+    onAccepted: async () => { throw new Error('private path') },
+    warn: text => warnings.push(text),
+  })
+  state.lose = true
+  assert.equal((await engine.apply(auth, request())).status, 'indeterminate')
+  const recovered = await engine.queryReceipt(auth, 'req-1')
+  assert.equal(recovered.recovery, 'published')
+  assert.deepEqual(recovered.warnings, ['accepted-notification-degraded'])
+  assert.deepEqual(engine.authority(SESSION).selection.skills, [alpha])
+  assert.equal(engine.fence.admit(SESSION), true)
+  assert.equal((await engine.queryReceipt(auth, 'req-1')).recovery, undefined)
+  assert.equal(warnings.length, 1)
+  assert.doesNotMatch(warnings[0], /private path/)
+})
+
 test('recovery-not-committed queues nothing (proven absence stays silent)', async t => {
   const deltas = []
   const { store } = await fixture(t)

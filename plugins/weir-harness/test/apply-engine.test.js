@@ -644,6 +644,33 @@ test('notice pin A (fixed in 5.3): the queued notice of a durably accepted Apply
 
 // --- durable-pending-notice group 3: engine hook + durability (RED pre-fix) ---
 
+test('a delayed notification failure degrades only the response, not synchronous revocation or publication', async t => {
+  const entered = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  const { engine, store, provider, fence, drain } = await fixture(t, { engineOptions: {
+    onAccepted: async () => {
+      entered.resolve()
+      await resume.promise
+      throw new Error('notice write failed')
+    },
+  } })
+  await store.commit(unit, 0, () => ({ skills: [beta], mcpServers: ['mcp-a'] }))
+  assert.deepEqual((await provider.list(viewOptions)).candidates.map(c => c.identity), [beta])
+  let finished = false
+  const apply = engine.apply(auth, request({ expectedRevision: 1 })).then(result => { finished = true; return result })
+  await entered.promise
+  assert.equal(drain.isClosed(SESSION, 'mcp-a'), true)
+  assert.equal(engine.authority(SESSION).revision, 2)
+  assert.equal(fence.admit(SESSION), true)
+  assert.deepEqual((await provider.list(viewOptions)).candidates.map(c => c.identity), [alpha])
+  assert.equal(finished, false)
+  resume.resolve()
+  const result = await apply
+  assert.equal(result.status, 'applied')
+  assert.deepEqual(result.warnings, ['accepted-notification-degraded'])
+  assert.deepEqual((await store.read(unit)).payload.skills, [alpha])
+})
+
 test('3.1 the committed publication reports the accepted revision to onAccepted; an empty delta stays silent and a throwing hook only degrades the response', async t => {
   const calls = []
   const { store, engine } = await fixture(t, { engineOptions: { onAccepted: (sessionId, delta, info) => calls.push({ sessionId, delta, info }) } })
