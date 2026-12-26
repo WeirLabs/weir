@@ -216,6 +216,23 @@ test('toggle renders switch with default true, persists per-session state, and i
   assert.equal(tree, null)
 })
 
+for (const fault of ['drop', 'throw', 'gateway']) test(`toggle checks persisted state without replay after ${fault}`, async t => {
+  const h = await mountToggle(t, { rpcOverride: async (name, args) => {
+    if (name !== 'setSessionAutoAnswer') return
+    await h.broker.setSessionAutoAnswer(args)
+    if (fault === 'throw') throw Error('disconnected')
+    return fault === 'drop' ? null : { ok: false, error: { code: 'gateway/internal' } }
+  } })
+  await h.settle()
+  const sw = () => h.findAll(n => n.role === 'switch')[0]
+  await sw().onClick()
+  assert.match(textOf(h.render()), /待核对/)
+  assert.equal(sw(), undefined)
+  await h.findAll(n => n.type === 'button')[0].onClick()
+  await h.settle()
+  assert.equal(sw()['aria-checked'], false)
+  assert.deepEqual(h.calls.map(c => c.name), ['sessionAutoAnswer', 'setSessionAutoAnswer', 'sessionAutoAnswer'])
+})
 test('toggle renders English copy and handles RPC failures with accessible retry status', async t => {
   let failWrite = true
   const h = await mountToggle(t, {
@@ -224,7 +241,7 @@ test('toggle renders English copy and handles RPC failures with accessible retry
     initialSessionId: 'root-a',
     rpcOverride: async (name) => {
       if (name === 'setSessionAutoAnswer' && failWrite) {
-        return { ok: false, error: { code: 'TASTE_REMOTE_FAILED', message: 'db locked' } }
+        return { ok: true, value: { ok: false, error: { code: 'TASTE_REMOTE_FAILED', message: 'db locked' } } }
       }
       return undefined
     },

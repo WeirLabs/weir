@@ -914,7 +914,8 @@ window.__ModuleLoader__.load({
       const [announcement, announce] = react.useState("");
       const [busy, setBusy] = react.useState(false);
       const [actionError, setActionError] = react.useState(null);
-      const [resource, setResource] = react.useState({ data: {}, errors: {} });
+      const [resource, setResource] = react.useState({ data: {}, errors: {}, generations: {} });
+      const writeGeneration = react.useRef(0);
       const requestRef = react.useRef(new Map());
       const busyRef = react.useRef(false);
       const newRef = react.useRef(null);
@@ -945,6 +946,7 @@ window.__ModuleLoader__.load({
           const pending = requests.get(key);
           if (pending) { pending.queued = true; continue; }
           const request = new AbortController();
+          const generation = writeGeneration.current;
           requests.set(key, request);
           const finish = value => {
             if (requests.get(key) !== request) return;
@@ -954,6 +956,7 @@ window.__ModuleLoader__.load({
             setResource(current => ({
               data: ok ? { ...current.data, [key]: value } : current.data,
               errors: { ...current.errors, [key]: !ok },
+              generations: ok ? { ...current.generations, [key]: generation } : current.generations,
             }));
           };
           rpc(method, args, request.signal).then(finish, () => finish());
@@ -1066,7 +1069,8 @@ window.__ModuleLoader__.load({
       const readback = committed ? ({ importSyncOps: ["entries", "inventory", "overview"], importLegacyDecision: ["entries"],
         bindWorkspace: ["inventory"], dismissDocSuggestion: ["docSuggestions"], removeSuppression: ["suppressions"],
         ackNotification: ["notifications"], acknowledgeCase: ["history"], correctCase: ["history"] }[committed.method] ?? ["entries"]) : [];
-      const refreshed = committed && readback.every(key => !errors[key] && data[key] !== committed.previous[key]);
+      // A response may arrive after the receipt even though it read the pre-write state.
+      const refreshed = committed && readback.every(key => !errors[key] && resource.generations[key] === committed.generation);
       const advancing = tab === "pending" && committed?.review && refreshed;
       const selectedKey = advancing ? model.adjacentKey(committed.keys, committed.current, keys) : position?.key;
       const current = split ? rows.find(row => row.key === selectedKey) ?? rows[0] : null;
@@ -1207,14 +1211,14 @@ window.__ModuleLoader__.load({
             }
           }
           if (lifetime.current.signal.aborted) return;
-          dispatched = method !== "previewWorkspaceBinding";
+          dispatched = refresh; // Preview and exports are read-only.
           const result = await rpc(method, args);
           if (lifetime.current.signal.aborted) return;
           if (result === undefined || (["createEntry", "updateEntry"].includes(method) && !result?.entryId)) throw Object.assign(new Error(), { code: "UNKNOWN" });
           if (method === "importLegacyDecision" && result?.ok !== true) throw new Error("Legacy import unavailable");
           if (refresh) {
             const review = tab === "pending" && ["updateEntry", "setStatus", "acceptSuggestion", "dismissSuggestion", "dismissDocSuggestion"].includes(method);
-            setCommitted({ method, args, result, keys, review, current: editor?.reviewKey ?? current?.key, opened, tab, previous: data });
+            setCommitted({ method, args, result, keys, review, current: editor?.reviewKey ?? current?.key, opened, tab, generation: ++writeGeneration.current });
             if (method === "createEntry" || method === "updateEntry") setEditor(null);
           }
           onSaved?.(result);
@@ -1223,7 +1227,7 @@ window.__ModuleLoader__.load({
         } catch (reason) {
           if (lifetime.current.signal.aborted) return;
           if (dispatched && ["UNKNOWN", "PENDING"].includes(reason?.code)) {
-            setCommitted({ method, unknown: true, previous: data });
+            setCommitted({ method, unknown: true, generation: ++writeGeneration.current });
             return;
           }
           if (refreshOnError) load(["inventory", "overview"]);

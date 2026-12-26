@@ -266,6 +266,37 @@ test('hiding stops readiness reads and showing resumes one visible refresh, not 
   doc.dispatchEvent(new Event('visibilitychange'))
   assert.equal(h.calls.length, after)
 })
+test('a read started before an edit cannot confirm it when the gateway drops the receipt', async t => {
+  const h = await mount(t)
+  await h.broker.createEntry(tuple)
+  let reload, delay = false
+  const captured = Promise.withResolvers(), release = Promise.withResolvers()
+  h.props.subscribePendingChanges = fn => { reload = fn }
+  const call = h.props.connection.rpc.call
+  h.props.connection.rpc.call = async (...args) => {
+    const result = await call(...args)
+    if (delay && args[1] === 'weirTaste/listEntries') {
+      captured.resolve()
+      await release.promise
+    }
+    if (args[1] !== 'weirTaste/updateEntry') return result
+  }
+  await h.settle()
+  await h.invoke(h.action('edit-row'))
+  h.change(h.fields()[0], 'Compare saved draft')
+  delay = true
+  reload()
+  await captured.promise
+  await h.save()
+  release.resolve()
+  await h.settle()
+  assert.match(textOf(h.one(n => n.role === 'alert', 'unconfirmed')), /pending confirmation/)
+  assert.equal(h.fields()[0].value, 'Compare saved draft')
+  await h.save()
+  await h.click('Refresh')
+  assert.ok(h.row('Compare saved draft'))
+  assert.equal(h.calls.filter(c => c.name === 'updateEntry').length, 1)
+})
 test('lost edit acknowledgement leaves the draft for comparison and refresh never resubmits', async t => {
   const h = await mount(t)
   await h.broker.createEntry(tuple)
@@ -1472,6 +1503,9 @@ test('narrow keyboard review continues across candidate, two independent updates
   const first = textOf(h.one(n => n.type === 'ins', 'first proposal'))
   await h.click('Merge suggestion')
   assert.equal(textOf(h.one(n => n.type === 'ins', 'same proposal')), first)
+  assert.match(textOf(h.one(n => n.role === 'alert', 'check suggestion')), /pending confirmation/)
+  await h.click('Refresh')
+  assert.equal(h.calls.filter(c => c.name === 'acceptSuggestion').length, 1)
   fail = false
   await h.click('Merge suggestion')
   assert.notEqual(textOf(h.one(n => n.type === 'ins', 'second proposal')), first)

@@ -19,10 +19,16 @@ window.__ModuleLoader__.load({
         error.code = "TASTE_UNAVAILABLE";
         throw error;
       }
-      const transport = await connection.rpc.call("/api", `weirTaste/${method}`, { args: { args: args ?? {} } }, signal);
-      const service = transport?.value;
-      const failure = transport?.ok === false ? transport.error : service?.ok === false ? service.error : null;
-      if (!transport || transport.ok !== true || failure) {
+      // Once dispatched, only the inner service envelope can prove rejection.
+      let transport;
+      try {
+        transport = await connection.rpc.call("/api", `weirTaste/${method}`, { args: { args: args ?? {} } }, signal);
+      } catch {
+        throw Object.assign(new Error("Taste transport interrupted"), { code: "UNKNOWN" });
+      }
+      const service = transport?.ok === true ? transport.value : null;
+      const failure = service?.ok === false && service.error;
+      if (failure) {
         const error = new Error(typeof failure?.message === "string" && failure.message ? failure.message : "The taste request failed.");
         error.code = typeof failure?.code === "string" && failure.code ? failure.code : "TASTE_REMOTE_FAILED";
         throw error;
@@ -425,7 +431,7 @@ window.__ModuleLoader__.load({
         tasteOverviewFailed: "Session scope could not be loaded.",
         tasteNotificationsFailed: "Notifications could not be loaded.",
         tasteToggleLoading: "Reading auto-answer…",
-        tasteWriteUnknown: "Change pending confirmation. Refresh to check.",
+        tasteWriteUnknown: "Change pending confirmation. Refresh won’t resubmit.",
         tasteLegacyLoading: "Checking legacy preferences…",
         tasteLegacyFailed: "Legacy preferences could not be read.",
         tasteNotifications: "Notifications · {count}",
@@ -725,7 +731,7 @@ window.__ModuleLoader__.load({
         tasteOverviewFailed: "会话范围读取失败。",
         tasteNotificationsFailed: "通知读取失败。",
         tasteToggleLoading: "正在读取自动代答…",
-        tasteWriteUnknown: "更改结果待核对，请刷新查看。",
+        tasteWriteUnknown: "更改结果待核对，刷新不会重复提交。",
         tasteLegacyLoading: "正在检查旧版偏好…",
         tasteLegacyFailed: "旧版偏好读取失败。",
         tasteNotifications: "通知 {count}",
