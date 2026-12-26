@@ -5,7 +5,7 @@
 // without them (headless).
 import { buildRegistry, displayInstallCommand, installSpecFor, languageIdsForFamily, serverForPlatform } from './registry.js'
 import { npmGlobalPrefix, resolveExecutable as extendedResolveExecutable, runBounded, spawnArgv } from '../process/index.js'
-import { adminRoutes, jsonResponse } from '../shared/http-json.js'
+import { adminRoutes, jsonResponse, wireAdmin } from '../shared/http-json.js'
 
 const name = 'weir-lsp-admin'
 const inject = []
@@ -223,15 +223,9 @@ export function registerLspAdminEndpoints(ctx, options = {}) {
  * call time. Returns an idempotent disposer.
  */
 export function wireLspAdmin(ctx, getServers) {
-  let off = () => {}
-  ctx.inject?.(['connection', 'subprocess'], (scope) => {
-    const dispose = registerLspAdminEndpoints(scope, {
-      registry: () => buildRegistry(getServers()),
-    })
-    off = dispose
-    return dispose
-  })
-  return () => off()
+  return wireAdmin(ctx, ['connection', 'subprocess'], scope => registerLspAdminEndpoints(scope, {
+    registry: () => buildRegistry(getServers()),
+  }))
 }
 
 const apply = (ctx, config = {}) => {

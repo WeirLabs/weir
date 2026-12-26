@@ -4,7 +4,7 @@
 // connection service resolves from that scope (S20). The platform and the
 // process spawner are injected for tests.
 import { execFile as nodeExecFile } from 'node:child_process'
-import { adminRoutes, jsonResponse } from '../shared/http-json.js'
+import { adminRoutes, jsonResponse, wireAdmin } from '../shared/http-json.js'
 import { ACTIONS, readNotificationPermission, runPermissionAction, SENDER } from './permissions.js'
 
 const STATUS_PATH = '/api/weir-notify/permissions/status'
@@ -82,10 +82,5 @@ export function registerNotifyPermissionEndpoints(scope, { platform = process.pl
  * @returns {() => void}
  */
 export function wireNotifyPermissions(ctx, deps) {
-  let off = () => {}
-  ctx.inject?.(['connection'], (/** @type {any} */ scope) => {
-    off = registerNotifyPermissionEndpoints(scope, deps)
-    return off
-  })
-  return () => off()
+  return wireAdmin(ctx, ['connection'], scope => registerNotifyPermissionEndpoints(scope, deps))
 }

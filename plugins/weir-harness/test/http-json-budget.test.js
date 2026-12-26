@@ -65,3 +65,13 @@ test('abort, deadline and unmount interrupt intake on all routes and release rea
     assert.equal(calls.length, 1)
   }
 })
+
+test('late connection injection cannot revive unmounted management endpoints', async () => {
+  const { wireNotifyPermissions } = await import('../src/notify/permissions-admin.js')
+  const { wireLspAdmin } = await import('../src/lsp/admin.js')
+  const callbacks = [], registered = []
+  const ctx = { inject: (_, cb) => callbacks.push(cb) }
+  for (const wire of [wireNotifyPermissions, wireLspAdmin, wireStatusEndpoints]) wire(ctx)()
+  for (const cb of callbacks) cb({ connection: { fetch: { register: def => registered.push(def.path) } }, subprocess: {} })
+  assert.deepEqual(registered, [])
+})

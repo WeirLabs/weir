@@ -67,7 +67,9 @@ export function adminRoutes(connection, namespace) {
           const expire = () => { expired = true; cancel() }
           let timer = setTimeout(expire, budget)
           ;/** @type {any} */ (timer).unref?.()
-          const stopped = new Promise(resolve => signal.addEventListener('abort', () => resolve(null), { once: true }))
+          let resolveStop
+          const stopped = new Promise(resolve => { resolveStop = () => resolve(null) })
+          signal.addEventListener('abort', resolveStop, { once: true })
           async function run() {
             let body
             try { body = await readBody(request, signal) } catch (error) {
@@ -92,6 +94,7 @@ export function adminRoutes(connection, namespace) {
             return result
           } finally {
             clearTimeout(timer)
+            signal.removeEventListener('abort', resolveStop)
             active.delete(cancel)
             request.signal?.removeEventListener('abort', cancel)
           }
@@ -103,5 +106,20 @@ export function adminRoutes(connection, namespace) {
       for (const cancel of active) cancel()
       for (const dispose of disposers.splice(0)) if (typeof dispose === 'function') dispose()
     },
+  }
+}
+
+// An injection may resolve after its owner has already stopped.
+export function wireAdmin(ctx, services, register) {
+  let closed = false, off
+  ctx.inject?.(services, scope => {
+    if (closed) return
+    off?.()
+    off = register(scope)
+    return off
+  })
+  return () => {
+    closed = true
+    off?.()
   }
 }

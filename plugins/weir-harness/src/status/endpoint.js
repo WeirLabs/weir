@@ -1,11 +1,10 @@
-import { adminRoutes, jsonResponse } from '../shared/http-json.js'
+import { adminRoutes, jsonResponse, wireAdmin } from '../shared/http-json.js'
 import { snapshotSession, snapshotSidebarBatch } from './aggregator.js'
 
 /** @param {any} ctx @param {import('./aggregator.js').SnapshotOptions} [options] */
 export function wireStatusEndpoints(ctx, options = {}) {
   const invalid = message => jsonResponse({ ok: false, error: { code: 'weir-status/invalid', message } }, 400)
-  let off = () => {}
-  ctx.inject?.(['connection'], scope => {
+  return wireAdmin(ctx, ['connection'], scope => {
     const fetch = scope.connection?.fetch
     if (!fetch?.register) return
     const routes = adminRoutes(scope.connection, 'weir-status')
@@ -22,8 +21,6 @@ export function wireStatusEndpoints(ctx, options = {}) {
       const sessions = snapshotSidebarBatch(ctx, sessionIds.slice(0, 100), options)
       return jsonResponse({ ok: true, value: { sessions } })
     })
-    off = routes.close
-    return off
+    return routes.close
   })
-  return () => off()
 }
