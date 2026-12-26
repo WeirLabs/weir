@@ -42,3 +42,29 @@ test('a dangling project alias does not prove a draft skill belongs elsewhere', 
   const roots = [{ scope: 'project', projectRoot, path }]
   assert.deepEqual(await partitionUnresolvedSkills([identity], { roots, complete: true }), { skipped: [], unknown: ['here'] })
 })
+
+import { supplementalSkillKnown } from '../src/capabilities/skill-selection-plugin.js'
+
+test('only bounded matching supplemental skills can justify skipping an unresolved name', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'supplement-'))
+  await mkdir(join(root, 'example'))
+  const file = join(root, 'example', 'SKILL.md')
+  const header = '---\nname: example\ndescription: Example\n---\n'
+  await writeFile(file, header)
+  assert.equal(await supplementalSkillKnown([root], 'example'), true)
+  await writeFile(file, header + 'x'.repeat(3 * 1024 * 1024))
+  assert.equal(await supplementalSkillKnown([root], 'example'), false)
+})
+
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+
+test('a writerless supplemental FIFO is not knowledge and cannot stall other names', { skip: process.platform === 'win32', timeout: 3000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'fifo-'))
+  await mkdir(join(root, 'pipe'))
+  await promisify(execFile)('mkfifo', [join(root, 'pipe', 'SKILL.md')])
+  assert.equal(await supplementalSkillKnown([root], 'pipe'), false)
+  await mkdir(join(root, 'ok'))
+  await writeFile(join(root, 'ok', 'SKILL.md'), '---\nname: ok\n---\n')
+  assert.equal(await supplementalSkillKnown([root], 'ok'), true)
+})

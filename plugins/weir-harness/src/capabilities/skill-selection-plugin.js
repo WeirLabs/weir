@@ -33,7 +33,7 @@ import { mcpDiagnostic } from './mcp-diagnostics.js'
 import { buildReceiptPayload, buildListPayload, buildConditionsPayload } from './read-payloads.js'
 import { feedCapabilityReadBridge, capabilityReadFeed, capabilityOwnership, createCapabilityMutationService, sameMutationOwner } from './capability-remote.js'
 import { createMcpInstallTool } from './mcp-install-tool.js'
-import { parseFrontmatter } from './frontmatter.js'
+import { skillSource } from './skill-source-probe.js'
 import { createAudit } from '../shared/audit.js'
 import { mountToolUsageObservability } from './tool-usage-observability.js'
 
@@ -519,7 +519,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
               until, signal,
               roots: inventoryResult?.roots,
               complete: inventoryResult?.complete,
-              knownSupplemental: name => supplementalSkillKnown(config.supplementalSkillDirs, name),
+              knownSupplemental: name => supplementalSkillKnown(config.supplementalSkillDirs, name, { until, signal }),
               hostSkillRoots: await hostBundleSkillRoots([
                 config.bundledSkillDir ?? process.env.DSH_BUNDLED_SKILL_DIR,
                 ...(Array.isArray(config.supplementalSkillDirs) ? config.supplementalSkillDirs : []),
@@ -916,18 +916,17 @@ export function resolveSessionCwd(cache, agentsService, sessionId, deps = {}) {
  * guessed skip).
  * @param {unknown} dirs row config value (expected string[])
  * @param {string} name
- * @returns {boolean}
+ * @param {{until?: number, signal?: AbortSignal}} [options]
+ * @returns {Promise<boolean>}
  */
-export function supplementalSkillKnown(dirs, name) {
-  if (!Array.isArray(dirs) || typeof name !== 'string' || name.length === 0) return false
-  for (const dir of dirs) {
-    if (typeof dir !== 'string' || dir.length === 0) continue
+export async function supplementalSkillKnown(dirs, name, options = {}) {
+  if (!Array.isArray(dirs) || dirs.length > 128) return false
+  const until = options.until ?? performance.now() + 5000
+  for (const root of dirs) {
+    if (options.signal?.aborted || performance.now() >= until) return false
     try {
-      const file = join(dir, name, 'SKILL.md')
-      if (!existsSync(file)) continue
-      const parsed = parseFrontmatter(readFileSync(file, 'utf8'))
-      if (parsed?.data?.name === name) return true
-    } catch { /* unreadable dir/entry — not evidence of knowledge */ }
+      if (await skillSource({ op: 'supplemental', root, name }, { until, signal: options.signal })) return true
+    } catch { /* unavailable is not evidence */ }
   }
   return false
 }

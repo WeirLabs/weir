@@ -175,7 +175,7 @@ export async function isForeignProjectIdentity(identity, projectRoots, options =
  * @param {{
  *   roots?: unknown,
  *   complete?: unknown,
- *   knownSupplemental?: (name: string) => boolean,
+ *   knownSupplemental?: (name: string) => boolean | Promise<boolean>,
  *   hostSkillRoots?: Set<string>,
  *   until?: number, signal?: AbortSignal, platform?: string,
  * }} [options]
@@ -199,7 +199,7 @@ export async function partitionUnresolvedSkills(entries, options = {}) {
   const unknown = []
   for (const entry of Array.isArray(entries) ? entries : []) {
     if (typeof entry === 'string') {
-      if (knownSupplemental(entry)) skipped.push({ name: entry, reason: NOT_APPLICABLE_IN_PRESET })
+      if (await knownSupplemental(entry)) skipped.push({ name: entry, reason: NOT_APPLICABLE_IN_PRESET })
       else unknown.push(entry)
       continue
     }
@@ -210,7 +210,7 @@ export async function partitionUnresolvedSkills(entries, options = {}) {
       continue
     }
     const name = typeof identity.name === 'string' && identity.name.length > 0 ? identity.name : String(entry)
-    if (knownSupplemental(name)) {
+    if (await knownSupplemental(name)) {
       skipped.push({ name, reason: NOT_APPLICABLE_IN_PRESET })
       continue
     }

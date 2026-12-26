@@ -8,8 +8,6 @@
   "src/capabilities/skill-selection-plugin.js persistedSessionCwd fs.readFileSync readFileSync ( zstdPath )",
   "src/capabilities/skill-selection-plugin.js persistedSessionCwd fs.readdirSync readdirSync ( join ( home , 'sessions' ) )",
   "src/capabilities/skill-selection-plugin.js persistedSessionCwd zlib.zstdDecompressSync zlib . zstdDecompressSync ( readFileSync ( zstdPath ) )",
-  "src/capabilities/skill-selection-plugin.js supplementalSkillKnown fs.existsSync existsSync ( file )",
-  "src/capabilities/skill-selection-plugin.js supplementalSkillKnown fs.readFileSync readFileSync ( file , 'utf8' )",
   "src/capabilities/store/fs-adapter.js fsyncDirSync fs.closeSync closeSync ( fd )",
   "src/capabilities/store/fs-adapter.js fsyncDirSync fs.fsyncSync fsyncSync ( fd )",
   "src/capabilities/store/fs-adapter.js fsyncDirSync fs.openSync openSync ( path , 'r' )",
