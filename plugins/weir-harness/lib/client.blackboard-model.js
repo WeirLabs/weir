@@ -135,8 +135,8 @@ window.__ModuleLoader__.load({
 
 		/** The board listing: rows on success, else the explicit failure the panel renders. */
 		function listOutcomeOf(result) {
-			if (result?.ok === true) {
-				const entries = Array.isArray(result.value?.entries) ? result.value.entries : [];
+			if (result?.ok === true && Array.isArray(result.value?.entries) && result.value.entries.every(row => typeof row?.key === "string" && row.key)) {
+				const entries = result.value.entries;
 				return { kind: "ok", rows: entries.map(entryRowOf) };
 			}
 			return { kind: "failed", message: result?.error?.message ?? "unknown" };
@@ -145,7 +145,8 @@ window.__ModuleLoader__.load({
 		/** The content read: found entries plus the requested keys that came back by absence (unknown keys are values, not errors). */
 		function readOutcomeOf(result, requestedKeys) {
 			if (result?.ok !== true) return { kind: "failed", message: result?.error?.message ?? "unknown" };
-			const entries = (Array.isArray(result.value?.entries) ? result.value.entries : []).map(entryRowOf);
+			if (!Array.isArray(result.value?.entries) || result.value.entries.some(row => !requestedKeys.includes(row?.key) || typeof row.content !== "string")) return { kind: "failed" };
+			const entries = result.value.entries.map(entryRowOf);
 			const found = new Set(entries.map((entry) => entry.key));
 			const missing = (Array.isArray(requestedKeys) ? requestedKeys : []).filter((key) => typeof key === "string" && !found.has(key));
 			return { kind: "ok", entries, missing };
@@ -198,7 +199,7 @@ window.__ModuleLoader__.load({
 
 		/** requestPromotion: the brief was accepted by the main agent's delivery, or the folded failure. */
 		function promotionOutcomeOf(result) {
-			if (result?.ok !== true) return { kind: "failed", message: result?.error?.message ?? "unknown" };
+			if (result?.ok !== true || result.value?.ok !== true) return { kind: "failed", message: result?.error?.message ?? result?.value?.error ?? "unknown" };
 			return { kind: "requested" };
 		}
 
@@ -392,6 +393,9 @@ window.__ModuleLoader__.load({
 				"blackboard.unavailable": "Blackboard unavailable for this session.",
 				"blackboard.parentBoard": "Showing the parent conversation's board.",
 				"blackboard.retry": "Retry",
+				"blackboard.unconfirmed": "Result unconfirmed. Check the current entry before acting again.",
+				"blackboard.pending": "This operation is still pending.",
+				"blackboard.stale": "Refresh unavailable. Showing previous results.",
 				"blackboard.empty": "The board is empty.",
 				"blackboard.emptyDesc": "Findings agents write to this session's board appear here.",
 				"blackboard.noMatch": "No entries match.",
@@ -463,6 +467,9 @@ window.__ModuleLoader__.load({
 				"blackboard.unavailable": "此会话的黑板不可用。",
 				"blackboard.parentBoard": "正在显示父会话的黑板。",
 				"blackboard.retry": "重试",
+				"blackboard.unconfirmed": "操作结果待确认，请先核对当前条目。",
+				"blackboard.pending": "操作尚未完成，请稍候。",
+				"blackboard.stale": "暂时无法刷新，显示上次读取的结果。",
 				"blackboard.empty": "黑板为空。",
 				"blackboard.emptyDesc": "Agent 写入本会话黑板的发现会出现在这里。",
 				"blackboard.noMatch": "没有匹配的条目。",

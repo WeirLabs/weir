@@ -455,7 +455,7 @@ window.__ModuleLoader__.load({
 		function StatePanel(props) {
 			const hue = props.color ?? MUTED;
 			return react_jsx_runtime.jsxs("div", {
-				style: S.state.wrap,
+				style: S.state.wrap, role: "status",
 				children: [
 					react_jsx_runtime.jsx("span", { style: S.state.icon(hue), children: react_jsx_runtime.jsx(Icon, { name: props.icon ?? "info", size: 17 }) }),
 					react_jsx_runtime.jsx("div", { style: S.state.title, children: props.title }),
@@ -463,6 +463,53 @@ window.__ModuleLoader__.load({
 					props.action ?? null
 				]
 			});
+		}
+		// The gateway has no cancellation acknowledgement. Keep physical slots until
+		// settlement, even across remounts. Only live observers retain callbacks.
+		const carriers = new WeakMap();
+		function flightsFor(call) {
+			if (!carriers.has(call)) carriers.set(call, { reads: new Map(), writes: new Map(), panels: new Map() });
+			return carriers.get(call);
+		}
+		function observe(view, id, run, publish, { fresh, grant } = {}) {
+			if (!view.active) return;
+			const flights = view.flights.reads;
+			let flight = flights.get(id);
+			const waiting = !!flight;
+			if (!flight) {
+				if (flights.size >= 32) return publish(null);
+				flight = { listeners: new Map(), owner: grant ? view : null, key: grant };
+				flights.set(id, flight);
+				const finish = result => {
+					flights.delete(id);
+					for (const listener of flight.listeners.values()) {
+						clearTimeout(listener.timer);
+						listener.finish(result);
+					}
+				};
+				try { Promise.resolve(run()).then(finish, () => finish(null)); }
+				catch { queueMicrotask(() => finish(null)); }
+			} else if (grant && flight.owner !== view) {
+				// Never transfer a grant from a previous visibility epoch.
+				return publish(null);
+			}
+			const previous = flight.listeners.get(view);
+			if (previous && !grant && !fresh) return;
+			const retry = () => observe(view, id, run, publish);
+			const listener = previous ?? {};
+			// A manual action supersedes a watch. Reopened or invalidated reads
+			// instead wait for the old slot to drain before one fresh read.
+			listener.finish = waiting && !grant ? retry : publish;
+			listener.publish = publish;
+			listener.retry = retry;
+			if (!previous) listener.timer = setTimeout(() => {
+				if (grant) {
+					flight.owner = null;
+					flight.listeners.delete(view);
+				} else listener.finish = listener.retry;
+				listener.publish(null);
+			}, 10000);
+			flight.listeners.set(view, listener);
 		}
 		function BlackboardPanel(props) {
 			const model = props.model;
@@ -487,144 +534,262 @@ window.__ModuleLoader__.load({
 			const [confirmDelete, setConfirmDelete] = react.useState(null);
 			const [notice, setNotice] = react.useState(null);
 			const [nowMs, setNowMs] = react.useState(() => Date.now());
-			const [visible, setVisible] = react.useState(() => (typeof document === "undefined" ? true : document.visibilityState !== "hidden"));
+			const [visibility, setVisibility] = react.useState(() => ({ shown: typeof document === "undefined" || document.visibilityState !== "hidden" }));
+			const visible = visibility.shown;
 			const [typeFilter, setTypeFilter] = react.useState("");
 			const [query, setQuery] = react.useState("");
 			const [promoting, setPromoting] = react.useState(false);
-			// The board the panel binds: null while resolveBoardSession runs, then
-			// the conversation root resolve names (a subagent session page cannot
-			// ride the gateway's agent lookup) or the browsing id itself when
-			// resolve fails — exactly the pre-resolve behavior.
-			const [boardSessionId, setBoardSessionId] = react.useState(null);
-			// Mirrors for async continuations (polls and call settles read the
-			// freshest state without stale-closure races).
-			const detailRef = react.useRef(null);
-			detailRef.current = detail;
+			const { callBoard, sessionId } = props;
+			const owner = react.useMemo(() => ({ flights: flightsFor(callBoard) }), [callBoard, sessionId]);
+			const [binding, bind] = react.useState(null);
+			const boardSessionId = binding?.owner === owner ? binding.id : null;
+			const channel = binding?.owner === owner ? binding.channel : null;
+			const view = react.useMemo(() => ({ flights: owner.flights, deliveries: new Set() }), [owner, visibility]);
 			const watchRef = react.useRef(null);
 			watchRef.current = watch;
-			// The channel keys on the RESOLVED board session, never the browsing
-			// id: while resolution runs it does not exist, and every list/poll/
-			// detail effect below gates on it being non-null.
-			const channel = react.useMemo(
-				() => (boardSessionId === null ? null : model.createBlackboardChannel(props.callBoard, boardSessionId)),
-				[props.callBoard, boardSessionId],
-			);
-			const refreshList = () => {
-				if (channel === null) return Promise.resolve();
-				return channel.list().then((result) => {
-					setBoard(model.listOutcomeOf(result));
+			const resolve = () => observe(view, JSON.stringify([sessionId, "resolve"]),
+				() => model.resolveBoardSession(callBoard, sessionId), result => {
+					if (!result) return setBoard({ kind: "failed" });
+					const id = result.ok ? result.sessionId : sessionId;
+					bind({ owner, id, channel: model.createBlackboardChannel(callBoard, id) });
 				});
-			};
-			const setDetailFor = (key, next) => {
-				if (detailRef.current?.key === key) setDetail(next);
-			};
-			const loadDetail = (key) => {
-				if (channel === null) return;
-				// Record the request synchronously: a fast-settling read must not
-				// be dropped by the setDetailFor guard before the next render
-				// re-mirrors the ref.
-				detailRef.current = { key, phase: "loading" };
-				setDetail(detailRef.current);
-				channel.read([key]).then((result) => {
-					const outcome = model.readOutcomeOf(result, [key]);
-					if (outcome.kind !== "ok") {
-						setDetailFor(key, { key, phase: "failed", message: outcome.message });
-						return;
+			const refreshList = (fresh = false) => {
+				if (!channel) return resolve();
+				let reconcile;
+				observe(view, JSON.stringify([boardSessionId, "list"]), () => {
+					reconcile = [];
+					for (const [id, item] of owner.flights.writes) {
+						if (item.boardSessionId === boardSessionId && item.uncertain && item.key !== null) reconcile.push([id, item]);
 					}
-					const entry = outcome.entries.find((candidate) => candidate.key === key);
-					setDetailFor(key, entry ? { key, phase: "ok", entry } : { key, phase: "gone" });
-				});
+					return channel.list();
+				},
+					result => {
+						const next = model.listOutcomeOf(result);
+						if (next.kind === "ok") {
+							for (const [id, record] of reconcile) {
+								if (owner.flights.writes.get(id) !== record) continue;
+								owner.flights.writes.delete(id);
+							}
+						}
+						setBoard(current => next.kind === "failed" && current?.kind === "ok"
+							? { ...current, stale: true } : next);
+					}, { fresh: fresh === true });
 			};
-			const openDetail = (key) => {
+			const loadDetail = (key, fresh = false) => {
+				if (!channel || !view.active) return;
+				view.detail = key;
+				setDetail({ key, phase: "loading", entry: board?.rows?.find(row => row.key === key) });
+				observe(view, JSON.stringify([boardSessionId, "read", key]), () => channel.read([key]), result => {
+					if (view.detail !== key) return;
+					const outcome = model.readOutcomeOf(result, [key]);
+					if (outcome.kind !== "ok") return setDetail({ key, phase: "failed", message: outcome.message });
+					const entry = outcome.entries.find(candidate => candidate.key === key);
+					setDetail(entry ? { key, phase: "ok", entry } : { key, phase: "gone" });
+				}, { fresh });
+			};
+			const openDetail = key => {
+				cancelIntent();
 				setRoute({ name: "detail", key });
-				loadDetail(key);
+				loadDetail(key, true);
 			};
-			// Root resolution precedes the channel: a subagent session page cannot
-			// pass the gateway's agent lookup, so the panel first asks resolve for
-			// the conversation root and binds THAT board; a failed resolve keeps
-			// the browsing id (the pre-resolve behavior). While the answer is
-			// pending the board resets to the loading state; the alive flag drops
-			// a superseded answer after a session switch.
+			const layout = react.useLayoutEffect ?? react.useEffect;
+			layout(() => {
+				bind(null); setBoard(null);
+				setRoute({ name: "list" });
+				setDetail(null); setEditor(null); setHeld(null); setWatch(null);
+				setContention(null); setConfirmDelete(null); setNotice(null);
+				setTypeFilter(""); setQuery(""); setPromoting(false);
+			}, [owner]);
+			layout(() => {
+				const stop = () => {
+					view.active = false;
+					for (const delivery of view.deliveries) {
+						clearTimeout(delivery.timer);
+						delivery.accept = null;
+					}
+					view.deliveries.clear();
+					for (const flight of view.flights.reads.values()) {
+						clearTimeout(flight.listeners.get(view)?.timer);
+						flight.listeners.delete(view);
+						if (flight.owner === view) flight.owner = null;
+					}
+				};
+				const onVisibility = () => {
+					const shown = document.visibilityState !== "hidden";
+					if (!shown) {
+						for (const delivery of view.deliveries) delivery.waiting();
+						stop();
+						setWatch(null); setConfirmDelete(null);
+						setEditor(current => current?.phase === "applying" ? (current.draft ? { ...current, phase: "editing" } : null) : current);
+						if (view.opening) setRoute({ name: "detail", key: view.opening });
+					}
+					setNowMs(Date.now());
+					setVisibility({ shown });
+				};
+				view.active = visible;
+				if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility);
+				return () => {
+					stop();
+					if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility);
+				};
+			}, [view]);
 			react.useEffect(() => {
-				let alive = true;
-				setBoardSessionId(null);
-				setBoard(null);
-				model.resolveBoardSession(props.callBoard, props.sessionId).then((result) => {
-					if (!alive) return;
-					setBoardSessionId(result.ok === true ? result.sessionId : props.sessionId);
-				});
-				return () => { alive = false; };
-			}, [props.callBoard, props.sessionId]);
-			// Initial listing + (re)bind: runs once the resolved channel exists
-			// and again whenever the answer swapped it.
+				if (!visible) return;
+				const { panels } = owner.flights;
+				const refresh = () => refreshList(true);
+				if (!panels.has(boardSessionId)) panels.set(boardSessionId, new Set());
+				panels.get(boardSessionId).add(refresh);
+				refreshList();
+				if (channel && route.name === "detail" && detail?.phase === "loading") loadDetail(route.key);
+				return () => {
+					const current = panels.get(boardSessionId);
+					current.delete(refresh);
+					if (!current.size) panels.delete(boardSessionId);
+				};
+			}, [view, channel]);
 			react.useEffect(() => {
-				if (channel === null) return undefined;
-				let alive = true;
-				channel.list().then((result) => {
-					if (alive) setBoard(model.listOutcomeOf(result));
-				});
-				return () => { alive = false; };
-			}, [channel]);
-			// Page visibility: polls pause while hidden (no server push in this
-			// slice — the interval is the only refresh channel).
-			react.useEffect(() => {
-				if (typeof document === "undefined") return undefined;
-				const onVisibility = () => setVisible(document.visibilityState !== "hidden");
-				document.addEventListener("visibilitychange", onVisibility);
-				return () => document.removeEventListener("visibilitychange", onVisibility);
-			}, []);
-			react.useEffect(() => {
-				if (!visible || !(pollMs > 0) || channel === null) return undefined;
+				if (!visible || !(pollMs > 0) || !channel) return;
 				const timer = setInterval(refreshList, pollMs);
 				return () => clearInterval(timer);
-			}, [visible, pollMs, channel]);
-			// The contention watch: poll apply until the key frees (an acquired
-			// flip means THIS session now holds the authority — the one-shot
-			// subscription's client-side half).
+			}, [view, pollMs, channel]);
+			const cancelIntent = (keepKey = null) => {
+				for (const flight of view.flights.reads.values()) {
+					if (flight.owner !== view || flight.key === keepKey) continue;
+					clearTimeout(flight.listeners.get(view)?.timer);
+					flight.listeners.delete(view);
+					flight.owner = null;
+				}
+				view.intent = null;
+				view.target = {};
+				view.opening = null;
+				watchRef.current = null;
+				setWatch(null);
+				setContention(null);
+				setConfirmDelete(null);
+				setHeld(null);
+				setNotice(null);
+			};
+			const acquire = (key, accept, polling = false) => {
+				if (!channel || !view.active) return;
+				if (polling && view.intent) return;
+				if (!polling) cancelIntent(key);
+				if (blocked(key)) return accept({ kind: "failed", message: pending });
+				if (!polling && watch?.phase === "released" && held?.key === key && held.expiresAt > Date.now()) {
+					setHeld(held);
+					return accept({ kind: "acquired", expiresAt: held.expiresAt });
+				}
+				const intent = view.intent = {};
+				observe(view, JSON.stringify([boardSessionId, "apply", key]), () => channel.apply(key), result => {
+					if (view.intent !== intent) return;
+					view.intent = null;
+					const outcome = result ? model.applyOutcomeOf(result) : { kind: "failed", message: unknown };
+					if (outcome.kind === "acquired") {
+						const now = Date.now();
+						if (!outcome.token || outcome.expiresAt <= now) return accept({ kind: "failed", message: t("blackboard.tokenExpiredShort", "write authority expired") });
+						setNowMs(now);
+						setHeld({ key, expiresAt: outcome.expiresAt });
+					}
+					accept(outcome);
+				}, { grant: key });
+			};
 			react.useEffect(() => {
-				if (!visible || watch?.phase !== "watching" || !(watchMs > 0) || channel === null) return undefined;
+				if (!visible || watch?.phase !== "watching" || !(watchMs > 0) || !channel) return;
 				const timer = setInterval(() => {
-					channel.apply(watch.key).then((result) => {
-						const next = model.watchAfterPoll(watchRef.current, model.applyOutcomeOf(result));
-						if (next === watchRef.current) return;
+					if (watchRef.current !== watch) return;
+					acquire(watch.key, outcome => {
+						const next = model.watchAfterPoll(watch, outcome);
+						watchRef.current = next;
 						setWatch(next);
-						if (next?.phase === "released") {
-							setHeld({ key: next.key, expiresAt: next.expiresAt });
+						if (next.phase === "released") {
+							setEditor(current => current && { ...current, contended: null });
 							setNotice({ tone: "ok", text: t("blackboard.released", "Key free — you hold the write authority.") });
-						} else if (next?.phase === "failed") {
-							setNotice({ tone: "danger", text: next.message });
-						}
-					});
+						} else if (next.phase === "failed") setNotice({ tone: "danger", text: next.message });
+					}, true);
 				}, watchMs);
 				return () => clearInterval(timer);
-			}, [visible, watch?.phase, watch?.key, watchMs]);
+			}, [view, channel, watch, watchMs]);
 			// The countdown clock ticks only while an authority is held or a
 			// release notice shows its expiry.
 			react.useEffect(() => {
-				if (held === null && watch?.phase !== "released") return undefined;
+				if (!visible || held === null) return undefined;
 				const timer = setInterval(() => setNowMs(Date.now()), 1000);
 				return () => clearInterval(timer);
-			}, [held !== null, watch?.phase]);
+			}, [held !== null, visible]);
 			// A countdown that reaches zero drops the held authority (the kernel
 			// already released it) and says so — the next save would be refused.
 			react.useEffect(() => {
 				if (held !== null && model.tokenCountdownOf(held.expiresAt, nowMs).phase === "expired") {
 					setHeld(null);
+					setWatch(null); setContention(null); setConfirmDelete(null);
 					setNotice({ tone: "warn", text: t("blackboard.tokenExpired", "Write authority expired — re-acquire before saving.") });
 				}
 			}, [nowMs, held]);
 			// Poll staleness: the open detail re-reads on a content or lineage change
 			// and degrades to gone when its key disappeared from the listing.
 			react.useEffect(() => {
-				if (board?.kind !== "ok" || detail?.phase !== "ok") return;
+				if (board?.kind !== "ok" || board.stale || !detail || route.name !== "detail" || detail.phase === "gone") return;
 				if (!board.rows.some((row) => row.key === detail.key)) {
+					view.detail = null;
+					cancelIntent();
 					setDetail({ key: detail.key, phase: "gone" });
 					return;
 				}
-				if (model.detailNeedsReread(detail.entry, board.rows)) loadDetail(detail.key);
+				if (model.detailNeedsReread(detail.entry, board.rows)) loadDetail(detail.key, true);
 			}, [board]);
+			if (binding && binding.owner !== owner) return react_jsx_runtime.jsx("div", { role: "status", children: t("blackboard.loading", "Loading the board…") });
 			// ---- edit flow (2.4): apply → write/remove, never a bypass ----
+			const pending = t("blackboard.pending", "This operation is still pending.");
+			const unknown = t("blackboard.unconfirmed", "Result unconfirmed. Check the current entry before acting again.");
+			const writes = owner.flights.writes;
+			const mutationId = key => JSON.stringify([boardSessionId, key]);
+			const blocked = key => writes.has(mutationId(key));
+			// Delivery is not cancellable. Never borrow a late receipt for a
+			// different route, or re-run a write to recover a missing receipt.
+			const deliver = (key, run, accept, write = false) => {
+				if (!view.active || blocked(key)) return;
+				if (writes.size >= 32) return accept({ ok: true, value: { ok: false, error: pending } });
+				const id = mutationId(key);
+				const record = { boardSessionId, key, write };
+				writes.set(id, record);
+				const target = view.target;
+				const waiting = () => {
+					if (view.active && key === null) setPromoting(false);
+					if (view.active && target === view.target) {
+						setNotice({ tone: "warn", text: unknown });
+						if (key !== null) {
+							setHeld(null); setConfirmDelete(null);
+							setEditor(current => current?.phase === "saving" ? { ...current, phase: "editing", uncertain: key } : current);
+						}
+					}
+				};
+				record.waiting = waiting;
+				record.timer = setTimeout(() => { waiting(); record.accept = null; }, 10000);
+				record.accept = accept;
+				view.deliveries.add(record);
+				const finish = result => {
+					clearTimeout(record.timer);
+					view.deliveries.delete(record);
+					const receipt = result?.ok === true && (
+						(result.value?.ok === false && typeof result.value.error === "string") ||
+						(result.value?.ok === true && (!record.write || Number.isSafeInteger(result.value.revision)))
+					);
+					if (receipt) writes.delete(id);
+					else {
+						record.uncertain = true;
+						waiting();
+					}
+					if (view.active && key === null) setPromoting(false);
+					if (view.active && target === view.target && receipt) record.accept?.(result);
+					delete record.accept;
+					delete record.waiting;
+					delete record.timer;
+					for (const refresh of owner.flights.panels.get(boardSessionId) ?? []) refresh();
+				};
+				try { Promise.resolve(run()).then(finish, () => finish(null)); }
+				catch { finish(null); }
+			};
 			const startCreate = () => {
+				cancelIntent();
 				setNotice(null);
 				setEditor({ mode: "create", draft: model.emptyEditorDraft(), phase: "editing", error: null, contended: null, showErrors: false });
 				setRoute({ name: "editor", mode: "create" });
@@ -638,11 +803,9 @@ window.__ModuleLoader__.load({
 				setNotice(null);
 				setEditor({ mode: "update", key: entry.key, draft: null, phase: "applying", error: null, contended: null, showErrors: false });
 				setRoute({ name: "editor", mode: "update" });
-				channel.apply(entry.key).then((result) => {
-					const outcome = model.applyOutcomeOf(result);
+				acquire(entry.key, (outcome) => {
+					view.opening = null;
 					if (outcome.kind === "acquired") {
-						setHeld({ key: entry.key, expiresAt: outcome.expiresAt });
-						setWatch((current) => (current?.key === entry.key ? null : current));
 						setEditor({ mode: "update", key: entry.key, draft: model.editorDraftFromEntry(entry), phase: "editing", error: null, contended: null, showErrors: false });
 						return;
 					}
@@ -652,14 +815,15 @@ window.__ModuleLoader__.load({
 					else if (outcome.kind === "contended") setContention({ key: entry.key, holder: outcome.holder });
 					else setNotice({ tone: "danger", text: outcome.message });
 				});
+				if (view.intent) view.opening = entry.key;
 			};
 			// ---- promotion request (3.1): the button pushes the evaluation brief into the main agent ----
 			const requestPromotionNow = () => {
 				if (channel === null) return;
-				if (promoting) return;
+				if (blocked(null)) return setNotice({ tone: "warn", text: unknown });
 				setNotice(null);
 				setPromoting(true);
-				channel.requestPromotion().then((result) => {
+				deliver(null, channel.requestPromotion, (result) => {
 					setPromoting(false);
 					const outcome = model.promotionOutcomeOf(result);
 					if (outcome.kind === "requested") {
@@ -667,7 +831,6 @@ window.__ModuleLoader__.load({
 					} else {
 						setNotice({ tone: "danger", text: outcome.message });
 					}
-					refreshList();
 				});
 			};
 			const reacquire = () => {
@@ -675,11 +838,8 @@ window.__ModuleLoader__.load({
 				if (editor?.mode !== "update") return;
 				const key = editor.key;
 				setEditor({ ...editor, phase: "applying", error: null, contended: null });
-				channel.apply(key).then((result) => {
-					const outcome = model.applyOutcomeOf(result);
+				acquire(key, (outcome) => {
 					if (outcome.kind === "acquired") {
-						setHeld({ key, expiresAt: outcome.expiresAt });
-						setWatch((current) => (current?.key === key ? null : current));
 						setEditor((current) => (current ? { ...current, phase: "editing", error: null, contended: null } : current));
 						return;
 					}
@@ -698,9 +858,11 @@ window.__ModuleLoader__.load({
 				}
 				const mode = editor.mode;
 				const payload = model.editorWritePayload(editor.draft);
+				if (blocked(payload.key) || editor.uncertain === payload.key || !view.active) return;
+				if (mode === "update" && (held?.key !== payload.key || held.expiresAt <= Date.now())) return;
 				const writeNow = () => {
 					setEditor((current) => (current ? { ...current, phase: "saving", error: null, contended: null } : current));
-					channel.write(payload).then((result) => {
+					deliver(payload.key, () => channel.write(payload), (result) => {
 						const outcome = model.writeOutcomeOf(result);
 						if (outcome.kind === "saved") {
 							// The one-shot authority is consumed by the write.
@@ -713,23 +875,20 @@ window.__ModuleLoader__.load({
 									? t("blackboard.created", "Entry created.")
 									: t("blackboard.saved", "Saved (revision {n}).").replace("{n}", String(outcome.revision))
 							});
-							if (mode === "update") openDetail(payload.key);
+							if (mode === "update") { setRoute({ name: "detail", key: payload.key }); loadDetail(payload.key, true); }
 							else setRoute({ name: "list" });
 							props.onBoardChanged?.();
-							refreshList();
 							return;
 						}
 						setEditor((current) => (current ? { ...current, phase: "editing", error: outcome.message, contended: null } : current));
-					});
+					}, true);
 				};
 				if (mode === "create") {
 					// Create goes through the same arbitration: acquire first;
 					// contention surfaces inline with the watch offer.
 					setEditor({ ...editor, phase: "applying", error: null, contended: null });
-					channel.apply(payload.key).then((result) => {
-						const outcome = model.applyOutcomeOf(result);
+					acquire(payload.key, (outcome) => {
 						if (outcome.kind === "acquired") {
-							setHeld({ key: payload.key, expiresAt: outcome.expiresAt });
 							writeNow();
 							return;
 						}
@@ -744,12 +903,8 @@ window.__ModuleLoader__.load({
 			const startDelete = (key) => {
 				if (channel === null) return;
 				setNotice(null);
-				setConfirmDelete({ key, phase: "applying", error: null });
-				channel.apply(key).then((result) => {
-					const outcome = model.applyOutcomeOf(result);
+				acquire(key, (outcome) => {
 					if (outcome.kind === "acquired") {
-						setHeld({ key, expiresAt: outcome.expiresAt });
-						setWatch((current) => (current?.key === key ? null : current));
 						setConfirmDelete({ key, phase: "confirm", error: null });
 						return;
 					}
@@ -758,13 +913,15 @@ window.__ModuleLoader__.load({
 					else if (outcome.kind === "contended") setContention({ key, holder: outcome.holder });
 					else setNotice({ tone: "danger", text: outcome.message });
 				});
+				if (view.intent) setConfirmDelete({ key, phase: "applying", error: null });
 			};
 			const confirmDeleteNow = () => {
 				if (channel === null) return;
 				if (confirmDelete?.phase !== "confirm") return;
 				const key = confirmDelete.key;
+				if (held?.key !== key || held.expiresAt <= Date.now() || blocked(key)) return;
 				setConfirmDelete({ key, phase: "removing", error: null });
-				channel.remove(key).then((result) => {
+				deliver(key, () => channel.remove(key), (result) => {
 					const outcome = model.removeOutcomeOf(result);
 					if (outcome.kind === "removed") {
 						setHeld(null);
@@ -774,7 +931,6 @@ window.__ModuleLoader__.load({
 						setRoute({ name: "list" });
 						setNotice({ tone: "ok", text: t("blackboard.deleted", "Entry deleted.") });
 						props.onBoardChanged?.();
-						refreshList();
 						return;
 					}
 					setConfirmDelete((current) => (current ? { ...current, phase: "confirm", error: outcome.message } : current));
@@ -814,6 +970,8 @@ window.__ModuleLoader__.load({
 			const header = react_jsx_runtime.jsxs("div", { style: S.header.row, children: [
 				route.name !== "list"
 					? iconButton("back", t("blackboard.back", "Back"), () => {
+						cancelIntent();
+						setEditor(null);
 						if (route.name === "editor" && editor?.mode === "update") setRoute({ name: "detail", key: editor.key });
 						else setRoute({ name: "list" });
 					})
@@ -993,7 +1151,7 @@ window.__ModuleLoader__.load({
 							style: S.header.iconButton,
 							...ring,
 							...hover(HOVER_BG, "none"),
-							onClick: () => setContention(null),
+							onClick: () => cancelIntent(),
 							"aria-label": t("blackboard.dismiss", "Dismiss"),
 							children: react_jsx_runtime.jsx(Icon, { name: "x", size: 11 })
 						})
@@ -1056,7 +1214,7 @@ window.__ModuleLoader__.load({
 											style: S.button.ghost,
 											...ring,
 											...hover(HOVER_BG, "none"),
-											onClick: () => setConfirmDelete(null),
+											onClick: () => cancelIntent(),
 											children: t("blackboard.cancel", "Cancel")
 										}),
 										confirmDelete.error !== null && confirmDelete.error !== undefined
@@ -1122,6 +1280,7 @@ window.__ModuleLoader__.load({
 						const draft = editor.draft;
 						const errors = editor.showErrors ? model.editorErrorsOf(draft) : {};
 						const busy = editor.phase === "saving" || editor.phase === "applying";
+						const unavailable = busy || blocked(draft.key.trim()) || editor.uncertain === draft.key.trim();
 						const heldHere = held !== null && held.key === (editor.mode === "update" ? editor.key : draft.key.trim()) && countdown?.phase === "held";
 						const fieldError = (code) => {
 							if (code === "self") return t("blackboard.formSupersedesSelf", "An entry cannot supersede itself.");
@@ -1139,7 +1298,13 @@ window.__ModuleLoader__.load({
 									"aria-label": t(labelKey, label),
 									"aria-invalid": errors[field] ? true : undefined,
 									...ring,
-									onChange: (event) => setEditor((current) => (current ? { ...current, draft: { ...current.draft, [field]: event.target.value } } : current))
+									onChange: event => {
+									const value = event.target.value;
+									const changed = field === "key" && value.trim() !== draft.key.trim();
+									if (changed) cancelIntent();
+									setEditor(current => current && { ...current, draft: { ...current.draft, [field]: value },
+										...(changed ? { contended: null, error: null } : {}) });
+								}
 								}),
 								errors[field] ? react_jsx_runtime.jsx("div", { style: S.form.error, children: fieldError(errors[field]) }) : null
 							]
@@ -1200,9 +1365,9 @@ window.__ModuleLoader__.load({
 								react_jsx_runtime.jsxs("div", { style: S.form.actions, children: [
 									react_jsx_runtime.jsx("button", {
 										type: "button",
-										style: busy || (editor.mode === "update" && !heldHere) ? { ...S.button.primary, ...S.button.disabled } : S.button.primary,
+										style: unavailable || (editor.mode === "update" && !heldHere) ? { ...S.button.primary, ...S.button.disabled } : S.button.primary,
 										...ring,
-										disabled: busy || (editor.mode === "update" && !heldHere),
+										disabled: unavailable || (editor.mode === "update" && !heldHere),
 										onClick: saveEditor,
 										children: editor.phase === "saving" ? t("blackboard.saving", "Saving…") : editor.phase === "applying" ? t("blackboard.applying", "Acquiring…") : t("blackboard.save", "Save")
 									}),
@@ -1223,7 +1388,8 @@ window.__ModuleLoader__.load({
 										...ring,
 										...hover(HOVER_BG, "none"),
 										onClick: () => {
-											const mode = editor.mode;
+											cancelIntent();
+									const mode = editor.mode;
 											const key = editor.key;
 											setEditor(null);
 											if (mode === "update") setRoute({ name: "detail", key });
@@ -1267,8 +1433,12 @@ window.__ModuleLoader__.load({
 				header,
 				searchRow,
 				parentBoardNote,
+				board?.stale ? react_jsx_runtime.jsxs("div", { style: S.detail.banner, role: "status", children: [
+					t("blackboard.stale", "Refresh unavailable. Showing previous results."),
+					react_jsx_runtime.jsx("button", { type: "button", style: S.button.ghost, ...ring, onClick: refreshList, children: t("blackboard.retry", "Retry") })
+				] }) : null,
 				scrollBody,
-				footerChips.length > 0 ? react_jsx_runtime.jsx("div", { style: S.footer.bar, children: footerChips }) : null
+				footerChips.length > 0 ? react_jsx_runtime.jsx("div", { style: S.footer.bar, role: "status", children: footerChips }) : null
 			] });
 		}
 		exports.BlackboardPanel = BlackboardPanel;
