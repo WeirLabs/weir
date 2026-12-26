@@ -38,6 +38,7 @@ import { createWatchCoordinator } from './watch.js'
 import { AUDIT_TYPES, createAudit } from '../shared/audit.js'
 import { getSharedLeaseClient } from './singleton.js'
 import { buildLeaseView } from './view.js'
+import { adminRoutes, jsonResponse, wireAdmin } from '../shared/http-json.js'
 
 /** Plugin name (composition identity only; this row publishes no service). */
 const PLUGIN_NAME = 'weir-file-lease'
@@ -429,8 +430,6 @@ export function createFileLeasePlugin(options = {}) {
      */
     const issued = new Map()
     let disposed = false
-    /** @type {() => void} this mount's read-only view route disposer (D13) */
-    let disposeView = () => {}
 
     /** @returns {any} the `agents` service, or undefined when it is not mounted */
     function agents() {
@@ -901,49 +900,35 @@ export function createFileLeasePlugin(options = {}) {
     // `connection` is a host-plane service, so the preset realm cannot hide it.
     // Its fetch routes are process-wide (D11), which is why a second mount's
     // identical registration is tolerated below and nothing else is.
-    ctx.inject?.(['connection'], (/** @type {any} */ scope) => {
-      const fetchRegistry = scope?.connection?.fetch
-      if (!fetchRegistry?.register) return
-      const reply = (/** @type {any} */ payload, /** @type {number} */ status = 200) =>
-        new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } })
-      /** @type {(() => void) | undefined} */
-      let dispose
+    const disposeView = wireAdmin(ctx, ['connection'], (/** @type {any} */ scope) => {
+      if (!scope?.connection?.fetch?.register) return
+      const routes = adminRoutes(scope.connection, 'weir-edit-lock')
       try {
-        dispose = fetchRegistry.register({
-          path: VIEW_PATH,
-          methods: ['POST'],
-          requestBody: 'buffered',
-          fetch: async (/** @type {any} */ request) => {
-            let body
-            try {
-              body = await request.json()
-            } catch {
-              body = null
-            }
-            const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : ''
-            if (sessionId === '') {
-              return reply({ ok: false, error: { code: 'weir-edit-lock/invalid', message: 'body needs { sessionId }' } }, 400)
-            }
-            const agent = agentFor(sessionId)
-            const cwd = cwdOf(agent)
-            // A session with no live agent is its own lineage (D9), and its
-            // leases died with the process that held them (D10): the honest
-            // answer is "nothing held", never an error to act on.
-            const mineLineage = agent === undefined ? sessionId : ownerOf(agent).id
-            /** @type {any[]} */
-            let leases = []
-            try {
-              const snapshot = await client.status(cwd === undefined ? {} : { scope: cwd })
-              leases = Array.isArray(snapshot?.leases) ? snapshot.leases : []
-            } catch {
-              // An unreadable arbiter IS the degraded state (D7): answer with the
-              // same envelope so the panel reports it, and never claim "nothing
-              // held" on the strength of a failed read.
-              leases = []
-            }
-            return reply({ ok: true, value: buildLeaseView({ leases, mineLineage, cwd, arbiter: arbiterState(), now: now() }) })
-          },
-        })
+        routes.post(VIEW_PATH, async (body, signal) => {
+          const sessionId = text(body?.sessionId)
+          if (!sessionId) {
+            return jsonResponse({ ok: false, error: { code: 'weir-edit-lock/invalid', message: 'body needs { sessionId }' } }, 400)
+          }
+          const agent = agentFor(sessionId)
+          const cwd = cwdOf(agent)
+          const mineLineage = agent === undefined ? sessionId : ownerOf(agent).id
+          let snapshot
+          try {
+            snapshot = await client.status(cwd === undefined ? {} : { scope: cwd })
+          } catch {
+            // Connection health alone is never evidence of an empty snapshot.
+          }
+          signal.throwIfAborted()
+          // A cold session is its own lineage only while it remains cold.
+          if (agentFor(sessionId) !== agent || cwdOf(agent) !== cwd || (agent !== undefined && ownerOf(agent).id !== mineLineage)) {
+            return jsonResponse({ ok: false, error: { code: 'weir-edit-lock/stale', message: 'Session changed' } }, 409)
+          }
+          if (snapshot?.ok !== true || !Array.isArray(snapshot.leases)) {
+            return jsonResponse({ ok: false, error: { code: 'weir-edit-lock/unavailable', message: 'Ownership unavailable' } }, 503)
+          }
+          const value = buildLeaseView({ leases: snapshot.leases, mineLineage, cwd, arbiter: arbiterState(), now: now() })
+          return jsonResponse({ ok: true, value })
+        }, 2000)
       } catch (error) {
         // Duplicate-route tolerance (D11): the first mount in this process owns
         // this process-wide route, and the host refuses a later mount's
@@ -954,14 +939,7 @@ export function createFileLeasePlugin(options = {}) {
         if (!duplicateRouteRegistration(error)) throw error
         return
       }
-      disposeView = () => {
-        try {
-          dispose?.()
-        } catch {
-          // Already released by the injection scope's own teardown.
-        }
-      }
-      return disposeView
+      return () => routes.close()
     })
 
     // Unmount: drop this mount's tools, its listeners, its event subscription and
@@ -989,7 +967,6 @@ export function createFileLeasePlugin(options = {}) {
       } catch {
         // Already released by the injection scope's own teardown.
       }
-      disposeView = () => {}
       for (const agent of [...replyAgents]) retireReplyTool(agent)
       replyAgents.clear()
       issued.clear()
