@@ -19,6 +19,8 @@
 3. mock adapter 即严格供应商：会校验工具 schema 为 object-rooted；新工具 schema 不合规时 headless 测试直接失败，这是防线不是麻烦。
 4. 测试装置镜像了预设的 realm 隔离结构，改动 cordis 分组时必须同步镜像到测试 patch。
 
+5. **正式全量单测绝不能把 `TMPDIR` 放在仓库或车道内**：`skill-inventory`、`preset-package` 夹具会向上找到仓库 `.git`，把 `.agents/skills/shared` 和 `.dsh/skills` 写进项目。每次用仓库外新建的短路径隔离 HOME、DSH_HOME、DSH_AGENTS_HOME、TMPDIR、profile 和租约端点。仅集成装置的 `WEIR_IT_ROOT` 自身可按规定使用仓库内新目录。依赖预先装好，捆绑 pnpm 加 `--config.verify-deps-before-run=false`，避免切换 HOME 触发重装。
+
 ## 3. 命令速查
 
 ```sh
@@ -37,6 +39,23 @@ node --test scripts/*.test.mjs           # 根目录脚本单测
 ```sh
 node --test --test-reporter=spec "test/**/*.test.js" > /tmp/unit.log 2>&1 && tail -5 /tmp/unit.log
 ```
+
+### 宿主防阻塞守卫
+
+仓库根执行，先按开发说明取得捆绑 Node 所在目录和 pnpm 脚本绝对路径（下例 `NODE_BIN` 和 `PNPM_MJS`），再在独立 shell 设置隔离环境：
+
+```sh
+t=$(mktemp -d /tmp/weir.XXXXXX) || exit 1
+export HOME="$t" TMPDIR="$t" DSH_HOME="$t/d" DSH_AGENTS_HOME="$t/a" DSH_PROFILE_DIR="$t/p"
+export WEIR_EDITLOCKD_SOCKET="$t/l" PATH="$NODE_BIN:$PATH"
+run() { node "$PNPM_MJS" --config.verify-deps-before-run=false --filter weir-harness "$@"; }
+run exec node --test test/host-blocking.test.js
+run run check
+run test
+run exec node scripts/check-host-blocking.js --strict
+```
+
+`test` 自动包含正反例与默认 CLI；`check` 仍只做类型检查。默认 CLI 对新增和 `stale`（未消费的旧项）均退出 1；`--strict` 不读基线，逐条打印文件、当前行和行为键，有命中就退出 1。严格模式在迁移期预计非零，不等于每项都已证实阻塞。按[开发说明 §3.12](development.md#312-宿主防阻塞边界)从注册入口核实调用者和执行进程，修复后从 `test/fixtures/host-blocking.json` 只删除对应旧项并重跑；禁止整表刷新或仅移动目录消警。必要的保留项变动须附边界证据及复验用例。
 
 ### 宿主故障探针
 
