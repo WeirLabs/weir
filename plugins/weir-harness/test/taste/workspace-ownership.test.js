@@ -471,3 +471,29 @@ test('a closed database copy or JSONL restores the whole ordinary-folder group w
     if (profile === 'closed-copy') assert.deepEqual(entries.map(entry => destination.revisions({ entryId: entry.entryId })), recorded)
   }
 })
+
+test('late registry drops provisional Git ownership and counts occupied clones before matching', async t => {
+  const f = fixture(t)
+  const origin = 'https://example.test/org/project.git'
+  const a = f.dir('a', origin), b = f.dir('b', origin)
+  f.register('a', a)
+  const source = f.broker('source')
+  const entry = await source.createEntry({ entry: tuple, target: target('a') })
+  const session = f.session('root', a)
+  const headless = f.broker('destination', null)
+  await headless.importSyncOps(source.exportSyncOps({ writeFile: false }))
+  assert.deepEqual(ids(await headless.recall({}, session)), [entry.entryId])
+  await headless.close()
+
+  f.register('b', b)
+  f.register('other', f.dir('other'))
+  const broker = f.broker('destination')
+  const other = await broker.createEntry({ entry: tuple, target: target('other') })
+  const move = { ownerId: other.ownerId, workspaceId: 'b' }
+  await broker.bindWorkspace({ ...move, confirmation: broker.previewWorkspaceBinding(move).confirmation })
+  await broker.reconcileWorkspaces()
+  assert.deepEqual((await broker.listWorkspaces()).workspaces.map(w => w.ownerId), [null, other.ownerId, null])
+  f.registry.delete('b')
+  await broker.reconcileWorkspaces()
+  assert.deepEqual(ids(await broker.recall({}, session)), [entry.entryId])
+})
