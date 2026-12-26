@@ -525,3 +525,20 @@ test('concurrent root resolution shares the captured seed until the child is rea
   assert.equal(count, 1)
   assert.deepEqual((await f.kernel.entriesOf(CHILD)).map(row => row.key), ['one'])
 })
+
+test('direct admission reserves the target until the seed is visible', async t => {
+  const f = await fixture(t)
+  await f.kernel.write(SOURCE, entry(SOURCE, 'before'))
+  await f.session(CHILD, { isSeeded: true })
+  const gate = Promise.withResolvers()
+  const agent = { id: CHILD, session: { header: { id: CHILD, cwd: f.cwd, isSeeded: true } } }
+  const services = { agents: { get: () => agent }, sessionPersistence: { stat: () => gate.promise }, sessions: { flush: () => true } }
+  const host = serviceHost()
+  t.after(installForkProvenance(host.ctx(), f.runtime))
+  await host.controller.fork({ sessionId: SOURCE })
+  const ready = resolveDurableRoot({ get: name => services[name] }, agent, f.runtime)
+  const early = f.kernel.list(CHILD)
+  try { await Promise.race([early, new Promise(resolve => setTimeout(resolve, 200))]) } finally { gate.resolve(true) }
+  await ready
+  assert.deepEqual((await early).entries.map(row => row.key), ['before'])
+})

@@ -293,9 +293,13 @@ function captureSource(runtime, agent) {
 export async function resolveDurableRoot(ctx, agent, runtime, mount = undefined) {
   const resolving = runtime.resolving ??= new WeakMap()
   if (resolving.has(agent)) return resolving.get(agent)
-  const pending = resolveRoot(ctx, agent, runtime, mount, captureSource(runtime, agent))
+  const deadline = performance.now() + 5000
+  const source = captureSource(runtime, agent)
+  const capture = source ? runtime.storage.capture() : undefined
+  const pending = runtime.kernel.ordered([agent.id, source], () =>
+    resolveRoot(ctx, agent, runtime, mount, source, deadline, undefined, capture))
   resolving.set(agent, pending)
-  try { return await pending } finally { resolving.delete(agent) }
+  try { return await pending } finally { resolving.delete(agent); capture?.close() }
 }
 
 async function resolveRoot(ctx, agent, runtime, mount, source, deadline = performance.now() + 5000, check = () => {}, capture = undefined) {
