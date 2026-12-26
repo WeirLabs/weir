@@ -105,25 +105,25 @@ export function apply(ctx) {
     const deadline = Date.now() + 3000
     const wait = async predicate => {
       for (;;) {
-        const value = predicate()
+        const value = await predicate()
         if (value) return value
         if (Date.now() >= deadline) throw new Error(`Taste capture did not durably reach completed turn ${turnEndSeq}`)
         await delay(20)
       }
     }
-    const lastSeq = await wait(() => {
-      const cursor = broker.entries.getCaptureCursor(sessionId)
+    const lastSeq = await wait(async () => {
+      const cursor = await broker.entries.getCaptureCursor(sessionId)
       return cursor?.lastSeq >= turnEndSeq && cursor.lastSeq
     })
     if (countdown) {
       const result = await broker.correctCase({ caseId: countdown.caseId, note: correction })
       trace('corrected', { feedbackState: result.case.feedbackState, delivered: result.delivered, turnEndSeq })
-      if (result.delivered) await wait(() => {
+      if (result.delivered) await wait(async () => {
         const last = session.eventAt(session.seq - 1)
         return last?.seq > turnEndSeq && last.type === 'turn/end' && last.data.reason.kind === 'completed' &&
-          broker.entries.getCaptureCursor(sessionId)?.lastSeq >= last.seq
+          (await broker.entries.getCaptureCursor(sessionId))?.lastSeq >= last.seq
       })
-      await wait(() => JSON.stringify(broker.getEntry({ entryId: countdown.citedEntryIds[0] }).pendingSuggestions).includes(exception))
+      await wait(async () => JSON.stringify((await broker.getEntry({ entryId: countdown.citedEntryIds[0] })).pendingSuggestions).includes(exception))
     }
     trace('capture-durable', { lastSeq, turnEndSeq })
   }

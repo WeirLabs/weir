@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { statSync } from 'node:fs'
+import { lstatSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { canonicalWorkspace } from '../store/repo-key.js'
@@ -67,10 +67,10 @@ function collect(db, version) {
   return entries
 }
 
-function readLegacy(dbPath) {
+export function readLegacy(dbPath) {
   let db
   try {
-    if (!statSync(dbPath).isFile()) return unavailable('LEGACY_UNREADABLE', 'The legacy Decision database is not a regular file.')
+    if (!lstatSync(dbPath).isFile()) return unavailable('LEGACY_UNREADABLE', 'The legacy Decision database is not a regular file.')
     db = new DatabaseSync(dbPath, { readOnly: true })
     db.exec('PRAGMA busy_timeout=3000; PRAGMA trusted_schema=OFF; BEGIN')
     const schemaVersion = Number(db.prepare('PRAGMA user_version').get().user_version)

@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { TasteBroker } from '../../src/taste/broker.js'
 import { openTasteDatabase } from '../../src/taste/store/db.js'
 import { TasteEntriesStore } from '../../src/taste/store/entries.js'
 import { exportJsonBackup } from '../../src/taste/store/export.js'
@@ -74,4 +75,20 @@ test('failed SQLite owner migration rolls back schema and original data', t => {
     assert.equal(db.prepare('SELECT snapshot_json FROM taste_revisions').get().snapshot_json, '{invalid')
     assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name='taste_owners'").get(), undefined)
   } finally { db.close() }
+})
+test('an inconclusive legacy remote stays unbound and can match after repair', async t => {
+  const home = setup(t), path = join(home, 'clone')
+  mkdirSync(join(path, '.git'), { recursive: true })
+  const row = { id: 'clone', path, title: 'Project', sessionIds: [] }
+  const broker = new TasteBroker({ profileContext: { home, name: 'migration' },
+    workspaceRegistry: { list: () => [row], get: () => row } })
+  t.after(() => broker.close())
+  const file = broker.databasePath()
+  mkdirSync(join(file, '..'), { recursive: true })
+  writeLegacyTaste(file, { repoKey: ambiguousOwner, bindings: [[path, ambiguousOwner, 'Project']] })
+  await broker.reconcileWorkspaces()
+  assert.equal((await broker.listWorkspaces()).workspaces[0].ownerId, null)
+  writeFileSync(join(path, '.git', 'config'), `[remote "origin"]\nurl=https://${origin}.git\n`)
+  await broker.reconcileWorkspaces()
+  assert.equal((await broker.listWorkspaces()).workspaces[0].ownerId, ambiguousOwner)
 })

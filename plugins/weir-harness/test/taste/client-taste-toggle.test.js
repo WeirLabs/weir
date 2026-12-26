@@ -36,6 +36,7 @@ async function mountToggle(t, { defaultEnabled = true, language = 'zh', initialS
     config: () => ({ tasteAutoAnswerDefault: defaultEnabled }),
     sessionQuery: { traceSession: async id => lineages.get(id) ?? null },
   })
+  const pendingRpc = new Set()
   const service = createTasteRemoteService({ broker: () => broker })
   const calls = []
   const busListeners = new Set()
@@ -54,7 +55,9 @@ async function mountToggle(t, { defaultEnabled = true, language = 'zh', initialS
           const override = await rpcOverride(name, args)
           if (override !== undefined) return override
         }
-        return { ok: true, value: await service[name](args) }
+        const request = service[name](args)
+        pendingRpc.add(request)
+        try { return { ok: true, value: await request } } finally { pendingRpc.delete(request) }
       },
     },
   }
@@ -111,7 +114,11 @@ async function mountToggle(t, { defaultEnabled = true, language = 'zh', initialS
   const settle = async (nextProps) => {
     render(nextProps)
     await new Promise(resolve => setImmediate(resolve))
+    await Promise.all([...pendingRpc])
+    await new Promise(resolve => setImmediate(resolve))
     render()
+    await new Promise(resolve => setImmediate(resolve))
+    await Promise.all([...pendingRpc])
     await new Promise(resolve => setImmediate(resolve))
     return render()
   }

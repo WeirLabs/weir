@@ -81,10 +81,10 @@ export async function runIsolatedDesktop({ locale = 'zh-CN', seed, exercise, vis
       writeFileSync(join(profile, 'visual-notices.mjs'), `
 export const name = 'taste-visual-notices'
 export const inject = ['weirTasteBroker']
-export function apply(ctx) {
+export async function apply(ctx) {
   if (process.env.DSH_HOME !== ${JSON.stringify(home)}) throw Error('Unexpected visual fixture home')
   const broker = ctx.get('weirTasteBroker')
-  const trials = broker.listEntries({ status: 'trial' })
+  const trials = await broker.listEntries({ status: 'trial' })
   if (trials.length !== ${visualTrials}) throw Error('Unexpected visual fixture trials')
   for (const entry of trials.slice(0, 3)) {
     broker.notifications.record({ kind: 'trial_created', entryId: entry.entryId, summary: entry.prefer })
@@ -112,11 +112,12 @@ export function apply(ctx) {
       if (seed) return await seed({ broker, workspaceId, visualTrials })
       const scope = { scope: 'workspace', workspaceId }
       const target = broker.workspaces.selection(scope)
-      const ownerId = await broker.entries.database.write(db => broker.workspaces.saveTarget(db, target).ownerId)
+      let ownerId
       for (const [fixture, status] of [[trial, 'trial'], [withdraw, 'trial'], [candidate, 'candidate'], [locked, 'active']]) {
         const entry = await broker.entries.create({ when: '编写项目验收和交接说明时', prefer: fixture.prefer,
           over: '按事项出现的时间顺序摘要', because: '便于团队独立复核结果', status, categories: ['writing'],
-          actor: fixture === locked ? 'user' : 'auto_extract', reinforcements: 1 })
+          actor: fixture === locked ? 'user' : 'auto_extract', reinforcements: 1 }, { target })
+        ownerId = entry.ownerId
         if (fixture === locked) {
           for (const text of [locked.exception, locked.other]) await broker.entries.update(entry.entryId, { addExceptions: [text] }, { actor: 'auto_refine' })
         }
@@ -285,8 +286,8 @@ export function apply(ctx) {
   async function verifyPersistedReview() {
     const broker = new TasteBroker({ profileContext: { name: 'desktop', home } })
     try {
-      const entries = new Map(broker.entries.list().map(entry => [entry.prefer, entry]))
-      const suppressed = broker.entries.listSuppressions()
+      const entries = new Map((await broker.entries.list()).map(entry => [entry.prefer, entry]))
+      const suppressed = await broker.entries.listSuppressions()
       const kept = entries.get(trial.prefer)
       const rejected = entries.get(withdraw.prefer)
       const merged = entries.get(locked.prefer)

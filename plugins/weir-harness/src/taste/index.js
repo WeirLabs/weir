@@ -43,11 +43,11 @@ export function apply(ctx) {
       taste?.observeSessionEvent?.(session, event)
     }
   })
-  ctx.on('agent/created', async ({ agent, source }) => {
+  ctx.on('agent/created', ({ agent, source }) => {
     const header = agent?.session?.header
     if (source !== 'startup' || !header || header.isSeeded || header.parentSession || header.origin === 'subagent' || isDelegatedChild({ agent })) return
-    try { await broker()?.initSessionAutoAnswerDefault(agent.session) } catch {
+    void broker()?.initSessionAutoAnswerDefault(agent.session).catch(() => {
       ctx.logger?.warn?.('weir taste: could not initialize automatic answers for the session.')
-    }
+    })
   })
 }

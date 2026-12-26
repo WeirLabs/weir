@@ -67,6 +67,7 @@ async function mountCard(t, { language = 'zh', sessionId = 'root-1', callId = 'c
     profileContext: { home, name: 'test' },
     agents: { get: id => id === sessionId ? liveAgent : null },
   })
+  const pendingRpc = new Set()
   const service = createTasteRemoteService({ broker: () => broker })
   const calls = []
   const openedEntries = []
@@ -78,7 +79,9 @@ async function mountCard(t, { language = 'zh', sessionId = 'root-1', callId = 'c
         const name = method.replace(/^weirTaste\//, '')
         const args = envelope.args.args
         calls.push({ name, args, signal })
-        return { ok: true, value: await service[name](args, signal) }
+        const request = service[name](args, signal)
+        if (name !== 'waitForCase') pendingRpc.add(request)
+        try { return { ok: true, value: await request } } finally { pendingRpc.delete(request) }
       },
     },
   }
@@ -147,7 +150,11 @@ async function mountCard(t, { language = 'zh', sessionId = 'root-1', callId = 'c
   const settle = async (nextProps) => {
     render(nextProps)
     await new Promise(resolve => setImmediate(resolve))
+    await Promise.all([...pendingRpc])
+    await new Promise(resolve => setImmediate(resolve))
     render()
+    await new Promise(resolve => setImmediate(resolve))
+    await Promise.all([...pendingRpc])
     await new Promise(resolve => setImmediate(resolve))
     return render()
   }
@@ -335,7 +342,7 @@ test('Host expiry transitions card via waitForCase, and applied card supports pr
   assert.ok(promoteBtn, 'promote-trial button should appear when a trial preference was cited')
   await promoteBtn.onClick()
   tree = await h.settle()
-  assert.equal(h.broker.entries.get(trialPref.entryId).status, 'active')
+  assert.equal((await h.broker.entries.get(trialPref.entryId)).status, 'active')
   assert.match(textOf(tree), /已认可/)
 
   // Post-apply correction delivers steer to live agent and updates card state
@@ -380,6 +387,7 @@ test('cancelled receipt renders read-only without action buttons', async t => {
     minMs: 5000,
     maxMs: 8000,
   })
+  await h.broker.waitForCase({ sessionId: 'root-1', callId: 'call-cancel' }, AbortSignal.timeout(2000))
   await h.settle()
   ac.abort()
   await assert.rejects(flight, { name: 'AbortError' })

@@ -54,6 +54,7 @@ export class TasteCaptureScheduler {
   #scheduleScan(session, sessionId, throughSeq, immediate) {
     let job = this.#pending.get(sessionId)
     if (!job) {
+      if (this.#pending.size >= 64) return Promise.resolve(null)
       job = this.#job(sessionId, signal => this.#scan(job.session, sessionId, job.throughSeq, signal))
       this.#pending.set(sessionId, job)
     }
@@ -111,33 +112,30 @@ export class TasteCaptureScheduler {
   async #scan(session, sessionId, throughSeq, signal) {
     if (signal.aborted || !this.#enabled()) return null
     const store = this.broker.entries
-    const cursor = store.getCaptureCursor(sessionId)
+    const cursor = await store.getCaptureCursor(sessionId)
+    if (signal.aborted || !this.#enabled()) return null
     const fromSeq = Math.max((cursor?.lastSeq ?? -1) + 1, (this.#pausedThrough.get(session) ?? -1) + 1,
       session.inheritedEventCount ?? 0, throughSeq + 1 - MAX_SCAN_EVENTS)
     if (fromSeq > throughSeq) return null
     const events = snapshot(session, fromSeq, throughSeq)
     // The native tool result does not identify who answered. Do not learn from
     // our own proposals; manual changes use the separate grace override path.
-    const automaticCalls = new Set(events.filter(event => event.type === 'tool/call' && event.data?.name === 'ask_user_question' &&
-      event.data.callId && this.broker.autoAnswerStore.caseForCall({ rootSessionId: sessionId, callId: event.data.callId })?.state === 'applied')
-      .map(event => event.data.callId))
+    const calls = events.filter(e => e.type === 'tool/call' && e.data?.name === 'ask_user_question' && e.data.callId).map(e => e.data.callId)
+    const automaticCalls = new Set(calls.length ? await this.broker.autoAnswerStore.applied(sessionId, calls) : [])
     const humanEvents = automaticCalls.size ? events.filter(event => !automaticCalls.has(event.type === 'tool/result'
       ? event.data?.message?.toolCallId : event.type === 'tool/call' ? event.data?.callId : undefined)) : events
     const { signal: capture, retainFrom } = scanCaptureSignals(humanEvents)
     // Preserve unresolved trigger context across idle pauses and process restarts.
     const closedSeq = events.findLast(event => event.type === 'turn/end' && event.seq < retainFrom)?.seq ?? -1
     if (!capture) {
-      if (closedSeq >= fromSeq && !signal.aborted && this.#enabled()) await store.advanceCaptureCursor(sessionId, closedSeq)
+      if (closedSeq >= fromSeq && !signal.aborted && this.#enabled()) await store.advanceCaptureCursor(sessionId, closedSeq, null, { signal, isCurrent: () => this.#enabled() })
       return null
     }
     const { windowText, keywords } = buildCaptureWindow(humanEvents)
     const workspaceKey = session.header?.cwd
     const sessionRoute = session.requestHeader?.()?.config ?? session.requestContext?.()
-    const result = await this.#extract({ sessionId, workspaceKey, session, sessionRoute, windowText, keywords, ...capture, excerpt: capture.highlightText }, signal)
-    if (result && !signal.aborted && this.#enabled()) {
-      await store.advanceCaptureCursor(sessionId, Math.max(capture.seqEnd, closedSeq), Date.now())
-    }
-    return result
+    return this.#extract({ sessionId, workspaceKey, session, sessionRoute, windowText, keywords, ...capture,
+      watermark: Math.max(capture.seqEnd, closedSeq), excerpt: capture.highlightText }, signal)
   }
 
   async #extract({ sessionRoute, ...input }, signal) {
@@ -158,7 +156,7 @@ export class TasteCaptureScheduler {
   }
 
   submitOverride({ sessionId, workspaceKey, sessionRoute, excerpt, summary, citedEntryIds }) {
-    if (!this.#enabled() || !sessionId) return Promise.resolve(null)
+    if (this.#ready.length >= 64 || !this.#enabled() || !sessionId) return Promise.resolve(null)
     const windowText = [summary, excerpt].filter(text => typeof text === 'string').map(text => stripCodeDumps(text).trim().slice(0, 1200)).filter(Boolean).join('\n')
     if (!windowText) return Promise.resolve(null)
     const job = this.#job(sessionId, signal => this.#extract({ sessionId, workspaceKey, sessionRoute, excerpt,

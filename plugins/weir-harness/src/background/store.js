@@ -3,6 +3,7 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { CURRENT_SCHEMA_VERSION } from '../taste/store/schema.js'
 import { TasteEntriesStore } from '../taste/store/entries.js'
+import { tasteOperation } from './taste-contract.js'
 import { validProfile } from './validation.js'
 
 // Only an existing current-schema private store. No mkdir, migration,
@@ -19,7 +20,10 @@ function open({ home, name }, write) {
   return new DatabaseSync(path, { readOnly: !write, enableLoadExtension: false })
 }
 
-export async function store({ op, input, profile }, authorize) {
+export async function store(message, authorize) {
+  const { op, input, profile } = message
+  const spec = tasteOperation(op, input)
+  if (spec?.domain) return (await import('./taste-store.js')).domainStore(message, spec, authorize)
   if (op === 'sqliteReady') {
     const db = new DatabaseSync(':memory:')
     try {

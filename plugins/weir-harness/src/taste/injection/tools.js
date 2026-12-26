@@ -41,7 +41,7 @@ export function createTasteTools(getBroker) {
       output: { schema: { type: 'object' }, render: (_args, value) => text(value.entries.length ? JSON.stringify(value.entries) : 'No matching preferences.') },
       async execute(args, exec) {
         exec.signal?.throwIfAborted()
-        const entries = await requireBroker().recall(args, exec.agent?.session)
+        const entries = await requireBroker().recall(args, exec.agent?.session, exec.signal)
         return { entries: entries.map(recallView) }
       },
     },
@@ -58,7 +58,7 @@ export function createTasteTools(getBroker) {
       async execute(args, exec) {
         const session = rememberSession(exec.agent)
         exec.signal?.throwIfAborted()
-        const entry = await requireBroker().remember(args, session, { acknowledgeInSession: true })
+        const entry = await requireBroker().remember(args, session, { acknowledgeInSession: true, signal: exec.signal })
         return { entryId: entry.entryId }
       },
     },
@@ -87,7 +87,7 @@ export function createRememberCommand(getBroker) {
         signal?.throwIfAborted()
         const broker = getBroker()
         if (!broker) throw new TasteContractError('TASTE_UNAVAILABLE', 'The taste broker is unavailable.')
-        const entry = await broker.remember(parseRememberInput(rawInput), session)
+        const entry = await broker.remember(parseRememberInput(rawInput), session, { signal })
         return { kind: 'success', text: `Preference saved (${entry.entryId}).` }
       } catch (error) {
         return { kind: 'error', text: error instanceof TasteContractError ? error.message : 'The preference could not be saved.' }

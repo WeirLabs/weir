@@ -121,10 +121,10 @@ test('cursor only advances at a safe watermark and survives a real SQLite reopen
   publish(broker, session, ...ordinary)
   await broker.scheduler.flush()
   assert.equal(calls.length, 0)
-  assert.deepEqual(broker.entries.getCaptureCursor('root'), { sessionId: 'root', lastSeq: 4, lastExtractedAt: null })
+  assert.deepEqual((await broker.entries.getCaptureCursor('root')), { sessionId: 'root', lastSeq: 4, lastExtractedAt: null })
   publish(broker, session, abort(5))
   await broker.scheduler.flush()
-  assert.equal(broker.entries.getCaptureCursor('root').lastSeq, 4, 'an unmatched abort is still evidence for the next turn')
+  assert.equal((await broker.entries.getCaptureCursor('root')).lastSeq, 4, 'an unmatched abort is still evidence for the next turn')
   await broker.close()
   broker = open()
   publish(broker, session, user(6, 'Use a direct replacement.'), end(7))
@@ -132,15 +132,15 @@ test('cursor only advances at a safe watermark and survives a real SQLite reopen
   assert.deepEqual(session.reads.at(-1), [5, 8])
   assert.equal(calls.length, 1)
   assert.equal(JSON.parse(calls[0].messages[0].content[0].text).triggerKind, 'user_interrupt_correction')
-  assert.equal(broker.entries.getCaptureCursor('root').lastSeq, 7)
-  assert.ok(broker.entries.getCaptureCursor('root').lastExtractedAt)
+  assert.equal((await broker.entries.getCaptureCursor('root')).lastSeq, 7)
+  assert.ok((await broker.entries.getCaptureCursor('root')).lastExtractedAt)
   await broker.close()
   broker = open()
   publish(broker, session, user(8, 'Which file has the parser?'), end(9))
   await broker.scheduler.flush()
   assert.equal(calls.length, 1)
   assert.deepEqual(session.reads.at(-1), [8, 10])
-  assert.equal(broker.entries.getCaptureCursor('root').lastSeq, 9)
+  assert.equal((await broker.entries.getCaptureCursor('root')).lastSeq, 9)
 })
 
 test('disabled learning and inherited/delegated events neither scan nor call the model', async t => {
@@ -198,7 +198,7 @@ test('session/event remains a post-commit root-only observer; grace override tak
   assert.equal(pack.triggerKind, 'grace_card_override')
   assert.equal(pack.strength, 'strong')
   assert.equal(calls.at(-1).model, 'override')
-  assert.equal(broker.entries.getCaptureCursor('root').lastSeq, 1)
+  assert.equal((await broker.entries.getCaptureCursor('root')).lastSeq, 1)
 })
 
 test('idle debounce combines events and caps snapshots to the local tail', async t => {
@@ -215,34 +215,37 @@ test('idle debounce combines events and caps snapshots to the local tail', async
   await broker.scheduler.flush()
   assert.deepEqual(session.reads, [[91, 603]])
   assert.equal(calls, 1)
-  assert.equal(broker.entries.getCaptureCursor('root').lastSeq, 602)
+  assert.equal((await broker.entries.getCaptureCursor('root')).lastSeq, 602)
 })
 
 test('no cursor moves during inference; close aborts two flights and clears queued/timed work', async t => {
-  const requests = [], releases = []
+  const requests = [], releases = [], starts = Array.from({ length: 3 }, () => Promise.withResolvers())
   const { home, open } = fixture(t)
   const broker = open({ llm: { async *stream(request) {
     requests.push(request)
+    starts[requests.length - 1].resolve()
     await new Promise(resolve => { releases.push(resolve) })
     yield { type: 'text-delta', text: '{"actions":[]}' }; yield stop
   } } })
   const sessions = ['a', 'b', 'c', 'd'].map(id => root(id, home))
   for (const session of sessions) publish(broker, session, user(0, 'Always prefer a single entry point.'), end(1))
-  const first = sessions.slice(0, 3).map(session => broker.triggerCaptureNow(session))
-  await setImmediate()
+  const first = [broker.triggerCaptureNow(sessions[0])]
+  await starts[0].promise
+  first.push(...sessions.slice(1, 3).map(session => broker.triggerCaptureNow(session)))
+  await starts[1].promise
   assert.equal(requests.length, 2)
-  assert.equal(broker.entries.getCaptureCursor('a'), null)
+  assert.equal((await broker.entries.getCaptureCursor('a')), null)
   releases.shift()()
   await first[0]
-  await setImmediate()
-  assert.equal(broker.entries.getCaptureCursor('a').lastSeq, 1)
+  await starts[2].promise
+  assert.equal((await broker.entries.getCaptureCursor('a')).lastSeq, 1)
   assert.equal(requests.length, 3)
   await broker.close()
   assert.deepEqual(await Promise.all(first.slice(1)), [null, null])
   assert.deepEqual(requests.map(request => request.signal.aborted), [false, true, true])
   for (const resolve of releases) resolve()
   const reopened = open()
-  assert.equal(reopened.entries.getCaptureCursor('b'), null)
-  assert.equal(reopened.entries.getCaptureCursor('c'), null)
-  assert.equal(reopened.entries.getCaptureCursor('d'), null)
+  assert.equal((await reopened.entries.getCaptureCursor('b')), null)
+  assert.equal((await reopened.entries.getCaptureCursor('c')), null)
+  assert.equal((await reopened.entries.getCaptureCursor('d')), null)
 })

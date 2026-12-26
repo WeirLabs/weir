@@ -1,3 +1,5 @@
+import { openTasteDatabase } from '../../src/taste/store/db.js'
+import { TasteEntriesStore } from '../../src/taste/store/entries.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -29,7 +31,9 @@ function fixture(t) {
     const home = join(root, name)
     const broker = new TasteBroker({ profileContext: { home, name: 'sync-test' }, audit })
     brokers.push(broker)
-    return { broker, store: broker.entries, remote: createTasteRemoteService({ broker: () => broker }), home }
+    const db = openTasteDatabase(broker.databasePath())
+    t.after(() => db.close())
+    return { broker, store: new TasteEntriesStore(db), remote: createTasteRemoteService({ broker: () => broker }), home }
   }
   return { root, device }
 }
@@ -124,8 +128,8 @@ test('two clones sync lock-protected edits, exceptions, FTS tombstones and suppr
   const a = device('alice-laptop'), b = device('bob-workstation')
   const alice = repoAt(a.home), bob = repoAt(b.home)
   const target = a.broker.workspaces.targetForSession({ header: { cwd: alice } })
-  const initial = await a.store.create({ ...tuple, status: 'active', actor: 'auto_refine' }, { resolveOwner: db => a.broker.workspaces.saveTarget(db, target) })
-  const initialOps = a.broker.exportSyncOps({ writeFile: false })
+  const initial = await a.broker.entries.create({ ...tuple, status: 'active', actor: 'auto_refine' }, { target })
+  const initialOps = (await a.broker.exportSyncOps({ writeFile: false }))
   assert.doesNotMatch(initialOps.jsonl, /alice-laptop|workspaceKey|appliedCount/)
   assert.equal(initialOps.jsonl.endsWith('\n'), true)
   assert.equal(initialOps.sha256, sha256(initialOps.jsonl))
@@ -135,12 +139,12 @@ test('two clones sync lock-protected edits, exceptions, FTS tombstones and suppr
   const [visible] = await b.broker.listEntries({ ownerId: initial.ownerId, status: 'active', query: 'small modules' })
   assert.deepEqual(visible, initial)
   assert.match(b.broker.renderTier1({ agent: { session: { header: { cwd: bob } } } }), /Use small modules/)
-  assert.notEqual(a.broker.exportJsonBackup({ writeFile: false }).counts.entries, 0)
+  assert.notEqual((await a.broker.exportJsonBackup({ writeFile: false })).counts.entries, 0)
   await a.store.update(entryId, { prefer: 'Use small typed modules', exceptions: ['Exception A'] })
   await b.store.update(entryId, { prefer: 'Use feature folders', exceptions: ['Exception B'], reinforcements: 2, tier: 'hot' }, { actor: 'auto_refine' })
   await b.store.incrementStats([entryId], 'recall_count')
-  const originalA = a.broker.exportSyncOps({ writeFile: false })
-  const originalB = b.broker.exportSyncOps({ writeFile: false })
+  const originalA = (await a.broker.exportSyncOps({ writeFile: false }))
+  const originalB = (await b.broker.exportSyncOps({ writeFile: false }))
   const versionA = a.store.storeVersion()
   assert.deepEqual(await a.broker.importSyncOps(originalB), { totalOps: 1, created: 0, merged: 1, skipped: 0, protectedCount: 1 })
   assert.equal(a.store.storeVersion(), versionA + 1)
@@ -165,13 +169,13 @@ test('two clones sync lock-protected edits, exceptions, FTS tombstones and suppr
   assert.deepEqual([replay.created, replay.merged, replay.skipped], [0, 0, replay.totalOps])
   assert.equal(a.store.storeVersion(), mergedVersion)
   assert.deepEqual(a.store.revisions(entryId).map(row => row.revisionId), revisionIds)
-  await b.broker.importSyncOps(a.broker.exportSyncOps({ writeFile: false }))
-  assert.equal(a.broker.exportSyncOps({ writeFile: false }).jsonl, b.broker.exportSyncOps({ writeFile: false }).jsonl)
+  await b.broker.importSyncOps((await a.broker.exportSyncOps({ writeFile: false })))
+  assert.equal((await a.broker.exportSyncOps({ writeFile: false })).jsonl, (await b.broker.exportSyncOps({ writeFile: false })).jsonl)
 
   const rejected = await a.store.create({ ...tuple, prefer: 'Suppress duplicate captures', status: 'rejected' })
   const suppression = a.store.listSuppressions()[0]
   const tombstone = await a.store.softDelete(entryId)
-  const deletions = a.broker.exportSyncOps({ writeFile: false })
+  const deletions = (await a.broker.exportSyncOps({ writeFile: false }))
   await b.broker.importSyncOps(deletions)
   assert.equal(b.store.get(entryId).deletedAt, tombstone.deletedAt)
   assert.equal(b.store.database.db.prepare('SELECT count(*) AS n FROM taste_fts WHERE entry_id=?').get(entryId).n, 0)
@@ -180,7 +184,7 @@ test('two clones sync lock-protected edits, exceptions, FTS tombstones and suppr
   await b.broker.importSyncOps(originalA)
   assert.notEqual(b.store.get(entryId).deletedAt, null)
   await a.store.removeSuppression(suppression.suppressionId)
-  const lift = a.broker.exportSyncOps({ writeFile: false })
+  const lift = (await a.broker.exportSyncOps({ writeFile: false }))
   assert.equal(parseSyncOpsJsonl(lift.jsonl).find(op => op.suppressionId === suppression.suppressionId).op, 'delete')
   await b.broker.importSyncOps(lift)
   assert.deepEqual(b.store.listSuppressions(), [])

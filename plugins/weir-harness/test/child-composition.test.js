@@ -236,6 +236,7 @@ describe('child-composition cold resume', () => {
     const created = resume(live, agent)
     assert.ok(created instanceof Promise)
     assert.equal(applied.guards.length, 0)
+    assert.equal(applied.restrictions.length, 1, 'the saved tool restriction precedes slow lane and optional slice lookups')
     finish(spec)
     await created
     assert.match(applied.guards[0]({ name: 'bash', arguments: { command: 'ls', workdir: f.cwd } }), /outside the lane/)

@@ -6,14 +6,15 @@ import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import sqlite from 'node:sqlite'
+import cp from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { apply } from '../src/taste/broker-plugin.js'
 
 export function replay(mode) {
   const home = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'taste-replay-')))
   try {
     const child = spawnSync(process.execPath, ['--unhandled-rejections=strict', import.meta.filename, mode], {
-      cwd: home, encoding: 'utf8', killSignal: 'SIGKILL', timeout: 2500,
+      cwd: home, encoding: 'utf8', killSignal: 'SIGKILL', timeout: 8500,
       env: { HOME: home, DSH_HOME: join(home, 'dsh'), PATH: process.env.PATH, TASTE_CHILD: home },
     })
     if (child.error?.code === 'ETIMEDOUT') return { timeout: true, trace: child.stdout.trim() }
@@ -34,7 +35,7 @@ async function exercise(mode) {
     if (mode === 'uuid' && i === 0) fs.mkdirSync(path)
     else {
       fs.mkdirSync(join(path, '.git'), { recursive: true })
-      const clone = (mode === 'duplicate' && i === 1) || (['late', 'manual'].includes(mode) && i === 3)
+      const clone = (mode === 'duplicate' && i === 1) || (['late', 'manual', 'fifo', 'denied'].includes(mode) && i === 3)
       fs.writeFileSync(join(path, '.git', 'config'), `[remote "origin"]\n url = https://example.test/team/${clone ? 0 : i}.git\n`)
     }
     return { path, title: `Test ${i}`, id: `w${i}`, sessionIds: [] }
@@ -44,10 +45,14 @@ async function exercise(mode) {
   const events = {}
   let dispose, warnings = 0
   const mount = () => apply({ get: key => services[key], reflect: { provide() {} },
-    on: (key, fn) => { events[key] = fn }, effect: setup => { dispose = setup() }, logger: { warn() { warnings++ } } })
+    on: (key, fn) => { events[key] = fn }, effect: setup => { dispose = setup() }, logger: { warn(...args) {
+      assert.doesNotMatch(JSON.stringify(args), /private-token|example\.test|repo-9/)
+      warnings++
+    } } })
   const seed = mount()
   for (const row of rows.slice(0, 3)) await seed.createEntry({ target: { scope: 'workspace', workspaceId: row.id },
     entry: { when: 'Drafting', prefer: 'Plain', over: 'Jargon', because: 'Clarity', tier: 'hot' } })
+  await seed.exportSyncOps({ writeFile: false })
   if (['uuid', 'duplicate'].includes(mode)) rows.shift()
   const removed = ['late', 'manual'].includes(mode) && rows.shift()
   const before = await seed.listWorkspaces()
@@ -55,20 +60,8 @@ async function exercise(mode) {
   if (mode === 'bound') assert.deepEqual(before.owners.map(o => o.workspaceId), ['w0', 'w1', 'w2'])
   await dispose()
   const log = message => fs.writeSync(1, `${message}\n`)
-  const wait = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
-  if (mode === 'open' || mode === 'recover') {
-    // First SQLite operation in the open path (schema version check).
-    const proto = sqlite.DatabaseSync.prototype
-    const original = proto.prepare
-    proto.prepare = function () {
-      proto.prepare = original
-      log('opening')
-      if (mode === 'open') wait(Infinity)
-      throw new Error('simulated open failure')
-    }
-  }
   const fifo = join(rows.at(-1).path, '.git', 'config')
-  if (mode === 'fifo' || mode === 'slow') {
+  if (['fifo', 'slow', 'denied', 'timeout'].includes(mode)) {
     // Leave a real candidate after the fast path lands.
     rows.shift()
     if (mode === 'fifo') {
@@ -77,23 +70,14 @@ async function exercise(mode) {
     }
   }
   let manual
-  let scans = 0, reads = 0
-  const { statSync, readFileSync } = fs
-  fs.statSync = (path, ...rest) => {
-    if (rows.some(r => path === join(r.path, '.git'))) {
-      scans++
-      if (mode === 'manual' && scans === 1) {
-        manual = broker.bindWorkspace({ ownerId: before.owners.find(o => !o.workspaceId).ownerId, workspaceId: 'w4' })
-      } else if (removed && scans === 1) rows.push({ ...removed, id: 'replacement' })
-      if (mode === 'slow' && scans === 1) { log('slow stat'); wait(400) }
-    }
-    return statSync(path, ...rest)
-  }
-  fs.readFileSync = (path, ...rest) => {
-    if (rows.some(r => String(path).startsWith(join(r.path, '.git')))) reads++
-    if (path === fifo && mode === 'fifo') log('reading FIFO')
-    return readFileSync(path, ...rest)
-  }
+  const trace = join(home, 'trace')
+  fs.writeFileSync(trace, '')
+  const records = () => fs.readFileSync(trace, 'utf8').trim().split('\n')
+  const preload = fileURLToPath(new URL('../test/fixtures/taste-helper.js', import.meta.url))
+  const spawn = cp.spawn
+  cp.spawn = (bin, args, options) => spawn(bin, ['--import', preload, ...args], {
+    ...options, env: { ...options.env, TASTE_TRACE: trace, TASTE_MODE: mode, TASTE_FAULT: fifo },
+  })
   syncBuiltinESMExports()
   const broker = mount()
   const start = performance.now()
@@ -102,10 +86,50 @@ async function exercise(mode) {
   if (['bound', 'uuid', 'duplicate'].includes(mode)) {
     await broker.reconcileWorkspaces()
     await broker.reconcileWorkspaces()
-    log(JSON.stringify({ scans, reads }))
+    log(JSON.stringify({ scans: records().filter(r => r === 'scan').length, reads: records().filter(r => r === 'read').length }))
   }
-  await create()
-  if (mode === 'recover') await create()
+  const prior = broker.readiness().matching.generation
+  assert.equal(create(), undefined)
+  const deadline = performance.now() + 6500
+  const waitUntil = async predicate => {
+    for (let i = 0; i < 1400 && performance.now() < deadline; ++i) {
+      if (predicate()) return
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    assert.fail('Preparation did not settle')
+  }
+  if (removed) {
+    await waitUntil(() => records().includes('scan'))
+    if (mode === 'manual') manual = broker.bindWorkspace({ ownerId: before.owners.find(o => !o.workspaceId).ownerId, workspaceId: 'w4' })
+    else rows.push({ ...removed, id: 'replacement' })
+  }
+  const settled = () => broker.readiness().matching.generation > prior && ['ready', 'unavailable'].includes(broker.readiness().matching.state)
+  await waitUntil(settled)
+  if (mode === 'timeout') {
+    assert.equal(broker.readiness().storage.state, 'ready')
+    const { generation, state } = broker.readiness().matching
+    assert.equal(state, 'unavailable')
+    const saved = await broker.createEntry({ target: { scope: 'workspace', workspaceId: 'w1' },
+      entry: { when: 'Drafting', prefer: 'Outline', over: 'Prose', because: 'Review' } })
+    assert.equal(saved.ownerId, before.owners.find(owner => owner.workspaceId === 'w1').ownerId)
+    const retry = { part: 'matching', generation }
+    broker.retry(retry)
+    broker.retry(retry)
+    await waitUntil(settled)
+    assert.equal(broker.readiness().matching.generation, generation + 1)
+    assert.equal(broker.readiness().matching.state, 'unavailable')
+  }
+  if (mode === 'recover') {
+    assert.equal(warnings, 1)
+    const old = broker.readiness().matching.generation
+    create()
+    await waitUntil(() => broker.readiness().matching.generation > old && settled())
+  }
+  const scans = records().filter(r => r === 'scan').length
+  const reads = records().filter(r => r === 'read').length
+  if (['fifo', 'slow', 'late', 'manual', 'denied'].includes(mode)) assert.ok(scans && reads)
+  if (mode === 'fifo') assert.ok(records().includes('fault') && !records().includes('opened-fifo'))
+  if (mode === 'open' || mode === 'recover') assert.ok(records().includes('opening'))
   if (mode === 'manual') {
     await manual
     const { workspaces } = await broker.listWorkspaces()
@@ -115,9 +139,15 @@ async function exercise(mode) {
     const { workspaces } = await broker.listWorkspaces()
     assert.equal(workspaces.length, 10)
     assert.equal(workspaces.find(w => w.workspaceId === 'w3').ownerId, null)
-  } else if (!['slow', 'fifo'].includes(mode)) assert.deepEqual(await broker.listWorkspaces(), before)
+  } else if (mode === 'fifo' || mode === 'denied') {
+    if (mode === 'denied') assert.ok(records().includes('denied'))
+    const { owners } = await broker.listWorkspaces()
+    assert.deepEqual(owners.map(o => o.workspaceId), [null, 'w1', 'w2'])
+  } else if (!['slow', 'open', 'timeout'].includes(mode)) assert.deepEqual(await broker.listWorkspaces(), before)
   await dispose()
-  log(JSON.stringify({ scans, reads, warnings, heartbeatMs: await heartbeat, closed: true }))
+  const heartbeatMs = await heartbeat
+  assert.ok(heartbeatMs < 300)
+  log(JSON.stringify({ scans, reads, warnings, heartbeatMs, closed: true }))
 }
 
 if (import.meta.main) {
