@@ -38,6 +38,18 @@ node --test scripts/*.test.mjs           # 根目录脚本单测
 node --test --test-reporter=spec "test/**/*.test.js" > /tmp/unit.log 2>&1 && tail -5 /tmp/unit.log
 ```
 
+### 宿主故障探针
+
+从仓库根执行（捆绑工具链同上）：
+
+```sh
+pnpm --filter weir-harness exec node --test test/host-fault-probe.test.js test/worktree-ledger-faults.test.js
+```
+
+`test/helpers/fault-probe.js` 的 `await runFaultProbe(fixtureURL, { input, timeoutMs })` 只用于可信的独立 Node 夹具。传小型、非敏感 JSON；夹具导出 `default(input)` 和可选的 `second(input)`。子进程从私有临时目录运行，HOME、DSH_HOME、DSH_PROFILE_DIR 和临时目录均指向那里，不继承用户环境。不要挂载真实 profile 或派生独立守护进程。
+
+父进程负责总截止（默认 3 秒），超时强制终止子进程并报 `PROBE_TIMEOUT`；收到结果后仍等正常退出，提前退出或未处理拒绝报 `PROBE_EXIT`，关闭后删除本次目录。子进程每 5 ms 发送心跳；对持续等待的操作同时断言 `heartbeats > 0`、`secondBeforeResult` 和第二请求的实际 `second` 返回值，再检查主请求 `result`。同步阻塞自测应由父进程截断；不能用同线程超时替代，也不能据此推断安装版宿主已通过验证。
+
 ## 4. 集成装置要点
 
 - **运行根**：默认 `<仓库根>/.weir/it-root`，从包位置解析而非 cwd，因此 lane 内运行自动落在 lane 内；产物不入库。显式设置 `WEIR_IT_ROOT` 会绕过并发咨询锁——调用方自负隔离。
