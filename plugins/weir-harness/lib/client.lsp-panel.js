@@ -44,7 +44,7 @@ window.__ModuleLoader__.load({
 				return this.props.children;
 			}
 		}
-		const lspServerRowStyle = { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", padding: "6px 0" };
+		const lspServerRowStyle = { ...chainPanelStyle, flexDirection: "row", flexWrap: "wrap", overflowWrap: "anywhere", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", padding: "10px 12px" };
 		const lspDot = (on) => ({ width: "7px", height: "7px", borderRadius: "50%", display: "inline-block", background: on ? "var(--dsw-alias-state-business-primary)" : "var(--dsw-alias-label-tertiary)" });
 		const lspInputStyle = { background: "var(--dsw-alias-bg-layer-3)", border: "0.5px solid var(--dsw-alias-border-l2)", borderRadius: "var(--dsw-radius-sm)", padding: "4px 8px", fontSize: "var(--dsw-font-xs-13-font-size)", minWidth: 0 };
 		/** LSP service manager: status over the catalog + one-click install + custom servers. */
@@ -63,35 +63,74 @@ window.__ModuleLoader__.load({
 			// the panel still opens with an empty custom map and saving
 			// overwrites the malformed value — the field is never trapped.
 			const serversInvalid = model.lspServersJsonValid(props.serversText) === false;
-			const load = () => {
+			const [requests] = react.useState({});
+			const cancel = () => {
+				clearTimeout(requests.timer);
+				requests.read?.abort();
+				requests.read = null;
+			};
+			const stopInstall = () => {
+				clearTimeout(requests.installTimer);
+				requests.install?.abort();
+				requests.install = null;
+			};
+			react.useEffect(() => () => { cancel(); stopInstall(); }, []);
+			const load = async () => {
+				cancel();
+				const read = requests.read = new AbortController();
 				setView({ status: "loading" });
-				props.channel("api/weir-lsp/status")
-					.then((result) => {
-						setView(result.ok === true ? { status: "ready", servers: result.value.servers } : { status: "error", message: result.error.message });
-					})
-					.catch((error) => setView({ status: "error", message: String(error?.message ?? error) }));
+				requests.timer = setTimeout(() => {
+					cancel();
+					setView({ status: "error" });
+				}, 30000);
+				let servers;
+				try {
+					const response = await props.channel("api/weir-lsp/status", undefined, { signal: read.signal });
+					if (response?.ok === true) servers = response.value?.servers;
+				} catch {}
+				if (read.signal.aborted) return;
+				clearTimeout(requests.timer);
+				const valid = Array.isArray(servers) && servers.every(row => typeof row?.family === "string" && typeof row.installed === "boolean");
+				setView(valid ? { status: "ready", servers } : { status: "error" });
 			};
 			const toggle = () => {
 				const next = !open;
 				setOpen(next);
 				setConfirming(null);
-				setResult(null);
 				if (next) load();
+				else {
+					cancel();
+					if (requests.install) {
+						stopInstall();
+						setResult({ family: busy, error: t("lspManagerUnknown") });
+						setBusy(null);
+					}
+				}
 			};
-			const runInstall = (family) => {
+			const runInstall = async (family) => {
+				if (requests.install || !requests.read || props.disabled) return;
+				const install = requests.install = new AbortController();
 				setConfirming(null);
 				setBusy(family);
 				setResult(null);
-				props.channel("api/weir-lsp/install", { family })
-					.then((result) => {
-						setBusy(null);
-						setResult(result.ok === true ? { family, output: result.value.output, exitCode: result.value.exitCode, timedOut: result.value.timedOut } : { family, error: result.error.message });
-						if (result.ok === true) load();
-					})
-					.catch((error) => {
-						setBusy(null);
-						setResult({ family, error: String(error?.message ?? error) });
-					});
+				const unknown = () => {
+					stopInstall();
+					setBusy(null);
+					setResult({ family, error: t("lspManagerUnknown") });
+				};
+				requests.installTimer = setTimeout(unknown, 610000);
+				let receipt;
+				try {
+					const reply = await props.channel("api/weir-lsp/install", { family }, { signal: install.signal });
+					if (reply?.ok === true) receipt = reply.value;
+				} catch {}
+				if (install.signal.aborted) return;
+				if (!Number.isInteger(receipt?.exitCode) || receipt.timedOut !== false || typeof receipt.output !== "string") return unknown();
+				clearTimeout(requests.installTimer);
+				requests.install = null;
+				setBusy(null);
+				setResult({ family, output: receipt.output, exitCode: receipt.exitCode });
+				load();
 			};
 			const addCustomServer = () => {
 				const family = customDraft.family.trim();
@@ -140,7 +179,7 @@ window.__ModuleLoader__.load({
 					] }),
 					react_jsx_runtime.jsxs("div", { style: { display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "2px" }, children: [
 						react_jsx_runtime.jsx("span", { style: hintStyle, children: server.installed ? (server.version ?? t("lspManagerInstalled")) : t("lspManagerMissing") }),
-						!server.installed && server.installCommand ? react_jsx_runtime.jsx("button", { type: "button", style: chainButtonStyle, disabled: isBusy, onClick: () => setConfirming(server.family), children: isBusy ? t("lspManagerInstalling") : t("lspManagerInstall") }) : null
+						!server.installed && server.installCommand ? react_jsx_runtime.jsx("button", { type: "button", style: chainButtonStyle, disabled: busy !== null || result?.error && result.family === server.family, onClick: () => setConfirming(server.family), children: isBusy ? t("lspManagerInstalling") : t("lspManagerInstall") }) : null
 					] })
 				] });
 			};
@@ -160,7 +199,7 @@ window.__ModuleLoader__.load({
 			};
 			const customSection = () => {
 				if (!canEdit) return null;
-				return react_jsx_runtime.jsxs("div", { style: { ...chainPanelStyle, gap: "8px" }, children: [
+				return react_jsx_runtime.jsxs("div", { key: "custom-form", style: { ...chainPanelStyle, gap: "8px" }, children: [
 					react_jsx_runtime.jsxs("div", { children: [
 						react_jsx_runtime.jsx("span", { style: chainCategoryStyle, children: t("lspManagerCustom") }),
 						" ",
@@ -178,18 +217,15 @@ window.__ModuleLoader__.load({
 			};
 			const panelBody = () => {
 				if (view === null) return null;
-				if (view.status === "loading") return react_jsx_runtime.jsx("div", { style: hintStyle, children: t("lspManagerLoading") });
-				if (view.status === "error") {
-					return react_jsx_runtime.jsxs("div", { style: { display: "flex", gap: "12px", alignItems: "center" }, children: [
-						react_jsx_runtime.jsx("span", { style: hintStyle, children: `${t("lspManagerUnavailable")} ${view.message}` }),
-						react_jsx_runtime.jsx("button", { type: "button", style: chainButtonStyle, onClick: load, children: t("lspManagerRetry") })
-					] });
-				}
+				const rows = (view.servers ?? []).map(serverRow);
+				if (!rows.length) rows.push(react_jsx_runtime.jsx("span", { role: "status", style: hintStyle,
+					children: t(view.status === "error" ? "lspManagerUnavailable" : view.status === "loading" ? "lspManagerLoading" : "lspManagerEmpty") }));
+				if (view.status === "error") rows.push(react_jsx_runtime.jsx("button", { type: "button", style: chainButtonStyle, onClick: load, children: t("lspManagerRetry") }));
 				return react_jsx_runtime.jsxs("div", { children: [
-					...(view.servers ?? []).map(serverRow),
-					result ? react_jsx_runtime.jsxs("div", { style: { ...chainPanelStyle, gap: "6px" }, children: [
+					...rows,
+					result ? react_jsx_runtime.jsxs("div", { role: result.error ? "alert" : "status", style: { ...chainPanelStyle, gap: "6px" }, children: [
 						react_jsx_runtime.jsx("span", { style: labelStyle, children: `${t(`lspFamily_${result.family}`)} — ${result.error ?? `${t("lspManagerExitCode")} ${result.exitCode ?? "?"}${result.timedOut ? ` ${t("lspManagerTimedOut")}` : ""}`}` }),
-						result.output ? react_jsx_runtime.jsx("pre", { style: { ...hintStyle, whiteSpace: "pre-wrap", maxHeight: "160px", overflow: "auto" }, children: result.output }) : null
+						result.error ? react_jsx_runtime.jsx("button", { type: "button", style: chainButtonStyle, onClick: () => { setResult(null); load(); }, children: t("lspManagerVerify") }) : result.output ? react_jsx_runtime.jsx("pre", { style: { ...hintStyle, whiteSpace: "pre-wrap", maxHeight: "160px", overflow: "auto" }, children: result.output }) : null
 					] }) : null,
 					customSection()
 				] });

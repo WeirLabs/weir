@@ -113,6 +113,24 @@ describe('weir model picker client chunk', () => {
     expect(calls).toHaveLength(2)
   })
 
+  it('a hanging catalog releases the retry trigger without rewriting the intent selection', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const old = deferred()
+    let calls = 0
+    const h = await mountablePicker(() => ++calls === 1 ? old.promise : { ok: true, value: { groups: CATALOG_GROUPS } })
+    const draw = () => h.render({ provider: 'p', model: 'm' })[0][0]
+    draw(); await flush()
+    t.mock.timers.tick(15000); await flush()
+    const retry = draw()
+    expect(retry.disabled).toBe(false)
+    expect(textOf(retry)).toContain('p/m')
+    retry.onClick({}); draw(); await flush()
+    old.resolve({ ok: true, value: { groups: [] } }); await flush()
+    expect(textOf(draw())).toContain('M Name')
+    expect(h.changes).toEqual([])
+    h.unmount()
+  })
+
   it('bounds retries across synchronous throws, rejection, negative and unusable results; recovers manually', async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] })
     const attempts = [
@@ -277,4 +295,26 @@ describe('weir model picker client chunk', () => {
     boundary.state = { failed: true }
     expect(boundary.render()).toBe('fallback-node')
   })
+})
+
+it('catalog timeouts keep physical slots until settlement and permit later recovery', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const calls = []
+  const h = await mountablePicker(() => { const gate = deferred(); calls.push(gate); return gate.promise })
+  const draw = () => h.render({ provider: 'p', model: 'm' })[0][0]
+  draw(); await flush()
+  for (let i = 0; i < 8; i++) {
+    t.mock.timers.tick(10000); await flush()
+    const retry = draw()
+    expect(textOf(retry)).toContain('p/m')
+    retry.onClick({}); draw(); await flush()
+  }
+  expect(calls).toHaveLength(2)
+  calls[0].resolve({ ok: false }); await flush()
+  draw().onClick({}); draw(); await flush()
+  expect(calls).toHaveLength(3)
+  calls[2].resolve({ ok: true, value: { groups: CATALOG_GROUPS } }); await flush()
+  calls[1].resolve({ ok: false }); await flush()
+  expect(textOf(draw())).toContain('M Name')
+  h.unmount()
 })

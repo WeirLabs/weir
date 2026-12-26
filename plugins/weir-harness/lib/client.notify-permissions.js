@@ -29,7 +29,7 @@ window.__ModuleLoader__.load({
 			"notifyPermBestEffort", "notifyPermFocusNote",
 			"notifyPermSendTest", "notifyPermSending", "notifyPermOpenSettings", "notifyPermOpening", "notifyPermOpenHint",
 			"notifyPermWaiting", "notifyPermConfirm", "notifyPermSeenYes", "notifyPermSeenNo", "notifyPermSeen", "notifyPermNotSeen",
-			"notifyPermRetry", "notifyPermSendAgain", "notifyPermError", "notifyPermManualPath", "notifyPermDetails", "notifyPermFailed",
+			"notifyPermRetry", "notifyPermSendAgain", "notifyPermUnknown", "notifyPermUnavailable", "notifyPermError", "notifyPermManualPath", "notifyPermDetails", "notifyPermFailed",
 			"notifyWebUnsupported", "notifyWebPermission", "notifyWebDeniedHint",
 			"notifyWebPerm_granted", "notifyWebPerm_denied", "notifyWebPerm_default",
 			"notifyPermState_granted", "notifyPermState_denied", "notifyPermState_unknown",
@@ -58,7 +58,7 @@ window.__ModuleLoader__.load({
 			return "wait";
 		}
 		const INITIAL_FLOW = { testSent: false, settingsOpened: false, seen: null };
-		const messageOf = (error) => String(error?.message ?? error);
+
 		/**
 		 * The page's own web-notification permission, read-only. Delivery itself
 		 * lives in client.notify-web.js; the panel only reports this value and
@@ -115,38 +115,60 @@ window.__ModuleLoader__.load({
 				poll.current.timer = null;
 			};
 			// Resolves the fresh host status, or null when it could not be read.
-			const load = () => {
+			const [unknown, setUnknown] = react.useState(false);
+			const cancelRead = () => {
+				clearTimeout(poll.current.timeout);
+				poll.current.read?.abort();
+			};
+			const load = async (initial = false) => {
+				cancelRead();
+				const read = poll.current.read = new AbortController();
 				setChecking(true);
-				return props.channel(STATUS_PATH, {}).then((result) => {
+				const unavailable = () => {
+					if (read.signal.aborted) return;
+					cancelRead();
+					stopPolling();
 					setChecking(false);
-					if (result.ok === true && result.value?.supported) {
-						setHost(result.value);
-						setError(null);
-						return result.value;
-					}
-					setError(result.error?.message ?? "unknown");
-					return null;
-				}).catch((failure) => {
+					setError(t("notifyPermUnavailable"));
+				};
+				// Fast probes (including unsupported platforms) need no extra timer.
+				let settled = false;
+				let response;
+				try {
+					const result = props.channel(STATUS_PATH, {}, { signal: read.signal });
+					queueMicrotask(() => queueMicrotask(() => {
+						if (!settled && !read.signal.aborted) poll.current.timeout = setTimeout(unavailable, 10000);
+					}));
+					response = await result;
+				} catch {}
+				settled = true;
+				if (read.signal.aborted) return null;
+				clearTimeout(poll.current.timeout);
+				if (response?.ok === true && typeof response.value?.supported === "boolean") {
 					setChecking(false);
-					setError(messageOf(failure));
-					return null;
-				});
+					setHost(response.value);
+					setError(null);
+					setUnknown(false);
+					return response.value;
+				}
+				if (initial) {
+					setChecking(false);
+					poll.current.timeout = setTimeout(unavailable, 250);
+				} else unavailable();
+				return null;
 			};
 			react.useEffect(() => {
-				props.channel(STATUS_PATH, {}).then(
-					(result) => setHost(result.ok === true && result.value?.supported ? result.value : { supported: false }),
-					() => setHost({ supported: false })
-				);
-				return stopPolling;
+				void load(true);
+				return () => { stopPolling(); cancelRead(); poll.current.action?.abort(); clearTimeout(poll.current.actionTimer); };
 			}, []);
 			const startPolling = () => {
 				stopPolling();
-				poll.current.active = true;
+				const round = poll.current.active = {};
 				poll.current.deadline = Date.now() + POLL_MAX_MS;
 				const tick = () => {
-					if (!poll.current.active) return;
+					if (poll.current.active !== round) return;
 					load().then((value) => {
-						if (!poll.current.active) return;
+						if (poll.current.active !== round) return;
 						if (value?.state === "granted") {
 							// Allowed: stop waiting and ask for a fresh test notification as proof.
 							stopPolling();
@@ -170,14 +192,46 @@ window.__ModuleLoader__.load({
 			};
 			const closePanel = () => {
 				stopPolling();
+				cancelRead();
+				clearTimeout(poll.current.actionTimer);
+				if (poll.current.sent) setUnknown(true);
+				poll.current.action?.abort();
+				poll.current.action = null;
+				setBusy(null);
 				setOpen(false);
 			};
 			const runAction = (action) => {
+				if (poll.current.action || unknown || !open) return;
+				stopPolling();
+				cancelRead();
+				setChecking(false);
+				poll.current.sent = false;
+				const current = poll.current.action = new AbortController();
 				setBusy(action);
+				const failed = () => {
+					if (current.signal.aborted) return;
+					current.abort();
+					clearTimeout(poll.current.actionTimer);
+					poll.current.action = null;
+					setBusy(null);
+					setUnknown(poll.current.sent);
+					if (!poll.current.sent) setError(t("notifyPermUnavailable"));
+				};
+				poll.current.actionTimer = setTimeout(failed, 30000);
 				setError(null);
 				// Ask for the page permission inside this click (the only place a browser shows the prompt).
-				const ready = action === "test" ? requestWebPermission(globalThis).then(() => setPermTick((tick) => tick + 1)) : Promise.resolve();
-				ready.then(() => props.channel(ACTION_PATH, { action })).then((result) => {
+				const ready = action === "test" ? requestWebPermission(globalThis) : Promise.resolve();
+				ready.then(() => {
+					if (current.signal.aborted) return;
+					if (action === "test") setPermTick((tick) => tick + 1);
+					poll.current.sent = true;
+					return props.channel(ACTION_PATH, { action }, { signal: current.signal });
+				}).then((result) => {
+					if (current.signal.aborted) return;
+					if (result?.ok !== true && !result?.error || result?.ok === true && result.value?.action !== action || ["call-threw", "call-failed"].includes(result?.error?.code)) return failed();
+					clearTimeout(poll.current.actionTimer);
+					poll.current.sent = false;
+					poll.current.action = null;
 					setBusy(null);
 					if (result.ok !== true) {
 						setError(result.error?.message ?? "unknown");
@@ -188,12 +242,13 @@ window.__ModuleLoader__.load({
 						: { ...current, settingsOpened: true });
 					if (action === "open-settings") startPolling();
 					load();
-				}).catch((failure) => {
-					setBusy(null);
-					setError(messageOf(failure));
-				});
+				}).catch(failed);
 			};
-			if (host === null || host.supported !== true) return null;
+			if (host === null && (checking || error)) return react_jsx_runtime.jsxs("div", { style: buttonRowStyle, children: [
+				react_jsx_runtime.jsx("span", { role: "status", style: hintStyle, children: `${t("notifyPermissions")} · ${checking ? t("notifyPermChecking") : error}` }),
+				!checking ? react_jsx_runtime.jsx(primitives.Button, { variant: "outline", onClick: () => load(), children: t("notifyPermRecheck") }) : null
+			] });
+			if (host?.supported !== true) return null;
 			const state = host.state ?? "unknown";
 			const step = primaryStep(state, flow);
 			const sender = host.sender?.name ?? "DeepSeek Harness";
@@ -202,14 +257,14 @@ window.__ModuleLoader__.load({
 				switch (step) {
 					case "test":
 						return [
-							button("test", "primary", () => runAction("test"), busy === "test" ? t("notifyPermSending") : t("notifyPermSendTest"), busy !== null)
+							button("test", "primary", () => runAction("test"), busy === "test" ? t("notifyPermSending") : t("notifyPermSendTest"), busy !== null || unknown)
 						];
 					case "open":
 						return [
 							react_jsx_runtime.jsx("div", { style: hintStyle, children: t("notifyPermOpenHint"), key: "open-hint" }),
 							react_jsx_runtime.jsxs("div", { style: buttonRowStyle, key: "open-actions", children: [
-								button("open", "primary", () => runAction("open-settings"), busy === "open-settings" ? t("notifyPermOpening") : t("notifyPermOpenSettings"), busy !== null),
-								button("test-again", "outline", () => runAction("test"), t("notifyPermSendAgain"), busy !== null)
+								button("open", "primary", () => runAction("open-settings"), busy === "open-settings" ? t("notifyPermOpening") : t("notifyPermOpenSettings"), busy !== null || unknown),
+								button("test-again", "outline", () => runAction("test"), t("notifyPermSendAgain"), busy !== null || unknown)
 							] })
 						];
 					case "wait":
@@ -217,8 +272,8 @@ window.__ModuleLoader__.load({
 							react_jsx_runtime.jsx("div", { style: hintStyle, children: t("notifyPermWaiting"), key: "waiting" }),
 							react_jsx_runtime.jsx("div", { style: hintStyle, children: t("notifyPermOpenHint"), key: "wait-hint" }),
 							react_jsx_runtime.jsxs("div", { style: buttonRowStyle, key: "wait-actions", children: [
-								button("open-again", "outline", () => runAction("open-settings"), t("notifyPermOpenSettings"), busy !== null),
-								button("test-again", "outline", () => runAction("test"), t("notifyPermSendAgain"), busy !== null)
+								button("open-again", "outline", () => runAction("open-settings"), t("notifyPermOpenSettings"), busy !== null || unknown),
+								button("test-again", "outline", () => runAction("test"), t("notifyPermSendAgain"), busy !== null || unknown)
 							] })
 						];
 					case "confirm":
@@ -227,7 +282,7 @@ window.__ModuleLoader__.load({
 							react_jsx_runtime.jsxs("div", { style: buttonRowStyle, key: "confirm-actions", children: [
 								button("seen-yes", "primary", () => setFlow((current) => ({ ...current, seen: true })), t("notifyPermSeenYes")),
 								button("seen-no", "outline", () => setFlow((current) => ({ ...current, seen: false })), t("notifyPermSeenNo")),
-								button("test-again", "ghost", () => runAction("test"), t("notifyPermSendAgain"), busy !== null)
+								button("test-again", "ghost", () => runAction("test"), t("notifyPermSendAgain"), busy !== null || unknown)
 							] })
 						];
 					case "seen":
@@ -236,7 +291,7 @@ window.__ModuleLoader__.load({
 						return [
 							react_jsx_runtime.jsx("div", { style: hintStyle, children: t("notifyPermNotSeen"), key: "not-seen" }),
 							react_jsx_runtime.jsxs("div", { style: buttonRowStyle, key: "not-seen-actions", children: [
-								button("open-again", "outline", () => runAction("open-settings"), t("notifyPermOpenSettings"), busy !== null),
+								button("open-again", "outline", () => runAction("open-settings"), t("notifyPermOpenSettings"), busy !== null || unknown),
 								button("retry", "primary", () => setFlow(INITIAL_FLOW), t("notifyPermRetry"))
 							] })
 						];
@@ -252,7 +307,7 @@ window.__ModuleLoader__.load({
 				].filter(Boolean);
 			};
 			const body = () => react_jsx_runtime.jsxs("div", { style: sectionStyle, children: [
-				react_jsx_runtime.jsxs("div", { style: stateRowStyle, children: [
+				react_jsx_runtime.jsxs("div", { role: "status", style: stateRowStyle, children: [
 					react_jsx_runtime.jsx("span", { style: stateDot(state), "aria-hidden": true }),
 					react_jsx_runtime.jsx("span", { style: labelStyle, children: `${sender} · ${checking ? t("notifyPermChecking") : t(`notifyPermState_${state}`)}` })
 				] }),
@@ -261,6 +316,7 @@ window.__ModuleLoader__.load({
 				react_jsx_runtime.jsx("div", { style: hintStyle, children: t("notifyPermFocusNote") }),
 				...webStatus(),
 				...stepBody(),
+				unknown ? react_jsx_runtime.jsx("div", { role: "alert", style: errorStyle, children: t("notifyPermUnknown") }) : null,
 				error ? react_jsx_runtime.jsx("div", { style: errorStyle, children: `${t("notifyPermError")} ${error} ${t("notifyPermManualPath")}`, key: "error" }) : null,
 				react_jsx_runtime.jsx("div", { style: hintStyle, children: `${t("notifyPermDetails")}: auth=${host.auth ?? "-"}, flags=${host.flags ?? "-"}` })
 			].filter(Boolean) });
@@ -280,7 +336,7 @@ window.__ModuleLoader__.load({
 					description: t("notifyPermDescription"),
 					children: open ? body() : null,
 					footer: react_jsx_runtime.jsxs("div", { style: buttonRowStyle, children: [
-						react_jsx_runtime.jsx(primitives.Button, { variant: "outline", disabled: checking, onClick: () => load(), children: t("notifyPermRecheck") }),
+						react_jsx_runtime.jsx(primitives.Button, { variant: "outline", disabled: checking || busy !== null, onClick: () => load(), children: t("notifyPermRecheck") }),
 						react_jsx_runtime.jsx(primitives.Button, { variant: "primary", onClick: closePanel, children: t("notifyPermClose") })
 					] })
 				})
@@ -305,6 +361,8 @@ window.__ModuleLoader__.load({
 				notifyPermTitle: "Notification permission",
 				notifyPermDescription: "Notifications are shown by DeepSeek Harness itself, so macOS has to let DeepSeek Harness notify you.",
 				notifyPermClose: "Close",
+				notifyPermUnavailable: "Permission check unavailable",
+				notifyPermUnknown: "Outcome unknown. Check permission again; this does not resend the test.",
 				notifyPermChecking: "Checking…",
 				notifyPermRecheck: "Check again",
 				notifyPermBestEffort: "This check reads macOS settings that Apple does not document, so treat it as a hint. Seeing the test notification is the real proof.",
@@ -348,6 +406,8 @@ window.__ModuleLoader__.load({
 				notifyPermTitle: "通知权限",
 				notifyPermDescription: "通知由 DeepSeek Harness 自己弹出，所以需要在 macOS 里允许 DeepSeek Harness 发送通知。",
 				notifyPermClose: "关闭",
+				notifyPermUnavailable: "暂时无法检查通知权限",
+				notifyPermUnknown: "操作结果未知。请重新检查权限，检查不会重发通知。",
 				notifyPermChecking: "检测中…",
 				notifyPermRecheck: "重新检测",
 				notifyPermBestEffort: "该检测读取的是苹果未公开文档化的系统设置，仅供参考；亲眼看到测试通知才是最终证明。",
