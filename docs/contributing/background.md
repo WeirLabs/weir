@@ -1,0 +1,59 @@
+# 有界后台操作
+
+[入口](../../plugins/weir-harness/src/background/index.js) 是插件内部 API，不是工具、远程服务或用户文件写入入口。挂载时只创建内存句柄；按挂载持有，不要按请求、文件或会话另起一套。预设卸载时调用 `close()`，它同步封门、撤销订阅并启动清理，返回同一 Promise；最多等 500 ms，不证明内核中任务已终止。
+
+```js
+import { createBackground } from '../background/index.js'
+
+const tasks = createBackground({ profileContext, ownsWorkspace: root => roots.has(root) })
+const isCurrent = () => live && session === currentSession && generation === registry.generation
+const result = await tasks.run('workspaceRealpath', { root }, {
+  generation, preheat: true, timeoutMs: 500, signal, isCurrent,
+})
+if (result.ok && isCurrent()) publish(result.value)
+```
+
+`profileContext` 使用来自宿主的稳定 `{ home, name }`，不能转发外部请求中的同名字段。`home` 和工作区根必须是规范的非卷根绝对路径，profile 名只允许 1–128 个 ASCII 字母、数字、`_` 与 `-`。`ownsWorkspace`、`isCurrent` 必须同步、只读内存、严格返回 `true`，不能把仅相同的 ID 当作同一挂载或会话。参数传普通数据，不传宿主对象。`isCurrent` 负责复核现行对象、代次、配置、授权；写必填，读按需提供。`await` 后发布、下次副作用之前仍须重验。后台工作不改变 `ctx.fs` 的沙箱、租约、审批或版本约束。
+
+## 固定操作
+
+所有调用返回 `Promise<{ok:true,value} | {ok:false,code}>`。失败没有异常原文、路径、凭据或正文。成功值可能是私有数据，不把它写入诊断。
+
+| `run` 的操作名 | 输入 → 成功值 | 双端契约 / 子进程实现 |
+| --- | --- | --- |
+| `workspaceRealpath` | `{root}` → 已确认目录的真实路径；必须经 `ownsWorkspace(root)`。不是其他读写的授权 | `probe-contract.js` / `probe.js` |
+| `intentMatch` | `{text,matchers,suppressedMatchers}` → `{matched,suppressed}`；一条意图复用现有引文和抑制规则，文本最多 131072 个 UTF-16 单元，每个列表最多 32 项，每项 1–1024 单元 | `cpu-contract.js` / `cpu.js` |
+| `sqliteReady` | `{}` → `true`；只检查内存 SQLite/FTS5，**不**表示真实库已就绪 | `taste-contract.js` / `store.js` |
+| `tasteTier` | `{entryId,ownerId}` → `{revision,tier}`，读回现行状态 | 同上 |
+| `tasteSetTier` | `{entryId,ownerId,expectedRevision,tier}` → `{revision,tier}`，仅限明确的当前权限；`ownerId:null` 表示全局 | 同上 |
+
+本批只提供固定通道，不改既有业务接线。Taste 层级操作限已有、当前 schema、宿主可信的默认 profile 私有库 `weir/profiles/<name>/taste/taste.db`，拒绝目标或 SQLite 旁置文件的异常链接；不为探测新建库、不执行迁移和中断代答恢复。**有自定义存储、迁移需要或未确认根时不得拿默认库代替**。依赖私有目录不被外部进程恶意换向，不提供通用路径防竞态沙箱。接入其他操作时分别扩展上述契约与子进程处理器，只用静态枚举、固定相对导入、受限输入与结果；不可透传 SQL、方法名、模块、命令或任意文件。写操作必须经过现有两阶段确认并有对应的权威读回；复用领域持久化实现，不在 Host 留同步回退。
+
+黑板身份读取和工作区 Git 探测共用 `probe` 的容量，协议独立。Git 在 `probe-contract.js` / `probe.js` 扩展；黑板仅在 `board-contract.js` 的 `results` 与 `board.js` 的 `readers` 用同一固定操作名补充 `(value, input) => boolean` 和 `(sessionsRoot, sessionId) => value | Promise`。目前两表为空，**未开放黑板操作**。双端只接受 `{sessionId}`，根由辅助进程从挂载的 `profile.home` 拼接 `sessions`；读者仍须核实文件归属、链接、代次和头部。不要从 Host 契约导入读者。
+
+## 预算与失败
+
+- 每个 JS 全局环境共享上限：探测 2、计算 1、存储 1 个进程；包重载共享容量但不跨入口复用。各池最多 24 个任务、4 MiB 序列化请求，预热仅在队列少于 16 项时新增；同任务最多 32 个订阅。挂载间轮转，连续 3 次前台后优先预热。同一 profile、挂载、目标与非负整数 `generation`（默认 0）的相同读合并，运行中变化只留一次最新刷新。不同输入的独立 CPU 任务不互相替代。取消单订阅不取消其他订阅；后来的订阅不延长原始截止。
+- `timeoutMs` 为 (0,5000]，默认 5000，从提交起计，含排队和启动。跨多次调用的整轮预算由调用者按单调时钟传剩余值。工作区探测执行超时后同目标冷却 60 s（最多 128 个近期目标）。没有自动重做。`INVALID`、`DENIED`、`STALE`、`CANCELLED`、`CLOSED`、`TIMEOUT`、`BUSY`、`BACKOFF`、`START_FAILED`、`UNAVAILABLE`、`CONFLICT` 均不可解释为确认不存在、授权或成功。
+- 单写提交：辅助进程先 `BEGIN IMMEDIATE`，在锁内核对现行条目归属、存活及修订；向 Host 要求最终确认。Host 核对挂载、截止和 `isCurrent` 后才交付提交信号。交付前的撤销不发布；交付后只有匹配请求和预期修订的回执能证明成功。超时、取消、关停、断连或异常导致结果不明时返回 `UNKNOWN`，拒绝同条目已排队与新写入（`PENDING`）。以 `tasteTier` 读回当前版本和层级，确认后再接受**新的**意图；未确认前不盲重试、不声称回滚。这个读回证明现况，不声称已识别历史提交者。待核对集合跨同一环境挂载保留，满 128 个时拒绝更多写入，不淘汰未决项；不作为跨进程持久凭据。跨进程竞争由 SQLite 写锁与事务内修订比对裁决，重启后必须重新读权威版本。
+- [进程边界](../../plugins/weir-harness/src/background/process.js) 只用 `process.execPath`、固定包入口与类别，环境仅显式给 `ELECTRON_RUN_AS_NODE=1`。stdin/stdout 为私有单在途、严格 UTF-8 JSON 行协议，单帧含换行至多 2 MiB，stderr 丢弃。不发布监听端点。任务被取消时主动终止；未确认退出的实例仍占容量。另有子进程内独立线程监听 fd 3：同步计算卡死时仅监听 stdin EOF 无法回收。入口、系统管道、运行时或 SQLite 不可用时按失败码降级，不退回宿主执行。
+
+## 复验
+
+macOS 从仓库根运行（`D` 换成 `load_workspace_dependencies` 返回的捆绑依赖目录）。全量测试的临时根用仓库外短路径，避免测试夹具向上发现开发仓库或触发 Unix socket 长度限制。每轮使用新目录。
+
+```sh
+D="$HOME/.dsh/dsh-runtimes/dsh-primary-runtime/dependencies"
+T=$(mktemp -d /private/tmp/bg.XXXXXX) || exit 1
+export HOME="$T" TMPDIR="$T" DSH_HOME="$T/dsh" DSH_PROFILE_DIR="$T/dsh/profiles/test"
+export DSH_AGENTS_HOME="$T/agents" WEIR_EDITLOCKD_SOCKET="$T/lease.sock" PATH="$D/node/bin:$PATH"
+node plugins/weir-harness/scripts/verify-background.js "$D/pnpm/bin/pnpm.mjs"
+node --test --test-timeout=6000 plugins/weir-harness/test/background-*.test.js
+node "$D/pnpm/bin/pnpm.mjs" --config.verify-deps-before-run=false --filter weir-harness run check
+node "$D/pnpm/bin/pnpm.mjs" --config.verify-deps-before-run=false --filter weir-harness test
+node_modules/.bin/tsc --noEmit --ignoreConfig --checkJs --module nodenext --target es2023 --lib es2023,dom,dom.iterable,esnext.disposable --skipLibCheck --strict --noImplicitAny false plugins/weir-harness/src/background/index.js plugins/weir-harness/src/blackboard/index.js plugins/weir-harness/src/capabilities/store/checked-contract.d.ts plugins/weir-harness/src/{file-lease,lease-broker}/node-contracts.d.ts plugins/weir-harness/types/*.d.ts
+```
+
+- 安装版 macOS DSH `0.3.0-rc.5`、Node `24.22.3`、pnpm `11.7.0`：[验证脚本](../../plugins/weir-harness/scripts/verify-background.js) 使用含空格的临时 profile 和工作目录；分别以 link 和临时副本 `pnpm pack` 解包的候选，在捆绑 Node、安装版 Electron Node 模式、Electron 父端突然断连及真实 headless 下跑 SQLite/FTS5，8/8 通过。每个组合核对 PID 消失；断连组合同时发起阻塞正则。仅靠 stdin 时断连后 2 秒仍能观察到进程，增加辅助进程本地生命周期管道后通过。
+- 脚本只用信号 0 检查标记中的 PID，只有 `ESRCH` 确认消失。2 秒仍可见则报告退出未确认，不能凭可能复用的 PID 杀进程。末条 `tsc` 另核验后台 Host 入口与黑板组合的类型，不覆盖辅助进程内部。
+- 入口验证使用隔离 headless 行、mock 模型和 `weir-harness/package.json` 解析锚点；临时打包跳过生命周期脚本，不是发布前 `prepack` 或正式预设验收。未测试 GUI、Windows、Linux、内核不可中断 I/O、用户安装升级、真实 profile 或后续模块接线。`check` 仅覆盖原有 `jsconfig` 配置图，新增入口另跑 `node --check` 和实际进程测试。

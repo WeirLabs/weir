@@ -50,24 +50,27 @@ for (const [tag, oldVersion] of [['v2.7.3', 2], ['v2.7.4', 3]]) {
     skip: !process.versions.electron || !nativePackages,
   }, async t => {
     const load = name => import(`${nativePackages}/${name}/lib/index.js`)
-    const { Context } = await load('cordis')
-    const { SessionStore } = await load('dsh-session')
-    const { SessionProjectionRegistry } = await load('dsh-session-projection')
+    const { installedSessions } = await import('./helpers/installed-session.js')
+    const { SessionProjectionCache } = await load('dsh-session-projection-cache')
     const released = await releasedTracker(tag)
     assert.equal(released.key, oldKey)
     assert.equal(released.stateVersion, oldVersion)
     assert.equal(Boolean(released.wire), oldVersion === 3)
 
-    const ctx = new Context()
-    const sessionsPlugin = ctx.plugin(SessionStore)
-    await sessionsPlugin
-    const registryPlugin = ctx.plugin(SessionProjectionRegistry)
-    await registryPlugin
-    t.after(async () => { await registryPlugin.dispose(); await sessionsPlugin.dispose() })
-    const sessions = ctx.get('sessions')
+    const { ctx, data, create } = await installedSessions(t, load)
+    // Only the storage media are in memory. DSH encodes, validates and restores rows.
+    const records = new Map()
+    ctx.reflect.provide('storageDomain', { open: () => ({
+      table: () => ({ get: id => records.get(id), put: (id, record) => records.set(id, structuredClone(record)) }),
+      close() {},
+    }) })
+    const plugin = ctx.plugin(SessionProjectionCache, { writeEveryEvents: 100, writeIntervalMs: 60000 })
+    await plugin
+    t.after(() => plugin.dispose())
+    const cache = ctx.get('sessionProjectionCache')
     const projections = ctx.get('sessionProjections')
     const oldHandle = await projections.register(released)
-    const retained = sessions.create('retained')
+    const retained = await create('retained')
     retained.append('step/start', position)
     const original = result(retained, 'read', { file_path: 'retained.txt' }, 'original-body\n'.repeat(50))
     const pointer = formatObservationPointer({ toolName: 'read', originalSeq: original.seq, originalCharCount: 700, absoluteStep: 1 }, 5)
@@ -78,44 +81,71 @@ for (const [tag, oldVersion] of [['v2.7.3', 2], ['v2.7.4', 3]]) {
       }],
     ])
     const history = JSON.stringify(retained.snapshotEvents())
-    const checkpoint = JSON.parse(JSON.stringify(projections.checkpoint(retained)))
+    await cache.write(retained)
+    const checkpoint = structuredClone(cache.checkpointRowsFor(retained))
     const oldState = oldHandle.stateOf(retained)
     assert.deepEqual(Object.keys(checkpoint), [oldKey])
     assert.equal(checkpoint[oldKey].ver, oldVersion)
     const oldWire = projections.snapshot(retained).values
     assert.deepEqual(Object.keys(oldWire), oldVersion === 2 ? [] : [oldKey])
 
-    const currentHandle = await projections.register(contextTrackerProjection)
-    assert.deepEqual(Object.keys(projections.checkpoint(retained)).sort(), [oldKey, currentKey].sort())
-    assert.equal(projections.checkpoint(retained)[currentKey].ver, 3)
+    const folded = []
+    const currentHandle = await projections.register({ ...contextTrackerProjection, apply(state, event, ...rest) {
+      folded.push(event.seq)
+      return contextTrackerProjection.apply(state, event, ...rest)
+    } })
+    const legacyRecord = records.get(retained.id)
+    await cache.write(retained)
+    const live = cache.checkpointRowsFor(retained)
+    assert.deepEqual(Object.keys(live).sort(), [oldKey, currentKey].sort())
+    assert.equal(live[currentKey].ver, 3)
+    const currentRecord = records.get(retained.id)
+    records.set(retained.id, legacyRecord)
     assert.strictEqual(oldHandle.stateOf(retained), oldState)
     assert.notStrictEqual(currentHandle.stateOf(retained), oldState)
     const currentWire = projections.snapshot(retained, [currentKey]).values[currentKey]
     assert.equal(currentWire.summary.maskedCount, 1)
     assert.equal(currentWire.batches[0].items[0].originalSeq, original.seq)
     assert.deepEqual(projections.snapshot(retained, [oldKey]).values, oldWire)
-    assert.deepEqual(projections.viewCheckpoint(checkpoint), oldWire)
-    assert.equal(projections.restoreFloor(checkpoint), 0, 'a legacy row is never a current seed, even when its version is 3')
+    assert.deepEqual(projections.getProjectionsFromCache(retained.header).values, oldWire)
+    assert.equal(data.getStatesFromCache(retained.header, [currentKey]), undefined)
     const events = JSON.parse(history)
-    const restore = (rows, events, base) => projections.restore(rows, events, base, retained.header, retained.inheritedEventCount)
-    const replay = restore(checkpoint, events, 0)
+    const fresh = await create('fresh')
+    ctx.reflect.provide('sessionPersistence', { open: () => ({
+      header: retained.header, inheritedEventCount: retained.inheritedEventCount,
+      read: () => ({ events: retained.snapshotEvents(), eventState: 'shared-frozen' }), close() {},
+    }) })
+    async function restore() {
+      folded.length = 0
+      const opened = await data.open(retained.id, { mode: 'read' })
+      try {
+        const snapshot = projections.snapshotData(opened)
+        return { snapshot, ...opened.getStates() }
+      } finally { await opened.close() }
+    }
+    const replay = await restore()
+    assert.deepEqual(folded, events.map(event => event.seq), 'a legacy row is never a current seed')
     assert.deepEqual(replay.snapshot.values, { ...oldWire, [currentKey]: currentWire })
-    assert.deepEqual(replay.checkpoint[oldKey], checkpoint[oldKey])
-    assert.deepEqual(replay.checkpoint[currentKey].val, currentHandle.stateOf(retained))
+    assert.deepEqual(replay.states[oldKey], checkpoint[oldKey].val)
+    assert.equal(replay.meta[oldKey].stateVersion, checkpoint[oldKey].ver)
+    assert.equal(replay.meta[oldKey].seq, checkpoint[oldKey].seq)
+    assert.deepEqual(replay.states[currentKey], currentHandle.stateOf(retained))
+    assert.deepEqual(live[currentKey].val, replay.states[currentKey])
     assert.equal(JSON.stringify(retained.snapshotEvents()), history)
 
-    const fresh = sessions.create('fresh')
     result(fresh, 'read', { file_path: 'fresh.txt' }, 'fresh-body')
     assert.deepEqual(oldHandle.stateOf(fresh).readPaths, ['fresh.txt'])
     assert.deepEqual(currentHandle.stateOf(fresh).readPaths, ['fresh.txt'])
     assert.equal(projections.snapshot(fresh).values[currentKey].summary.maskedCount, 0)
     await oldHandle.dispose()
     assert.deepEqual(projections.snapshot(retained).values, { [currentKey]: currentWire })
-    assert.deepEqual(restore(checkpoint, events, 0).snapshot.values, { [currentKey]: currentWire })
+    assert.deepEqual((await restore()).snapshot.values, { [currentKey]: currentWire })
     result(retained, 'reread_observation', { seq: original.seq }, 'original-body\n'.repeat(50))
-    const tailFloor = projections.restoreFloor(replay.checkpoint)
+    records.set(retained.id, currentRecord)
+    const tailFloor = live[currentKey].seq + 1
     assert.ok(tailFloor > 0, 'the matching current checkpoint can resume from a suffix')
-    const resumed = restore(replay.checkpoint, retained.snapshotEvents().slice(tailFloor), tailFloor)
+    const resumed = await restore()
+    assert.deepEqual(folded, retained.snapshotEvents().slice(tailFloor).map(event => event.seq))
     assert.deepEqual(resumed.snapshot.values, projections.snapshot(retained).values)
     assert.deepEqual(resumed.snapshot.values[currentKey].rereadSeqs, [original.seq])
     assert.equal(JSON.stringify(retained.snapshotEvents().slice(0, events.length)), history)

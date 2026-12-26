@@ -1,0 +1,15 @@
+[
+  "src/delegate/child-replay-store.js pathFor fs.mkdirSync mkdirSync ( dir , { recursive : true , mode : 0o700 } )",
+  "src/delegate/child-replay-store.js pathFor fs.realpathSync realpathSync ( cwd )",
+  "src/delegate/child-replay-store.js pathFor fs.realpathSync realpathSync ( dir )",
+  "src/delegate/child-replay-store.js pathFor fs.realpathSync realpathSync ( profile . home )",
+  "src/delegate/child-replay-store.js read fs.closeSync closeSync ( fd )",
+  "src/delegate/child-replay-store.js read fs.fstatSync fstatSync ( fd )",
+  "src/delegate/child-replay-store.js read fs.openSync openSync ( pathFor ( childId , cwd , false ) , constants . O_RDONLY | ( constants . O_NOFOLLOW ?? 0 ) | constants . O_NONBLOCK )",
+  "src/delegate/child-replay-store.js read fs.readFileSync readFileSync ( fd , 'utf8' )",
+  "src/delegate/child-replay-store.js save fs.closeSync closeSync ( fd )",
+  "src/delegate/child-replay-store.js save fs.fsyncSync fsyncSync ( fd )",
+  "src/delegate/child-replay-store.js save fs.openSync openSync ( pathFor ( childId , cwd , true ) , 'wx' , 0o600 )",
+  "src/delegate/child-replay-store.js save fs.writeFileSync writeFileSync ( fd , JSON . stringify ( receipt ) )",
+  "src/delegate/whitelist-defaults.js defaultReadFile fs.readFileSync readFileSync ( filePath , 'utf8' )"
+]
