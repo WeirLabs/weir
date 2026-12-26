@@ -1,6 +1,14 @@
+import { budget } from './budget.js'
+
 // Semantic intent classifier: pluggable front-ends (llm sidecar / jev) behind
 // one fail-open abstraction with timeout, per-session cache, and audit hooks.
 // The regex mode builds no classifier at all (zero cost). Plain ESM, ctx-only.
+
+class Unavailable extends Error {}
+
+function bounded(value, max = 512) {
+  return typeof value === 'string' && value.length > 0 && value.length <= max
+}
 
 export const CLASSIFIER_MODES = ['regex', 'llm', 'jev']
 export const DEFAULT_CLASSIFIER_TIMEOUT_MS = 1500
@@ -21,7 +29,7 @@ export function createClassifier(deps) {
   const mode = deps.mode ?? 'regex'
   if (mode === 'regex' || !CLASSIFIER_MODES.includes(mode)) return null
   const timeoutMs = deps.timeoutMs ?? DEFAULT_CLASSIFIER_TIMEOUT_MS
-  const cache = new Map() // `${sessionId}:${promptText}` → intentId | null
+  const cache = new WeakMap()
 
   /**
    * Classify one fresh user prompt to an intent id, or null (fail-open).
@@ -30,46 +38,46 @@ export function createClassifier(deps) {
    * @param {{ agent?: object, onAudit?: (event: { mode: string, hit: string | null, fallback?: string }) => void }} [context]
    */
   return async function classify(promptText, intents, context = {}) {
-    const key = `${context.agent?.id ?? ''}:${promptText}`
-    if (cache.has(key)) return cache.get(key)
+    if (context.signal?.aborted || context.limit?.signal.aborted || typeof promptText !== 'string' || promptText.length > 131072 ||
+      !Array.isArray(intents) || !intents.length || intents.length > 32 || intents.some(i => typeof i?.id !== 'string' || i.id.length > 128 || summaryOf(i).length > 1024)) return null
+    const session = context.agent?.session ?? context.agent
+    const key = JSON.stringify([promptText, intents.map(i => [i.id, summaryOf(i)])])
+    const prior = cache.get(session)
+    if (prior?.has(key)) return prior.get(key)
 
     let hit = null
     let fallback
+    const limit = context.limit ?? budget(timeoutMs, context.signal)
     try {
-      const raw = await withTimeout(
-        () => (mode === 'jev' ? classifyViaJev(deps, promptText, intents) : classifyViaLlm(deps, promptText, intents, context)),
-        timeoutMs,
-      )
+      const raw = await limit.wait(() => mode === 'jev'
+        ? classifyViaJev(deps, promptText, intents, limit)
+        : classifyViaLlm(deps, promptText, intents, context, limit))
       if (raw === null) {
         // classifier answered "no intent"
       } else if (intents.some((intent) => intent.id === raw)) {
         hit = raw
       } else {
-        fallback = `unknown-answer:${String(raw).slice(0, 40)}`
+        fallback = 'unknown-answer'
       }
     } catch (error) {
-      fallback = error?.name === 'TimeoutError' ? 'timeout' : `error:${String(error?.message ?? error).slice(0, 60)}`
-    }
+      fallback = limit.signal.aborted ? (limit.signal.reason?.name === 'TimeoutError' ? 'timeout' : 'cancelled')
+        : error instanceof Unavailable ? error.message : 'error'
+    } finally { if (!context.limit) limit.close() }
 
     // fail-open: any fallback resolves to no hit
-    cache.set(key, hit)
+    if (!fallback && session && key.length <= 32768) {
+      const remember = () => {
+        const entries = cache.get(session) ?? new Map()
+        if (entries.size >= 16) entries.delete(entries.keys().next().value)
+        entries.set(key, hit)
+        cache.set(session, entries)
+      }
+      if (context.defer) context.defer(remember)
+      else remember()
+    }
     context.onAudit?.({ mode, hit, ...(fallback ? { fallback } : {}) })
     return hit
   }
-}
-
-function withTimeout(fn, timeoutMs) {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const timer = setTimeout(() => {
-      const error = new Error(`classifier timeout after ${timeoutMs}ms`)
-      error.name = 'TimeoutError'
-      rejectPromise(error)
-    }, timeoutMs)
-    Promise.resolve()
-      .then(fn)
-      .then((value) => resolvePromise(value), (error) => rejectPromise(error))
-      .finally(() => clearTimeout(timer))
-  })
 }
 
 // ---------------------------------------------------------------------------
@@ -82,12 +90,13 @@ Reply with EXACTLY ONE token: either the id of the single intent the prompt is a
 
 Intents:`
 
-async function classifyViaLlm(deps, promptText, intents, context) {
+async function classifyViaLlm(deps, promptText, intents, context, limit) {
   const override = (typeof deps.resolveRouteOverride === 'function' ? deps.resolveRouteOverride() : deps.routeOverride) ?? {}
   const route = override.provider && override.model ? override : routeOf(context.agent)
-  if (!route?.provider || !route?.model) throw new Error('no classifier route')
+  if (!bounded(route?.provider) || !bounded(route?.model)) throw new Unavailable('no classifier route')
 
   const catalog = intents.map((intent) => `- ${intent.id}: ${summaryOf(intent)}`).join('\n')
+  const transport = new AbortController()
   const options = {
     provider: route.provider,
     model: route.model,
@@ -95,15 +104,28 @@ async function classifyViaLlm(deps, promptText, intents, context) {
     messages: [{ role: 'user', content: [{ type: 'text', text: promptText.slice(0, 4000) }] }],
     maxTokens: 16,
     temperature: 0,
+    signal: AbortSignal.any([limit.signal, transport.signal]),
   }
 
   let text = ''
-  let failure = null
-  for await (const chunk of deps.llm.stream(options)) {
-    if (chunk.type === 'text-delta') text += chunk.text
-    if (chunk.type === 'finish' && chunk.reason?.kind === 'error') failure = chunk.reason.failure
+  function invalid() {
+    transport.abort()
+    throw new Error('invalid stream')
   }
-  if (failure) throw new Error(failure.message ?? 'llm stream error')
+  let count = 0, finished = false
+  for await (const chunk of deps.llm.stream(options)) {
+    limit.remaining()
+    if (++count > 256 || finished || chunk.type === 'error') invalid()
+    if (chunk.type === 'text-delta') {
+      if (typeof chunk.text !== 'string' || text.length + chunk.text.length > 4096) invalid()
+      text += chunk.text
+    }
+    if (chunk.type === 'finish') {
+      if (chunk.reason?.kind !== 'stop') invalid()
+      finished = true
+    }
+  }
+  if (!finished) invalid()
   return parseAnswer(text, intents)
 }
 
@@ -137,14 +159,15 @@ function parseAnswer(text, intents) {
 // Jev decision-model front-end (experimental)
 // ---------------------------------------------------------------------------
 
-async function classifyViaJev(deps, promptText, intents) {
+async function classifyViaJev(deps, promptText, intents, limit) {
   const jev = deps.jev ?? {}
-  if (!jev.endpoint) throw new Error('jev.endpoint is not configured')
+  if (!bounded(jev.endpoint, 4096) || !bounded(jev.model ?? 'jev') || (jev.apiKeyEnv && !bounded(jev.apiKeyEnv, 256))) throw new Unavailable('jev.endpoint is not configured')
   const apiKey = jev.apiKeyEnv ? process.env[jev.apiKeyEnv] : undefined
 
+  if (apiKey && !bounded(apiKey, 8192)) throw new Error('invalid key')
   const options = intents.map((intent) => intent.id)
   const response = await fetch(jev.endpoint, {
-    method: 'POST',
+    method: 'POST', signal: limit.signal,
     headers: {
       'content-type': 'application/json',
       ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
@@ -159,9 +182,30 @@ async function classifyViaJev(deps, promptText, intents) {
       allow_none: true,
     }),
   })
-  if (!response.ok) throw new Error(`jev http ${response.status}`)
-  const body = await response.json()
-  const answer = body?.option ?? body?.choice ?? body?.answer ?? null
-  if (answer === null || answer === 'none') return null
-  return String(answer)
+  const reader = response.body?.getReader()
+  const cancel = () => { void reader?.cancel().catch(() => {}) }
+  limit.signal.addEventListener('abort', cancel, { once: true })
+  try {
+    limit.remaining()
+    if (!response.ok || !reader) throw new Error('no response')
+    const buffer = new Uint8Array(16384)
+    let offset = 0
+    for (let count = 0; count <= 256; count++) {
+      const { done, value } = await reader.read()
+      limit.remaining()
+      if (done) break
+      if (count === 256 || value.byteLength > buffer.length - offset) throw new Error('oversize')
+      buffer.set(value, offset)
+      offset += value.byteLength
+    }
+    const body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, offset)))
+    const answer = body?.option ?? body?.choice ?? body?.answer ?? null
+    if (answer === null || answer === 'none') return null
+    if (typeof answer !== 'string') throw new Error('invalid answer')
+    return answer
+  } catch (error) {
+    if (limit.signal.aborted) cancel()
+    else limit.cancel()
+    throw error
+  } finally { limit.signal.removeEventListener('abort', cancel) }
 }
