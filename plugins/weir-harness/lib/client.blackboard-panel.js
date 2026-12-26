@@ -471,11 +471,14 @@ window.__ModuleLoader__.load({
 			if (!carriers.has(call)) carriers.set(call, { reads: new Map(), writes: new Map(), panels: new Map() });
 			return carriers.get(call);
 		}
-		function observe(view, id, run, publish, { fresh, grant } = {}) {
+		function observe(view, id, run, publish, { fresh, grant, shared } = {}) {
 			if (!view.active) return;
 			const flights = view.flights.reads;
 			let flight = flights.get(id);
-			const waiting = !!flight;
+			// Only a live subscriber can keep this list round open for joins.
+			const join = shared && flight && !flight.invalidated &&
+				Array.from(flight.listeners.values()).some(listener => !listener.stale);
+			const waiting = !!flight && !join;
 			if (!flight) {
 				if (flights.size >= 32) return publish(null);
 				flight = { listeners: new Map(), owner: grant ? view : null, key: grant };
@@ -484,7 +487,8 @@ window.__ModuleLoader__.load({
 					flights.delete(id);
 					for (const listener of flight.listeners.values()) {
 						clearTimeout(listener.timer);
-						listener.finish(result);
+						if (listener.stale || flight.invalidated) listener.retry();
+							else listener.publish(result);
 					}
 				};
 				try { Promise.resolve(run()).then(finish, () => finish(null)); }
@@ -495,18 +499,18 @@ window.__ModuleLoader__.load({
 			}
 			const previous = flight.listeners.get(view);
 			if (previous && !grant && !fresh) return;
-			const retry = () => observe(view, id, run, publish);
+			const retry = () => observe(view, id, run, publish, { shared });
 			const listener = previous ?? {};
 			// A manual action supersedes a watch. Reopened or invalidated reads
 			// instead wait for the old slot to drain before one fresh read.
-			listener.finish = waiting && !grant ? retry : publish;
+			listener.stale = waiting && !grant;
 			listener.publish = publish;
 			listener.retry = retry;
 			if (!previous) listener.timer = setTimeout(() => {
 				if (grant) {
 					flight.owner = null;
 					flight.listeners.delete(view);
-				} else listener.finish = listener.retry;
+				} else listener.stale = true;
 				listener.publish(null);
 			}, 10000);
 			flight.listeners.set(view, listener);
@@ -553,27 +557,26 @@ window.__ModuleLoader__.load({
 					const id = result.ok ? result.sessionId : sessionId;
 					bind({ owner, id, channel: model.createBlackboardChannel(callBoard, id) });
 				});
-			const refreshList = (fresh = false) => {
+			const refreshList = () => {
 				if (!channel) return resolve();
-				let reconcile;
-				observe(view, JSON.stringify([boardSessionId, "list"]), () => {
-					reconcile = [];
+				observe(view, JSON.stringify([boardSessionId, "list"]), async () => {
+					const reconcile = [];
 					for (const [id, item] of owner.flights.writes) {
 						if (item.boardSessionId === boardSessionId && item.uncertain && item.key !== null) reconcile.push([id, item]);
 					}
-					return channel.list();
-				},
-					result => {
-						const next = model.listOutcomeOf(result);
-						if (next.kind === "ok") {
-							for (const [id, record] of reconcile) {
-								if (owner.flights.writes.get(id) !== record) continue;
-								owner.flights.writes.delete(id);
-							}
+					return { result: await channel.list(), reconcile };
+				}, response => {
+					const { result, reconcile = [] } = response ?? {};
+					const next = model.listOutcomeOf(result);
+					if (next.kind === "ok") {
+						for (const [id, record] of reconcile) {
+							if (owner.flights.writes.get(id) !== record) continue;
+							owner.flights.writes.delete(id);
 						}
-						setBoard(current => next.kind === "failed" && current?.kind === "ok"
-							? { ...current, stale: true } : next);
-					}, { fresh: fresh === true });
+					}
+					setBoard(current => next.kind === "failed" && current?.kind === "ok"
+						? { ...current, stale: true } : next);
+				}, { shared: true });
 			};
 			const loadDetail = (key, fresh = false) => {
 				if (!channel || !view.active) return;
@@ -636,7 +639,7 @@ window.__ModuleLoader__.load({
 			react.useEffect(() => {
 				if (!visible) return;
 				const { panels } = owner.flights;
-				const refresh = () => refreshList(true);
+				const refresh = refreshList;
 				if (!panels.has(boardSessionId)) panels.set(boardSessionId, new Set());
 				panels.get(boardSessionId).add(refresh);
 				refreshList();
@@ -783,6 +786,9 @@ window.__ModuleLoader__.load({
 					delete record.accept;
 					delete record.waiting;
 					delete record.timer;
+					// Invalidate once per delivery, not once per observing panel.
+					const list = owner.flights.reads.get(JSON.stringify([boardSessionId, "list"]));
+					if (list) list.invalidated = true;
 					for (const refresh of owner.flights.panels.get(boardSessionId) ?? []) refresh();
 				};
 				try { Promise.resolve(run()).then(finish, () => finish(null)); }
@@ -1299,12 +1305,12 @@ window.__ModuleLoader__.load({
 									"aria-invalid": errors[field] ? true : undefined,
 									...ring,
 									onChange: event => {
-									const value = event.target.value;
-									const changed = field === "key" && value.trim() !== draft.key.trim();
-									if (changed) cancelIntent();
-									setEditor(current => current && { ...current, draft: { ...current.draft, [field]: value },
-										...(changed ? { contended: null, error: null } : {}) });
-								}
+										const value = event.target.value;
+										const changed = field === "key" && value.trim() !== draft.key.trim();
+										if (changed) cancelIntent();
+										setEditor(current => current && { ...current, draft: { ...current.draft, [field]: value },
+											...(changed ? { contended: null, error: null } : {}) });
+									}
 								}),
 								errors[field] ? react_jsx_runtime.jsx("div", { style: S.form.error, children: fieldError(errors[field]) }) : null
 							]
@@ -1389,7 +1395,7 @@ window.__ModuleLoader__.load({
 										...hover(HOVER_BG, "none"),
 										onClick: () => {
 											cancelIntent();
-									const mode = editor.mode;
+											const mode = editor.mode;
 											const key = editor.key;
 											setEditor(null);
 											if (mode === "update") setRoute({ name: "detail", key });
