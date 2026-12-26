@@ -114,6 +114,30 @@ describe('client.worktree-view chunk: lanes panel runLine guards', () => {
     return { tree: view.LanesPanel(props), calls }
   }
 
+  it('offers refresh without a view and makes retained lane commands read-only after failure', async () => {
+    const { view, model, reactStub } = await loadView()
+    const document = new EventTarget(), calls = []
+    let raw = null
+    const reader = view.createLaneReader({ document, model, fetchView: async () => raw })
+    const stop = reader.subscribe('s', () => {}, true)
+    const render = () => {
+      reactStub.begin()
+      return view.LanesPanel({ model, sessionId: 's', t: key => key, getLanes: () => reader, runWorktree: line => calls.push(line) })
+    }
+    try {
+      await nextTick()
+      raw = viewPayload
+      findAction(render(), 'refresh').onClick(); await nextTick()
+      const card = () => [...walk(render())].find(node => node.__type === view.LaneCard)
+      const before = card()
+      raw = null
+      reader.refresh('s'); await nextTick()
+      expect(card().busy).toBe(true)
+      await before.run('a-001', 'clean', 'worktree')
+      expect(calls).toEqual([])
+    } finally { stop() }
+  })
+
   it('renders the scope result as added paths or an explicit no-op', async () => {
     const { view, model, reactStub } = await loadView()
     for (const added of [['test/snapshot.test.js', 1], []]) {

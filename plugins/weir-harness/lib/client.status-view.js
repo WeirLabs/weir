@@ -16,6 +16,9 @@ window.__ModuleLoader__.load({
     // Only committed panel subscribers need a clock; the dock observes facts.
     function createStatusReader({ model, fetchView, subscribeSession, document }) {
       const sessions = new Map();
+      // An aborted transport still consumes capacity across component remounts.
+      const active = new Map(), waiting = new Set();
+      let total = 0;
       function session(id, preset) {
         let state = empty, timer, tickTimer, request, refreshPending = false, queued = false;
         const listeners = new Set();
@@ -64,19 +67,40 @@ window.__ModuleLoader__.load({
           clearTimeout(timer);
           if (!listeners.size || document.hidden) return;
           if (request) { refreshPending = true; return; }
+          function unavailable() {
+            publish({ ...state, stale: true });
+          }
+          if (total >= 16 || active.get(id) >= 2) {
+            waiting.add(refresh);
+            unavailable();
+            return;
+          }
+          waiting.delete(refresh);
+          active.set(id, (active.get(id) ?? 0) + 1);
+          total++;
           const controller = request = new AbortController();
+          const deadline = setTimeout(() => {
+            if (request !== controller) return;
+            request = null;
+            refreshPending = false;
+            controller.abort();
+            unavailable();
+          }, 5000);
+          controller.signal.addEventListener("abort", () => clearTimeout(deadline), { once: true });
           const startedAt = Date.now();
           try {
             const raw = await fetchView(id, controller.signal);
             if (request !== controller) return;
             if (!matchesSession(raw, id, preset)) {
               clearTimeout(tickTimer);
-              publish(empty);
+              publish({ ...empty, mismatch: true });
               return;
             }
+            const cold = raw.live === false && raw.phase === "idle" && raw.children === null &&
+              raw.activeChildrenCount === null && raw.blockedChildrenCount === null;
             if (typeof raw.phase !== "string" || !Object.hasOwn(model.phases, raw.phase) ||
-                !Array.isArray(raw.children) || !raw.children.every(validChild) ||
-                raw.children.filter(child => child.status === "blocked").length !== raw.blockedChildrenCount) {
+                (!cold && (!Array.isArray(raw.children) || !raw.children.every(validChild) ||
+                raw.children.filter(child => child.status === "blocked").length !== raw.blockedChildrenCount))) {
               throw new Error("Invalid session snapshot");
             }
             const now = Date.now();
@@ -85,9 +109,14 @@ window.__ModuleLoader__.load({
             publish({ snapshot, receivedAt, now, stale: false });
             scheduleTick();
           } catch {
-            if (request === controller && state.snapshot) publish({ ...state, stale: true });
+            if (request === controller) unavailable();
           }
           finally {
+            clearTimeout(deadline);
+            total--;
+            if (active.get(id) === 1) active.delete(id);
+            else active.set(id, active.get(id) - 1);
+            for (const retry of [...waiting]) retry();
             if (request === controller) {
               request = null;
               if (refreshPending) { refreshPending = false; refresh(); }
@@ -103,13 +132,25 @@ window.__ModuleLoader__.load({
         const pause = () => {
           clearTimeout(timer);
           clearTimeout(tickTimer);
+          waiting.delete(refresh);
           request?.abort();
           request = null;
           refreshPending = false;
         };
         const onVisibility = () => { if (document.hidden) pause(); else refresh(); };
+        function retire() {
+          pause();
+          offSession?.();
+          offSession = undefined;
+          document.removeEventListener("visibilitychange", onVisibility);
+          document.defaultView?.removeEventListener("focus", refresh);
+          state = empty;
+          listeners.clear();
+          clocks.clear();
+          if (sessions.get(id) === store) sessions.delete(id);
+        }
         const store = {
-          preset,
+          preset, retire,
           getSnapshot: () => state,
           refresh,
           subscribe(listener, clock = true) {
@@ -128,12 +169,7 @@ window.__ModuleLoader__.load({
               clocks.delete(listener);
               if (!clocks.size) clearTimeout(tickTimer);
               if (listeners.size) return;
-              pause();
-              offSession?.();
-              document.removeEventListener("visibilitychange", onVisibility);
-              document.defaultView?.removeEventListener("focus", refresh);
-              state = empty;
-              if (sessions.get(id) === store) sessions.delete(id);
+              retire();
             };
           },
         };
@@ -143,7 +179,10 @@ window.__ModuleLoader__.load({
         get: (id) => sessions.get(id),
         acquire(id, preset) {
           let store = sessions.get(id);
-          if (!store || store.preset !== preset) sessions.set(id, store = session(id, preset));
+          if (!store || store.preset !== preset) {
+            store?.retire();
+            sessions.set(id, store = session(id, preset));
+          }
           return store;
         },
       };
@@ -156,14 +195,22 @@ window.__ModuleLoader__.load({
     const PROJECTION_REFRESH_MS = 6000;
     function createSidebarReader({ fetchSidebar, refreshProjections, document }) {
       const rows = new Map();
-      let timer, request;
+      let timer, request, active = 0, waiting = false;
+      const projections = new Set();
       function schedule(delay) {
         clearTimeout(timer);
         if (!document.hidden && rows.size && !request) timer = setTimeout(read, delay);
       }
       async function read() {
         if (document.hidden || !rows.size || request) return;
+        if (active >= 2) { waiting = true; return; }
         const controller = request = new AbortController();
+        active++;
+        waiting = false;
+        const deadline = setTimeout(() => {
+          if (request === controller) { pause(); schedule(SIDEBAR_POLL_MS); }
+        }, 5000);
+        controller.signal.addEventListener("abort", () => clearTimeout(deadline), { once: true });
         const batch = [...rows];
         try {
           for (let i = 0; i < batch.length; i += SIDEBAR_BATCH_LIMIT) {
@@ -175,19 +222,23 @@ window.__ModuleLoader__.load({
             for (const [id, row] of slice) {
               if (rows.get(id) !== row) continue;
               row.snapshot = values && Object.hasOwn(values, id) ? values[id] : null;
-              if (row.snapshot?.isWeir && row.snapshot.phase === "waiting_children" && now >= row.refreshAt) {
+              if (projections.size < 16 && !projections.has(id) && row.snapshot?.isWeir && row.snapshot.phase === "waiting_children" && now >= row.refreshAt) {
                 row.refreshAt = now + PROJECTION_REFRESH_MS;
                 // Only ask the native projection reader. The host controls the
                 // row's Loading state; no synthetic api-session/status events.
+                projections.add(id);
                 Promise.resolve().then(() => {
-                  if (!controller.signal.aborted && !document.hidden) return refreshProjections?.(id);
-                }).catch(() => {});
+                  if (rows.get(id) === row && !controller.signal.aborted && !document.hidden) return refreshProjections?.(id);
+                }).catch(() => {}).finally(() => projections.delete(id));
               }
               for (const listener of row.listeners) listener();
             }
           }
         } catch { /* Keep the last row observations until the next batch. */ }
         finally {
+          clearTimeout(deadline);
+          active--;
+          if (waiting) schedule(0);
           if (request === controller) {
             request = null;
             const newRows = rows.size !== batch.length || batch.some(([id, row]) => rows.get(id) !== row);
@@ -248,7 +299,7 @@ window.__ModuleLoader__.load({
       const rows = model.supervised(snapshot.children);
       const top = rows.length && model.childSummary(rows[0].child, t);
       const Row = ui.SessionRow;
-      const status = snapshot.phase !== "idle" ? join(phase, elapsed) : lines.length ? t("details") : null;
+      const status = snapshot.live === false ? t("cold") : snapshot.phase !== "idle" ? join(phase, elapsed) : lines.length ? t("details") : null;
       return [
         status || stale ? jsx(Row, { kind: "run", wrap: true, label: join(status, stale && t("stale")),
           ...(lines.length ? { expanded: details, action: () => setDetails(!details) } : {}) }, "run") : null,
@@ -286,30 +337,49 @@ window.__ModuleLoader__.load({
         ] });
     }
 
-    function SessionSurface({ reader, sessionId, preset, warning, model, t, ui, LaneSource, LeaseRow, ...navigation }) {
+    function SessionSurface({ reader, sessionId, preset, warning, model, t, ui, LaneSource, LeaseRow, showReadState, ...navigation }) {
       const store = useMemo(() => ({
         subscribe: listener => reader.acquire(sessionId, preset).subscribe(listener, !warning),
         getSnapshot: () => reader.get(sessionId)?.getSnapshot() ?? empty,
       }), [reader, sessionId, preset, warning]);
-      const { snapshot, stale, receivedAt, now } = useSyncExternalStore(store.subscribe, store.getSnapshot);
-      if (!matchesSession(snapshot, sessionId, preset)) return null;
+      const { snapshot, stale, receivedAt, now, mismatch } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+      const refresh = () => {
+        const target = reader.get(sessionId);
+        if (target?.preset !== preset) return;
+        target.refresh();
+        if (snapshot) navigation.refreshDetails?.(sessionId);
+      };
+      if (!matchesSession(snapshot, sessionId, preset)) {
+        if (!showReadState || warning || mismatch || snapshot) return null;
+        return jsx("div", { role: "status", children: jsx(ui.SessionRow, { kind: "run", wrap: true,
+          label: stale ? join(t("unavailableData"), t("refreshStatus")) : t("loading"),
+          inPlace: true, action: stale ? refresh : undefined }, "refresh") });
+      }
       const live = model.projectLiveElapsed(snapshot, Math.max(0, now - receivedAt));
       const count = snapshot.telemetry?.blackboard?.entryCount;
       const board = join(t("blackboardLabel"), Number.isSafeInteger(count) && count >= 0 ? count && t("entries", { count }) : t("unknown"), stale && snapshot && t("stale"));
-      const shared = { ...navigation, sessionId, ui, preset };
+      const shared = { ...navigation, sessionId, ui, preset, cold: snapshot.live === false };
       if (warning) return jsx(LaneSource, { ...shared, warning, render: lanes => jsx(Warning, { ...navigation, sessionId, t, lanes, stale,
         blocked: model.supervised(snapshot?.children).filter(({ child }) => child.status === "blocked") }) });
       return jsxs("div", { "data-weir-session": sessionId, children: [
         live ? jsx(Orchestration, { ...navigation, snapshot: live, stale, model, ui, t }) : jsx(ui.SessionRow, { kind: "run", label: t("unavailableData") }),
         jsx(LaneSource, { ...shared, render: lanes => {
           const s = lanes?.summary;
-          const detail = join(s?.mode && t("modeOn"), s?.active > 0 && t(s.active === 1 ? "activeLane" : "activeLanes", { count: s.active }), s?.awaiting > 0 && t("awaiting", { count: s.awaiting }),
+          // The status probe counts this session only. Never infer mode,
+          // approvals or base changes from it, or override a detailed view.
+          const probe = snapshot.telemetry?.worktree;
+          const fallback = !lanes?.view && !lanes?.disabled && !s && probe?.enabled === true &&
+            Number.isSafeInteger(probe.activeCount) && probe.activeCount >= 0 &&
+            (probe.activeCount > 0 || snapshot.phase !== "idle") &&
+            join(t(probe.activeCount === 1 ? "activeLane" : "activeLanes", { count: probe.activeCount }), stale && t("stale"));
+          const detail = join(fallback, s?.mode && t("modeOn"), s?.active > 0 && t(s.active === 1 ? "activeLane" : "activeLanes", { count: s.active }), s?.awaiting > 0 && t("awaiting", { count: s.awaiting }),
             s?.movedIds?.join(", "), lanes?.stale ? t("stale") : !lanes ? t("loading") : s?.active == null || s.baseMoved == null || s.mode == null ? t("unavailableData") : null);
           return jsx(ui.SessionRow, { kind: "worktree", label: join("Worktree", s?.baseMoved && t("moved")), warning: s?.baseMoved,
             detail, wrap: true, action: lanes?.disabled || lanes?.view?.enabled === false ? undefined : navigation.tabAction("weir-worktrees") });
         } }),
         jsx(ui.SessionRow, { kind: "blackboard", wrap: true, label: board, action: navigation.tabAction("weir-blackboard"), title: t("open", { name: board }) }),
-        jsx(LeaseRow, { ...shared, live: snapshot?.live === true }),
+        jsx(LeaseRow, { ...shared, live: !stale && snapshot?.live === true }),
+        jsx(ui.SessionRow, { kind: "run", wrap: true, label: t("refreshStatus"), inPlace: true, action: refresh }, "refresh"),
       ] });
     }
     function useSidebar(reader, sessionId) {

@@ -1360,7 +1360,7 @@ button.weir-masking-path:hover { text-decoration: underline; }
     };
     const sessionIcon = name => jsx.jsx("svg", { width: 16, height: 16, viewBox: "0 0 16 16", fill: "none", stroke: "currentColor",
       strokeWidth: 1.45, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true, children: jsx.jsx("path", { d: sessionPaths[name] }) });
-    function SessionRow({ kind, label, detail, title, action, expanded, warning, wrap }) {
+    function SessionRow({ kind, label, detail, title, action, inPlace, expanded, warning, wrap }) {
       const name = [label, detail].filter(Boolean).join(" · ");
       const content = jsx.jsx("span", { "data-row-part": "content", "data-wrap": wrap || undefined, children: label });
       return jsx.jsxs("div", { "data-session-panel-row": "", "data-weir-row": kind, "data-warning": warning || undefined, children: [
@@ -1369,7 +1369,7 @@ button.weir-masking-path:hover { text-decoration: underline; }
           children: [jsx.jsx("span", { "data-row-part": "icon", children: sessionIcon(kind) }),
             detail ? jsx.jsxs("span", { "data-row-part": "lines", children: [content,
               jsx.jsx("span", { "data-row-part": "detail", "data-wrap": wrap || undefined, children: detail })] }) : content] }),
-        action ? jsx.jsx("span", { "data-row-part": "trailing", "aria-hidden": true,
+        action && !inPlace ? jsx.jsx("span", { "data-row-part": "trailing", "aria-hidden": true,
           children: sessionIcon(expanded === undefined ? "goto" : expanded ? "expanded" : "closed") }) : null,
       ] });
     }

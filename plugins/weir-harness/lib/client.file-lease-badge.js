@@ -34,13 +34,36 @@ window.__ModuleLoader__.load({
 		}
 		function createLeaseReader({ document, fetchView }) {
 			const stores = new Map();
+			// An aborted transport still consumes capacity across component remounts.
+			const active = new Map(), waiting = new Set();
+			let total = 0;
 			function create(id) {
 				let request, state, pending;
 				const listeners = new Set();
 				async function refresh() {
 					if (document.hidden || !listeners.size) return;
 					if (request) { pending = true; return; }
+					function unavailable() {
+						state = { ...state, failed: true };
+						for (const listener of listeners) listener();
+					}
+					if (total >= 16 || active.get(id) >= 2) {
+						waiting.add(refresh);
+						unavailable();
+						return;
+					}
+					waiting.delete(refresh);
+					active.set(id, (active.get(id) ?? 0) + 1);
+					total++;
 					const controller = request = new AbortController();
+					const deadline = setTimeout(() => {
+						if (request !== controller) return;
+						request = null;
+						pending = false;
+						controller.abort();
+						unavailable();
+					}, 5000);
+					controller.signal.addEventListener("abort", () => clearTimeout(deadline), { once: true });
 					try {
 						const view = await fetchView(id, controller.signal);
 						if (controller.signal.aborted) return;
@@ -49,12 +72,21 @@ window.__ModuleLoader__.load({
 					} catch {
 						if (controller.signal.aborted) return;
 						state = { ...state, failed: true };
+					} finally {
+						clearTimeout(deadline);
+						total--;
+						if (active.get(id) === 1) active.delete(id);
+						else active.set(id, active.get(id) - 1);
+						for (const retry of [...waiting]) retry();
 					}
 					request = null;
 					for (const listener of listeners) listener();
 					if (pending) { pending = false; void refresh(); }
 				}
-				function pause() { request?.abort(); request = null; pending = false; }
+				function pause() {
+					waiting.delete(refresh);
+					request?.abort(); request = null; pending = false;
+				}
 				function visibility() { if (document.hidden) pause(); else void refresh(); }
 				return { refresh, snapshot: () => state, subscribe(listener) {
 					listeners.add(listener);
@@ -77,13 +109,13 @@ window.__ModuleLoader__.load({
 		}
 		function FileLeaseRow({ sessionId, reader, live, cwd, ui, t }) {
 			const [expanded, setExpanded] = react.useState(false);
-			const subscribe = react.useMemo(() => listener => reader.subscribe(sessionId, listener), [reader, sessionId]);
+			const subscribe = react.useMemo(() => listener => live === true ? reader.subscribe(sessionId, listener) : () => {}, [reader, sessionId, live]);
 			const state = react.useSyncExternalStore(subscribe, () => reader.get(sessionId));
 			const view = state?.view;
 			const mine = projectRows(view, "mine", live && cwd), others = projectRows(view, "others", live && cwd);
 			const degraded = view && view.arbiter !== "ok";
 			const hidden = view && (mine.length !== view.mine.length || others.length !== view.others.length);
-			const suffix = !state ? t("fileLeaseLoading") : state.failed ? t(view ? "fileLeaseStale" : "fileLeaseUnknown") :
+			const suffix = !state ? t(live === true ? "fileLeaseLoading" : "fileLeaseUnknown") : state.failed ? t(view ? "fileLeaseStale" : "fileLeaseUnknown") :
 				degraded ? t("fileLeaseState_degraded") : hidden && (!mine.length || mine.length !== view.mine.length) ? t("fileLeaseUnknown") :
 				mine.length ? t("fileLeaseState_holding", { n: mine.length }) : "";
 			const lines = [];
@@ -100,8 +132,8 @@ window.__ModuleLoader__.load({
 			if (!lines.length) lines.push(t("fileLeaseEmpty"));
 			return jsxs(react.Fragment, { children: [
 				jsx(ui.SessionRow, { kind: "lease", label: [t("fileLeaseLabel"), suffix].filter(Boolean).join(" · "), expanded, wrap: true,
-					action: () => { if (!expanded) reader.refresh(sessionId); setExpanded(!expanded); } }),
-				expanded ? jsx("div", { className: "weir-panel-detail", children: lines.map((line, i) => jsx("div", { children: line }, i)) }) : null,
+					action: () => { if (!expanded && live === true) reader.refresh(sessionId); setExpanded(!expanded); } }),
+				expanded ? jsx("div", { className: "weir-panel-detail", role: "status", children: lines.map((line, i) => jsx("div", { children: line }, i)) }) : null,
 			] });
 		}
 		const dictionaries = {
