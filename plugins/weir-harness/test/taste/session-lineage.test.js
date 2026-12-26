@@ -18,6 +18,17 @@ function fixture(t, sessionQuery, agents = new Map()) {
 
 const lineage = id => ({ complete: true, root: { header: { id } } })
 
+test('a cold session can turn off auto-answer and read back the traced root choice', async t => {
+  const { rpc } = fixture(t, { async traceSession(id, signal) {
+    signal.throwIfAborted()
+    return lineage(id === 'child' ? 'root' : id)
+  } })
+  const choice = await rpc.setSessionAutoAnswer({ sessionId: 'child', enabled: false })
+  assert.equal(choice.ok, true, JSON.stringify(choice))
+  assert.equal(choice.value.rootSessionId, 'root')
+  assert.equal((await rpc.sessionAutoAnswer({ sessionId: 'root' })).value.enabled, false)
+})
+
 test('a late child toggle cannot undo a newer choice from another child of the same root', async t => {
   const slow = Promise.withResolvers(), started = Promise.withResolvers()
   const { rpc } = fixture(t, { async traceSession(id) {
@@ -36,6 +47,7 @@ test('a late child toggle cannot undo a newer choice from another child of the s
 test('17 history rows share one cold lookup without losing records or their order', async t => {
   let reads = 0
   const { rpc, broker, home } = fixture(t, { async readSession(id) {
+    assert.equal(arguments.length, 1)
     reads++
     return { session: { id, cwd: home } }
   } })
@@ -176,7 +188,7 @@ test('a disposed session cannot initialize its default on a later retry', async 
 
 test('closing an overloaded mount detaches callers but does not recycle unconfirmed Host slots', async t => {
   const gate = Promise.withResolvers(), calls = []
-  const query = { async traceSession(id, { signal }) {
+  const query = { async traceSession(id, signal) {
     calls.push(signal)
     await gate.promise
     return lineage(id)

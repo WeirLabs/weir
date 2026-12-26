@@ -39,7 +39,10 @@ export class SessionQueries {
       }
       Promise.resolve().then(() => {
         if (this.#closed || !current() || performance.now() >= deadline) throw unavailable('STALE')
-        return this.query[method](id, { signal: controller.signal })
+        // Only traceSession accepts cancellation, as a positional AbortSignal.
+        return method === 'traceSession'
+          ? this.query.traceSession(id, controller.signal)
+          : this.query.readSession(id)
       }).then(value => finish(null, value), () => finish('SESSION_UNAVAILABLE'))
     }
     if (!job.current() || !current()) throw unavailable('STALE')
