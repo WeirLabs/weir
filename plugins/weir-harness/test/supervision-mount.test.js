@@ -131,7 +131,7 @@ describe('mountSupervision eager lifecycle', () => {
     parent.session.header.cwd = cwd
     mkdirSync(join(cwd, '.weir'))
     const facts = [{ kind: 'spawn', childId: 'c1', group: 'g' }, { kind: 'seal', group: 'g', memberIds: ['c1'] }]
-    writeFileSync(join(cwd, '.weir', 'audit.jsonl'), facts.map((data) => JSON.stringify({ session: parent.id, type: `weir/supervision/${data.kind}`, data })).join('\n'))
+    writeFileSync(join(cwd, '.weir', 'audit.jsonl'), facts.map((data) => JSON.stringify({ session: parent.id, type: `weir/supervision/${data.kind}`, data })).join('\n') + '\n')
     return parent
   }
 
@@ -299,7 +299,7 @@ describe('mountSupervision eager lifecycle', () => {
       if (sample === 'live-child') live.push({ id: 'c1' })
       if (sample === 'blocked') {
         const data = { kind: 'settle', childId: 'c1', report: 'waiting', status: 'blocked' }
-        appendFileSync(join(parent.session.header.cwd, '.weir', 'audit.jsonl'), '\n' + JSON.stringify({ session: parent.id, type: 'weir/supervision/settle', data }))
+        appendFileSync(join(parent.session.header.cwd, '.weir', 'audit.jsonl'), '\n' + JSON.stringify({ session: parent.id, type: 'weir/supervision/settle', data }) + '\n')
       }
       const calls = []
       const { mount, audits } = makeMount({
@@ -780,7 +780,7 @@ it('does not resurrect an already-settled orphan from truncated history', async 
   mkdirSync(join(cwd, '.weir'))
   parent.session.header.cwd = cwd
   const rows = [{ kind: 'settle', childId: 'c', status: 'completed' }, { kind: 'group-settled', group: 'g' }]
-  writeFileSync(join(cwd, '.weir', 'audit.jsonl'), 'x'.repeat(300000) + '\n' + rows.map(data => JSON.stringify({ session: parent.id, type: `weir/supervision/${data.kind}`, data })).join('\n'))
+  writeFileSync(join(cwd, '.weir', 'audit.jsonl'), 'x'.repeat(300000) + '\n' + rows.map(data => JSON.stringify({ session: parent.id, type: `weir/supervision/${data.kind}`, data })).join('\n') + '\n')
   const { mount, audits } = makeMount({
     live: [parent], subagents: { listDescendants: async () => [{ kind: 'child', parentId: 'p1', id: 'c', activity: 'inactive' }] },
     sessionQuery: { readSession: async () => ({ session: { id: 'c', parentSession: 'p1', origin: 'subagent' }, inheritedEventCount: 0, events: [

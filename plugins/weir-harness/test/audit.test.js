@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { readAuditTail } from '../src/shared/terminal-evidence.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from './helpers.js'
@@ -103,4 +104,35 @@ it('does not recreate a missing workspace when the delayed writer runs', async (
     expect(result.ok).toBe(false)
     expect(audit.stats().failed).toBe(1)
   } finally { rmSync(cwd, { recursive: true, force: true }) }
+})
+
+it('confirms independent ordered lines without committing an unterminated predecessor', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'weir-audit-break-'))
+  mkdirSync(join(root, '.weir'))
+  const file = join(root, '.weir', 'audit.jsonl')
+  const audit = createAudit({ emit() {} })
+  const session = { id: 'p', header: { cwd: root } }
+  try {
+    for (const fragment of ['{"kind":"terminate"}', '{"kind":"resu']) {
+      const prior = Buffer.from('{"keep":true}\n' + fragment)
+      writeFileSync(file, prior)
+      const done = await Promise.all(['spawn', 'seal'].map(kind => audit(session, `supervision/${kind}`, { kind })))
+      expect(done.map(row => row.ok)).toEqual([true, true])
+      const tail = await readAuditTail(file)
+      expect(tail.records.map(row => row.data?.kind ?? row)).toEqual([{ keep: true }, 'spawn', 'seal'])
+      expect(tail.partial).toBe(true)
+      expect(readFileSync(file).subarray(0, prior.length).equals(prior)).toBe(true)
+    }
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+it('does not confirm a record too large to read back with both line boundaries', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'weir-audit-limit-'))
+  try {
+    const audit = createAudit({ emit() {} })
+    await audit(null, 'test', {}, { root })
+    const overhead = JSON.stringify({ time: Date.now(), session: null, type: 'weir/test', data: '' }).length
+    const receipt = await audit(null, 'test', 'x'.repeat(256 * 1024 - overhead), { root })
+    expect(receipt.ok).toBe(false)
+  } finally { rmSync(root, { recursive: true, force: true }) }
 })

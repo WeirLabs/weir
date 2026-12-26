@@ -46,6 +46,14 @@ describe('readAuditTail', () => {
     expect((await readAuditTail(file)).records).toEqual([{ a: 1 }, { b: 2 }])
   })
 
+  it('does not promote a parseable but unterminated final line or invalid UTF-8 to evidence', async () => {
+    for (const suffix of [Buffer.from('{"status":"completed"}'), Buffer.from([123, 34, 255, 34, 58, 49, 125, 10])]) {
+      writeFileSync(file, Buffer.concat([Buffer.from('{"keep":true}\n'), suffix]))
+      const tail = await readAuditTail(file)
+      expect(tail.partial).toBe(true)
+      expect(tail.records).toEqual([{ keep: true }])
+    }
+  })
   it('drops a partial first line inside the tail window', async () => {
     // A record larger than the maxBytes window: the read starts mid-record, so
     // the leading partial line must be discarded rather than surfaced.

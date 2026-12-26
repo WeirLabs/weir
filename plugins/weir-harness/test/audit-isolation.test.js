@@ -64,3 +64,12 @@ test('a same-size replacement between stat and open is not binding evidence; a f
   assert.equal(result.length, 0)
   assert.equal(result.retry, 'audit')
 })
+
+for (const op of ['swap', 'drop']) {
+  test(`audit append does not confirm a ${op} at the real helper`, async () => {
+    const { result, pid, second } = await runFaultProbe(new URL('./fixtures/audit-host.js', import.meta.url), { input: { op, route: 'write' } })
+    assert.ok(result.hit > 0 && result.hit !== pid)
+    assert.equal(result.ok, false)
+    assert.deepEqual(second, [1, 2])
+  })
+}

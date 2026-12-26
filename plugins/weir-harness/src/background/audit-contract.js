@@ -4,7 +4,7 @@ export const TAIL_BYTES = 256 * 1024
 export function validAudit(message) {
   if (!validRoot(message?.root)) return false
   if (message.op === 'append') return exact(message, ['op', 'root', 'line']) &&
-    typeof message.line === 'string' && Buffer.byteLength(message.line) <= TAIL_BYTES &&
+    typeof message.line === 'string' && Buffer.byteLength(message.line) + 2 <= TAIL_BYTES &&
     !message.line.includes('\n') && message.line.startsWith('{') && message.line.endsWith('}')
   return message.op === 'tail' && exact(message, ['op', 'root', 'maxBytes']) &&
     Number.isSafeInteger(message.maxBytes) && message.maxBytes > 0 && message.maxBytes <= TAIL_BYTES
