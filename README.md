@@ -57,7 +57,7 @@ DSH 0.2.1 和 0.2.0 的最后兼容版分别是 `weir-harness@2.1.3` 和 `weir-h
 
 | 你想做的事 | Weir 怎么帮忙 |
 | --- | --- |
-| 同时核对代码、文档和测试 | [总指挥](docs/features/orchestrator-persona.md)按需[分工](docs/features/category-delegation.md)，同一会话的代理可从[黑板](docs/features/blackboard.md)复用已验证的发现。黑板在后台准备，不用等它读完就能开始对话。 |
+| 同时核对代码、文档和测试 | [总指挥](docs/features/orchestrator-persona.md)按需[分工](docs/features/category-delegation.md)，同一会话的代理可从[黑板](docs/features/blackboard.md)复用已验证的发现。黑板在后台准备，读取时可以先聊天。刷新失败时面板标出上次结果；保存后断连，请先核对条目。 |
 | 中途追加一项检查 | 总指挥可以把新任务交给子代理，不必重建计划；[已暂停的工作](docs/features/todo-continuation.md)仍然暂停。 |
 | 只继续其中一项 | 启用 DSH 时间线（Timeline）后，Weir [只跟进你指定的分支](docs/features/todo-continuation.md)；未启用时沿用原生待办。 |
 | 弄清任务为什么停在这里 | 在[会话面板 → Weir](docs/features/session-status.md)查看等待和重试原因，在时间线查看任务树和报告。只问进度不会让旧任务重新开工。 |
