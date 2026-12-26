@@ -12,7 +12,7 @@ import { createFileLeasePlugin } from '../src/file-lease/plugin.js'
 //     concepts were deleted with the durable authority; a view that carried
 //     them would grow a story the system no longer has.
 //  2. the ENDPOINT — one POST route, a `{ sessionId }` body, the `{ ok, value }`
-//     envelope, a degraded answer (never a lie) when the arbiter cannot be
+//     envelope, an explicit failure (never a lie) when the arbiter cannot be
 //     read, and duplicate-registration tolerance that is exactly one message
 //     wide because several preset mounts share one process.
 
@@ -247,8 +247,8 @@ function addAgent(/** @type {any} */ plane, id) {
 }
 
 const VIEW_PATH = '/api/weir-edit-lock/view'
-const request = (/** @type {any} */ body) => ({ json: async () => body })
-const rejecting = () => ({ json: async () => { throw new Error('not json') } })
+const post = (body, signal) => new Request(`http://localhost${VIEW_PATH}`, { method: 'POST', body, signal, duplex: 'half' })
+const request = (body, signal) => post(JSON.stringify(body), signal)
 
 describe('file-lease view endpoint', () => {
   it('registers ONE buffered POST route and answers with the { ok, value } envelope', async () => {
@@ -289,15 +289,103 @@ describe('file-lease view endpoint', () => {
       expect(answer.ok).toBe(false)
       expect(answer.error.code).toBe('weir-edit-lock/invalid')
     }
-    const undecodable = await route.fetch(rejecting())
+    const undecodable = await route.fetch(post('{'))
     expect(undecodable.status).toBe(400)
     expect(client.calls).toEqual([])
   })
 
-  it('answers the degraded state when the arbiter cannot be read, instead of claiming "nothing held"', async () => {
+  it('rejects oversized, cancelled and retired requests before any arbiter read', async () => {
+    const plane = createPlane()
+    const client = createFakeClient()
+    const dispose = createFileLeasePlugin({ client }).apply(createCtx(plane))
+    const route = plane.routes.get(VIEW_PATH)
+    const body = { sessionId: 'sess-a' }
+    expect((await route.fetch(request({ ...body, padding: '界'.repeat(22000) }))).status).toBe(413)
+    expect((await route.fetch(request(body, AbortSignal.abort()))).status).toBe(409)
+    const pending = route.fetch(request(body))
+    dispose()
+    expect((await pending).status).toBe(409)
+    expect((await route.fetch(request(body))).status).toBe(409)
+    expect(client.calls).toEqual([])
+  })
+
+  it('does not publish old ownership after the session is reopened or changes scope', async () => {
+    for (const change of ['reopen', 'cwd', 'cold-to-live']) {
+      const plane = createPlane()
+      const client = createFakeClient()
+      const id = 'sess-a'
+      if (change !== 'cold-to-live') addAgent(plane, id)
+      client.status = async () => {
+        if (change === 'cwd') plane.agents.get(id).session.header.cwd = '/new'
+        else addAgent(plane, id)
+        return { ok: true, leases: [leaseOf('/work/project/old.txt', MINE)] }
+      }
+      const dispose = createFileLeasePlugin({ client, now: () => AT }).apply(createCtx(plane))
+      const response = await plane.routes.get(VIEW_PATH).fetch(request({ sessionId: id }))
+      expect(response.status).toBe(409)
+      expect((await response.text()).includes('old.txt')).toBe(false)
+      dispose()
+    }
+  })
+
+  it('bounds stalled reads across cancellation, timeout and remount until real settlement', async () => {
+    const plane = createPlane()
+    const client = createFakeClient()
+    const stalled = Promise.withResolvers()
+    const entered = Promise.withResolvers()
+    let reads = 0
+    client.status = () => {
+      if (++reads === 16) entered.resolve()
+      return stalled.promise
+    }
+    const mount = () => createFileLeasePlugin({ client }).apply(createCtx(plane))
+    let dispose = mount()
+    const read = (signal) => plane.routes.get(VIEW_PATH).fetch(request({ sessionId: 'sess-a' }, signal))
+    const abort = new AbortController()
+    const watchdog = setTimeout(() => stalled.resolve({ ok: true, leases: [] }), 4000)
+    try {
+      const cancelled = read(abort.signal)
+      const pending = Array.from({ length: 15 }, () => read())
+      await entered.promise
+      abort.abort()
+      expect((await cancelled).status).toBe(409)
+      for (const result of await Promise.all(pending)) expect(result.status).toBe(408)
+      dispose()
+      dispose = mount()
+      expect((await read()).status).toBe(503)
+      expect(reads).toBe(16)
+      stalled.resolve({ ok: true, leases: [] })
+      await new Promise(resolve => setImmediate(resolve))
+      expect(client.calls).toEqual([])
+      expect((await read()).status).toBe(200)
+    } finally {
+      clearTimeout(watchdog)
+      stalled.resolve({ ok: true, leases: [] })
+      dispose()
+    }
+  })
+  it('does not report an empty success for unreadable or negative status', async () => {
+    for (const state of ['ok', 'degraded', 'unavailable']) {
+      const plane = createPlane()
+      const client = createFakeClient({ state, failStatus: true })
+      const dispose = createFileLeasePlugin({ client }).apply(createCtx(plane))
+      const read = () => plane.routes.get(VIEW_PATH).fetch(request({ sessionId: 'sess-a' }))
+      for (const status of [client.status, async () => ({ ok: false, leases: [] }), async () => ({ ok: true })]) {
+        client.status = status
+        const response = await read()
+        expect(response.status).toBe(503)
+        const answer = await response.json()
+        expect(answer.ok).toBe(false)
+        expect(answer.value).toBe(undefined)
+      }
+      dispose()
+    }
+  })
+
+  it('reports degraded health alongside a confirmed snapshot', async () => {
     const plane = createPlane()
     addAgent(plane, 'sess-a')
-    const client = createFakeClient({ state: 'degraded', failStatus: true })
+    const client = createFakeClient({ state: 'degraded' })
     createFileLeasePlugin({ client, now: () => AT }).apply(createCtx(plane), { enabled: true })
     const answer = await (await plane.routes.get(VIEW_PATH).fetch(request({ sessionId: 'sess-a' }))).json()
     expect(answer.ok).toBe(true)

@@ -5,8 +5,12 @@
 // guards, settlement, Worktree mode). Plain ESM, ctx-only (no static
 // @deepseek-ai imports). The service is a preset service, so the row sits in
 // the `delegation` group with `weirWorktreeLanes` isolated (S24 / S26 S-A).
+import { adminRoutes, jsonResponse as reply, wireAdmin } from '../shared/http-json.js'
+import { subscribeDetail } from '../status/detail.js'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { join } from 'node:path'
-import { readFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { lstat, open } from 'node:fs/promises'
 import { emitWorktreeQuestionSettled, registerStatusProbe } from '../status/bridge.js'
 import { LEDGER_FILE, validateLedger } from './ledger.js'
 import { isActive } from './state.js'
@@ -17,10 +21,12 @@ import { isDelegatedChild } from '../shared/child-scope.js'
 import { createGit } from './git.js'
 import { createGitRunner, createSetupResolver, createShellRunner } from './runner.js'
 import { deliveryEvidence, probeDelivery } from './lane-delivery.js'
+import { createLaneCore } from './lane-core.js'
+import { createLaneViews } from './lane-views.js'
 import { createLaneService } from './lanes.js'
 import { createWorktreeTools } from './tools.js'
 import { createWorktreeCommand } from './command.js'
-import { DEFAULT_ROOT } from './rules.js'
+import { DEFAULT_ROOT, normalizeRoot } from './rules.js'
 import { LANES_CONTEXT_NAME, LANES_CONTEXT_ORDER, LANES_SECTION_NAME, LANES_SECTION_TEXT, LANES_VARIABLE_NAME } from './prompts.js'
 import { DEFAULT_WATCH_TIMEOUT_MINUTES } from './watches.js'
 import { APPROVE_MODES, WORKTREE_PROJECTION_KEY, foldWorktreeState, initialWorktreeState, worktreeStateSchema, worktreeView, worktreeViewSchema } from './projection.js'
@@ -72,6 +78,42 @@ export function worktreeSettings(config, section) {
   }
 }
 
+// Refuse large snapshots instead of scanning unbounded history. Never use
+// the authoritative reader here: it can write corruption backups.
+const STATUS_LEDGER_BYTES = 1024 * 1024
+async function statusLanes(repo, signal) {
+  let directory = repo.mainRoot
+  if (!(await lstat(directory)).isDirectory()) return null
+  const path = join(repo.rootPath, LEDGER_FILE)
+  let entry
+  try {
+    // Missing before first open is normal; a dangling link is not.
+    for (const part of repo.root.split('/')) {
+      signal?.throwIfAborted()
+      directory = join(directory, part)
+      if (!(await lstat(directory)).isDirectory()) return null
+    }
+    signal?.throwIfAborted()
+    entry = await lstat(path)
+  } catch (error) { return error?.code === 'ENOENT' ? [] : null }
+  if (!entry.isFile() || entry.size > STATUS_LEDGER_BYTES) return null
+  signal?.throwIfAborted()
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW)
+  try {
+    const same = stat => stat.isFile() && stat.dev === entry.dev && stat.ino === entry.ino &&
+      stat.size === entry.size && stat.ctimeMs === entry.ctimeMs
+    signal?.throwIfAborted()
+    if (!same(await file.stat())) return null
+    signal?.throwIfAborted()
+    const bytes = Buffer.alloc(entry.size + 1)
+    if ((await file.read(bytes)).bytesRead !== entry.size) return null
+    signal?.throwIfAborted()
+    if (!same(await lstat(path))) return null
+    signal?.throwIfAborted()
+    const ledger = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, entry.size)))
+    return validateLedger(ledger) ? null : ledger.lanes
+  } finally { await file.close() }
+}
 /** @param {any} ctx @param {any} [config] */
 const apply = (ctx, config = {}) => {
   const audit = createAudit(ctx)
@@ -107,10 +149,12 @@ const apply = (ctx, config = {}) => {
     return () => { shellRef.sandboxPolicy = undefined }
   })
 
-  const git = createGit(createGitRunner(ctx.subprocess ?? ctx.get?.('subprocess') ?? missingSubprocess()))
-  const service = createLaneService({
+  const subprocess = ctx.subprocess ?? ctx.get?.('subprocess') ?? missingSubprocess()
+  const git = createGit(createGitRunner(subprocess))
+  /** @type {Parameters<typeof createLaneService>[0]} */
+  const deps = {
     git,
-    resolveSetup: createSetupResolver({ subprocess: ctx.subprocess ?? ctx.get?.('subprocess') ?? missingSubprocess() }),
+    resolveSetup: createSetupResolver({ subprocess }),
     shellRun: (request) => {
       const run = createShellRunner(shellRef.shell ?? ctx.get?.('shell'), shellRef.sandboxPolicy ?? ctx.get?.('sandboxPolicy'))
       if (!run) return Promise.reject(new Error('no shell executor is available in this composition'))
@@ -127,7 +171,8 @@ const apply = (ctx, config = {}) => {
     localeOf: (sessionId) => (sessionId ? locales.get(sessionId) : undefined) ?? locales.get('*'),
     bindingLiveness: createBindingLiveness(ctx),
     logger: ctx.logger,
-  })
+  }
+  const service = createLaneService(deps)
   // Observe actual land attempts (tool and command), not speculative calls
   // in the session log. Failure before a state transition still counts.
   const land = service.land
@@ -231,117 +276,122 @@ const apply = (ctx, config = {}) => {
   applyGate()
 
   // Read-only panel endpoints (S26 S-B): never written to the session log.
-  /** @type {() => void} */
-  let offEndpoints = () => {}
-  ctx.inject?.(['connection'], (/** @type {any} */ scope) => {
-    const fetchRegistry = scope.connection?.fetch
-    if (!fetchRegistry?.register) return
-    const reply = (/** @type {any} */ payload, status = 200) => new Response(JSON.stringify(payload), { status, headers: { 'content-type': 'application/json' } })
-    const sessionOf = async (/** @type {any} */ request) => {
-      let body
-      try {
-        body = await request.json()
-      } catch {
-        body = null
-      }
-      const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : ''
-      if (typeof body?.locale === 'string' && /^[a-z]{2}(?:-[A-Za-z0-9-]+)?$/.test(body.locale)) {
-        if (sessionId) locales.set(sessionId, body.locale)
-        // The latest GUI language also covers sessions the panel never polled.
-        locales.set('*', body.locale)
-      }
-      // Live first: an agent's session, else an attached session with no
-      // agent (still a real Session with live projection cells).
-      const live = sessionId ? ctx.get?.('agents')?.get?.(sessionId)?.session ?? ctx.get?.('sessions')?.get?.(sessionId) : undefined
-      if (live) return { body, session: live, cold: undefined, sessionId }
-      // Cold fallback: DSH GUI session reads are cold-safe (page/follow/
-      // projections) and never activate an agent, so after a restart a viewed
-      // session has no live agent and the panel would stay SESSION_NOT_LIVE
-      // until a remount. The lane ledger is repo-level: the read-only
-      // endpoints need only header.cwd, the session id, and the cold-folded
-      // mode projection — all carried by a sessionQuery observation, without
-      // making the session live. Any failure (unknown session included) falls
-      // through to the degraded replies below. The lease is disposed by the
-      // endpoint's finally.
-      let observation
-      try {
-        observation = sessionId ? await ctx.get?.('sessionQuery')?.observeSession?.(sessionId) : undefined
-      } catch {
-        observation = undefined
-      }
-      if (!observation) return { body, session: undefined, cold: undefined, sessionId }
-      const coldState = observation.projections?.values?.[WORKTREE_PROJECTION_KEY]
-      return {
-        body,
-        session: { id: sessionId, header: observation.header },
-        cold: {
-          observation,
-          mode: coldState?.mode === true,
-          approve: APPROVE_MODES.includes(coldState?.approve) ? coldState.approve : null,
-          approveSource: APPROVE_MODES.includes(coldState?.approve) ? 'session' : 'global',
-        },
-        sessionId,
-      }
-    }
-    const offView = fetchRegistry.register({
-      path: '/api/weir-worktree/view',
-      methods: ['POST'],
-      requestBody: 'buffered',
-      fetch: async (/** @type {any} */ request) => {
-        const { session, sessionId, cold } = await sessionOf(request)
+  // Keep cancellable discovery out of the shared tool/version cache. Refresh
+  // must still share watch timers, reconciliation and audit across requests.
+  const panel = new AsyncLocalStorage()
+  const checkPanel = () => {
+    const request = panel.getStore()
+    if (!request.current()) throw new Error('Session changed')
+    return request.signal
+  }
+  const runPanelGit = createGitRunner({
+    resolveExecutable: subprocess.resolveExecutable?.bind(subprocess),
+    spawn(spec) { checkPanel(); return subprocess.spawn(spec) },
+  })
+  const panelGit = createGit(async (argv, options) => {
+    const result = await runPanelGit(argv, { ...options, signal: checkPanel() })
+    checkPanel()
+    return result
+  })
+  const panelCore = createLaneCore({ ...deps, git: panelGit,
+    // Watch expiry belongs to the ledger, not the HTTP request that found it.
+    setTimer: (handler, delay) => panel.run(undefined, () => setTimeout(handler, delay).unref()),
+  })
+  const views = createLaneViews({ ...panelCore,
+    async repoFor(cwd) {
+      checkPanel()
+      const repo = await createLaneCore({ ...deps, git: panelGit }).repoFor(cwd)
+      checkPanel()
+      return repo
+    },
+    laneOf(repo, id) { checkPanel(); return panelCore.laneOf(repo, id) },
+    async refresh(repo) {
+      checkPanel()
+      const result = await panelCore.refresh(repo)
+      checkPanel()
+      return result
+    },
+  })
+  const offEndpoints = wireAdmin(ctx, ['connection'], scope => {
+    if (!scope.connection?.fetch?.register) return
+    const routes = adminRoutes(scope.connection, 'weir-worktree')
+    const invalid = (message, status = 400) => reply({ ok: false, error: { code: 'weir-worktree/invalid', message } }, status)
+    const stale = () => invalid('Session changed', 409)
+    const live = id => ctx.get?.('agents')?.get?.(id)?.session ?? ctx.get?.('sessions')?.get?.(id)
+
+    // Share only immutable facts, never the lease. A late observation stays
+    // charged until it settles and is released even if nobody is listening.
+    function observe(sessionId, signal) {
+      return subscribeDetail('worktree-panel', routes, { sessionId, signal }, async stop => {
+        const observation = await ctx.get?.('sessionQuery')?.observeSession?.(sessionId, { signal: stop })
         try {
-          if (!sessionId) return reply({ ok: false, error: { code: 'weir-worktree/invalid', message: 'body needs { sessionId }' } }, 400)
-          // Degraded shapes carry the same array fields as the full view so the
-          // panel's narrowing and summaries never see a lanes-less object.
-          if (!settingsNow().enabled) return reply({ ok: true, value: { available: false, enabled: false, mode: false, approveMode: globalApprove(), approveModeSource: 'global', lanes: [], ownedBySession: [], unmanaged: [], repo: null, error: { code: 'WORKTREE_DISABLED', message: 'worktree lanes are disabled' } } })
-          if (!session) return reply({ ok: true, value: { available: false, enabled: true, mode: false, approveMode: globalApprove(), approveModeSource: 'global', lanes: [], ownedBySession: [], unmanaged: [], repo: null, error: { code: 'SESSION_NOT_LIVE', message: 'open the session to load its lanes' } } })
-          // A cold pseudo session drives the same view with the cold-folded
-          // mode override; a live session keeps the exact current behavior.
-          return reply({ ok: true, value: { enabled: true, ...(await service.view(session, cold ? { mode: cold.mode, approve: cold.approve, approveSource: cold.approveSource } : undefined)) } })
-        } finally {
-          cold?.observation?.[Symbol.dispose]?.()
-        }
-      },
-    })
-    const offDiff = fetchRegistry.register({
-      path: '/api/weir-worktree/diff',
-      methods: ['POST'],
-      requestBody: 'buffered',
-      fetch: async (/** @type {any} */ request) => {
-        const { body, session, cold } = await sessionOf(request)
-        try {
-          if (!session || typeof body?.lane !== 'string') return reply({ ok: false, error: { code: 'weir-worktree/invalid', message: 'body needs { sessionId, lane } of a live session' } }, 400)
-          try {
-            return reply({ ok: true, value: { lane: body.lane, diff: await service.diffOf(session, body.lane) } })
-          } catch (error) {
-            return reply({ ok: false, error: { code: /** @type {any} */ (error)?.code ?? 'weir-worktree/internal', message: /** @type {any} */ (error)?.reason ?? /** @type {any} */ (error)?.message ?? String(error) } }, 500)
+          if (!observation || stop.aborted || live(sessionId)) return null
+          const header = observation.header
+          if (header?.id !== sessionId) return null
+          const state = observation.projections?.values?.[WORKTREE_PROJECTION_KEY]
+          const override = APPROVE_MODES.includes(state?.approve)
+          return {
+            session: { id: sessionId, header: { cwd: header.cwd } },
+            options: { mode: state?.mode === true, approve: override ? state.approve : null, approveSource: override ? 'session' : 'global' },
           }
-        } finally {
-          cold?.observation?.[Symbol.dispose]?.()
-        }
-      },
-    })
-    offEndpoints = () => {
-      offView?.()
-      offDiff?.()
+        } finally { observation?.[Symbol.dispose]?.() }
+      })
     }
-    return offEndpoints
+
+    async function read(body, signal, diff) {
+      const { sessionId, lane, locale } = body ?? {}
+      if (typeof sessionId !== 'string' || !sessionId.trim() || (diff && (typeof lane !== 'string' || !lane.trim()))) {
+        return invalid(diff ? 'body needs { sessionId, lane } of a live session' : 'body needs { sessionId }')
+      }
+      const initial = live(sessionId)
+      const cwd = initial?.header?.cwd
+      const current = () => !signal.aborted && initial === live(sessionId) && (!initial || (initial.id === sessionId && initial.header?.cwd === cwd))
+      const cold = initial ? null : await observe(sessionId, signal)
+      if (!current()) return stale()
+      const session = initial ?? cold?.session
+      if (typeof locale === 'string' && /^[a-z]{2}(?:-[A-Za-z0-9-]+)?$/.test(locale)) {
+        if (session) locales.set(sessionId, locale)
+        locales.set('*', locale)
+      }
+      if (diff) {
+        if (!session) return invalid('body needs { sessionId, lane } of a live session')
+        try {
+          const value = await panel.run({ current, signal }, () => views.diffOf(session, lane))
+          return current() ? reply({ ok: true, value: { lane, diff: value } }) : stale()
+        } catch (error) {
+          return current() ? reply({ ok: false, error: { code: error?.code ?? 'weir-worktree/internal', message: error?.reason ?? error?.message ?? String(error) } }, 500) : stale()
+        }
+      }
+      const enabled = settingsNow().enabled
+      if (!enabled || !session) {
+        const error = enabled ? { code: 'SESSION_NOT_LIVE', message: 'open the session to load its lanes' }
+          : { code: 'WORKTREE_DISABLED', message: 'worktree lanes are disabled' }
+        return reply({ ok: true, value: { available: false, enabled, mode: false, approveMode: globalApprove(), approveModeSource: 'global', lanes: [], ownedBySession: [], unmanaged: [], repo: null, error } })
+      }
+      const value = await panel.run({ current, signal }, () => views.view(session, cold?.options))
+      return current() ? reply({ ok: true, value: { enabled, ...value } }) : stale()
+    }
+    routes.post('/api/weir-worktree/view', (body, signal) => read(body, signal, false))
+    routes.post('/api/weir-worktree/diff', (body, signal) => read(body, signal, true))
+    return routes.close
   })
 
-  const offStatusProbe = registerStatusProbe('worktree', async ({ session, sessionId }) => {
-    const { enabled } = settingsNow()
-    const counts = { enabled, activeCount: 0, landableCount: 0, dirtyCount: 0 }
-    if (!enabled) return counts
+  const offStatusProbe = registerStatusProbe('worktree', async ({ session, sessionId, signal }) => {
+    // Sibling preset mounts race here. No evidence for this exact Session
+    // means unavailable, never a successful zero ahead of the owning mount.
     const repo = statusRepos.get(session)
-    if (!repo) return counts
-    // Read the atomically published ledger without discovery, locks, Git,
-    // reconciliation, or the normal reader's corruption backup writes.
-    let text
-    try { text = await readFile(join(repo.rootPath, LEDGER_FILE), 'utf8') }
-    catch (error) { if (error?.code === 'ENOENT') return counts; throw error }
-    const ledger = JSON.parse(text)
-    if (validateLedger(ledger)) return null
-    for (const lane of ledger.lanes) {
+    const current = () => {
+      if (signal?.aborted || !repo || repo !== statusRepos.get(session) ||
+          session?.id !== sessionId || session.header?.cwd !== repo.cwd) return false
+      const settings = settingsNow()
+      return settings.enabled && normalizeRoot(settings.root) === repo.root
+    }
+    if (!current()) return null
+    const lanes = await statusLanes(repo, signal)
+    if (!lanes || !current()) return null
+    const counts = { enabled: true, activeCount: 0, landableCount: 0, dirtyCount: 0 }
+    for (const lane of lanes) {
+      if (typeof lane.ownerSession !== 'string' || !lane.ownerSession) return null
       if (lane.ownerSession !== sessionId) continue
       if (isActive(lane)) counts.activeCount++
       if (lane.state === 'landable') counts.landableCount++

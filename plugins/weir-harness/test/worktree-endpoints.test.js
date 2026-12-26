@@ -6,6 +6,7 @@
 import { Readable } from 'node:stream'
 import { describe, expect, it } from './helpers.js'
 import { apply } from '../src/worktree/index.js'
+import { makeRepo, nodeGitRun } from './helpers/worktree-fixtures.js'
 import { WORKTREE_PROJECTION_KEY } from '../src/worktree/projection.js'
 
 // A git double behind the subprocess seam: `--version` reports a supported git
@@ -63,7 +64,7 @@ function fakePluginCtx({ agentsValue, observeSession, stateOf } = {}) {
 async function call(routes, path, body) {
   const route = routes.get(path)
   expect(route, `route ${path} registered`).toBeTruthy()
-  const response = await route.fetch({ json: async () => body })
+  const response = await route.fetch(new Request(`https://example.invalid${path}`, { method: 'POST', body: JSON.stringify(body) }))
   return { status: response.status, reply: await response.json() }
 }
 
@@ -79,6 +80,76 @@ function coldObservation({ sessionId, cwd, mode, approve, onDispose }) {
 }
 
 describe('worktree panel endpoints (cold-safe)', () => {
+  for (const path of ['/api/weir-worktree/view', '/api/weir-worktree/diff']) {
+    it(`${path} rejects oversized, malformed and retired requests before observation`, async () => {
+      let reads = 0
+      const { ctx, routes } = fakePluginCtx({ observeSession: () => { reads++ } })
+      const dispose = apply(ctx, {})
+      const route = routes.get(path)
+      const post = body => route.fetch(new Request(`https://example.invalid${path}`, { method: 'POST', body }))
+      const payload = { sessionId: 's1', lane: 'a-001' }
+      expect((await post(JSON.stringify({ ...payload, extra: '界'.repeat(22000) }))).status).toBe(413)
+      expect((await post('{')).status).toBe(400)
+      const pending = post(JSON.stringify(payload))
+      dispose()
+      expect((await pending).status).toBe(409)
+      expect((await post(JSON.stringify(payload))).status).toBe(409)
+      expect(reads).toBe(0)
+    })
+  }
+  it('stops before the next Git command when the live Session is replaced mid-probe', async () => {
+    const agent = { session: { id: 's1', header: { cwd: '/original' } } }
+    const { ctx, routes } = fakePluginCtx({ agentsValue: agent })
+    let commands = 0
+    ctx.subprocess = { ...gitStub, spawn(options) {
+      commands++
+      agent.session = { id: 's1', header: { cwd: '/replacement' } }
+      return gitStub.spawn(options)
+    } }
+    const dispose = apply(ctx, {})
+    try {
+      expect((await call(routes, '/api/weir-worktree/view', { sessionId: 's1' })).status).toBe(409)
+      expect(commands).toBe(1)
+    } finally { dispose() }
+  })
+
+  it('does not launch the next reconciliation command after replacement', async () => {
+    const { repo, cleanup } = makeRepo()
+    const agent = { session: { id: 's1', header: { cwd: repo } } }
+    const { ctx, routes } = fakePluginCtx({ agentsValue: agent })
+    let lists = 0, staleCommands = 0
+    ctx.subprocess = { ...gitStub, spawn({ argv, cwd }) {
+      if (lists === 2) staleCommands++
+      if (argv.includes('--porcelain') && ++lists === 2) agent.session = { ...agent.session }
+      const result = nodeGitRun(argv, { cwd })
+      const pipe = key => Readable.from((async function* () { yield (await result)[key] })())
+      return { stdout: pipe('stdout'), stderr: pipe('stderr'), done: result.then(({ code }) => ({ exitCode: code })) }
+    } }
+    const dispose = apply(ctx, {})
+    try {
+      expect((await call(routes, '/api/weir-worktree/view', { sessionId: 's1' })).status).toBe(409)
+      expect(lists).toBe(2)
+      expect(staleCommands).toBe(0)
+    } finally { dispose(); cleanup() }
+  })
+  it('releases a late cold observation once without consulting its header or Git', async () => {
+    const delayed = Promise.withResolvers()
+    let reads = 0, disposed = 0, observedSignal
+    const { ctx, routes } = fakePluginCtx({ observeSession: (_, { signal }) => {
+      observedSignal = signal
+      return delayed.promise
+    } })
+    const dispose = apply(ctx, {})
+    try {
+      const { reply } = await call(routes, '/api/weir-worktree/view', { sessionId: 'late' })
+      expect(reply.value.error.code).toBe('SESSION_NOT_LIVE')
+      expect(observedSignal.aborted).toBe(true)
+      delayed.resolve({ get header() { reads++; return { id: 'late', cwd: '/old' } }, [Symbol.dispose]() { disposed++ } })
+      await new Promise(resolve => setImmediate(resolve))
+      expect(reads).toBe(0)
+      expect(disposed).toBe(1)
+    } finally { dispose() }
+  })
   it('serves the view from a cold sessionQuery observation when no agent is live', async () => {
     let observed = 0
     let disposed = 0

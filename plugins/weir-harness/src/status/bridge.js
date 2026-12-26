@@ -1,9 +1,10 @@
 import { clearTaskListeners } from './task-events.js'
+import { detailBudget, subscribeDetail, retireDetail } from './detail.js'
 
 // The profile observer cannot see isolated preset services. Mounts publish
 // narrow read faces here, not the services that can change orchestration.
 /**
- * @typedef {{ sessionId: string, session?: any, agent?: any, toolStep?: any }} StatusTarget
+ * @typedef {{ sessionId: string, session?: any, agent?: any, toolStep?: any, signal?: AbortSignal }} StatusTarget
  * @typedef {{ id: string, name?: string, group?: string, status: string, retries?: number, report?: string, summary?: string }} Member
  * @typedef {{ childId: string, lane?: string, label?: string, jobId?: string }} Spawn
  * @typedef {{ children: readonly Member[], groups: readonly { name: string, memberIds: readonly string[] }[], spawns?: readonly Spawn[] }} DelegateStatus
@@ -38,7 +39,7 @@ export function registerStatusProbe(key, read) {
   probes.set(key, entries)
   const token = { read }
   entries.add(token)
-  return () => { entries.delete(token) }
+  return () => { if (entries.delete(token)) retireDetail(key, token) }
 }
 
 /** @template {keyof LiveProbes} K @param {K} key @param {StatusTarget} target */
@@ -52,15 +53,39 @@ export function readStatusProbe(key, target) {
   return null
 }
 
-/** @template {keyof DetailProbes} K @param {K} key @param {StatusTarget} target */
-export async function readStatusDetail(key, target) {
-  for (const { read } of probes.get(key) ?? []) {
-    try {
-      const value = /** @type {DetailProbes[K] | null} */ (await read(target))
-      if (value != null) return value
-    } catch { /* Missing or unreadable detail never blocks status. */ }
+// Copy only the wire fields: a broken optional probe must not break JSON serialization.
+function detailValue(key, raw) {
+  const count = value => Number.isSafeInteger(value) && value >= 0
+  if (key === 'blackboard') {
+    const { entryCount } = raw
+    return count(entryCount) ? { entryCount } : null
   }
-  return null
+  const { enabled, activeCount, landableCount, dirtyCount } = raw
+  return typeof enabled === 'boolean' && [activeCount, landableCount, dirtyCount].every(count)
+    ? { enabled, activeCount, landableCount, dirtyCount } : null
+}
+/** @template {keyof DetailProbes} K @param {K} key @param {StatusTarget} target
+ * @param {number} deadline @param {(current: () => boolean) => void} [witness]
+ * @returns {Promise<DetailProbes[K] | null>} */
+export async function readStatusDetail(key, target, deadline = performance.now() + detailBudget, witness) {
+  const entries = probes.get(key)
+  if (!entries?.size || target.signal?.aborted) return null
+  const stop = new AbortController()
+  const signal = target.signal ? AbortSignal.any([target.signal, stop.signal]) : stop.signal
+  try {
+    const { value, current } = await Promise.any([...entries].map(async token => {
+      const current = () => entries.has(token)
+      if (!current()) throw null
+      const raw = await subscribeDetail(key, token, { ...target, deadline, signal },
+        shared => token.read({ ...target, signal: shared }))
+      const value = raw != null && current() ? detailValue(key, raw) : null
+      if (value == null || !current()) throw null
+      return { value, current }
+    }))
+    witness?.(current)
+    return current() && !signal.aborted ? /** @type {DetailProbes[K]} */ (value) : null
+  } catch { return null }
+  finally { stop.abort() }
 }
 
 /** @param {SupervisionListener} listener */
@@ -94,6 +119,10 @@ export function emitWorktreeQuestionSettled(sessionId, question) {
 }
 
 export function clearStatusBridge() {
+  for (const [key, entries] of probes) {
+    for (const token of entries) retireDetail(key, token)
+    entries.clear()
+  }
   probes.clear()
   supervisionListeners.clear()
   questionListeners.clear()
