@@ -2394,6 +2394,8 @@ describe('weir settings client half', () => {
     'notifyPermConfirm',
     'notifyPermDescription',
     'notifyPermDetails',
+    'notifyPermUnknown',
+    'notifyPermUnavailable',
     'notifyPermError',
     'notifyPermFailed',
     'notifyPermFocusNote',
