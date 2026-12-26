@@ -6,7 +6,6 @@
 // node: builtins.
 import { DEFAULT_CATEGORIES } from './categories.js'
 import { CURATED_AGENTS } from './agents.js'
-import { DEFAULT_TABLES } from './robash-guard-core.js'
 
 /** The shell tool a read-only child gets: pwsh on Windows (where the preset
  * disables bash and mounts pwsh), bash everywhere else. Pure — parameterized
@@ -156,26 +155,15 @@ export function createSettingsOverlay({ settings, config, logger, platform, fall
   function robashNow() {
     const robashOverride = robashOverrideNow()
     const defaults = robashOverride?.defaults ?? fallbackTables
-    const robashConfig = {
-      enabled: true,
-      allow: DEFAULT_TABLES.robashAllow,
-      gitAllow: DEFAULT_TABLES.robashGitAllow,
-      deny: DEFAULT_TABLES.robashDeny,
-      ...(config.readOnlyBash ?? {}),
-      ...(robashOverride ?? {}),
-    }
-    const pwshConfig = {
-      allow: DEFAULT_TABLES.robashPwshAllow,
-      deny: DEFAULT_TABLES.robashPwshDeny,
-      ...(config.readOnlyPwsh ?? {}),
-    }
+    const robashConfig = config.readOnlyBash ?? {}
+    const pwshConfig = config.readOnlyPwsh ?? {}
     const bashAdditions = additionsOf(robashOverride, ['allow', 'gitAllow', 'deny'])
     const pwshAdditions = additionsOf(robashOverride, ['pwshAllow', 'pwshDeny'])
     const gitAdditions = [...(robashConfig.gitAllow ?? []), ...bashAdditions.gitAllow]
     return {
       // enablement is a plain switch and still takes the section's last word;
       // only the LISTS changed to append semantics below
-      enabled: robashConfig.enabled !== false,
+      enabled: (robashOverride?.enabled ?? robashConfig.enabled) !== false,
       lists: {
         bash: {
           allow: mergeWhitelist(defaults.robashAllow, [...(robashConfig.allow ?? []), ...bashAdditions.allow]),
