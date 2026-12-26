@@ -9,10 +9,7 @@ import { adminRoutes, jsonResponse as reply, wireAdmin } from '../shared/http-js
 import { subscribeDetail } from '../status/detail.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { join } from 'node:path'
-import { constants } from 'node:fs'
-import { lstat, open } from 'node:fs/promises'
 import { emitWorktreeQuestionSettled, registerStatusProbe } from '../status/bridge.js'
-import { LEDGER_FILE, validateLedger } from './ledger.js'
 import { isActive } from './state.js'
 import { AUDIT_TYPES, createAudit } from '../shared/audit.js'
 import { userTextMessage } from '../shared/user-message.js'
@@ -78,42 +75,6 @@ export function worktreeSettings(config, section) {
   }
 }
 
-// Refuse large snapshots instead of scanning unbounded history. Never use
-// the authoritative reader here: it can write corruption backups.
-const STATUS_LEDGER_BYTES = 1024 * 1024
-async function statusLanes(repo, signal) {
-  let directory = repo.mainRoot
-  if (!(await lstat(directory)).isDirectory()) return null
-  const path = join(repo.rootPath, LEDGER_FILE)
-  let entry
-  try {
-    // Missing before first open is normal; a dangling link is not.
-    for (const part of repo.root.split('/')) {
-      signal?.throwIfAborted()
-      directory = join(directory, part)
-      if (!(await lstat(directory)).isDirectory()) return null
-    }
-    signal?.throwIfAborted()
-    entry = await lstat(path)
-  } catch (error) { return error?.code === 'ENOENT' ? [] : null }
-  if (!entry.isFile() || entry.size > STATUS_LEDGER_BYTES) return null
-  signal?.throwIfAborted()
-  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW)
-  try {
-    const same = stat => stat.isFile() && stat.dev === entry.dev && stat.ino === entry.ino &&
-      stat.size === entry.size && stat.ctimeMs === entry.ctimeMs
-    signal?.throwIfAborted()
-    if (!same(await file.stat())) return null
-    signal?.throwIfAborted()
-    const bytes = Buffer.alloc(entry.size + 1)
-    if ((await file.read(bytes)).bytesRead !== entry.size) return null
-    signal?.throwIfAborted()
-    if (!same(await lstat(path))) return null
-    signal?.throwIfAborted()
-    const ledger = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, entry.size)))
-    return validateLedger(ledger) ? null : ledger.lanes
-  } finally { await file.close() }
-}
 /** @param {any} ctx @param {any} [config] */
 const apply = (ctx, config = {}) => {
   const audit = createAudit(ctx)
@@ -383,7 +344,7 @@ const apply = (ctx, config = {}) => {
       return settings.enabled && normalizeRoot(settings.root) === repo.root
     }
     if (!current()) return null
-    const lanes = await statusLanes(repo, signal)
+    const { lanes } = await repo.ledger.read({ verify: true })
     if (!lanes || !current()) return null
     const counts = { enabled: true, activeCount: 0, landableCount: 0, dirtyCount: 0 }
     for (const lane of lanes) {

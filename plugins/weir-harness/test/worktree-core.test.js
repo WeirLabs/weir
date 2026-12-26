@@ -257,13 +257,27 @@ describe('worktree reconciliation', () => {
 })
 
 describe('worktree ledger', () => {
+  it('cannot publish across a ledger replacement during a locked callback', async t => {
+    const { root, cleanup } = makeRepo()
+    t.after(cleanup)
+    const { renameSync } = await import('node:fs')
+    const ledger = createLedger(join(root, 'lanes'))
+    await ledger.replace(emptyLedger)
+    const other = JSON.stringify({ ...emptyLedger(), seq: 19 })
+    await assert.rejects(ledger.update(current => {
+      writeFileSync(ledger.file + '.other', other)
+      renameSync(ledger.file + '.other', ledger.file)
+      return { ledger: { ...current, seq: 1 } }
+    }))
+    assert.equal(readFileSync(ledger.file, 'utf8'), other)
+  })
   it('reads an empty ledger, updates atomically, and keeps the file valid', async () => {
     const { root, cleanup } = makeRepo()
     try {
       const ledger = createLedger(join(root, 'lanes'))
-      expect(ledger.read()).toEqual(emptyLedger())
+      expect((await ledger.read())).toEqual(emptyLedger())
       await ledger.update((value) => ({ ledger: { ...value, seq: 1, lanes: [lane('ready')] } }))
-      expect(ledger.read().lanes.map((entry) => entry.id)).toEqual(['a-001'])
+      expect((await ledger.read()).lanes.map((entry) => entry.id)).toEqual(['a-001'])
       expect(existsSync(join(root, 'lanes', '.lock'))).toBe(false)
     } finally {
       cleanup()
@@ -277,7 +291,7 @@ describe('worktree ledger', () => {
       await ledger.update(() => ({})) // create the lane-root directory
       // A ledger written by an older plugin version has no top-level watches.
       writeFileSync(ledger.file, JSON.stringify({ schemaVersion: 1, seq: 1, lanes: [lane('ready')] }) + '\n')
-      const read = ledger.read()
+      const read = (await ledger.read())
       expect(read.watches).toEqual([])
       // The next write carries the (still empty) array along — no schemaVersion bump.
       await ledger.update((value) => ({ ledger: { ...value, seq: 2 } }))
@@ -303,7 +317,7 @@ describe('worktree ledger', () => {
       const ledger = createLedger(join(root, 'lanes'))
       await ledger.update(() => ({}))
       writeFileSync(ledger.file, JSON.stringify({ schemaVersion: 1, seq: 0, lanes: [], watches: [{ bogus: true }] }) + '\n')
-      expect(() => ledger.read()).toThrow(/LEDGER_CORRUPT/)
+      await assert.rejects(ledger.read(), /LEDGER_CORRUPT/)
     } finally {
       cleanup()
     }
@@ -332,7 +346,7 @@ describe('worktree ledger', () => {
       const two = createLedger(join(root, 'lanes'), { pid: 2 })
       const add = (ledger, id) => ledger.update((value) => ({ ledger: { ...value, seq: value.seq + 1, lanes: [...value.lanes, { ...lane('ready'), id }] } }))
       await Promise.all([add(one, 'x-001'), add(two, 'y-002'), add(one, 'z-003'), add(two, 'w-004')])
-      const final = one.read()
+      const final = await one.read()
       expect(final.seq).toBe(4)
       expect(final.lanes.map((entry) => entry.id).sort()).toEqual(['w-004', 'x-001', 'y-002', 'z-003'])
     } finally {
@@ -350,7 +364,7 @@ describe('worktree ledger', () => {
       const old = (Date.now() - 60_000) / 1000
       utimesSync(join(dir, '.lock'), old, old)
       await ledger.update((value) => ({ ledger: { ...value, seq: 7 } }))
-      expect(ledger.read().seq).toBe(7)
+      expect((await ledger.read()).seq).toBe(7)
     } finally {
       cleanup()
     }
@@ -363,8 +377,8 @@ describe('worktree ledger', () => {
       const ledger = createLedger(dir)
       await ledger.update(() => ({}))
       writeFileSync(ledger.file, '{ not json')
-      expect(() => ledger.read()).toThrow(/LEDGER_CORRUPT/)
-      expect(() => ledger.read()).toThrow(/LEDGER_CORRUPT/)
+      await assert.rejects(ledger.read(), /LEDGER_CORRUPT/)
+      await assert.rejects(ledger.read(), /LEDGER_CORRUPT/)
       await ledger.update(() => ({ ledger: emptyLedger() })).catch((error) => expect(error.code).toBe('LEDGER_CORRUPT'))
       expect(readFileSync(ledger.file, 'utf8')).toBe('{ not json')
       const { readdirSync } = await import('node:fs')
@@ -391,7 +405,7 @@ describe('worktree ledger', () => {
       expect(readFileSync(ledger.file, 'utf8')).toBe(corrupt)
       expect(existsSync(lockFile)).toBe(false)
       await ledger.replace(async () => ({ schemaVersion: 1, seq: 1, lanes: [lane('working')] }))
-      expect(ledger.read()).toEqual({ schemaVersion: 1, seq: 1, lanes: [lane('working')], watches: [] })
+      expect((await ledger.read())).toEqual({ schemaVersion: 1, seq: 1, lanes: [lane('working')], watches: [] })
     } finally {
       cleanup()
     }

@@ -35,7 +35,7 @@ async function fixture(t, states, maxActive = 4) {
 
 test('MAX_ACTIVE lists every active lane and prefers the landable lane', async (t) => {
   const h = await fixture(t, ['working', 'landable', 'ready', 'abandoned'], 3)
-  const before = h.repo.ledger.read()
+  const before = (await h.repo.ledger.read())
   await assert.rejects(h.service.open(h.session, { title: 'new' }), (error) => {
     const payload = error.toJSON()
     assert.equal(payload.code, 'MAX_ACTIVE')
@@ -47,7 +47,7 @@ test('MAX_ACTIVE lists every active lane and prefers the landable lane', async (
     assert.doesNotMatch(payload.message, /lane-3/)
     return true
   })
-  assert.deepEqual(h.repo.ledger.read(), before)
+  assert.deepEqual((await h.repo.ledger.read()), before)
   assert.equal(h.adds(), 0)
 })
 
@@ -67,7 +67,7 @@ test('SCOPE_OVERLAP serializes only overlapping globs from both scopes and recov
     ledger.lanes[0].scope = ['src/auth/**', 'docs/**', 'src/shared/**']
     return { ledger }
   })
-  const before = h.repo.ledger.read()
+  const before = (await h.repo.ledger.read())
   await assert.rejects(h.service.open(h.session, { title: 'new', scope: ['src/**', 'test/**'] }), (error) => {
     const payload = error.toJSON()
     assert.equal(payload.code, 'SCOPE_OVERLAP')
@@ -78,7 +78,7 @@ test('SCOPE_OVERLAP serializes only overlapping globs from both scopes and recov
     assert.match(payload.next.hint, /src\/auth\/\*\*/)
     return true
   })
-  assert.deepEqual(h.repo.ledger.read(), before)
+  assert.deepEqual((await h.repo.ledger.read()), before)
   assert.equal(h.adds(), 0)
 })
 

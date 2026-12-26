@@ -215,7 +215,7 @@ export function createLaneCore(deps) {
     for (const watch of pruned ?? []) {
       deps.audit('watch', { lane: watch.laneId, sessionId: watch.sessionId, states: watch.states, outcome: 'pruned' }, repo.mainRoot, watch.sessionId)
     }
-    for (const entry of repo.ledger.read().watches) armWatch(repo, entry)
+    for (const entry of (await repo.ledger.read()).watches) armWatch(repo, entry)
   }
 
   const cwdOf = (/** @type {any} */ session) => {
@@ -235,7 +235,8 @@ export function createLaneCore(deps) {
     const root = normalizeRoot(config().root)
     const key = `${cwd}\0${root}`
     if (!pending.has(key)) {
-      const promise = resolveRepo(cwd, root).then((repo) => {
+      const promise = resolveRepo(cwd, root).then(async (repo) => {
+        await repo.ledger.read({ verify: true }).catch(() => {})
         resolved.set(key, repo)
         return repo
       })
@@ -280,8 +281,8 @@ export function createLaneCore(deps) {
   // ─── ledger helpers ───────────────────────────────────────────────────
 
   /** @param {any} repo @param {string} laneId */
-  function laneOf(repo, laneId) {
-    const lane = repo.ledger.read().lanes.find((/** @type {any} */ entry) => entry.id === laneId)
+  async function laneOf(repo, laneId) {
+    const lane = (await repo.ledger.read()).lanes.find((/** @type {any} */ entry) => entry.id === laneId)
     if (!lane) throw new WorktreeError(WORKTREE_CODES.UNKNOWN_LANE, `no lane "${laneId}" in ${repo.rootPath}`)
     return lane
   }
@@ -445,7 +446,7 @@ export function createLaneCore(deps) {
     // the host was down (silent + audited) and arm this instance's timers;
     // the reconcile transitions below then hit only live watches.
     await syncWatches(repo)
-    const ledger = repo.ledger.read()
+    const ledger = await repo.ledger.read()
     const worktrees = await git.worktreeList(repo.mainRoot)
     const mainBranch = await git.currentBranch(repo.mainRoot)
     /** @type {Map<string, string | null>} */
@@ -526,7 +527,7 @@ export function createLaneCore(deps) {
       canRelease: current => current.id === lane.id && current.ownerSession === lane.ownerSession &&
         (forced || (current.boundHostPid === lane.boundHostPid && (current.boundHostPid == null || coldHostStopped(current)))),
     })
-    const after = laneOf(repo, lane.id)
+    const after = await laneOf(repo, lane.id)
     if (cleared != null) {
       deps.audit('reconcile-binding', {
         lane: lane.id,
@@ -593,7 +594,7 @@ export function createLaneCore(deps) {
     }
     const recordedPaths = new Set()
     for (const root of roots) {
-      const ledger = createLedger(root).read({ verify: true })
+      const ledger = await createLedger(root).read({ verify: true })
       for (const lane of ledger.lanes) {
         if (lane.boundChild === childId) return 'bound'
         if (lane.boundChild != null && typeof lane.boundChild !== 'string') return 'unknown'
@@ -668,7 +669,7 @@ export function createLaneCore(deps) {
     const tell = (/** @type {any} */ lane, /** @type {string} */ detail) => {
       if (!options.silent) notifyOwner(lane, detail)
     }
-    const lane = laneOf(repo, laneId)
+    const lane = await laneOf(repo, laneId)
     if (!CHECKABLE.includes(lane.state)) return lane
     if (lane.boundChild) {
       // Zombie-binding reconciliation (D1) before the refusal: only terminal
@@ -767,7 +768,7 @@ export function createLaneCore(deps) {
   async function check(session, laneId, options = {}) {
     const repo = await repoFor(cwdOf(session))
     await refresh(repo)
-    const current = laneOf(repo, laneId)
+    const current = await laneOf(repo, laneId)
     if (options.verificationOnly && readConfig(repo).check.length === 0) {
       throw new WorktreeError(WORKTREE_CODES.VERIFICATION_DISABLED, 'verification is not enabled for this repository (no "check" in the worktree config)', { lane: laneId, next: nextFor(current) })
     }

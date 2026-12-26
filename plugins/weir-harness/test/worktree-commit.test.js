@@ -29,7 +29,7 @@ function harness({ settings = {}, ...deps } = {}) {
   return { ...fixture, service, session, notices, audits }
 }
 
-const laneOf = async (h, id) => (await h.service.repoFor(h.repo)).ledger.read().lanes.find((lane) => lane.id === id)
+const laneOf = async (h, id) => (await (await h.service.repoFor(h.repo)).ledger.read()).lanes.find((lane) => lane.id === id)
 
 /** The commit audit this service wrote for one outcome, if any. */
 const commitAudit = (h, outcome) => h.audits.find((entry) => entry.type === 'bind' && entry.data?.outcome === outcome)

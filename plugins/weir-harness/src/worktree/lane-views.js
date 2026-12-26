@@ -56,7 +56,7 @@ export function createLaneViews(core) {
     }
     try {
       const { mainBranch, unmanaged } = await refresh(repo)
-      const ledger = repo.ledger.read()
+      const ledger = await repo.ledger.read()
       /** @type {any} */
       let verification
       try {
@@ -115,7 +115,7 @@ export function createLaneViews(core) {
   /** @param {any} session @param {string} laneId */
   async function diffOf(session, laneId) {
     const repo = await repoFor(cwdOf(session))
-    const lane = laneOf(repo, laneId)
+    const lane = await laneOf(repo, laneId)
     if (lane.land?.commit) return git.diff(repo.mainRoot, `${lane.land.commit}^1`, lane.land.commit)
     return git.diff(repo.mainRoot, lane.base.branch, lane.branch)
   }
@@ -127,7 +127,8 @@ export function createLaneViews(core) {
     const approveMode = approveModeSafe(session)
     if (!repo) return renderBoard({ lanes: [], mode, pending: true })
     try {
-      const ledger = repo.ledger.read()
+      const ledger = repo.ledger.snapshot()
+      if (!ledger) return renderBoard({ lanes: [], mode, pending: true })
       return renderBoard({ lanes: ledger.lanes, watches: ledger.watches, mode, approveMode })
     } catch {
       return ''
@@ -139,7 +140,7 @@ export function createLaneViews(core) {
     const repo = repoCached(session)
     if (!repo) return null
     try {
-      const lanes = repo.ledger.read().lanes.filter((/** @type {any} */ lane) => lane.ownerSession === session?.id)
+      const lanes = repo.ledger.snapshot().lanes.filter((/** @type {any} */ lane) => lane.ownerSession === session?.id)
       return { active: lanes.filter(isActive).length, awaiting: lanes.filter((/** @type {any} */ lane) => lane.state === 'awaiting-approval').length }
     } catch {
       return null
@@ -158,8 +159,8 @@ export function createLaneViews(core) {
       const cwd = cwdOf(session)
       const repo = await repoFor(cwd)
       if (signal?.aborted) return []
-      const owned = () => repo.ledger.read().lanes.filter(lane => lane.ownerSession === session.id && isActive(lane))
-      const lanes = owned()
+      const owned = async () => (await repo.ledger.read({ verify: true })).lanes.filter(lane => lane.ownerSession === session.id && isActive(lane))
+      const lanes = await owned()
       if (!lanes.length) return []
       // repoFor caches discovery; a moved cwd must not select a stale ledger.
       const location = await git.repoOf(cwd)
@@ -179,7 +180,7 @@ export function createLaneViews(core) {
       if (signal?.aborted || repoCached(session) !== repo) return []
       // Compare against the authoritative record after all subprocess awaits.
       // Do not reuse observations for a changed binding, check or incarnation.
-      const current = new Map(owned().map(lane => [lane.id, JSON.stringify(lane)]))
+      const current = new Map((await owned()).map(lane => [lane.id, JSON.stringify(lane)]))
       return snapshots.filter((row, i) => current.get(row.id) === JSON.stringify(lanes[i]))
     } catch { return [] }
   }

@@ -152,7 +152,7 @@ export function createLaneWorkflows(core) {
       outcome = { ok: false, reason: `${WORKTREE_CODES.SHELL_UNAVAILABLE}: no shell executor is available to run "${command}"` }
     } else {
       try {
-        const run = await deps.shellRun({ command, cwd: laneOf(repo, laneId).path, timeoutMs: SETUP_TIMEOUT_MS, session })
+        const run = await deps.shellRun({ command, cwd: (await laneOf(repo, laneId)).path, timeoutMs: SETUP_TIMEOUT_MS, session })
         writeFileSync(log, `$ ${display}\n\n${run.output}`)
         outcome = run.code === 0
           ? { ok: true }
@@ -163,8 +163,8 @@ export function createLaneWorkflows(core) {
     }
     try {
       const lane = await apply(repo, laneId, outcome.ok
-        ? { type: 'setup-ok', patch: { setup: { ...laneOf(repo, laneId).setup, status: 'ok', display, log } } }
-        : { type: 'setup-fail', reason: outcome.reason, patch: { setup: { ...laneOf(repo, laneId).setup, status: 'failed', display, log } } })
+        ? { type: 'setup-ok', patch: { setup: { ...(await laneOf(repo, laneId)).setup, status: 'ok', display, log } } }
+        : { type: 'setup-fail', reason: outcome.reason, patch: { setup: { ...(await laneOf(repo, laneId)).setup, status: 'failed', display, log } } })
       notifyOwner(lane, outcome.ok ? `setup finished: ${display}` : `${outcome.reason}; log ${log}`)
     } catch {
       // the lane moved on (abandoned) while setup ran: nothing to report
@@ -175,10 +175,10 @@ export function createLaneWorkflows(core) {
   async function setup(session, laneId, options = {}) {
     const repo = await repoFor(cwdOf(session))
     if (options.skip) {
-      const lane = await apply(repo, laneId, { type: 'setup-ok', by: 'user', patch: { setup: { ...laneOf(repo, laneId).setup, status: 'skipped' } } })
+      const lane = await apply(repo, laneId, { type: 'setup-ok', by: 'user', patch: { setup: { ...(await laneOf(repo, laneId)).setup, status: 'skipped' } } })
       return result(lane, 'setup skipped by the user')
     }
-    const current = laneOf(repo, laneId)
+    const current = await laneOf(repo, laneId)
     // Execution strings are NEVER taken from the ledger: a stored display
     // may be the bare or unquoted form, and tools change between attempts.
     // Provenance decides the source — config wins, otherwise the lane's
@@ -311,7 +311,7 @@ export function createLaneWorkflows(core) {
     if (!deps.settings().enabled || !isAbsolute(cwd)) return null
     try {
       const repo = await repoFor(cwd)
-      const lane = laneOf(repo, laneId)
+      const lane = await laneOf(repo, laneId)
       if (!isActive(lane) || !existsSync(lane.path)) return null
       if (!readOnly && (!childId || lane.state !== 'working' || lane.boundChild !== childId)) return null
       return { ...bindingSpec(lane, readOnly), resolve: (path) => resolveArgPath(cwd, path) }
@@ -330,7 +330,7 @@ export function createLaneWorkflows(core) {
   async function prepareBind(parentSession, laneId, { readOnly }) {
     const repo = await repoFor(cwdOf(parentSession))
     if (readOnly) {
-      const lane = laneOf(repo, laneId)
+      const lane = await laneOf(repo, laneId)
       if (!isActive(lane) && lane.state !== 'kept') throw new WorktreeError(WORKTREE_CODES.LANE_NOT_DISPATCHABLE, `lane ${laneId} is ${lane.state}`, { lane: laneId })
       return { lane, repo, spec: bindingSpec(lane, true), contract: renderChildContract(lane, { readOnly: true }), commit: async () => {}, rollback: async () => {} }
     }
@@ -340,7 +340,7 @@ export function createLaneWorkflows(core) {
     // Zombie-binding reconciliation (D1): a lane stuck in `working` on a dead
     // binding settles first, so the bind proceeds from the lane's post-settle
     // state; a standing refusal is re-thrown atomically inside apply below.
-    const stuck = laneOf(repo, laneId)
+    const stuck = await laneOf(repo, laneId)
     if (stuck.state === 'working' && stuck.boundChild) await reconcileBinding(repo, stuck, parentSession)
     const lane = await apply(repo, laneId, { type: 'bind', patch: { boundChild: nonce }, code: WORKTREE_CODES.LANE_NOT_DISPATCHABLE }, (current) => {
       if (current.state === 'working' && current.boundChild) throw new WorktreeError(WORKTREE_CODES.LANE_BUSY, `lane ${laneId} already has a bound worker (${current.boundChild})`, { lane: laneId, next: nextFor(current) })
@@ -374,7 +374,7 @@ export function createLaneWorkflows(core) {
           /** @type {any} */
           let current = null
           try {
-            current = laneOf(repo, laneId)
+            current = await laneOf(repo, laneId)
           } catch {
             // the lane record is gone (a rebuild dropped it): no nextFor
           }
@@ -412,7 +412,7 @@ export function createLaneWorkflows(core) {
     const session = agent?.session
     const repo = await repoFor(cwdOf(session))
     const { mainBranch } = await refresh(repo)
-    const lane = laneOf(repo, laneId)
+    const lane = await laneOf(repo, laneId)
     if (!LANDABLE_FROM.includes(lane.state) || !lane.landableTree) {
       throw new WorktreeError(WORKTREE_CODES.NOT_LANDABLE, `lane ${laneId} is ${lane.state}${lane.reason ? ` (${lane.reason})` : ''}; only a checked, landable lane can be merged`, { lane: laneId, next: nextFor(lane) })
     }
@@ -548,7 +548,7 @@ export function createLaneWorkflows(core) {
   async function askCleanup(agent, laneId, signal) {
     if (!deps.ask) return null
     const repo = await repoFor(cwdOf(agent.session))
-    const lane = laneOf(repo, laneId)
+    const lane = await laneOf(repo, laneId)
     if (lane.state !== 'landed') return null
     const copy = cardCopy(cardLocale(deps.localeOf?.(agent.session?.id)))
     // Read-only dirty probe BEFORE the card: the card discloses the counts and
@@ -620,7 +620,7 @@ export function createLaneWorkflows(core) {
   async function cleanup(session, laneId, mode, options = {}) {
     if (!['keep', 'worktree', 'all'].includes(mode)) throw new Error('cleanup mode must be keep, worktree, or all')
     const repo = await repoFor(cwdOf(session))
-    const lane = laneOf(repo, laneId)
+    const lane = await laneOf(repo, laneId)
     const by = options.by ?? 'user'
     if (!['landed', 'kept', 'abandoned'].includes(lane.state)) {
       throw new WorktreeError(WORKTREE_CODES.ILLEGAL_TRANSITION, `lane ${laneId} is ${lane.state}; cleanup applies to merged (or abandoned) lanes`, { lane: laneId, next: nextFor(lane) })
@@ -675,7 +675,7 @@ export function createLaneWorkflows(core) {
    */
   async function abandon(agent, laneId, options = {}) {
     const repo = await repoFor(cwdOf(agent?.session))
-    let lane = laneOf(repo, laneId)
+    let lane = await laneOf(repo, laneId)
     if (!isActive(lane)) throw new WorktreeError(WORKTREE_CODES.ILLEGAL_TRANSITION, `lane ${laneId} is already ${lane.state}`, { lane: laneId })
     assertNoApproval(lane)
     // Zombie-binding reconciliation BEFORE the confirmation card (design
@@ -713,7 +713,7 @@ export function createLaneWorkflows(core) {
         const reclaim = await askForceReclaim(agent, lane, reconciliation, copy, repo, options.signal)
         if (!reclaim) return result(lane, 'not abandoned: the user cancelled')
         reconciliation = await reconcileBinding(repo, lane, agent?.session, { forced: true })
-        lane = laneOf(repo, laneId)
+        lane = await laneOf(repo, laneId)
         if (lane.boundChild) throw new WorktreeError(WORKTREE_CODES.LANE_BUSY, `lane ${laneId} is still bound to ${lane.boundChild}; the force-reclaim could not settle it`, { lane: laneId })
       }
       // Read-only dirty probe BEFORE the card: the card discloses the counts

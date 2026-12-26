@@ -36,7 +36,7 @@ function harness() {
     resolveArgPath: service.resolveArgPath,
   }
   const session = { id: 'main-1', header: { cwd: fixture.repo, delegationDepth: 0 } }
-  const laneOf = async (id) => (await service.repoFor(fixture.repo)).ledger.read().lanes.find((lane) => lane.id === id)
+  const laneOf = async (id) => (await (await service.repoFor(fixture.repo)).ledger.read()).lanes.find((lane) => lane.id === id)
   const disposed = []
   const spawned = []
   const continued = []
@@ -44,7 +44,7 @@ function harness() {
   // delegate's prepareBind and its commit, exactly the C1 interleaving.
   const state = { reclaimOnSpawn: false }
   const reclaimReservation = async () => {
-    const ledger = (await service.repoFor(fixture.repo)).ledger.read()
+    const ledger = (await (await service.repoFor(fixture.repo)).ledger.read())
     const reserved = ledger.lanes.find((lane) => typeof lane.boundChild === 'string' && lane.boundChild.startsWith('pending:'))
     if (reserved) await service.childSettled(reserved.boundChild, session)
   }

@@ -65,7 +65,7 @@ async function seedLane(/** @type {any} */ world, /** @type {string} */ id, /** 
     landableTree: null, setup: { status: 'none' }, check: null, land: null, cleanup: null,
     reason: null, createdAt: BASE_TIME, updatedAt: BASE_TIME, history: [], ...extra,
   }
-  const ledger = repo.ledger.read()
+  const ledger = (await repo.ledger.read())
   await repo.ledger.replace(() => ({ ...ledger, lanes: [...ledger.lanes, lane] }))
   world.git._worktrees.push({ path: lanePath, branch: lane.branch })
   return lane
@@ -90,7 +90,7 @@ test('handoff evidence reads only owned active lanes and does not reconcile or v
   await seedLane(world, 'no-verifier', 'ready')
   await seedLane(world, 'foreign', 'landable', { check, landableTree: 'tree-1', ownerSession: 's-foreign' })
   const repo = await world.core.repoFor(world.dir)
-  const before = repo.ledger.read()
+  const before = (await repo.ledger.read())
   const rows = await world.views.handoffEvidence(world.session)
   assert.deepEqual(rows.find(row => row.id === 'passed'), {
     id: 'passed', ownerSession: world.session.id, state: 'landable', scope: ['src/**'],
@@ -101,7 +101,7 @@ test('handoff evidence reads only owned active lanes and does not reconcile or v
   assert.equal(rows.find(row => row.id === 'no-verifier')?.check, undefined)
   assert.equal(rows.some(row => row.id === 'foreign'), false)
   assert.deepEqual(reads, [passed.path])
-  assert.deepEqual(repo.ledger.read(), before)
+  assert.deepEqual((await repo.ledger.read()), before)
   assert.deepEqual(world.calls.audit, [])
   assert.deepEqual(world.calls.notify, [])
 })

@@ -98,7 +98,7 @@ async function seedLane(/** @type {any} */ world, /** @type {string} */ id, /** 
     landableTree: null, setup: { status: 'none' }, check: null, land: null, cleanup: null,
     reason: null, createdAt: BASE_TIME, updatedAt: BASE_TIME, history: [], ...extra,
   }
-  const ledger = repo.ledger.read()
+  const ledger = (await repo.ledger.read())
   await repo.ledger.replace(() => ({ ...ledger, lanes: [...ledger.lanes, lane] }))
   world.git._worktrees.push({ path: lanePath, branch: lane.branch })
   world.git._branches[lanePath] = lane.branch
@@ -194,7 +194,7 @@ test('a conflicting merge precheck transitions the lane to conflicted instead of
     assert.equal(result.state, 'conflicted')
     assert.match(result.summary, /not merged: 2 conflicting path\(s\)/)
     assert.deepEqual(result.conflicts, ['src/a.js', 'src/b.js'])
-    const stored = world.core.laneOf(await world.core.repoFor(world.dir), lane.id)
+    const stored = (await world.core.laneOf(await world.core.repoFor(world.dir), lane.id))
     assert.equal(stored.state, 'conflicted')
     assert.match(stored.reason ?? '', /conflicts with main: src\/a\.js, src\/b\.js/)
     assert.equal(world.calls.mergeNoFf.length, 0)
@@ -211,7 +211,7 @@ test('the manual approval card declines when nobody can be asked', async () => {
     assert.equal(result.state, 'declined')
     assert.match(result.summary, /not merged: nobody could be asked for approval/)
     const repo = await world.core.repoFor(world.dir)
-    const stored = world.core.laneOf(repo, 'l1')
+    const stored = (await world.core.laneOf(repo, 'l1'))
     assert.deepEqual(stored.history.map((/** @type {any} */ h) => h.event), ['ask', 'decline'])
     assert.equal(stored.reason, 'no user-question answerer is available')
     assert.deepEqual(auditKinds(world.calls), [['ask', 'ask'], ['decline', 'decline']])
@@ -236,7 +236,7 @@ test('the manual approval card declines on dismissal, custom feedback, and not-n
       const result = await world.workflows.land(world.agent, 'l1')
       assert.equal(result.state, 'declined', label)
       assert.match(result.summary, new RegExp(summary.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), label)
-      const stored = world.core.laneOf(await world.core.repoFor(world.dir), 'l1')
+      const stored = (await world.core.laneOf(await world.core.repoFor(world.dir), 'l1'))
       assert.equal(stored.reason, reason, label)
       if (label === 'custom') {
         assert.equal(stored.decline?.feedback, 'please split it')
@@ -268,7 +268,7 @@ test('an approved card merges and lands by the host; approval re-verification gu
     assert.deepEqual(landAudit[1].by, 'host')
     assert.equal(landAudit[1].auto, undefined) // no auto marker on the manual path
     const repo = await world.core.repoFor(world.dir)
-    assert.equal(world.core.laneOf(repo, 'l1').land?.commit, 'abc1234deadbeef')
+    assert.equal((await world.core.laneOf(repo, 'l1')).land?.commit, 'abc1234deadbeef')
   } finally {
     world.cleanup()
   }
@@ -287,7 +287,7 @@ test('an approved card merges and lands by the host; approval re-verification gu
       assert.match(error.message, /changed while the approval card was open; nothing was merged/)
       return true
     })
-    const stored = world2.core.laneOf(await world2.core.repoFor(world2.dir), 'l1')
+    const stored = (await world2.core.laneOf(await world2.core.repoFor(world2.dir), 'l1'))
     assert.equal(stored.state, 'declined')
     assert.equal(world2.calls.mergeNoFf.length, 0)
   } finally {
@@ -343,7 +343,7 @@ test('auto-approve auto-keep keeps the branch (mode worktree)', async () => {
     const result = await world.workflows.land(world.agent, 'l1')
     assert.equal(result.state, 'landed')
     assert.equal(result.cleanup?.state, 'cleaned')
-    const storedLane = world.core.laneOf(await world.core.repoFor(world.dir), 'l1')
+    const storedLane = (await world.core.laneOf(await world.core.repoFor(world.dir), 'l1'))
     assert.equal(storedLane.state, 'cleaned')
     assert.match(result.summary, /auto cleanup \(mode worktree\): removed /)
     assert.equal(world.calls.worktreeRemove.length, 1)
@@ -364,7 +364,7 @@ test('a blocked auto cleanup keeps the lane landed and reports the typed force r
     assert.match(result.summary, /auto cleanup blocked: REMOVE_BLOCKED: removal blocked: git refused/)
     assert.match(result.cleanup?.error ?? '', /removal blocked: git refused to remove the worktree/)
     assert.match(result.cleanup?.next?.hint ?? '', /\/worktree clean l1 all --force/)
-    const stored = world.core.laneOf(await world.core.repoFor(world.dir), 'l1')
+    const stored = (await world.core.laneOf(await world.core.repoFor(world.dir), 'l1'))
     assert.equal(stored.state, 'landed')
     assert.match(stored.cleanup?.blocked ?? '', /removal blocked/)
   } finally {
@@ -438,7 +438,7 @@ test('a blocked removal records the reason on the lane and names the dirty count
       assert.match(error.next?.hint ?? '', /the user retries with the explicit force override: \/worktree clean l1 worktree --force/)
       return true
     })
-    const stored = world.core.laneOf(await world.core.repoFor(world.dir), 'l1')
+    const stored = (await world.core.laneOf(await world.core.repoFor(world.dir), 'l1'))
     assert.equal(stored.state, 'landed') // unchanged: retryable
     assert.match(stored.cleanup?.blocked ?? '', /2 modified, 1 untracked/)
   } finally {
@@ -482,7 +482,7 @@ test('the disputed-binding card cancel leaves the lane bound and untouched', asy
     await seedLane(world, 'l1', 'working', { boundChild: 'child-9' })
     const result = await world.workflows.abandon(world.agent, 'l1')
     assert.match(result.summary, /not abandoned: the user cancelled/)
-    const stored = world.core.laneOf(await world.core.repoFor(world.dir), 'l1')
+    const stored = (await world.core.laneOf(await world.core.repoFor(world.dir), 'l1'))
     assert.equal(stored.state, 'working')
     assert.equal(stored.boundChild, 'child-9')
     assert.equal(world.calls.audit.filter((/** @type {any[]} */ [type]) => type === 'abandon').length, 0)
@@ -529,7 +529,7 @@ test('prepareBind refuses a second writer with LANE_BUSY and names the bound chi
     assert.match(bound.contract, /<lane id="l2">/)
     await bound.commit('child-10')
     await bound.rollback()
-    assert.equal(world.core.laneOf(await world.core.repoFor(world.dir), 'l2').state, 'landable')
+    assert.equal((await world.core.laneOf(await world.core.repoFor(world.dir), 'l2')).state, 'landable')
     // ...but a finished lane is not dispatchable even read-only.
     await seedLane(world, 'l3', 'cleaned')
     await assert.rejects(() => world.workflows.prepareBind(world.session, 'l3', { readOnly: true }), (/** @type {any} */ error) => {
@@ -553,7 +553,7 @@ test('watch hits immediately on a concluded lane and never stores the watch', as
     assert.equal(world.calls.notify.length, 1)
     assert.match(world.calls.notify[0][1], /watch hit: lane l1 reached landable/)
     const repo = await world.core.repoFor(world.dir)
-    assert.equal(repo.ledger.read().watches.length, 0)
+    assert.equal((await repo.ledger.read()).watches.length, 0)
     assert.deepEqual(auditKinds(world.calls), [['watch', 'hit-immediate']])
   } finally {
     world.cleanup()
@@ -569,7 +569,7 @@ test('watch subscribes atomically on a live lane and re-subscribing replaces+dis
     assert.equal(result.watch.lane, 'l1')
     assert.equal(result.watch.expiresAt, BASE_TIME + 360 * 60_000)
     const repo = await world.core.repoFor(world.dir)
-    const [stored] = repo.ledger.read().watches
+    const [stored] = (await repo.ledger.read()).watches
     assert.equal(stored.sessionId, 's-main')
     assert.equal(world.calls.timers.size, 1)
     const [[firstHandle, firstTimer]] = [...world.calls.timers.entries()]
@@ -580,7 +580,7 @@ test('watch subscribes atomically on a live lane and re-subscribing replaces+dis
 
     const again = await world.workflows.watch(world.session, { lane: 'l1', states: ['landed'] })
     assert.equal(again.watch.states.join(','), 'landed')
-    const watches = repo.ledger.read().watches
+    const watches = (await repo.ledger.read()).watches
     assert.equal(watches.length, 1)
     assert.notEqual(watches[0].id, stored.id)
     // The replaced watch's timer was disarmed.

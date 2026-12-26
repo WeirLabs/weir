@@ -92,7 +92,7 @@ test('apply performs a legal transition under the ledger lock and audits it', as
     const core = createLaneCore(deps)
     const lane = await core.apply(repo, 'l1', { type: 'bind' })
     assert.equal(lane.state, 'working')
-    const stored = repo.ledger.read().lanes.find((/** @type {any} */ l) => l.id === 'l1')
+    const stored = (await repo.ledger.read()).lanes.find((/** @type {any} */ l) => l.id === 'l1')
     assert.equal(stored.state, 'working')
     assert.deepEqual(stored.history.at(-1), { from: 'ready', to: 'working', event: 'bind', at: BASE_TIME, by: 'host' })
     assert.deepEqual(calls.audit, [['bind', { lane: 'l1', from: 'ready', to: 'working', event: 'bind', reason: null, by: 'host' }]])
@@ -154,7 +154,7 @@ test('apply runs the caller check inside the lock against the pre-transition rec
       /refused by the caller/,
     )
     assert.deepEqual(seen, ['ready'])
-    assert.equal(repo.ledger.read().lanes[0].state, 'ready')
+    assert.equal((await repo.ledger.read()).lanes[0].state, 'ready')
     assert.equal(calls.audit.length, 0)
   } finally {
     cleanup()
@@ -167,7 +167,7 @@ test('laneOf refuses an unknown lane id with UNKNOWN_LANE', async () => {
   try {
     await repo.ledger.replace(() => ({ schemaVersion: 1, seq: 0, lanes: [laneRecord('l1', 'ready')], watches: [] }))
     const core = createLaneCore(deps)
-    assert.throws(() => core.laneOf(repo, 'nope'), (/** @type {any} */ error) => {
+    await assert.rejects(core.laneOf(repo, 'nope'), (/** @type {any} */ error) => {
       assert.equal(error.code, WORKTREE_CODES.UNKNOWN_LANE)
       return true
     })
@@ -192,7 +192,7 @@ test('a one-shot watch hit is consumed in the same atomic write as the transitio
     assert.equal(lane.state, 'landable')
     // The watch is gone from the ledger in the same write — a concurrent
     // instance collecting after this point sees nothing.
-    assert.equal(repo.ledger.read().watches.length, 0)
+    assert.equal((await repo.ledger.read()).watches.length, 0)
     assert.equal(calls.notify.length, 1)
     assert.equal(calls.notify[0][0], 'sub-w1')
     assert.match(calls.notify[0][1], /watch hit: lane l1 reached landable/)
@@ -204,7 +204,7 @@ test('a one-shot watch hit is consumed in the same atomic write as the transitio
     await core.apply(repo, 'l1', { type: 'invalidate' })
     await core.apply(repo, 'l1', { type: 'checked', to: 'checking' })
     await core.apply(repo, 'l1', { type: 'check-pass' })
-    assert.equal(repo.ledger.read().lanes[0].state, 'landable')
+    assert.equal((await repo.ledger.read()).lanes[0].state, 'landable')
     assert.equal(calls.notify.length, 1)
   } finally {
     cleanup()
@@ -219,7 +219,7 @@ test('a watch on other states survives an unrelated transition', async () => {
     await repo.ledger.replace(() => ({ schemaVersion: 1, seq: 0, lanes: [laneRecord('l1', 'checking')], watches: [watch] }))
     const core = createLaneCore(deps)
     await core.apply(repo, 'l1', { type: 'check-pass' })
-    assert.deepEqual(repo.ledger.read().watches, [watch])
+    assert.deepEqual((await repo.ledger.read()).watches, [watch])
     assert.equal(calls.notify.length, 0)
   } finally {
     cleanup()
@@ -245,7 +245,7 @@ test('watch expiry delivers exactly once across service instances (ledger-lock a
 
     clock.t += 60_000 // the deadline arrives; both instances' timers fire
     await fireTimer(shared.calls, handleA)
-    assert.equal(repo.ledger.read().watches.length, 0)
+    assert.equal((await repo.ledger.read()).watches.length, 0)
     assert.equal(shared.calls.notify.length, 1)
     assert.match(shared.calls.notify[0][1], /watch expired: lane l1 did not reach landable within the watch timeout/)
     assert.deepEqual(shared.calls.audit.map(([type, data]) => [type, data.outcome]), [['watch', 'expired']])
@@ -271,7 +271,7 @@ test('the expiry re-check inside the lock ignores a timer that fired before the 
     const [handle] = [...calls.timers.keys()]
     // Clock NOT advanced: the in-lock re-check (expiresAt > at) refuses removal.
     await fireTimer(calls, handle)
-    assert.deepEqual(repo.ledger.read().watches, [watch])
+    assert.deepEqual((await repo.ledger.read()).watches, [watch])
     assert.equal(calls.notify.length, 0)
     assert.equal(calls.audit.length, 0)
   } finally {
@@ -306,7 +306,7 @@ test('refresh prunes host-down expired watches silently and arms live ones', asy
     const outcome = await core.refresh(repo)
     assert.equal(outcome.mainBranch, 'main')
     // Expired-while-down: removed and audited as pruned, NEVER delivered.
-    assert.deepEqual(repo.ledger.read().watches, [live])
+    assert.deepEqual((await repo.ledger.read()).watches, [live])
     assert.deepEqual(calls.audit.map(([type, data]) => [type, data.outcome]), [['watch', 'pruned']])
     assert.equal(calls.notify.length, 0)
     // The live watch got this instance's expiry timer.
