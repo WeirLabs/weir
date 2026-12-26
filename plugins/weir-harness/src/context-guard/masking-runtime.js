@@ -1,7 +1,6 @@
 import { alignedMeasurement, formatObservationPointer, matchesObservationPointer, OBSERVATION_READ_TOOL, selectObservationMasks } from './observation-masking.js'
 import { maskingInterval, reuseSteps, verifyMaskCooldown } from './masking-evidence.js'
 import { AUDIT_TYPES } from '../shared/audit.js'
-import { includeConditionalTools } from '../shared/conditional-tools.js'
 
 const isText = content => content?.length > 0 && content.every(block => block.type === 'text' && typeof block.text === 'string')
 const matchesResult = (event, seq, entry) => event?.seq === seq && event.type === 'tool/result' &&
@@ -118,19 +117,23 @@ export function createObservationMasking(ctx, tracker, audit, isLive, readOption
     return { generation, revision: committedRevision, measurement: measured }
   }
 
-  async function hasActivePointer(agent, session, candidates, signal) {
-    const revision = session.seq
-    try {
-      const lease = await observe(session, signal)
-      try {
-        if (signal?.aborted || !isLive(agent) || agent.session !== session || session.seq !== revision || !exact(lease, session, revision)) return false
-        const active = new Set(session.surface.nodes), events = lease.events
-        return candidates.some(entry => originalForPointer(session, events, active, entry) !== null)
-      } finally { lease?.[Symbol.dispose]() }
-    } catch {
-      // A failed observation must hide the reader, not fail step preparation.
-      return false
-    }
+  // V3 keeps masked sticky for accounting and to prevent re-masking. Only
+  // discovery needs the extra synchronous slot check; a retained definition
+  // must still verify the original against the live lease below.
+  function readerAllowed(agent, discovery) {
+    if (!agent?.session || !query()?.observeSession) return false
+    const opts = readOptions()
+    if (opts.enabled && maskingPolicy(opts)) return true
+    if (!isLive(agent)) return false
+    const session = agent.session
+    const active = new Set(session.surface?.nodes ?? [])
+    return Object.values(tracker.stateOf(session).surfaceResults).some(entry => {
+      if (!entry.masked || !active.has(entry.seq)) return false
+      if (!discovery || typeof session.eventAt !== 'function') return true
+      const current = session.eventAt(entry.seq)
+      return matchesResult(current, entry.seq, entry) && current.surfaceOp?.op === 'replace' &&
+        matchesObservationPointer(session.deriveEventMessage(current), entry)
+    })
   }
   // The stock model-facing session query package is optional. Keep readback
   // available even for old active pointers after the user disables new masks.
@@ -143,6 +146,7 @@ export function createObservationMasking(ctx, tracker, audit, isLive, readOption
     } } }, required: ['content'] }, render: (_args, value) => value.content },
     isConcurrencySafe: () => true,
     async execute({ seq }, { agent, signal }) {
+      if (!readerAllowed(agent, false)) throw new Error(`Tool "${OBSERVATION_READ_TOOL}" is not available for this session.`)
       if (!agent || !isLive(agent) || !Number.isSafeInteger(seq) || seq < 0 || !query()?.observeSession) {
         throw new Error('Observation readback requires a live owning session and a valid sequence.')
       }
@@ -162,16 +166,16 @@ export function createObservationMasking(ctx, tracker, audit, isLive, readOption
       } finally { lease?.[Symbol.dispose]() }
     },
   }
-  const shouldExposeReader = (agent) => {
-    if (!query()?.observeSession) return false
-    const opts = readOptions()
-    if (opts.enabled && maskingPolicy(opts)) return true
-    if (!isLive(agent)) return false
-    const session = agent.session
-    const active = new Set(session.surface?.nodes ?? [])
-    return Object.values(tracker.stateOf(session).surfaceResults).some(entry => entry.masked && active.has(entry.seq))
+  const visible = agent => {
+    try { return readerAllowed(agent, true) } catch { return false }
   }
-  includedReader = includeConditionalTools(ctx, [readTool], shouldExposeReader)
+  includedReader = {
+    definitions: [readTool],
+    get: (name, agent) => name === readTool.name && visible(agent) ? readTool : undefined,
+    getAll: agent => visible(agent) ? [readTool] : [],
+  }
+  if (ctx.tools.include) ctx.tools.include(includedReader)
+  else ctx.tools.register(readTool)
 
   return { mask }
 }
