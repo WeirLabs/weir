@@ -412,6 +412,46 @@ test('disposed agents and unmounted selection rows cannot inject into a late req
   assert.equal((await store.read(notice)).revision, 1)
 })
 
+test('ordinary root step delivers removals before slow discovery finishes; next catalog recovers', { skip }, async t => {
+  const home = mkdtempSync(join(tmpdir(), 'weir-step-'))
+  const profileContext = { home, name: 'it' }
+  const store = openCapabilityStore({ profileContext, liveness: createStubLiveness() })
+  const notice = { kind: 'notice', sessionId: SESSION }
+  assert.equal((await store.commit(notice, 0, () => ({ added: [], removed: ['alpha'] }))).status, 'committed')
+  const events = new Map(), disposers = [], messages = []
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers()
+  let provider
+  const ctx = {
+    skills: { registerProvider(create) { provider = create({ invalidate() {} }) } },
+    on(key, fn) { events.set(key, [...events.get(key) ?? [], fn]) },
+    effect(fn) { disposers.push(fn()) }, emit() {},
+    get(key) { if (key === 'profileContext') return profileContext },
+  }
+  t.after(() => { resume.resolve(); for (const dispose of disposers.reverse()) dispose?.() })
+  createSkillSelectionPlugin({
+    inventory: async () => {
+      entered.resolve()
+      await resume.promise
+      return { complete: true, candidates: [candidateOf(beta)] }
+    },
+    office: async () => ({ complete: true, candidates: [] }),
+  })(ctx, { baselineScopes: ['project'] })
+  const agent = { id: SESSION, session: { id: SESSION, header: { cwd: home } } }
+  for (const fn of events.get('agent/created')) assert.equal(fn({ agent }), undefined)
+  await entered.promise
+  const request = () => events.get('agent/pre-step')[0]({ agent, messages }, () => provider.list({ scope: agent, cwd: home }))
+  const start = performance.now()
+  const guard = setTimeout(resume.resolve, 1500)
+  t.after(() => clearTimeout(guard))
+  const first = await request()
+  assert.ok(performance.now() - start < 650, 'ordinary step waited for discovery')
+  assert.equal(first.complete, false)
+  assert.deepEqual(first.candidates.filter(row => row.selected), [])
+  assert.match(messages[0].content[0].text, /Removed: alpha/)
+  resume.resolve()
+  assert.deepEqual((await request()).candidates.filter(row => row.selected).map(row => row.identity), [beta])
+  assert.equal(messages.length, 1)
+})
 for (const reason of ['dispose', 'replace', 'cancel', 'unmount', 'session-swap', 'registry-swap', 'engine-cancel', 'controller-abort']) {
   test(`mounted Apply loses its authority during inventory: ${reason}`, { skip }, async () => {
     const home = mkdtempSync(join(tmpdir(), 'weir-apply-owner-'))

@@ -36,6 +36,7 @@ import { createMcpInstallTool } from './mcp-install-tool.js'
 import { skillSource } from './skill-source-probe.js'
 import { createAudit } from '../shared/audit.js'
 import { mountToolUsageObservability } from './tool-usage-observability.js'
+import { limited } from '../process/deadline.js'
 
 const mounted = new WeakMap()
 /**
@@ -162,9 +163,9 @@ export function createSkillSelectionPlugin(dependencies = {}) {
          * baseline plus the managed MCP identities the composition enables.
          * Nothing is inferred from historical content, nothing is persisted.
          */
-        const initialSelection = async (options, check) => {
+        const initialSelection = async (options, check, context) => {
           const store = openCapabilityStore({ profileContext: ctx.get('profileContext') })
-          const workspaceKey = await workspaceKeyOf(options)
+          const workspaceKey = await workspaceKeyOf(options, context)
           check()
           let defaultsRecord = /** @type {any} */ ({ kind: 'absent', revision: 0 })
           if (typeof workspaceKey === 'string' && workspaceKey.length) {
@@ -186,7 +187,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           // a best-effort view, never an inheritable set (D2).
           let complete = true
           if (usesBuiltinBaseline(defaultsRecord)) {
-            const snapshot = await inventory(options)
+            const snapshot = await inventory(options, undefined, context)
             complete = snapshot?.complete !== false
             // Baseline scopes are row-configurable (default builtin-only);
             // the weir-creative preset adds 'custom' for its fused skills.
@@ -208,7 +209,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           // reported missing, never failing the whole default; an incomplete
           // inventory proves nothing, so identity entries stay verbatim.
           if (resolved.source === 'workspace-default' && resolved.selection.skills.length > 0) {
-            const snapshot = await inventory(options)
+            const snapshot = await inventory(options, undefined, context)
             complete = complete && snapshot?.complete !== false
             const bound = bindDefaultSkillNames(resolved.selection.skills, snapshot?.candidates, { authoritative: snapshot?.complete === true })
             resolved.selection.skills = bound.skills
@@ -220,8 +221,8 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         }
         preparation = options => ({
           header: options.scope.session.header,
-          initial: async check => {
-            try { return await initialSelection(options, check) }
+          initial: async (check, context) => {
+            try { return await initialSelection(options, check, context) }
             catch (cause) {
               return { reason: cause.message?.includes('Workspace default') ? 'defaults' : 'unreadable' }
             }
@@ -237,7 +238,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         provider = createSkillSelectionProvider({ control, readSelection, inventory, denials: officeDenials,
           active: scope => lifecycle?.active?.(scope) !== false,
         })
-        return provider
+        return { ...provider, list: provider.catalog }
       })
       ctx.on('skills/change', () => provider.sourceChanged())
       // Task 5.2: re-emit the invalidation broadcast for root weir-preset
@@ -348,6 +349,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
     }
     const notifier = createSelectionNotifier({ store: storeFor(), audit })
     const noticeAgents = new WeakMap()
+    const stepReaders = { active: 0, max: 32 }
     function lifetime(agent) {
       if (!noticeAgents.has(agent)) noticeAgents.set(agent, new AbortController())
       return noticeAgents.get(agent)
@@ -689,11 +691,11 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         }
         if (session?.id && !session.header?.delegationDepth && !owner.aborted && !signal?.aborted) {
           const cancelled = signal ? AbortSignal.any([signal, owner]) : owner
-          const waiting = Promise.withResolvers()
-          const stop = () => waiting.resolve()
-          cancelled.addEventListener('abort', stop, { once: true })
-          try { await Promise.race([lifecycle?.ready?.(session.id), waiting.promise]) }
-          finally { cancelled.removeEventListener('abort', stop) }
+          // Give healthy MCP admission a head start; the independent durable
+          // notification obligation must not be inside this deadline.
+          try { await limited(stepReaders, performance.now() + 160, cancelled, () => lifecycle?.ready?.(session.id)) }
+          catch { /* admission remains closed until verified */ }
+          provider?.beginStep({ scope: agent, cwd: session.header?.cwd })
         }
         const outcome = await notifier.deliver(agent.id, messages, signal ? AbortSignal.any([signal, owner]) : owner, current)
         if (outcome === 'injection-failed' || outcome === 'clear-failed') {

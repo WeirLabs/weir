@@ -113,6 +113,7 @@ export function createLifecycleSnapshots(options = {}) {
     const deadline = performance.now() + 5000
     if (pending.size >= 32) return Promise.resolve(markBlocked(sessionId, 'unreadable', fork))
     const ticket = {}
+    const controller = new AbortController()
     const current = () => !disposed && pending.get(sessionId) === ticket && !peek(sessionId)
     const check = () => {
       if (!current() || performance.now() >= deadline) throw new Error('selection preparation expired')
@@ -134,7 +135,7 @@ export function createLifecycleSnapshots(options = {}) {
           return writeFreshInheritance(sessionId, parentId, parent, {}, check)
         }
       }
-      return initial ? initial(check) : null
+      return initial ? initial(check, { signal: controller.signal, owner: controller, until: deadline }) : null
     }
     // Queue work after the listener returns. Logical cancellation seals this
     // ticket; the store retains physical occupancy until each call settles.
@@ -143,6 +144,7 @@ export function createLifecycleSnapshots(options = {}) {
         if (ticket.done) return
         ticket.done = true
         clearTimeout(ticket.timer)
+        controller.abort()
         if (current() && next) {
           if (next.reason) {
             markBlocked(sessionId, next.reason, next.inherited)

@@ -1,5 +1,6 @@
 import { createSkillIdentity, skillIdentityKey } from './skill-identity.js'
 import { classifySelectionFailure } from './selection-status.js'
+import { limited } from '../process/deadline.js'
 
 export const SELECTION_PROVIDER = 'weir-selected'
 const MAX_EPOCH_RETRIES = 4
@@ -42,6 +43,7 @@ export function validateSkillSelection(identities) {
  */
 export function createSkillSelectionProvider({ control, readSelection, inventory, denials = () => [], active = () => true }) {
   const states = new Map()
+  const readers = { active: 0, max: 32 }
   let emitting = false
   let scheduled
   let disposed = false
@@ -67,7 +69,7 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
     const controller = state.controller ??= new AbortController()
     return { until, signal: controller.signal, owner: controller }
   }
-  async function collect(state) {
+  function collect(state) {
     if (disposed || state.retired) return { candidates: denials(), complete: false }
     // A pinned resume failure keeps the menu empty (task 5.3): never fall
     // back to a non-empty list while the note stands.
@@ -119,7 +121,38 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
   }
   const provider = {
     name: SELECTION_PROVIDER,
-    list: (options = {}) => collect(stateOf(options)),
+    list: async (options = {}) => collect(stateOf(options)),
+    beginStep(options) {
+      const flight = states.get(keyOf(options))?.foreground
+      if (flight?.missed) flight.until = performance.now() + 300
+    },
+    // Only the host catalog may stop waiting. Management and loads still join
+    // the very same collection to completion. Retain one deadline per flight,
+    // even if the host enumerates repeatedly while preparing a single step.
+    async catalog(options = {}) {
+      if (!options.scope?.session?.id || options.scope.session.header?.delegationDepth > 0) return provider.list(options)
+      const state = stateOf(options)
+      const restricted = () => ({ candidates: denials(), complete: false })
+      if (options.signal?.aborted || disposed || state.retired) return restricted()
+      const result = collect(state)
+      if (!state.pending || result !== state.pending) return result
+      if (!state.foreground) {
+        const flight = state.foreground = { until: performance.now() + 300, missed: false }
+        const finish = value => {
+          if (state.foreground === flight) state.foreground = null
+          if (flight.missed && !state.retired && value?.complete && value === state.result) invalidate()
+        }
+        result.then(finish, () => finish(null))
+      }
+      const flight = state.foreground
+      try {
+        const value = await limited(readers, flight.until, options.signal, () => result)
+        return !disposed && !state.retired && value === state.result ? value : restricted()
+      } catch {
+        flight.missed = true
+        return restricted()
+      }
+    },
     // A receipt/confirmed source must observe the current inventory, not a
     // provider result cached before an external Skill directory changed.
     fresh(options = {}) {

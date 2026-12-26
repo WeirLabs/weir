@@ -8,13 +8,13 @@ import { createMcpRegistry } from './mcp-registry.js'
 
 export const PRESET_SCHEMA_VERSION = 1
 
-export async function workspaceKeyOf(options) {
+export async function workspaceKeyOf(options, context = { signal: options.signal }) {
   const explicit = options?.scope?.session?.workspaceKey
   if (typeof explicit === 'string' && isSegment(explicit)) return explicit
   const cwd = options?.scope?.session?.header?.cwd ?? options?.cwd
   if (typeof cwd !== 'string' || cwd.length === 0) return null
   let canonical
-  try { canonical = await skillSource({ op: 'workspace', root: cwd }, { signal: options.signal }) }
+  try { canonical = await skillSource({ op: 'workspace', root: cwd }, context) }
   catch (cause) { throw new Error('Workspace identity is unavailable', { cause }) }
   return `ws-${createHash('sha256').update(canonical).digest('hex').slice(0, 24)}`
 }
