@@ -84,7 +84,7 @@ DSH 0.2.1 和 0.2.0 的最后兼容版分别是 `weir-harness@2.1.3` 和 `weir-h
 | 管理提交、协作评审 | `git-master`、`work-with-pr` |
 | 配置 MCP 服务 | `mcp-server-setup` |
 
-可用技能以本会话已应用的选择为准。[浏览技能目录](plugins/weir-harness/skills/)
+可用技能以本会话已应用的选择为准。用 `load_skills` [委派任务](docs/features/category-delegation.md)时，如果有技能不可用或正文超限，整批都不会启动。[浏览技能目录](plugins/weir-harness/skills/)
 
 </details>
 
