@@ -4,7 +4,8 @@
 // never lose each other's updates. A ledger that does not parse is never
 // rebuilt silently: it is copied aside and every operation fails with
 // LEDGER_CORRUPT until the user runs /worktree reconcile --rebuild.
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { WORKTREE_CODES, WorktreeError } from './errors.js'
 import { STATES } from './state.js'
@@ -14,6 +15,7 @@ export const LOCK_FILE = '.lock'
 export const SCHEMA_VERSION = 1
 const STALE_LOCK_MS = 30_000
 const LOCK_WAIT_MS = 10_000
+const LOCK_STEP_MS = 25
 
 /** @returns {{ schemaVersion: number, seq: number, lanes: any[], watches: any[] }} */
 export function emptyLedger() {
@@ -98,56 +100,122 @@ export function createLedger(directory, options = {}) {
     return backup
   }
 
-  async function acquire() {
-    mkdirSync(directory, { recursive: true })
-    const deadline = now() + LOCK_WAIT_MS
-    for (;;) {
-      try {
-        const fd = openSync(lockFile, 'wx')
-        writeFileSync(fd, JSON.stringify({ pid, at: now() }))
-        closeSync(fd)
-        return
-      } catch (error) {
-        if (/** @type {any} */ (error)?.code !== 'EEXIST') throw error
-      }
-      // Git publication may hold the ledger lock beyond the stale window.
-      // Age alone is not evidence that a still-live process lost its lock.
-      try {
-        if (now() - statSync(lockFile).mtimeMs > STALE_LOCK_MS) {
-          let owner
-          try { owner = JSON.parse(readFileSync(lockFile, 'utf8')).pid } catch { /* incomplete lock record */ }
-          let alive = false
-          if (Number.isSafeInteger(owner) && owner > 0) {
-            try { process.kill(owner, 0); alive = true } catch (error) { alive = /** @type {any} */ (error)?.code !== 'ESRCH' }
-          }
-          if (!alive) {
-            unlinkSync(lockFile)
-            continue
-          }
-        }
-      } catch {
-        continue
-      }
-      if (now() > deadline) throw new WorktreeError(WORKTREE_CODES.LOCK_TIMEOUT, `ledger lock ${lockFile} is held by another writer`)
-      await sleep(25)
+  /** @param {string} stage */
+  function lockFailure(stage) {
+    return new WorktreeError(WORKTREE_CODES.LOCK_FAILED, `ledger lock ${stage} failed`, {
+      next: { waitFor: 'user', hint: 'verify lock ownership, permissions and repository state before retrying' },
+    })
+  }
+
+  /** @param {import('node:fs').Stats} expected */
+  function verifyIdentity(expected) {
+    const actual = lstatSync(lockFile)
+    if (!actual.isFile() || actual.dev !== expected.dev || actual.ino !== expected.ino ||
+        actual.ctimeMs !== expected.ctimeMs || actual.mtimeMs !== expected.mtimeMs || actual.size !== expected.size) {
+      throw lockFailure('identity check')
     }
   }
 
-  function release() {
+  /** @param {number} deadline */
+  function inspectOwner(deadline) {
+    const identity = statSync(lockFile)
+    if (now() - identity.mtimeMs <= STALE_LOCK_MS) return
+    verifyIdentity(identity)
+    const record = readFileSync(lockFile, 'utf8')
+    const owner = JSON.parse(record)?.pid
+    if (!Number.isSafeInteger(owner) || owner <= 0) throw lockFailure('owner check')
+    // Git publication may outlive the stale window. Only ESRCH proves death.
+    try { process.kill(owner, 0); return } catch (error) {
+      if (/** @type {any} */ (error)?.code !== 'ESRCH') throw lockFailure('liveness check')
+    }
+    if (readFileSync(lockFile, 'utf8') !== record) throw lockFailure('owner check')
+    verifyIdentity(identity)
+    if (performance.now() < deadline) unlinkSync(lockFile)
+  }
+
+  /** @param {number} fd */
+  function initialize(fd) {
+    let identity
+    let record
     try {
-      unlinkSync(lockFile)
+      try {
+        record = JSON.stringify({ pid, at: now(), token: randomUUID() })
+        writeFileSync(fd, record)
+      } finally {
+        try { identity = fstatSync(fd) } finally { closeSync(fd) }
+      }
+      return { identity, record }
     } catch {
-      // already gone (stolen as stale): nothing to release
+      if (identity) {
+        // A failed close may already have freed the descriptor. Never retry blindly.
+        try {
+          const pending = fstatSync(fd)
+          if (pending.dev === identity.dev && pending.ino === identity.ino) closeSync(fd)
+        } catch { /* already closed or no longer verifiable */ }
+        try { verifyIdentity(identity); unlinkSync(lockFile) } catch { /* never remove an uncertain lock */ }
+      }
+      throw lockFailure('initialization')
     }
   }
 
-  /** @param {{ schemaVersion: number, seq: number, lanes: any[], watches?: any[] }} value */
-  function write(value) {
+  async function acquire() {
+    const deadline = performance.now() + LOCK_WAIT_MS
+    try { mkdirSync(directory, { recursive: true }) } catch { throw lockFailure('directory preparation') }
+    for (let attempt = 0; attempt < LOCK_WAIT_MS / LOCK_STEP_MS; attempt++) {
+      if (performance.now() >= deadline) break
+      let fd
+      try { fd = openSync(lockFile, 'wx') } catch (error) {
+        if (/** @type {any} */ (error)?.code !== 'EEXIST') throw lockFailure('creation')
+      }
+      if (fd !== undefined) {
+        const lock = initialize(fd)
+        if (performance.now() < deadline) return lock
+        release(lock)
+        break
+      }
+      try {
+        inspectOwner(deadline)
+      } catch (error) {
+        if (/** @type {any} */ (error)?.code !== 'ENOENT') throw lockFailure('inspection or recovery')
+      }
+      const remaining = deadline - performance.now()
+      if (remaining <= 0) break
+      await sleep(Math.min(remaining, LOCK_STEP_MS))
+    }
+    throw new WorktreeError(WORKTREE_CODES.LOCK_TIMEOUT, 'ledger lock acquisition exceeded its budget')
+  }
+
+  /** @param {ReturnType<typeof initialize>} lock */
+  function verifyOwned(lock) {
+    try {
+      verifyIdentity(lock.identity)
+      if (readFileSync(lockFile, 'utf8') !== lock.record) throw lockFailure('record check')
+      verifyIdentity(lock.identity)
+    } catch { throw lockFailure('ownership check') }
+  }
+
+  /** @param {ReturnType<typeof initialize>} lock */
+  function release(lock) {
+    verifyOwned(lock)
+    try { unlinkSync(lockFile) } catch { throw lockFailure('release') }
+  }
+
+  /**
+   * @param {{ schemaVersion: number, seq: number, lanes: any[], watches?: any[] }} value
+   * @param {ReturnType<typeof initialize>} lock
+   */
+  function write(value, lock) {
     const problem = validateLedger(value)
     if (problem) throw new Error(`refusing to write an invalid ledger: ${problem}`)
     const temp = `${file}.${pid}.${now()}.tmp`
     writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`)
-    renameSync(temp, file)
+    try {
+      verifyOwned(lock)
+      renameSync(temp, file)
+    } catch (error) {
+      try { unlinkSync(temp) } catch { /* preserve publication failure */ }
+      throw error
+    }
   }
 
   return {
@@ -163,14 +231,15 @@ export function createLedger(directory, options = {}) {
      * @returns {Promise<T | undefined>}
      */
     async update(mutate) {
-      await acquire()
+      const lock = await acquire()
       try {
+        verifyOwned(lock)
         const current = structuredClone(read())
         const outcome = await mutate(current) ?? {}
-        if (outcome.ledger) write(outcome.ledger)
+        if (outcome.ledger) write(outcome.ledger, lock)
         return outcome.result
       } finally {
-        release()
+        release(lock)
       }
     },
     /**
@@ -182,13 +251,14 @@ export function createLedger(directory, options = {}) {
      * @returns {Promise<T>}
      */
     async replace(produce) {
-      await acquire()
+      const lock = await acquire()
       try {
+        verifyOwned(lock)
         const value = await produce()
-        write(value)
+        write(value, lock)
         return value
       } finally {
-        release()
+        release(lock)
       }
     },
   }

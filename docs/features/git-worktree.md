@@ -147,6 +147,8 @@
 - 自动授权模式下失败语义不变：合并前置检查/冲突预检照原错误码拒绝；自动收尾/放弃删除受阻时**不强删**（收尾仍为 `landed`，放弃记录 `abandoned` + `keep` + blocked），可按重试指引手动收尾；`auto-clean` 放弃删除未合并分支时结果摘要写明丢弃的提交数；force-reclaim 永不自动批准。
 - setup 被沙箱拒绝（如包管理器要写全局缓存）时车道进入 `setup-failed`，原因写明 "sandbox denied" 与 `/worktree setup <lane>` / `--skip`；不在插件里另造提权流程。无 shell 执行器的组合（win32 无 bash 行）报 `SHELL_UNAVAILABLE`。
 - 对账：账本里有、git 里没有的车道转 `abandoned`（原因 `missing`）；车道根下 git 里有、账本里没有的 worktree 只报告，绝不删除。
+- **账本写锁**：申请 `.lock` 使用单调时钟，预算 10 秒、最多 400 次尝试。只有竞争、检查时锁已消失或成功清理陈旧锁才让出事件循环，等最多 25 ms 再试。耗尽预算返回 `LOCK_TIMEOUT`，不进入写操作。此限制针对重试，不会中断已在执行的单次同步文件调用或持锁的 Git 操作。
+- 锁超过 30 秒不等于可删除。只有有效 PID 明确不存在（`ESRCH`）且文件身份和内容复验一致才清理。检查、删除遭拒，陈旧锁记录损坏、活性未知或身份变更时返回 `LOCK_FAILED`，不以超时推定授权。写回前和释放时复核本次锁；释放失败可能发生在写回之后，应核对仓库与账本现状及权限，不要直接删锁或重做操作。
 - 账本损坏：所有操作 `LEDGER_CORRUPT`，原文件保留并另存 `lanes.json.corrupt-<ts>`；只有 `/worktree reconcile --rebuild` 会重建。
 - 订阅的目标状态集合为空或含过渡态/未知态时报 `UNWATCHABLE_STATE`，不创建订阅（`data.watchable` 给出可订阅集合）；车道不存在报 `UNKNOWN_LANE`。
 - **订阅命中时订阅者会话不在线**（未打开/未加载）：维持一次性语义——命中即摘除，投递失败走既有有限重试后写审计，不会重投；会话下次组装时运行时上下文看板会显示车道已达目标态，编排者不会真正丢失信息。
@@ -155,6 +157,7 @@
 
 ## 测试
 
+- [账本故障回归](../../plugins/weir-harness/test/worktree-ledger-faults.test.js)：[独立进程保护](../contributing/testing.md#宿主故障探针)下验证拒绝访问、反复消失、时钟停滞、竞争、锁身份变化、初始化失败释放句柄及损坏原件保护。
 - [Git 探测回归](../../plugins/weir-harness/test/worktree-git-probe.test.js)：在临时仓库中模拟 Git 环境变量缺失，执行 `worktree_open`，检查分支、关联工作树、主仓身份、配置和面板；通过错误注入核对失败分类、脱敏与重试。macOS 从仓库根另跑安装版子进程服务，使用独立的临时 HOME 和 DSH_HOME，不挂载用户的 profile：
 
   ```sh
