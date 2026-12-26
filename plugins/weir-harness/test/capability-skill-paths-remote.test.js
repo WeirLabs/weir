@@ -250,9 +250,12 @@ test('an owner change before the CAS prevents the write and causes no invalidati
     ...f.deps,
     skillPathRegistry: profile => createSkillScanPathRegistry({
       store: f.openStore(profile), platform,
-      fs: {
-        realpath: async path => { f.presets.set('s', 'weir-creative'); return realpath(path) },
-        stat, access,
+      validateDirectory: async root => {
+        const { skillSource } = await import('../src/capabilities/skill-source-probe.js')
+        const result = await skillSource({ op: 'directory', root })
+        assert.equal(result.path, await realpath(root))
+        f.presets.set('s', 'weir-creative')
+        return result
       },
     }),
   })

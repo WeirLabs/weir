@@ -1,5 +1,5 @@
 import { validRequest, validReply } from './skill-source-contract.js'
-import { access, lstat, realpath, stat } from 'node:fs/promises'
+import { constants, access, lstat, realpath, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { once } from 'node:events'
@@ -46,7 +46,24 @@ async function project(root) {
   throw new Error('depth')
 }
 
+async function directory(root) {
+  try {
+    const path = await realpath(root)
+    const before = await stat(path)
+    if (!before.isDirectory()) return { code: 'path-not-directory' }
+    await access(path, constants.R_OK | constants.X_OK)
+    const after = await stat(root)
+    if (await realpath(root) !== path || after.dev !== before.dev || after.ino !== before.ino) throw new Error('changed')
+    return { path }
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR'].includes(error.code)) return { code: 'path-missing' }
+    if (['EPERM', 'EACCES'].includes(error.code)) return { code: 'path-unreadable' }
+    throw error
+  }
+}
+
 function probe(input) {
+  if (input.op === 'directory') return directory(input.root)
   if (input.op === 'alias') return workspace(input.root, true)
   if (input.op === 'project') return project(input.root)
   if (input.op === 'workspace') return workspace(input.root)

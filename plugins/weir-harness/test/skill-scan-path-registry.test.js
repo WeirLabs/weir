@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { access, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve, win32 } from 'node:path'
 import { createNodeFs, instrumentFs } from '../src/capabilities/store/fs-adapter.js'
@@ -78,7 +78,7 @@ test('invalid, relative, missing, non-directory and unreadable adds never write'
   await mkdir(join(root, 'denied'))
   const unreadable = createSkillScanPathRegistry({
     store, home: root, platform,
-    fs: { realpath, stat, access: async () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }) } },
+    validateDirectory: async () => ({ code: 'path-unreadable' }),
   })
   const denied = await unreadable.add(join(root, 'denied'), 0)
   assert.equal(denied.status, 'validation-failed')
@@ -216,12 +216,8 @@ test('post-rename fsync and settle-read failures stay indeterminate for add and 
 test('Windows home expansion and case/separator folding do not replace the stored display path', async t => {
   const { root, store } = await fixture(t)
   const canonical = 'C:\\Users\\Test\\Skills'
-  const fs = {
-    realpath: async () => canonical,
-    stat: async () => ({ isDirectory: () => true }),
-    access: async () => {},
-  }
-  const registry = createSkillScanPathRegistry({ store, home: 'C:\\Users\\Test', platform: 'win32', pathApi: win32, fs })
+  const validateDirectory = async () => ({ path: canonical })
+  const registry = createSkillScanPathRegistry({ store, home: 'C:\\Users\\Test', platform: 'win32', pathApi: win32, validateDirectory })
   const saved = await registry.add('~\\Skills', 0)
   assert.equal(saved.status, 'saved')
   assert.deepEqual(saved.paths, [canonical])

@@ -2,8 +2,7 @@
 // locking, revisions and crash-safe writes; this module owns strict payload
 // validation and canonical directory semantics. No mutation executes a command,
 // appends to a session, or treats a failed write as a discovery change.
-import { constants } from 'node:fs'
-import { access, realpath, stat } from 'node:fs/promises'
+import { skillSource } from './skill-source-probe.js'
 import { homedir } from 'node:os'
 import * as nodePath from 'node:path'
 import { canonicalPathKey } from './skill-applicability.js'
@@ -11,9 +10,6 @@ import { canonicalPathKey } from './skill-applicability.js'
 export const SKILL_SCAN_PATH_UNIT = Object.freeze({ kind: 'skill-scan-paths' })
 
 const message = error => error instanceof Error ? error.message : String(error)
-const codeOf = error => error?.code
-const missing = error => ['ENOENT', 'ENOTDIR'].includes(codeOf(error))
-const denied = error => ['EACCES', 'EPERM'].includes(codeOf(error))
 const clone = paths => [...paths]
 
 class SkillPathFailure extends Error {
@@ -65,7 +61,7 @@ function payloadPaths(payload, pathApi, platform) {
 /**
  * @param {{
  *   store: ReturnType<typeof import('./store/store.js').openCapabilityStore>,
- *   fs?: { realpath(path: string): Promise<string>, stat(path: string): Promise<{ isDirectory(): boolean }>, access(path: string, mode?: number): Promise<void> },
+ *   validateDirectory?: (root: string) => Promise<{path?: string, code?: string}>,
  *   home?: string,
  *   platform?: string,
  *   pathApi?: typeof nodePath,
@@ -73,7 +69,7 @@ function payloadPaths(payload, pathApi, platform) {
  */
 export function createSkillScanPathRegistry(options) {
   const store = options.store
-  const fs = options.fs ?? { realpath, stat, access }
+  const validateDirectory = options.validateDirectory ?? (root => skillSource({ op: 'directory', root }))
   const platform = options.platform ?? process.platform
   const pathApi = options.pathApi ?? (platform === 'win32' ? nodePath.win32 : nodePath)
   const home = options.home ?? homedir()
@@ -97,38 +93,19 @@ export function createSkillScanPathRegistry(options) {
 
   async function canonicalForAdd(input) {
     const value = expanded(input)
-    let canonical
-    try { canonical = await fs.realpath(value) }
-    catch (error) {
-      if (missing(error)) throw new SkillPathFailure('path-missing', `Skill scan path does not exist: ${value}`)
-      if (denied(error)) throw new SkillPathFailure('path-unreadable', `Skill scan path is unreadable: ${value}`)
-      throw new SkillPathFailure('path-canonicalization-failed', `Cannot canonicalize Skill scan path: ${message(error)}`)
-    }
-    let info
-    try { info = await fs.stat(canonical) }
-    catch (error) {
-      throw new SkillPathFailure(denied(error) ? 'path-unreadable' : 'path-missing', `Cannot inspect Skill scan path: ${message(error)}`)
-    }
-    if (!info.isDirectory()) throw new SkillPathFailure('path-not-directory', `Skill scan path is not a directory: ${canonical}`)
-    try { await fs.access(canonical, constants.R_OK) }
-    catch (error) { throw new SkillPathFailure('path-unreadable', `Skill scan path is not readable: ${message(error)}`) }
-    return { path: canonical, key: pathKey(canonical) }
+    let result
+    try { result = await validateDirectory(value) }
+    catch { throw new SkillPathFailure('path-canonicalization-failed', `Cannot verify Skill scan path: ${value}`) }
+    if (result.code) throw new SkillPathFailure(result.code, `Invalid Skill scan directory (${result.code}): ${value}`)
+    if (!result.path || !pathApi.isAbsolute(result.path)) throw new SkillPathFailure('path-invalid', 'Invalid directory')
+    return { path: result.path, key: pathKey(result.path) }
   }
 
   async function keyForRemove(input) {
     const value = expanded(input)
-    try { return pathKey(await fs.realpath(value)) }
-    catch (error) {
-      if (!missing(error)) {
-        throw new SkillPathFailure(denied(error) ? 'path-unreadable' : 'path-canonicalization-failed', `Cannot canonicalize Skill scan path: ${message(error)}`)
-      }
-      // Removal must remain possible after a directory disappears. The shared
-      // platform key canonicalizes the deepest surviving ancestor without
-      // requiring the removed directory itself to exist.
-      const key = await canonicalPathKey(value, platform)
-      if (key === null) throw new SkillPathFailure('path-canonicalization-failed', `Cannot canonicalize Skill scan path: ${value}`)
-      return key
-    }
+    const key = await canonicalPathKey(value, platform)
+    if (key === null) throw new SkillPathFailure('path-canonicalization-failed', `Cannot canonicalize Skill scan path: ${value}`)
+    return key
   }
 
   async function read() {
