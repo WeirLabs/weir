@@ -76,6 +76,17 @@ test('a bare flag does not bound retries or spinning, even without a catch', () 
   assert.deepEqual(scan(`while (cursor) { cursor = cursor.parent }`), [])
 })
 
+test('only unconditional countdowns advance a bare cursor during backtracking', () => {
+  for (const body of [
+    'if (ready) emit(a[--x])', 'emit(ready && a[--x])', 'emit(ready ? a[--x] : null)',
+    'emit?.(a[--x])', 'emit(a?.[--x])', 'later(() => emit(a[--x]))', 'emit(a[--y])',
+    '{ if (!ready) continue; emit(a[--x]) }', 'emit(a[--x], x++)',
+  ]) {
+    assert.deepEqual(scan(`while (x) ${body}`).map(h => h.operation), ['open-loop'], body)
+  }
+  assert.deepEqual(scan(`while (x) ops.push({ tag: ' ', line: a[--x] })`), [])
+})
+
 test('a local facade cannot hide an aliased builtin; unresolved imports fail closed', () => {
   const hits = scan(`import {fetch as load} from './facade.js'; load(path); require('./other.js'); import(target)`, {
     'src/facade.js': `export {readFileSync as fetch} from 'node:fs'`,

@@ -54,6 +54,20 @@ function dependency(node) {
   return node.source
 }
 
+// One eager expression only: no branches, optional chains, deferred bodies or competing writes.
+function countsDown(expression, name) {
+  if (!expression) return false
+  let eager = true, decrements = 0
+  visit(expression, part => {
+    if (part.type === 'UpdateExpression' && part.operator === '--' && part.argument.name === name) {
+      decrements++
+    } else if (!['Identifier', 'Literal', 'CallExpression', 'MemberExpression', 'ObjectExpression', 'Property'].includes(part.type)) {
+      eager = false
+    }
+  })
+  return eager && decrements === 1
+}
+
 export function scanHost(entries, read, baseline = {}) {
   const hits = []
   const pending = []
@@ -126,7 +140,8 @@ export function scanHost(entries, read, baseline = {}) {
           const statements = body.type === 'BlockStatement' ? body.body : [body]
           const advances = statements.some(({ expression }) =>
             expression?.type === 'AssignmentExpression' && expression.left.name === test.name)
-          if (!advances) report('open-loop')
+          const countdown = statements.length === 1 && countsDown(statements[0].expression, test.name)
+          if (!advances && !countdown) report('open-loop')
         }
       }
       if (node.type !== 'CallExpression' && node.type !== 'NewExpression') return
