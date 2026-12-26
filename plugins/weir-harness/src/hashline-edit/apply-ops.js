@@ -120,9 +120,10 @@ export function validateOps(ops, lines) {
  * other's coordinates.
  * @param {string[]} lines - original file lines
  * @param {HashEditOp[]} ops - already validated ops
+ * @param {Array<{start:number, removed:number, added:number}>} [regions]
  * @returns {string[]} the new file lines
  */
-export function applyOps(lines, ops) {
+export function applyOps(lines, ops, regions) {
   const result = [...lines]
   // Indexed positions computed against the ORIGINAL array, applied bottom-up.
   const planned = []
@@ -149,6 +150,10 @@ export function applyOps(lines, ops) {
     // `at` is a 1-based line coordinate of the original file; splice is 0-based.
     const index = plan.at - 1
     result.splice(Math.max(0, index), plan.deleteCount, ...plan.insert)
+  }
+  // Forward order puts an insertion before a replacement at the same slot.
+  if (regions) for (const plan of planned.reverse()) {
+    regions.push({ start: plan.at - 1, removed: plan.deleteCount, added: plan.insert.length })
   }
   return result
 }

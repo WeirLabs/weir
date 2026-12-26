@@ -6,7 +6,8 @@
 import { familyForLanguageId, languageIdForFile } from './registry.js'
 import { uriToPath } from './uri.js'
 import { applyTextEdits, detectLineEndings, extractChanges, normalizeLineEndings, restoreLineEndings } from './rename.js'
-import { unifiedDiff } from '../hashline-edit/diff.js'
+import { publicationGuard } from '../hashline-edit/diff-guard.js'
+import { chargeText, checkBudget, diffBudget, unifiedDiff } from '../hashline-edit/diff.js'
 import { createEditorLease } from '../file-lease/singleton.js'
 import { isLeaseConflict } from '../file-lease/client.js'
 import { isBoolean, isRecord, nonBlank } from '../shared/tool-arguments.js'
@@ -94,12 +95,12 @@ function isProvablyUnwritten(error) {
  * claim was granted holds nothing, while a batch that failed mid-write keeps its
  * leases until the turn ends (design D2/D10).
  *
- * @param {{ failure: unknown, remaining: any[], written: any[], entered: boolean }} detail
+ * @param {{ failure: unknown, remaining: any[], written: any[], entered: boolean, dispatched: boolean }} detail
  * @returns {Error}
  */
-function renameFailure({ failure, remaining, written, entered }) {
+function renameFailure({ failure, remaining, written, entered, dispatched }) {
   const list = (plans) => `[${plans.map((plan) => JSON.stringify(plan.target.displayPath)).join(', ')}]`
-  const proven = !entered || isProvablyUnwritten(failure)
+  const proven = !dispatched || isProvablyUnwritten(failure)
   const notWritten = proven ? remaining : []
   const uncertain = proven ? [] : remaining
   const failedPath = entered ? JSON.stringify(remaining[0]?.target.displayPath ?? '') : undefined
@@ -326,7 +327,8 @@ export function createLspTools({ manager, ctx, agent, leaseClient }) {
 
         // Per-call sandbox policy (S23 shape): resolve once, use its root as
         // the resolve cwd, and pass it as the 5th writeText argument.
-        const policy = sandboxPolicyRef?.resolve({ session: exec.agent?.session })
+        const guard = publicationGuard(sandboxPolicyRef, exec)
+        const policy = guard.standing
         const resolveCwd = policy?.workspaceRoot ?? cwd
         const resolveOpts = resolveCwd ? { cwd: resolveCwd } : {}
 
@@ -334,25 +336,38 @@ export function createLspTools({ manager, ctx, agent, leaseClient }) {
         // line-ending style, and synthesize the new full text of EVERY target
         // file. Any failure here aborts the whole call untouched.
         const plans = []
+        const input = diffBudget()
+        const budget = diffBudget()
+        let editsLeft = 512
+        checkBudget(changes.length <= 128)
         for (const change of changes) {
+          if (Array.isArray(change.edits)) {
+            editsLeft -= change.edits.length
+            checkBudget(editsLeft >= 0)
+            for (const edit of change.edits) {
+              if (typeof edit?.newText === 'string') chargeText(input, edit.newText)
+            }
+          }
           const fileTarget = await ctx.fs.resolve(change.path, resolveOpts)
           const info = await ctx.fs.stat(fileTarget, exec.signal)
           if (!info || info.type !== 'file') {
             throw new Error(`lsp_rename: no regular file at ${change.path} — preflight failed, no files were written`)
           }
+          checkBudget(!(info.size > input.bytes))
           const before = await ctx.fs.readText(fileTarget, exec.signal)
+          chargeText(input, before)
           const sample = await ctx.fs.readByteRange(fileTarget, { offset: 0, length: Math.min(info.size, 65536) }, exec.signal)
           const style = detectLineEndings(sample)
           const normalized = normalizeLineEndings(before)
-          const afterNormalized = applyTextEdits(normalized, change.edits)
+          const regions = []
+          const afterNormalized = applyTextEdits(normalized, change.edits, regions)
           plans.push({
             filePath: change.path,
             target: fileTarget,
             version: info.version,
             edits: change.edits.length,
             before,
-            normalized,
-            afterNormalized,
+            diff: unifiedDiff(fileTarget.displayPath, normalized, afterNormalized, budget, regions),
             after: restoreLineEndings(afterNormalized, style),
           })
         }
@@ -363,6 +378,13 @@ export function createLspTools({ manager, ctx, agent, leaseClient }) {
           return { text: `lsp_rename: no-op — the server's edits leave every file unchanged; nothing was written.` }
         }
 
+        const editCount = writePlans.reduce((sum, plan) => sum + plan.edits, 0)
+        const summary = `renamed: ${editCount} edit(s) across ${writePlans.length} file(s)`
+        const diffs = writePlans
+          .map((plan) => plan.diff)
+          .filter((diff) => diff.length > 0)
+        const prepared = { text: diffs.length > 0 ? `${summary}\n\n${diffs.join('\n\n')}` : summary }
+
         // Phase 2 — write pass under ONE batch claim (design D2): the complete
         // preflighted target set is acquired atomically before the first byte, so
         // a conflict anywhere refuses the whole call with nothing written and no
@@ -370,6 +392,8 @@ export function createLspTools({ manager, ctx, agent, leaseClient }) {
         // turn ends, like every other managed edit claim (D10), so the session's
         // own later edits of these files cannot conflict with itself.
         const written = []
+        guard.verify()
+        let dispatched = false
         let entered = false
         /** @type {unknown} */
         let failure = null
@@ -381,7 +405,10 @@ export function createLspTools({ manager, ctx, agent, leaseClient }) {
             async () => {
               entered = true
               for (const plan of writePlans) {
+                guard.verify()
+                dispatched = true
                 await ctx.fs.writeText(plan.target, plan.after, { kind: 'replaceIfVersion', version: plan.version }, exec.signal, policy)
+                dispatched = false
                 written.push(plan)
               }
             },
@@ -395,15 +422,10 @@ export function createLspTools({ manager, ctx, agent, leaseClient }) {
           // proven, and never a rollback claim. `written` holds exactly the
           // files that returned from writeText, so the failing target is the
           // head of the remaining slice.
-          throw renameFailure({ failure, remaining: writePlans.slice(written.length), written, entered })
+          throw renameFailure({ failure, remaining: writePlans.slice(written.length), written, entered, dispatched })
         }
 
-        const editCount = writePlans.reduce((sum, plan) => sum + plan.edits, 0)
-        const summary = `renamed: ${editCount} edit(s) across ${written.length} file(s)`
-        const diffs = written
-          .map((plan) => unifiedDiff(plan.target.displayPath, plan.normalized, plan.afterNormalized))
-          .filter((diff) => diff.length > 0)
-        return { text: diffs.length > 0 ? `${summary}\n\n${diffs.join('\n\n')}` : summary }
+        return prepared
       },
     },
   ]

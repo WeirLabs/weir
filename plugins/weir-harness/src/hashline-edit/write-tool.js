@@ -13,6 +13,7 @@
 // Nothing here imports `src/edit-lock/**`, and nothing imports `@deepseek-ai/*`:
 // the filesystem arrives through `ctx`.
 
+import { publicationGuard } from './diff-guard.js'
 import { editorArgumentError, probeEscalation, resolveCallPolicy } from './sandbox.js'
 import { diffFragments } from './diff.js'
 import { findAnchorEcho } from './anchors.js'
@@ -58,8 +59,9 @@ export function createManagedWriteTool(ctx, lease, sandboxPolicy, shouldBlockAut
       if (!isRecord(args)) throw editorArgumentError('write', 'supply arguments as an object.')
       if (!nonBlank(args.file_path)) throw editorArgumentError('write', 'supply a non-blank file_path string.')
       if (typeof args.content !== 'string') throw editorArgumentError('write', 'supply content as a string, even for an empty file.')
+      const guard = publicationGuard(sandboxPolicy, exec)
       const { policy, resolveCwd } = await resolveCallPolicy(args, {
-        escalation, sandboxPolicy, session: exec.agent?.session, sessionCwd: exec.agent?.session?.header?.cwd,
+        escalation, sandboxPolicy: { resolve: () => guard.standing }, session: exec.agent?.session, sessionCwd: exec.agent?.session?.header?.cwd,
         approval: { approver: ctx.get?.('approval'), agent: exec.agent, toolName: MANAGED_WRITE_NAME,
           ...(exec.callId !== undefined ? {callId: exec.callId} : {}), ...(exec.signal ? {signal: exec.signal} : {}) },
       })
@@ -70,6 +72,7 @@ export function createManagedWriteTool(ctx, lease, sandboxPolicy, shouldBlockAut
       const intent = await ctx.waterfall('fs/write-intent', target, exec, () => undefined)
       if (!intent || !OBSERVATION_GUARDS.includes(intent.kind)) throw new Error('managed write requires an explicit observation guard')
       const before = intent.kind === 'replaceIfVersion' ? await ctx.fs.readText(target, exec.signal) : null
+      const fragments = before === null ? [] : diffFragments(target.displayPath, before, args.content)
       const beforeLines = before === null ? null : splitLogicalLines(normalizeToLF(before)).lines
       const echo = findAnchorEcho(normalizeToLF(args.content).split('\n'), beforeLines)
       if (echo) throw new Error(`write: anchor echo (${echo}|) in content — supply bare file content without N#XX| prefixes`)
@@ -79,17 +82,20 @@ export function createManagedWriteTool(ctx, lease, sandboxPolicy, shouldBlockAut
       }
       // The claim is taken before the write and NOT released here: it belongs to
       // the turn (D2), so a second write of this file in the same turn reuses it.
+      guard.verify()
       const outcome = await lease.client().withLeases(
         lease.ownerOf(exec.agent),
         [target.displayPath],
         lease.scopeOf(exec.agent, resolveCwd),
-        () => writeWithRetry(() => ctx.fs.writeText(target, args.content, intent, exec.signal, policy), {
+        () => writeWithRetry(() => {
+          guard.verify()
+          return ctx.fs.writeText(target, args.content, intent, exec.signal, policy)
+        }, {
           ...writeRetry, signal: exec.signal, isRetryable: isReplaceFileContention,
         }),
       )
       if (!outcome || !('version' in outcome)) throw new Error('write publication not acknowledged')
       ctx.emit('fs/observed', target, {kind: 'present', version: outcome.version}, exec)
-      const fragments = before === null ? [] : diffFragments(target.displayPath, before, args.content)
       return {
         path: target.displayPath,
         // The guard is what decides create-vs-update: `createIfAbsent` can only

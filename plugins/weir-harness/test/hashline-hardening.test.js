@@ -728,3 +728,39 @@ test('managed editors preserve empty data, not missing data or malformed approva
   await h.put(' new ', '  ')
   assert.equal(h.files.get(' new '), '  ')
 })
+
+test('overwrite refuses oversized or dense comparisons before any claim or observation', async () => {
+  for (const content of ['雪'.repeat(100000), '\n'.repeat(30000), 'b\n'.repeat(600)]) {
+    const h = mount({ initial: { a: 'a\n'.repeat(600) } })
+    await assert.rejects(h.put('a', content), /diff budget/)
+    assert.deepEqual([h.claims.length, h.attempts.length, h.observed.length], [0, 0, 0])
+  }
+})
+
+test('hash_edit locates a deletion inside repeated lines at the requested slot', async () => {
+  const h = mount({ initial: { a: 'x\n'.repeat(4000) } })
+  const result = await h.edit('a', [{ op: 'replace', pos: anchorFor(100, 'x'), text: '' }])
+  assert.match(result.diff, /@@ -97,7 \+97,6 @@/)
+  assert.ok(result.updatedAnchors.includes(`${anchorFor(100, 'x')}| x`))
+  assert.equal(result.fragments[0].newText, 'x\nx\nx\nx\nx\nx')
+})
+
+test('hash_edit refuses oversized payloads before spreading lines or claiming', async () => {
+  const h = mount({ initial: { a: 'old' } })
+  await assert.rejects(h.edit('a', [{ op: 'append', pos: anchorFor(1, 'old'), text: '\n'.repeat(200000) }]), /diff budget/)
+  assert.equal(h.claims.length, 0)
+  assert.equal(h.attempts.length, 0)
+})
+
+for (const name of ['write', 'hash_edit']) {
+  test(`${name} refuses a retry after the standing policy changes`, async () => {
+    const policy = { mode: 'workspace-write', workspaceRoot: '/ws' }
+    const h = mount({ initial: { a: 'alpha' }, policy,
+      config: { writeRetry: { sleep: async () => { policy.mode = 'read-only' } } },
+      writeError: n => n === 1 ? contention(32) : undefined })
+    const attempt = name === 'write' ? h.put('a', 'beta') : h.edit('a', [opAt(['alpha'])('replace', 1, 'beta')])
+    await assert.rejects(attempt, /policy changed/)
+    assert.equal(h.attempts.length, 1)
+    assert.equal(h.files.get('a'), 'alpha')
+  })
+}

@@ -345,3 +345,38 @@ describe('the lease-client seam never depends on an injected ctx property', () =
     expect(tools).toHaveLength(5)
   })
 })
+
+it('rejects aggregate rename diff cost before the batch claim', async () => {
+  const files = { [A]: { text: 'x'.repeat(80000), version: '1' }, [B]: { text: 'y'.repeat(80000), version: '2' } }
+  const { client, rename, fs, exec } = mount({ changes: TWO_FILE_CHANGES, files })
+  const failure = await failureOf(() => rename.execute({ file_path: A, line: 1, character: 7, new_name: 'betaFn' }, exec))
+  expect(failure.message).toContain('diff budget')
+  expect(client.calls.length).toBe(0)
+  expect(fs.writes).toEqual([])
+})
+
+it('does not deliver the next rename target after cancellation', async () => {
+  const { rename, fs, exec } = mount({ changes: TWO_FILE_CHANGES })
+  const controller = new AbortController()
+  exec.signal = controller.signal
+  const publish = fs.writeText
+  fs.writeText = async (...args) => {
+    const outcome = await publish(...args)
+    controller.abort()
+    return outcome
+  }
+  const failure = await failureOf(() => rename.execute({ file_path: A, line: 1, character: 7, new_name: 'betaFn' }, exec))
+  expect(fs.writes).toEqual([A])
+  expect(failure.message).toContain('filesAlreadyWritten: ["/ws/a.ts"]')
+  expect(failure.message).toContain('filesNotWritten: ["/ws/b.ts"]')
+})
+
+it('renames distant repeated lines using server locations rather than aligning identical runs', async () => {
+  const changes = { 'file:///ws/a.ts': [edit(99, 0, 99, 1, 'y'), edit(3899, 0, 3899, 1, 'y')] }
+  const files = { [A]: { text: 'x\r\n'.repeat(3999) + 'x\n', version: '1' } }
+  const { rename, exec } = mount({ changes, files })
+  const result = await rename.execute({ file_path: A, line: 100, character: 1, new_name: 'y' }, exec)
+  expect(result.text).toContain('@@ -97,7 +97,7 @@')
+  expect(result.text).toContain('@@ -3897,7 +3897,7 @@')
+  expect(files[A].text.split('\r\n')[3899]).toBe('y')
+})
