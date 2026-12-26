@@ -445,7 +445,7 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
     }
 
     const call = (exec, action) => {
-      if (lifecycle) return lifecycle.run(exec?.agent, root => { exec?.signal?.throwIfAborted?.(); return action(root) })
+      if (lifecycle) return lifecycle.run(exec?.agent, action, exec?.signal)
       const id = boardOf(exec?.agent)
       const run = root => { exec?.signal?.throwIfAborted?.(); return action(root) }
       return id instanceof Promise ? id.then(run) : run(id)
@@ -534,8 +534,8 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
     const offStatusProbe = registerStatusProbe('blackboard', async ({ agent, session, sessionId }) => {
       if (!session || isDelegatedChild({ agent: agent ?? { session } })) return null
       if (!runtime) return { entryCount: (await kernelInstance.entriesOf(sessionId)).length }
-      if (runtime.members.get(sessionId)?.agent !== agent || !agent) return null
       const member = runtime.members.get(sessionId)
+      if (!member?.ready || !agent || member.agent !== agent || agent.session !== session) return null
       const entryCount = await runtime.storage.count(sessionId, session.header?.cwd)
       return runtime.members.get(sessionId) === member && ctx.get?.('agents')?.get?.(sessionId) === agent ? { entryCount } : null
     })

@@ -2,6 +2,7 @@
 // A single process owner serializes durable mutations AND volatile arbitration.
 // Candidate kernels have no timers/listeners with external effects; publication
 // happens only after the storage transaction commits. No async snapshot saving.
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { installForkProvenance as installSharedForkProvenance, takeForkSource } from '../shared/fork-provenance.js'
 import { createBlackboardKernel } from './kernel.js'
 import { createBlackboardStorage, sessionId } from './storage.js'
@@ -19,6 +20,9 @@ export function createDurableBlackboard({ storage, now = Date.now, setTimer = se
   const listeners = new Set()
   const cwds = new Map()
   const tails = new Map()
+  const operations = new AsyncLocalStorage()
+  const admissions = new Map()
+  const ordered = (ids, action) => lifecycleSerial(admissions, ids, action)
   function serial(id, fn) {
     const task = (tails.get(id) ?? Promise.resolve()).catch(() => {}).then(fn)
     tails.set(id, task)
@@ -53,7 +57,13 @@ export function createDurableBlackboard({ storage, now = Date.now, setTimer = se
     }
   }
   function invoke(id, method, ...args) {
-    return serial(id, () => storage.transact(id, cwds.get(id), entries => candidate(id, entries, method, args)))
+    const admitted = operations.getStore()
+    const budget = admitted ?? { deadline: performance.now() + 5000 }
+    const commit = () => storage.transact(id, cwds.get(id), entries => candidate(id, entries, method, args), budget)
+    // A direct call must also respect pending fork reservations. Only a call
+    // waiting behind an admission needs a slot; otherwise enter serial now so
+    // immediate volatile cleanup cannot overtake the commit.
+    return !admitted && admissions.has(id) ? ordered([id], () => serial(id, commit)) : serial(id, commit)
   }
   function ephemeral(id, method, ...args) {
     // These operations cannot change entry fields. They still wait behind all
@@ -61,16 +71,20 @@ export function createDurableBlackboard({ storage, now = Date.now, setTimer = se
     return serial(id, () => candidate(id, [], method, args).publish())
   }
   const api = {
+    ordered,
+    admitted: (budget, operation) => operations.run(budget, operation),
     bind(id, cwd) { sessionId(id); cwds.set(id, cwd) },
     // Reserve source order before child persistence yields. No source kernel
     // operation is called inside the barrier: seedFork reads under disk locks.
     withSource: (id, prepare) => serial(id, prepare),
     ensure: id => invoke(id, 'list'),
     onRelease(listener) { listeners.add(listener); return () => listeners.delete(listener) },
-    releaseHolder(holder) {
+    releaseHolder(holder, root = undefined) {
+      if (root) return ephemeral(root, 'releaseHolder', holder)
       return Promise.all([...new Set([...states.keys(), ...tails.keys()])].map(id => ephemeral(id, 'releaseHolder', holder)))
     },
-    unsubscribeHolder(holder) {
+    unsubscribeHolder(holder, root = undefined) {
+      if (root) return ephemeral(root, 'unsubscribeHolder', holder)
       return Promise.all([...new Set([...states.keys(), ...tails.keys()])].map(id => ephemeral(id, 'unsubscribeHolder', holder)))
     },
     // Unmount/disposal clears authority via the same serialized path. Durable
@@ -100,7 +114,7 @@ export function runtimeBlackboard(ctx) {
   let runtime = runtimes.get(home)
   if (!runtime) {
     const storage = createBlackboardStorage({ home, name })
-    runtime = { name, storage, kernel: createDurableBlackboard({ storage, warn: error => ctx.logger?.warn?.(String(error)) }), flushed: new WeakSet(), members: new Map(), promotionArmed: new Set(), forkSources: new Map(), forkProvenance: { holders: 0, release: undefined, warned: false } }
+    runtime = { home, name, storage, kernel: createDurableBlackboard({ storage, warn: () => ctx.logger?.warn?.('blackboard runtime failure') }), flushed: new WeakSet(), members: new Map(), promotionArmed: new Set(), forkSources: new Map(), forkProvenance: { holders: 0, release: undefined, warned: false } }
     runtimes.set(home, runtime)
   }
   if (runtime.name !== name) throw new Error('blackboard: incompatible profileContext')
@@ -111,47 +125,77 @@ export function runtimeBlackboard(ctx) {
 
 // Lifecycle admission covers ancestry/ensure AND the ensuing operation. Closing
 // an incarnation fences it synchronously; cleanup waits behind admitted work.
-// The host-wide gate also prevents a remount racing the final writer release.
-export function lifecycleSerial(runtime, action) {
-  // Claim the slot before running the first action (also protects reentry).
-  // When idle, start synchronously so fork ordering reaches the kernel before
-  // an immediate source write. Later admissions always follow earlier ones.
-  const previous = runtime.lifecycleTail
-  let release
-  const tail = new Promise(resolve => { release = resolve })
-  runtime.lifecycleTail = tail
+// Claim all known related keys in one turn. No nested acquisition, so a
+// fork-of-fork follows its source without serializing independent roots.
+function lifecycleSerial(tails, ids, action) {
+  const keys = new Set(ids.filter(Boolean))
+  const previous = [...keys].map(id => tails.get(id)).filter(Boolean)
+  const { promise, resolve } = Promise.withResolvers()
+  for (const id of keys) tails.set(id, promise)
   return (async () => {
     try {
-      if (previous) await previous
+      if (previous.length) await Promise.all(previous)
       return await action()
     } finally {
-      if (runtime.lifecycleTail === tail) runtime.lifecycleTail = undefined
-      release()
+      for (const id of keys) if (tails.get(id) === promise) tails.delete(id)
+      resolve(undefined)
     }
   })()
 }
 
+function related(ctx, runtime, agent, source = undefined) {
+  const ids = [agent.id, runtime.members.get(agent.id)?.root]
+  for (const start of [agent.id, source]) {
+    let id = start
+    for (let hop = 0; id && hop < 64; hop++) {
+      ids.push(id)
+      const root = runtime.members.get(id)?.root
+      if (root) { ids.push(root); break }
+      const header = (id === agent.id ? agent : ctx.get?.('agents')?.get?.(id))?.session?.header ?? ctx.get?.('sessions')?.get?.(id)?.header
+      if (!header?.delegationDepth) break
+      id = header.parentSession
+    }
+  }
+  return ids
+}
+
 export function createRuntimeMount(ctx, runtime) {
   const mount = { active: true, pending: new Map() }
+  runtime.mountCount = (runtime.mountCount ?? 0) + 1
+  let closing
   runtime.revoked ??= new WeakSet()
   function check(agent) {
     if (!mount.active || runtime.revoked.has(agent) || ctx.get?.('agents')?.get?.(agent.id) !== agent) {
       throw new Error('blackboard: Agent disposed or mount inactive')
     }
   }
-  const run = (agent, action) => {
+  /** @param {any} agent @param {Function} action @param {AbortSignal} [signal] */
+  const run = async (agent, action, signal = undefined) => {
+    check(agent)
+    const deadline = performance.now() + 5000
     const source = captureSource(runtime, agent)
-    return lifecycleSerial(runtime, async () => {
+    const session = agent.session
+    const current = () => {
       check(agent)
-      const previous = runtime.members.get(agent.id)
-      if (previous && previous.agent !== agent) await detach(previous.agent)
-      check(agent)
-      const root = await resolveRoot(ctx, agent, runtime, mount, source)
-      check(agent)
-      const result = await action(root)
-      check(agent)
-      return result
-    })
+      if (agent.session !== session || performance.now() >= deadline) throw new Error('blackboard: Session changed or deadline expired')
+      signal?.throwIfAborted()
+    }
+    if ((runtime.admissions ?? 0) >= 64) throw new Error('blackboard: busy')
+    const capture = source && !runtime.members.has(source) ? runtime.storage.capture() : undefined
+    runtime.admissions = (runtime.admissions ?? 0) + 1
+    try {
+      return await runtime.kernel.ordered(related(ctx, runtime, agent, source), async () => {
+        current()
+        const previous = runtime.members.get(agent.id)
+        if (previous && previous.agent !== agent) await detach(previous.agent)
+        current()
+        const root = await resolveRoot(ctx, agent, runtime, mount, source, deadline, current, capture)
+        current()
+        const result = await runtime.kernel.admitted({ deadline, current, signal }, () => action(root))
+        check(agent)
+        return result
+      })
+    } finally { runtime.admissions--; capture?.close() }
   }
   async function detach(agent, unmount = false) {
     const member = runtime.members.get(agent.id)
@@ -161,8 +205,8 @@ export function createRuntimeMount(ctx, runtime) {
       if (member.mounts?.size) return
     }
     runtime.members.delete(agent.id)
-    await runtime.kernel.releaseHolder(agent.id)
-    if (unmount || (agent.session?.header?.delegationDepth ?? 0) === 0) await runtime.kernel.unsubscribeHolder(agent.id)
+    await runtime.kernel.releaseHolder(agent.id, member.root)
+    if (unmount || (agent.session?.header?.delegationDepth ?? 0) === 0) await runtime.kernel.unsubscribeHolder(agent.id, member.root)
     if (![...runtime.members.values()].some(other => other.root === member.root)) {
       await runtime.kernel.clearRuntime(member.root, { releaseWriter: true })
     }
@@ -172,16 +216,23 @@ export function createRuntimeMount(ctx, runtime) {
     disposed(agent) {
       runtime.revoked.add(agent)
       mount.pending.get(agent)?.abort()
-      return lifecycleSerial(runtime, () => detach(agent))
+      return runtime.kernel.ordered(related(ctx, runtime, agent), () => detach(agent))
     },
     close() {
+      if (closing) return closing
       mount.active = false
       for (const pending of mount.pending.values()) pending.abort()
-      return lifecycleSerial(runtime, async () => {
-        for (const member of [...runtime.members.values()]) {
-          if (member.mounts?.has(mount)) await detach(member.agent, true)
+      const agents = new Set(mount.pending.keys())
+      for (const member of runtime.members.values()) if (member.mounts?.has(mount)) agents.add(member.agent)
+      const draining = [...agents].map(agent => runtime.kernel.ordered(related(ctx, runtime, agent), () => detach(agent, true)))
+      closing = Promise.allSettled(draining).then(async results => {
+        if (--runtime.mountCount === 0 && runtimes.get(runtime.home) === runtime) {
+          runtimes.delete(runtime.home)
+          await runtime.storage.close()
         }
+        if (results.some(result => result.status === 'rejected')) throw new Error('blackboard: cleanup incomplete')
       })
+      return closing
     },
   }
 }
@@ -247,11 +298,15 @@ export async function resolveDurableRoot(ctx, agent, runtime, mount = undefined)
   try { return await pending } finally { resolving.delete(agent) }
 }
 
-async function resolveRoot(ctx, agent, runtime, mount, source) {
+async function resolveRoot(ctx, agent, runtime, mount, source, deadline = performance.now() + 5000, check = () => {}, capture = undefined) {
   const controller = new AbortController()
   mount?.pending?.set(agent, controller)
-  const timer = setTimeout(() => controller.abort(), 5000)
-  const prepare = () => prepareRoot(ctx, agent, runtime, mount, source, controller.signal)
+  const timer = setTimeout(() => controller.abort(), Math.ceil(deadline - performance.now()))
+  const budget = { deadline, signal: controller.signal, capture, current() {
+    check()
+    if (controller.signal.aborted || performance.now() >= deadline) throw new Error('blackboard: preparation timeout')
+  } }
+  const prepare = () => runtime.kernel.admitted(budget, () => prepareRoot(ctx, agent, runtime, mount, source, budget))
   try {
     return await (source && source !== agent.id ? runtime.kernel.withSource(source, prepare) : Promise.resolve().then(prepare))
   } finally {
@@ -273,19 +328,23 @@ async function hostWait(signal, operation) {
   finally { signal.removeEventListener('abort', cancel) }
 }
 
-async function prepareRoot(ctx, agent, runtime, mount, source, signal) {
+async function prepareRoot(ctx, agent, runtime, mount, source, budget) {
+  const { signal, deadline } = budget
+  const probe = () => ({ signal, timeoutMs: deadline - performance.now() })
   let id = sessionId(agent?.id)
   const wasLive = ctx.get?.('agents')?.get?.(id) === agent
   function current() {
+    budget.current()
     if (signal.aborted || mount?.active === false || runtime.revoked?.has(agent) || wasLive && ctx.get?.('agents')?.get?.(agent.id) !== agent) throw new Error('blackboard: Agent disposed or mount inactive while resolving its root')
   }
   let session = agent?.session
   let header = session?.header
   const seen = new Set()
   for (let hop = 0; hop < 64; hop++) {
+    current()
     if (seen.has(id)) throw new Error('blackboard: cyclic Session parent chain')
     seen.add(id)
-    if (!header) header = (await runtime.storage.locate(id)).header
+    if (!header) header = (await runtime.storage.locate(id, undefined, probe())).header
     if (header.id !== id) throw new Error('blackboard: live Session identity mismatch')
     const depth = header.delegationDepth ?? 0
     if (!Number.isSafeInteger(depth) || depth < 0) throw new Error('blackboard: invalid Session delegation depth')
@@ -303,14 +362,16 @@ async function prepareRoot(ctx, agent, runtime, mount, source, signal) {
         current()
         runtime.flushed.add(session)
       }
-      const where = await runtime.storage.locate(id, header.cwd)
+      const where = await runtime.storage.locate(id, header.cwd, probe())
+      if (where.header.delegationDepth !== 0 || where.header.parentSession !== (header.parentSession ?? null) ||
+          where.header.isSeeded !== (header.isSeeded ?? false)) throw new Error('blackboard: durable root identity mismatch')
       current()
       if (ctx.get?.('agents')?.get?.(agent.id) === agent) {
         runtime.members ??= new Map()
         const previous = runtime.members.get(agent.id)
         const mounts = previous?.agent === agent ? previous.mounts ?? new Set() : new Set()
         if (mount) mounts.add(mount)
-        runtime.members.set(agent.id, { agent, root: id, mounts })
+        runtime.members.set(agent.id, { agent, root: id, mounts, ready: previous?.agent === agent && previous.ready })
       }
       // A fork is its own board root, but its board starts as a one-time
       // snapshot of the fork source's durable root board: seed before the first
@@ -329,13 +390,15 @@ async function prepareRoot(ctx, agent, runtime, mount, source, signal) {
         runtime.forkSeeded ??= new Set()
         if (!runtime.forkSeeded.has(id)) {
           runtime.forkSeeded.add(id)
-          try { await runtime.storage.seedFork(id, parentId, where.header.cwd, current) } catch { ctx.logger?.warn?.('blackboard fork seeding failed') }
+          try { await runtime.storage.seedFork(id, parentId, where.header.cwd, { ...budget, current }) } catch { ctx.logger?.warn?.('blackboard fork seeding failed') }
         }
       }
       current()
       runtime.kernel.bind(id, where.header.cwd)
       await runtime.kernel.ensure(id)
       current()
+      const member = runtime.members?.get(agent.id)
+      if (member?.agent === agent) member.ready = true
       return id
     }
     id = sessionId(header.parentSession)

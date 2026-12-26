@@ -492,13 +492,13 @@ async function mountedFixture(t) {
   const agents = new Map()
   const agent = { id: ID, session: { header: { id: ID, cwd: f.cwd, delegationDepth: 0 } } }
   agents.set(ID, agent)
-  function mount() {
+  function mount(stat = async () => true) {
     const handlers = new Map(), provided = new Map()
     const ctx = {
       get(name) {
         if (name === 'profileContext') return { home: f.home, name: 'weir-it' }
         if (name === 'agents') return { get: id => agents.get(id), list: () => [] }
-        if (name === 'sessionPersistence') return { stat: async () => true }
+        if (name === 'sessionPersistence') return { stat }
         if (name === 'sessions') return { flush: async () => true }
       },
       tools: { register() {} }, systemPrompt: { section: () => () => {}, variable: () => () => {} },
@@ -797,4 +797,138 @@ test('a replaced publication temp is neither committed nor removed', async t => 
   await assert.rejects(f.board.write(ID, { ...entry, key: 'another' }))
   assert.deepEqual(await fs.readFile(f.side), original)
   assert.equal(await fs.readFile(temp, 'utf8'), 'foreign')
+})
+
+test('a stalled root cannot delay independent board access or disposal', async t => {
+  const f = await mountedFixture(t)
+  const started = Promise.withResolvers(), blocked = Promise.withResolvers()
+  const m = f.mount(id => {
+    if (id !== 'slow') return true
+    started.resolve()
+    return blocked.promise
+  })
+  const slow = { id: 'slow', session: { header: { id: 'slow', cwd: f.cwd } } }
+  f.agents.set(slow.id, slow)
+  assert.equal(m.handlers.get('agent/created')({ agent: slow }), undefined)
+  await started.promise
+  const independent = (async () => {
+    await m.service.write({ agent: f.agent }, entry)
+    await m.handlers.get('agent/disposed')({ agent: f.agent })
+    return 'released'
+  })()
+  let timeout
+  try {
+    const result = await Promise.race([independent, new Promise(resolve => { timeout = setTimeout(resolve, 1800, 'stalled') })])
+    assert.equal(result, 'released')
+  } finally {
+    clearTimeout(timeout)
+    blocked.resolve(false)
+    await independent
+  }
+})
+
+test('the preparation deadline includes time queued behind a stalled root', async t => {
+  const f = await mountedFixture(t)
+  const blocked = Promise.withResolvers()
+  const m = f.mount(() => blocked.promise)
+  const start = performance.now()
+  m.handlers.get('agent/created')({ agent: f.agent })
+  const pending = m.service.apply({ agent: f.agent }, entry.key)
+  try {
+    await assert.rejects(pending, /timeout|expired|inactive/)
+    assert.ok(performance.now() - start < 6500, 'a queued request must not receive a second five seconds')
+  } finally { blocked.resolve(false) }
+  assert.deepEqual(await m.service.tokensOf(ID), [])
+})
+
+test('status stays unknown between fork admission and actual publication', async t => {
+  const { readStatusDetail } = await import('../../src/status/bridge.js')
+  const f = await mountedFixture(t), m = f.mount()
+  await m.service.write({ agent: f.agent }, entry)
+  const id = 'fork-count'
+  const child = await forkSession(f, id, ID)
+  const agent = { id, session: { header: JSON.parse(await fs.readFile(child.log)) } }
+  f.agents.set(id, agent)
+  const lock = join(child.dir, 'weir-blackboard.lock')
+  await fs.writeFile(lock, JSON.stringify({ schemaVersion: 1, pid: process.pid, host: hostname(), token: 'live' }))
+  m.handlers.get('agent/created')({ agent })
+  const status = () => readStatusDetail('blackboard', { agent, session: agent.session, sessionId: id })
+  try {
+    for (let i = 0; i < 100 && !(await fs.readdir(child.dir)).some(name => name.endsWith('.candidate')); i++) await new Promise(resolve => setTimeout(resolve, 10))
+    assert.ok((await fs.readdir(child.dir)).some(name => name.endsWith('.candidate')))
+    assert.equal(await status(), null)
+  } finally {
+    assert.equal(await fs.realpath(lock), lock)
+    await fs.unlink(lock)
+  }
+  assert.equal((await m.service.list({ agent })).total, 1)
+  assert.deepEqual(await status(), { entryCount: 1 })
+})
+
+test('an immediate fork of a preparing fork cannot be overtaken by a source write', async t => {
+  const f = await mountedFixture(t)
+  const gate = Promise.withResolvers()
+  const m = f.mount(id => id === 'first' ? gate.promise : true)
+  await m.service.write({ agent: f.agent }, entry)
+  const fork = async (id, source) => {
+    const dir = join(f.home, 'sessions', 'workspace', id)
+    await fs.mkdir(dir)
+    const header = { type: 'session', version: 4, id, cwd: f.cwd, isSeeded: true }
+    await fs.writeFile(join(dir, 'session.v4.jsonl'), JSON.stringify(header) + '\n')
+    const agent = { id, session: { header } }
+    f.agents.set(id, agent)
+    m.runtime.forkSources.set(id, source)
+    m.handlers.get('agent/created')({ agent })
+    return agent
+  }
+  const first = await fork('first', ID)
+  const second = await fork('second', first.id)
+  const later = m.runtime.kernel.write(first.id, { ...entry, holderId: first.id, key: 'later' })
+  const listing = m.service.list({ agent: second })
+  gate.resolve(true)
+  await later
+  assert.deepEqual((await listing).entries.map(e => e.key), ['knowledge'])
+  assert.equal((await m.service.list({ agent: first })).total, 2)
+})
+
+test('fork of a cold delegated source excludes later root writes even before ancestry is known', async t => {
+  const f = await mountedFixture(t)
+  const gate = Promise.withResolvers()
+  const m = f.mount(id => id === 'fork' ? gate.promise : true)
+  await m.service.write({ agent: f.agent }, entry)
+  const parent = await forkSession(f, 'delegated', ID)
+  const header = JSON.parse(await fs.readFile(parent.log))
+  await fs.writeFile(parent.log, JSON.stringify({ ...header, delegationDepth: 1 }) + '\n')
+  const child = await forkSession(f, 'fork', 'delegated')
+  const agent = { id: 'fork', session: { header: JSON.parse(await fs.readFile(child.log)) } }
+  f.agents.set(agent.id, agent)
+  m.handlers.get('agent/created')({ agent })
+  const later = m.service.write({ agent: f.agent }, { ...entry, key: 'later' })
+  try { await Promise.race([later, new Promise(resolve => setTimeout(resolve, 300))]) } finally { gate.resolve(true) }
+  await later
+  assert.deepEqual((await m.service.list({ agent })).entries.map(e => e.key), ['knowledge'])
+})
+
+test('only the final mount closes its probe handle, and old references cannot restart it', async t => {
+  const f = await mountedFixture(t), a = f.mount(), b = f.mount()
+  await a.service.list({ agent: f.agent })
+  await a.dispose()
+  await b.service.list({ agent: f.agent })
+  await b.dispose()
+  await assert.rejects(b.runtime.storage.locate(ID), /CLOSED/)
+  const next = f.mount()
+  await next.service.list({ agent: f.agent })
+  await assert.rejects(b.runtime.storage.locate(ID), /CLOSED/)
+})
+
+test('a captured source cannot seed a different or non-seeded on-disk identity', async t => {
+  const f = await mountedFixture(t), m = f.mount()
+  await m.service.write({ agent: f.agent }, entry)
+  const id = 'wrong-disk'
+  const child = await forkSession(f, id, undefined)
+  const agent = { id, session: { header: { id, isSeeded: true, cwd: f.cwd } } }
+  f.agents.set(id, agent)
+  m.runtime.forkSources.set(id, ID)
+  await assert.rejects(m.service.list({ agent }), /mismatch/)
+  await assert.rejects(fs.stat(child.side), { code: 'ENOENT' })
 })

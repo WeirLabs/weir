@@ -17,6 +17,12 @@ const LOCK = 'weir-blackboard.lock'
 const code = error => error?.code
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 
+function remaining(budget) {
+  budget.current?.()
+  const timeoutMs = budget.deadline - performance.now()
+  if (timeoutMs <= 0) throw new Error('blackboard: operation timeout')
+  return { timeoutMs: Math.min(5000, timeoutMs), signal: budget.signal }
+}
 export function sessionId(id) {
   if (typeof id !== 'string' || !ID.test(id)) throw new Error('blackboard: invalid Session identity')
   return id
@@ -46,6 +52,40 @@ const writerToken = globalThis[ownerKey] ??= randomUUID()
  */
 export function createBlackboardStorage({ home, name = 'standalone', hook = async (_op, _path) => {}, timeoutMs = 5000 } = {}) {
   const queue = new Map()
+  // A cold delegated source can resolve to any board. Don't fence all writers
+  // while discovering its ancestry: retain the first pre-change image per
+  // affected root for the short fork window. Share immutable images and fail
+  // closed rather than substituting newer content if the budget fills.
+  const captures = new Set()
+  let retained = 0
+  function capture() {
+    const images = new Map()
+    captures.add(images)
+    return {
+      images,
+      close() {
+        if (!captures.delete(images)) return
+        for (const image of images.values()) if (image && --image.refs === 0) retained -= image.size
+        images.clear()
+      },
+    }
+  }
+  function preserve(id, previous) {
+    if (!captures.size) return
+    let image
+    for (const images of captures) {
+      if (images.has(id) || images.has(null)) continue
+      if (images.size >= 64) { images.set(null, null); continue }
+      if (!image) {
+        const size = Buffer.byteLength(JSON.stringify(previous))
+        if (retained + size > 8 * 1024 * 1024) { images.set(id, null); continue }
+        retained += size
+        image = { previous, size, refs: 0 }
+      }
+      image.refs++
+      images.set(id, image)
+    }
+  }
   const tasks = createBackground({ profileContext: { home: home ?? '', name } })
   async function inspect(op, id, cwd, options) {
     if (!home) throw new Error('blackboard: profileContext.home unavailable')
@@ -69,8 +109,8 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
     const fd = await fs.open(dir, 'r')
     try { await fd.sync() } finally { await fd.close() }
   }
-  async function recheck(where) {
-    const current = await locate(where.id, where.header.cwd)
+  async function recheck(where, budget) {
+    const current = await locate(where.id, where.header.cwd, remaining(budget))
     if (current.file !== where.file || current.identity !== where.identity || JSON.stringify(current.header) !== JSON.stringify(where.header)) throw new Error('blackboard: canonical log changed during commit')
   }
   /** @param {string} file @param {string} text @param {() => Promise<void>} [verify] */
@@ -110,7 +150,7 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
       }
     }
   }
-  async function lock(dir, deadline = performance.now() + timeoutMs) {
+  async function lock(dir, deadline = performance.now() + timeoutMs, checkCurrent = () => {}) {
     const path = join(dir, LOCK)
     const recover = path + '.recover'
     const owner = JSON.stringify({ schemaVersion: 1, token: randomUUID(), host: hostname(), pid: process.pid })
@@ -131,6 +171,7 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
       for (let attempt = 0; attempt < 500; attempt++) {
         if (attempt) await pause(Math.min(10, Math.max(0, deadline - performance.now())))
         if (performance.now() >= deadline) break
+        checkCurrent()
         await trusted(path, 'file', true, true)
         try { await fs.link(candidate, path); acquired = true; break } catch (error) { if (code(error) !== 'EEXIST') throw error }
         const prior = await trusted(path, 'file', true, true)
@@ -163,13 +204,13 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
     const release = async () => { await check(); await fs.unlink(path) }
     return Object.assign(release, { verify: () => check() })
   }
-  async function transact(id, cwd, action) {
-    const where = await locate(id, cwd)
+  async function transact(id, cwd, action, budget) {
+    const where = await locate(id, cwd, remaining(budget))
     if (where.header.delegationDepth !== 0) throw new Error('blackboard: not a Session root')
-    const release = await lock(where.dir)
+    const release = await lock(where.dir, Math.min(performance.now() + timeoutMs, budget.deadline), budget.current)
     try {
       // Re-resolve under the version-independent lock, before reading candidates.
-      const verifyLock = async () => { await recheck(where); await release.verify() }
+      const verifyLock = async () => { await recheck(where, budget); await release.verify(); remaining(budget) }
       await verifyLock()
       const ownerPath = join(where.dir, 'weir-blackboard.writer')
       const records = await sidecars(where)
@@ -183,6 +224,7 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
       if (owner?.token !== writerToken) await publish(ownerPath, writer, async () => {
         await verifyLock()
         if (priorOwner !== null && await safeRead(ownerPath) !== priorOwner) throw new Error('blackboard: writer changed')
+        remaining(budget)
       }, priorOwner === null)
       const verifyOwner = async () => {
         await verifyLock()
@@ -194,12 +236,14 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
       if (!records.some(row => row.path === where.file)) await publish(where.file, JSON.stringify(previous) + '\n', async () => {
         await verifyOwner()
         if (JSON.stringify(await sidecars(where)) !== JSON.stringify(records)) throw new Error('blackboard: migration source changed')
+        remaining(budget)
       }, true)
       for (const row of records) if (row.path !== where.file) {
         if (!SIDE.test(basename(row.path)) || dirname(row.path) !== where.dir) throw new Error('blackboard: unsafe migration path')
         await verifyOwner()
         if (JSON.stringify(decodeRecord(await safeRead(where.file), id)) !== JSON.stringify(previous)) throw new Error('blackboard: revision conflict')
         if (JSON.stringify(decodeRecord(await safeRead(row.path), id)) !== JSON.stringify(previous)) throw new Error('blackboard: migration source changed')
+        remaining(budget)
         await fs.unlink(row.path)
       }
       const result = await action(structuredClone(previous.entries))
@@ -211,6 +255,8 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
         await verifyOwner()
         const live = await sidecars(where)
         if (live.length !== 1 || live[0].path !== where.file || JSON.stringify(live[0].record) !== JSON.stringify(previous)) throw new Error('blackboard: revision conflict')
+        if (changed) preserve(id, previous)
+        remaining(budget)
       }
       if (changed) await publish(where.file, encoded, verify)
       else await verify()
@@ -222,7 +268,8 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
   // directories stay under the writer lock in deterministic path order, and
   // the fork is only ever seeded while it has no sidecar of its own — a
   // re-seed can never overwrite or merge an initialized board.
-  async function seedFork(id, parentId, cwd, current = () => {}) {
+  /** @param {{deadline: number, current?: () => void, capture?: ReturnType<typeof capture>}} [budget] */
+  async function seedFork(id, parentId, cwd, budget = { deadline: performance.now() + 5000 }) {
     sessionId(id)
     let hopId = sessionId(parentId)
     // The source's durable root is resolved on disk: a delegated source has
@@ -233,22 +280,24 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
     for (let hop = 0; hop < 64; hop++) {
       if (seen.has(hopId)) throw new Error('blackboard: cyclic Session parent chain')
       seen.add(hopId)
-      const located = await locate(hopId)
+      const located = await locate(hopId, undefined, remaining(budget))
       const depth = located.header.delegationDepth ?? 0
       if (!Number.isSafeInteger(depth) || depth < 0) throw new Error('blackboard: invalid Session delegation depth')
       if (depth === 0) { source = located; break }
       hopId = sessionId(located.header.parentSession)
     }
     if (!source) throw new Error('blackboard: Session ancestry exceeds safety limit')
-    const child = await locate(id, cwd)
+    const child = await locate(id, cwd, remaining(budget))
+    if (source.id === id || child.header.delegationDepth !== 0) throw new Error('blackboard: invalid fork root')
+    if (child.header.parentSession ? child.header.parentSession !== parentId : !child.header.isSeeded) throw new Error('blackboard: fork identity mismatch')
     // Two directories need two writer locks; taking them in deterministic
     // path-string order means single-lock users (transact) can never
     // deadlock with this pair. Distinct Session ids never share a directory.
     const [first, second] = source.dir < child.dir ? [source.dir, child.dir] : [child.dir, source.dir]
-    const deadline = performance.now() + timeoutMs
-    const releaseFirst = await lock(first, deadline)
+    const deadline = Math.min(performance.now() + timeoutMs, budget.deadline)
+    const releaseFirst = await lock(first, deadline, budget.current)
     let releaseSecond
-    try { releaseSecond = await lock(second, deadline) } catch (error) { await releaseFirst(); throw error }
+    try { releaseSecond = await lock(second, deadline, budget.current) } catch (error) { await releaseFirst(); throw error }
     try {
       const records = await sidecars(source)
       if (!records.length) return false
@@ -258,15 +307,19 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
       // Volatile state (tokens/subscriptions/timers) is never persisted, so
       // the snapshot carries durable entry fields only; the fork starts at
       // revision 0 under its own root identity.
-      const seeded = { schemaVersion: 1, rootSessionId: id, revision: 0, entries: structuredClone(records[0].record.entries) }
+      const images = budget.capture?.images
+      const record = images?.has(source.id) ? images.get(source.id)?.previous : images?.has(null) ? null : records[0].record
+      if (!record) throw new Error('blackboard: fork snapshot limit')
+      const seeded = { schemaVersion: 1, rootSessionId: id, revision: 0, entries: structuredClone(record.entries) }
       const encoded = JSON.stringify(decodeRecord(JSON.stringify(seeded), id)) + '\n'
       await publish(child.file, encoded, async () => {
-        await recheck(source)
-        await recheck(child)
+        await recheck(source, budget)
+        await recheck(child, budget)
         await releaseFirst.verify()
         await releaseSecond.verify()
+        if (JSON.stringify(await sidecars(source)) !== JSON.stringify(records)) throw new Error('blackboard: fork source changed')
         if ((await sidecars(child)).length) throw new Error('blackboard: fork already initialized')
-        current()
+        remaining(budget)
       }, true)
       return true
     } finally {
@@ -279,7 +332,7 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
   return {
     locate, close: tasks.close,
     async count(id, cwd, options = { timeoutMs: 1000 }) { return (await inspect('boardCount', id, cwd, options)).entryCount },
-    seedFork,
+    seedFork, capture,
     async releaseWriter(id, cwd) {
       let where
       try { where = await locate(id, cwd) } catch { return }
@@ -292,9 +345,9 @@ export function createBlackboardStorage({ home, name = 'standalone', hook = asyn
         }
       } finally { await release() }
     },
-    transact(id, cwd, action) {
+    transact(id, cwd, action, budget = { deadline: performance.now() + 5000 }) {
       const previous = queue.get(id) ?? Promise.resolve()
-      const next = previous.catch(() => {}).then(() => transact(id, cwd, action))
+      const next = previous.catch(() => {}).then(() => transact(id, cwd, action, budget))
       queue.set(id, next)
       void next.finally(() => { if (queue.get(id) === next) queue.delete(id) }).catch(() => {})
       return next
