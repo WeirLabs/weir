@@ -672,3 +672,21 @@ test('3.3b recovery-not-committed and recovery-blocked write no durable obligati
     assert.equal(await noticeRevision(store), before)
   }
 })
+
+test('a historical receipt cannot republish an already superseded selection or its notice', async t => {
+  const { store, root } = await fixture(t)
+  const deltas = []
+  const { state, engine } = lossyEngine(store, deltas)
+  state.lose = true
+  assert.equal((await engine.apply(auth, request())).status, 'indeterminate')
+  const other = openCapabilityStore({ root, platform: 'darwin', liveness: createStubLiveness() })
+  assert.equal((await other.commit(unit, 1, () => ({ skills: [], mcpServers: [] }))).revision, 2)
+  const result = await engine.queryReceipt(auth, 'req-1')
+  assert.equal(result.status, 'found')
+  assert.equal(result.revision, 2)
+  assert.deepEqual(result.applied.skills, [])
+  assert.deepEqual(deltas, [])
+  assert.equal(engine.authority(SESSION), null)
+  assert.equal(result.recovery, 'blocked')
+  assert.equal(engine.fence.admit(SESSION), false)
+})

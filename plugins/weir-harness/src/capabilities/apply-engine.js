@@ -233,7 +233,7 @@ export function createApplyEngine(options) {
    * write whose fence was lost before publication), otherwise the transaction-
    * start store read (the commit threw or its outcome is unknown: this process
    * never observed the locked record, so no committed-over proof exists).
-   * @type {Map<string, { lease: { release(): void }, requestId: string, prepared: { handles: unknown[], identities: unknown[], view: unknown }, payload: unknown, basisSets: { skills: unknown[], mcpServers: string[] }, drainHandle: { abort(): void } | null, viewOptions: unknown }>}
+   * @type {Map<string, { lease: { release(): void }, requestId: string, requestDigest: string, prepared: { handles: unknown[], identities: unknown[], view: unknown }, payload: unknown, basisSets: { skills: unknown[], mcpServers: string[] }, drainHandle: { abort(): void } | null, viewOptions: unknown }>}
    */
   const blocked = new Map()
 
@@ -435,7 +435,7 @@ export function createApplyEngine(options) {
       // The write outcome is UNKNOWN: stay blocked (fence held, gates closed)
       // and let a receipt query confirm the authority; never roll back on a guess.
       trace('indeterminate', { sessionId })
-      blocked.set(sessionId, { lease, requestId: normalized.requestId, prepared, payload, basisSets: previousSets, drainHandle, viewOptions })
+      blocked.set(sessionId, { lease, requestId: normalized.requestId, requestDigest, prepared, payload, basisSets: previousSets, drainHandle, viewOptions })
       return { status: 'indeterminate', step: 5 }
     }
     trace('commit', { sessionId, status: result.status })
@@ -486,7 +486,7 @@ export function createApplyEngine(options) {
         // authority from durable evidence. The entry carries the basis this
         // transaction would have published with (D4).
         trace('indeterminate', { sessionId, reason: 'fence-lost-before-publish' })
-        blocked.set(sessionId, { lease, requestId: normalized.requestId, prepared, payload, basisSets, drainHandle, viewOptions })
+        blocked.set(sessionId, { lease, requestId: normalized.requestId, requestDigest, prepared, payload, basisSets, drainHandle, viewOptions })
         return { status: 'indeterminate', step: 5 }
       }
       // Synchronous publication segment: no await between the snapshot swap,
@@ -532,7 +532,7 @@ export function createApplyEngine(options) {
     const KNOWN_UNCOMMITTED = new Set(['duplicate', 'request-conflict', 'revision-conflict', 'locked', 'unreadable', 'unsupported', 'write-failed'])
     if (!KNOWN_UNCOMMITTED.has(result.status)) {
       trace('indeterminate', { sessionId, status: result.status })
-      blocked.set(sessionId, { lease, requestId: normalized.requestId, prepared, payload, basisSets: previousSets, drainHandle, viewOptions })
+      blocked.set(sessionId, { lease, requestId: normalized.requestId, requestDigest, prepared, payload, basisSets: previousSets, drainHandle, viewOptions })
       return { status: 'indeterminate', step: 5 }
     }
     drainHandle?.abort()
@@ -717,7 +717,13 @@ export function createApplyEngine(options) {
     const warnings = []
     if (pending) {
       const confirmed = record.kind === 'ok' ? record.receipts.find(entry => entry.requestId === pending.requestId) ?? null : null
-      if (confirmed) {
+      // Receipts survive later edits. A historical receipt proves neither
+      // the current selection nor a right to re-announce the old change.
+      if (confirmed && (confirmed.revision !== record.revision || confirmed.requestDigest !== pending.requestDigest
+        || digestOf(record.payload) !== digestOf(pending.payload))) {
+        trace('recovery-blocked', { sessionId, kind: 'stale-receipt' })
+        recovery = 'blocked'
+      } else if (confirmed) {
         // The indeterminate write LANDED: run the ONE publication segment the
         // lost response never ran (D4), delta against the basis the blocked
         // entry captured included, so the recovered acceptance notifies the
