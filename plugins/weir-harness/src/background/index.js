@@ -1,3 +1,4 @@
+/// <reference path="./node-contracts.d.ts" />
 import { start, fail } from './process.js'
 import { validProfile } from './validation.js'
 import { operation } from './contract.js'
@@ -12,6 +13,7 @@ function current(check) {
   } catch { return false }
 }
 
+/** @param {{profileContext?: { home: string, name: string }, ownsWorkspace?: (root: string) => boolean}} [options] */
 export function createBackground({ profileContext, ownsWorkspace } = {}) {
   const owner = {}
   const { home, name } = profileContext ?? {}
@@ -29,13 +31,13 @@ export function createBackground({ profileContext, ownsWorkspace } = {}) {
           !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 5000 || (signal && !(signal instanceof AbortSignal))) return fail('INVALID')
         if (spec.write && typeof isCurrent !== 'function') return fail('DENIED')
         const message = { op, input: structuredClone(input) }
-        if (spec.taste) message.profile = { home, name }
+        if (spec.taste || spec.board) message.profile = { home, name }
         const workspace = spec.lane === 'probe' ? message.input.root : undefined
         const check = () => {
           if (checking || closing) return false
           checking = true
           try {
-            return current(isCurrent) && (workspace === undefined || current(() => ownsWorkspace(workspace))) && !closing
+            return current(isCurrent) && (workspace === undefined || current(() => ownsWorkspace?.(workspace))) && !closing
           } finally { checking = false }
         }
         if (!check()) return fail('STALE')
@@ -46,6 +48,7 @@ export function createBackground({ profileContext, ownsWorkspace } = {}) {
     },
     close() {
       if (closing) return closing
+      /** @type {PromiseWithResolvers<void>} */
       const done = Promise.withResolvers()
       closing = done.promise
       const pending = Object.values(pools).flatMap(pool => pool.release(owner))

@@ -12,6 +12,7 @@ export function start(lane, exited) {
   })
   let pending, dead = false, sequence = 0
   const lifetime = child.stdio?.[3]
+  /** @type {PromiseWithResolvers<void>} */
   const stopped = Promise.withResolvers()
   function finish(result) {
     const reply = pending

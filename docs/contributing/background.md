@@ -29,6 +29,8 @@ if (result.ok && isCurrent()) publish(result.value)
 
 本批只提供固定通道，不改既有业务接线。Taste 层级操作限已有、当前 schema、宿主可信的默认 profile 私有库 `weir/profiles/<name>/taste/taste.db`，拒绝目标或 SQLite 旁置文件的异常链接；不为探测新建库、不执行迁移和中断代答恢复。**有自定义存储、迁移需要或未确认根时不得拿默认库代替**。依赖私有目录不被外部进程恶意换向，不提供通用路径防竞态沙箱。接入其他操作时分别扩展上述契约与子进程处理器，只用静态枚举、固定相对导入、受限输入与结果；不可透传 SQL、方法名、模块、命令或任意文件。写操作必须经过现有两阶段确认并有对应的权威读回；复用领域持久化实现，不在 Host 留同步回退。
 
+黑板身份读取和工作区 Git 探测共用 `probe` 的容量，协议独立。Git 在 `probe-contract.js` / `probe.js` 扩展；黑板仅在 `board-contract.js` 的 `results` 与 `board.js` 的 `readers` 用同一固定操作名补充 `(value, input) => boolean` 和 `(sessionsRoot, sessionId) => value | Promise`。目前两表为空，**未开放黑板操作**。双端只接受 `{sessionId}`，根由辅助进程从挂载的 `profile.home` 拼接 `sessions`；读者仍须核实文件归属、链接、代次和头部。不要从 Host 契约导入读者。
+
 ## 预算与失败
 
 - 每个 JS 全局环境共享上限：探测 2、计算 1、存储 1 个进程；包重载共享容量但不跨入口复用。各池最多 24 个任务、4 MiB 序列化请求，预热仅在队列少于 16 项时新增；同任务最多 32 个订阅。挂载间轮转，连续 3 次前台后优先预热。同一 profile、挂载、目标与非负整数 `generation`（默认 0）的相同读合并，运行中变化只留一次最新刷新。不同输入的独立 CPU 任务不互相替代。取消单订阅不取消其他订阅；后来的订阅不延长原始截止。
@@ -49,7 +51,9 @@ node plugins/weir-harness/scripts/verify-background.js "$D/pnpm/bin/pnpm.mjs"
 node --test --test-timeout=6000 plugins/weir-harness/test/background-*.test.js
 node "$D/pnpm/bin/pnpm.mjs" --config.verify-deps-before-run=false --filter weir-harness run check
 node "$D/pnpm/bin/pnpm.mjs" --config.verify-deps-before-run=false --filter weir-harness test
+node_modules/.bin/tsc --noEmit --ignoreConfig --checkJs --module nodenext --target es2023 --lib es2023,dom,dom.iterable,esnext.disposable --skipLibCheck --strict --noImplicitAny false plugins/weir-harness/src/background/index.js plugins/weir-harness/src/blackboard/index.js plugins/weir-harness/src/capabilities/store/checked-contract.d.ts plugins/weir-harness/src/{file-lease,lease-broker}/node-contracts.d.ts plugins/weir-harness/types/*.d.ts
 ```
 
 - 安装版 macOS DSH `0.3.0-rc.5`、Node `24.22.3`、pnpm `11.7.0`：[验证脚本](../../plugins/weir-harness/scripts/verify-background.js) 使用含空格的临时 profile 和工作目录；分别以 link 和临时副本 `pnpm pack` 解包的候选，在捆绑 Node、安装版 Electron Node 模式、Electron 父端突然断连及真实 headless 下跑 SQLite/FTS5，8/8 通过。每个组合核对 PID 消失；断连组合同时发起阻塞正则。仅靠 stdin 时断连后 2 秒仍能观察到进程，增加辅助进程本地生命周期管道后通过。
+- 脚本只用信号 0 检查标记中的 PID，只有 `ESRCH` 确认消失。2 秒仍可见则报告退出未确认，不能凭可能复用的 PID 杀进程。末条 `tsc` 另核验后台 Host 入口与黑板组合的类型，不覆盖辅助进程内部。
 - 入口验证使用隔离 headless 行、mock 模型和 `weir-harness/package.json` 解析锚点；临时打包跳过生命周期脚本，不是发布前 `prepack` 或正式预设验收。未测试 GUI、Windows、Linux、内核不可中断 I/O、用户安装升级、真实 profile 或后续模块接线。`check` 仅覆盖原有 `jsconfig` 配置图，新增入口另跑 `node --check` 和实际进程测试。

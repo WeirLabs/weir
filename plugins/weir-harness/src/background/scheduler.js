@@ -40,7 +40,7 @@ function pool(lane, limit) {
   function dispatch() {
     scheduled = false
     const waiting = [...jobs].filter(job => !job.unit)
-    while (waiting.length) {
+    for (let remaining = waiting.length; remaining > 0; remaining--) {
       const preferPreheat = foreground >= 3
       const preferred = waiting.filter(job => job.preheat === preferPreheat)
       const candidates = preferred.length ? preferred : waiting

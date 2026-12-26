@@ -51,15 +51,11 @@ try {
       const { node, pids } = JSON.parse(readFileSync(marker))
       for (const pid of pids) {
         assert.ok(Number.isSafeInteger(pid) && pid > 1)
-        for (let i = 0; i < 100; i++) {
+        // The marker proves no current ownership: a PID may already be reused.
+        for (let i = 0; i <= 100; i++) {
           try { process.kill(pid, 0) } catch (error) { if (error.code === 'ESRCH') break; throw error }
+          if (i === 100) assert.fail(`${source} ${mode}: helper exit unconfirmed (PID ${pid})`)
           await new Promise(resolve => setTimeout(resolve, 20))
-        }
-        try {
-          assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
-        } catch (error) {
-          process.kill(pid, 'SIGKILL')
-          throw error
         }
       }
       console.log(source, mode, 'Node', node, 'SQLite ok, helper exited')

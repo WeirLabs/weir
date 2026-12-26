@@ -4,6 +4,7 @@ import { operation } from './contract.js'
 import { exact } from './validation.js'
 import { compute } from './cpu.js'
 import { probe } from './probe.js'
+import { board } from './board.js'
 import { encode, frames } from './frame.js'
 
 const stop = () => process.exit(1)
@@ -27,13 +28,16 @@ frames(process.stdin, message => {
 async function execute(message) {
   const { op, input, id } = message
   try {
-    const { lane } = operation(op, input)
+    const { lane, board: isBoard } = operation(op, input)
     if (lane !== process.argv[2] || !Number.isSafeInteger(id)) return stop()
     const authorize = () => new Promise(resolve => {
       prepared = { id, resolve }
       process.stdout.write(encode({ id, ready: true }))
     })
-    const value = lane === 'probe' ? probe(op, input) : lane === 'cpu' ? compute(op, input) : await (await import('./store.js')).store(message, authorize)
+    let value
+    if (lane === 'probe') value = isBoard ? await board(message) : await probe(op, input)
+    else if (lane === 'cpu') value = compute(op, input)
+    else value = await (await import('./store.js')).store(message, authorize)
     process.stdout.write(encode({ id, ok: true, value }))
   } catch (error) {
     const code = error.message === 'CONFLICT' ? 'CONFLICT' : 'UNAVAILABLE'
