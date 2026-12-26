@@ -213,6 +213,47 @@ function verifyAcceptance(row, tree) {
     assert.equal(state.retryCount, 0)
   }
 }
+
+function verifyCollectSpawn(row, call, childId) {
+  const { effects } = call
+  const jobId = call.value.jobs[0].job_id
+  const expected = [{ childId, lane: 'one-shot', jobId }]
+  const { events } = row
+  const [registered] = owner(row, 'job/registered')
+  const receipts = owner(row, 'tool/result').filter(e => e.callId === call.id)
+  assert.equal(receipts.length, 1)
+  const [receipt] = receipts
+  assert.equal(receipt.error, false)
+  assert.ok(registered.seq <= call.cursor && call.cursor < receipt.seq)
+  const worker = events.filter(e => e.session === childId)
+  const starts = worker.filter(e => e.type === 'turn/start')
+  assert.equal(starts.length, 1)
+  const [start] = starts
+  const step = worker.find(e => e.type === 'step/start')
+  assert.ok(events.indexOf(registered) < events.indexOf(receipt))
+  assert.ok(events.indexOf(registered) < events.indexOf(start))
+  assert.ok(events.indexOf(start) < events.indexOf(step) && start.seq < step.seq)
+  assert.ok(registered.at <= row.activations[0].at && row.activations[0].at <= start.at
+    && start.at <= step.at && step.at <= row.children[0].at)
+  // RC4 recorded IDs at receipt, before activation, but no turn-start snapshot.
+  if (!('spawnFacts' in effects) && !('spawnFacts' in start) && row.versions.every(v => v.version === '0.3.0-rc.4')) {
+    assert.deepEqual(effects.spawns, [childId])
+  } else {
+    assert.deepEqual(effects.spawnFacts, effects.spawns.length ? expected : [])
+    assert.deepEqual(effects.spawns, effects.spawnFacts.map(s => s.childId))
+    assert.deepEqual(start.spawnFacts, expected)
+  }
+  if (effects.children.length) {
+    assert.deepEqual(effects.children, [childId])
+    assert.deepEqual(effects.spawns, [childId])
+    assert.ok(row.activations[0].at <= receipt.at)
+  } else {
+    assert.deepEqual(effects.children, [])
+    assert.ok(events.indexOf(receipt) < events.indexOf(start))
+    if (!effects.spawns.length) assert.ok(receipt.at <= row.activations[0].at)
+  }
+}
+
 function verifyBatches(row, tree) {
   const calls = row.results.filter(r => r.name === 'delegate')
   const batches = expected[row.name][1]
@@ -266,9 +307,11 @@ function verifyBatches(row, tree) {
     assert.deepEqual(call.effects.groups, [])
     assert.equal(call.effects.lanes, 0)
     assert.deepEqual(call.effects.jobs, jobs)
-    assert.deepEqual([...call.effects.spawns].sort(), [...children].sort())
-    // Background registration precedes asynchronous activation on RC4.
-    if (row.name !== 'collect' || call.effects.children.length) assert.deepEqual([...call.effects.children].sort(), [...children].sort())
+    if (row.name === 'collect') verifyCollectSpawn(row, call, children[0])
+    else {
+      assert.deepEqual([...call.effects.spawns].sort(), [...children].sort())
+      assert.deepEqual([...call.effects.children].sort(), [...children].sort())
+    }
   }
   assert.deepEqual(row.audit, [])
   assert.deepEqual(row.activations.map(a => a.id).sort(), [...children].sort())

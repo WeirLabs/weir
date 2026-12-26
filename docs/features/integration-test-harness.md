@@ -177,6 +177,8 @@ profile 的 patch 层把部署级 `workspaceRoot` 钉到 `<IT_ROOT>/outside`，�
 
 - **mock 的严格供应商校验**：`mock-llm.js` 在每次请求前检查每个工具的 `parameters.type === 'object'`（`deferLoading` 的除外），不合规即抛 `Invalid schema for function '...'`。这是 S12 事故的防线——新工具 schema 不合规会让 headless 测试直接失败，而不是留到真实供应商那里才炸。
 - **trace 永不阻断测试**：mock 与 event-tap 的写盘都在 `try/catch` 里，失败即忽略。缺 trace 的后果是断言失败（信息更少），而不是测试崩溃。
+- **`mcp-connectors-dual-mode`**：禁用 Connectors 前记下模拟 stdio 日志切点。禁用后只读库存，最多等 15 秒，要求 `legacy_srv` 为 `mounted` 且切点之后收到它的 `tools/list`；旧日志、其他服务就绪或仅登记均不算成功。探针不启动服务、不等整棵加载树，超时按切换失败处理。仍核对禁用前无 Classic 进程、注册表字节不变和同会话工具可见性。
+- **`timeline-dispatch` 的 `collect`**：`delegate` 回执须有准确的 Job；异步准备偏好切片时，子代可以尚未创建。回执中已出现的 spawn 必须与子代、Job 和 `one-shot` 通道一致。探针在子代 `turn/start` 同步读取父会话的委派事实，首步前必须已有唯一匹配项。`idle` 和 `settled` 都在整段派发之后，不能补证启动时序。仍核对结算、唤醒、`job_output` 和任务完成。旧版 rc.4 录制没有启动快照，仍要求回执已有准确的子代 spawn ID，并核对后续完整关联。
 - **`rehydrate` 是两阶段**：phase 1 让一个成员停在 `blocked` 后进程退出；phase 2 用**同一个 session id** 在新进程里接管（协调器注册表为空），断言注册表能从 audit JSONL 重建并恢复被阻塞的子成员。
 - **`robash` 的拒绝证据是平台平行的**：POSIX 侧断言 `rm` 被拒，win32 侧断言 `Remove-Item` 被拒——两者都命中各自的默认 deny 列表，是平行证据而非同一条。**覆盖边界要说准**：win32 上被拒绝的是*写命令本身*（守卫在派生前就否决），而*放行*那一跳执行的是真实 pwsh（标记经真实工具结果回传）；因此未被覆盖的是 pwsh 侧的写入行为，不是 pwsh 本身。
 - **不覆盖**：真实语言服务器行为（`lsp` 用脚本化 mock 服务器）、GUI/桌面链路、真实供应商调用。
