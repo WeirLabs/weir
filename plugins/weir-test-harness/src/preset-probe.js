@@ -59,7 +59,7 @@ function apply(ctx, config = {}) {
         if (!selection) throw new Error('skill selection plugin not mounted')
         const library = createPresetLibrary({ store })
         const defaults = createDefaultsTransaction({ store })
-        const workspaceKey = workspaceKeyOf({ cwd })
+        const workspaceKey = await workspaceKeyOf({ cwd })
         const inventory = await selection.inventory({ cwd, scope: { session: { id: sessionId } } })
         const identityA = inventory.candidates.find(candidate => FIXTURES.includes(candidate.name) && candidate.status === 'parsed')?.identity
 

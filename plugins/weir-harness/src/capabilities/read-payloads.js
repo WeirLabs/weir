@@ -154,7 +154,7 @@ export function buildConditionsPayload() {
  * @returns {Promise<object>} `{ presets, workspaceKey }` or `{ status, reason? }`
  */
 export async function buildPresetsPayload(deps, options) {
-  const workspaceKey = workspaceKeyOf(options)
+  const workspaceKey = await workspaceKeyOf(options)
   const listed = await enumeratePresetUnits(deps.store, { workspaceKey: isSegment(workspaceKey) ? workspaceKey : undefined })
   if (listed.kind !== 'ok') {
     const failure = { status: listed.kind }
@@ -194,7 +194,7 @@ export async function buildPresetsPayload(deps, options) {
  * @returns {Promise<object>} `{ status: 'no-workspace' }` | `{ status: string, workspaceKey }` | `{ status: 'ok', revision, cleared, snapshot, workspaceKey }`
  */
 export async function buildDefaultGetPayload(deps, options) {
-  const workspaceKey = workspaceKeyOf(options)
+  const workspaceKey = await workspaceKeyOf(options)
   if (!isSegment(workspaceKey)) return { status: 'no-workspace' }
   const transaction = createDefaultsTransaction({ store: deps.store })
   const record = await transaction.read(workspaceKey)

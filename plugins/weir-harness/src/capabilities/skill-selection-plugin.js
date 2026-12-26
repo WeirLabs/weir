@@ -137,7 +137,8 @@ export function createSkillSelectionPlugin(dependencies = {}) {
          */
         const initialSelection = async (options, check) => {
           const store = openCapabilityStore({ profileContext: ctx.get('profileContext') })
-          const workspaceKey = workspaceKeyOf(options)
+          const workspaceKey = await workspaceKeyOf(options)
+          check()
           let defaultsRecord = /** @type {any} */ ({ kind: 'absent', revision: 0 })
           if (typeof workspaceKey === 'string' && workspaceKey.length) {
             try {

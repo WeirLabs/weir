@@ -533,7 +533,7 @@ export function createPackageVerbs(wiring) {
     if (onCollision !== 'cancel' && onCollision !== 'replace' && onCollision !== 'coexist') {
       return { kind: 'error', text: 'capabilities preset-import: onCollision must be "cancel" | "replace" | "coexist"' }
     }
-    const workspaceKey = workspaceKeyOf(call.options)
+    const workspaceKey = spec.scope === 'workspace' ? await workspaceKeyOf(call.options) : undefined
     if (spec.scope === 'workspace' && !isSegment(workspaceKey)) return noWorkspaceError()
     const pkg = /** @type {any} */ (spec.document)
     const store = wiring.openStore()
@@ -664,7 +664,7 @@ export function createPackageVerbs(wiring) {
       }
       const verdict = validatePortableDocument(spec.document)
       if (!verdict.ok) return { kind: 'error', text: JSON.stringify({ status: 'rejected', reason: verdict.reason }) }
-      const workspaceKey = workspaceKeyOf(call.options)
+      const workspaceKey = spec.scope === 'workspace' ? await workspaceKeyOf(call.options) : undefined
       if (spec.scope === 'workspace' && !isSegment(workspaceKey)) return noWorkspaceError()
       const presetId = spec.presetId ?? /** @type {Record<string, unknown>} */ (spec.document).presetId
       if (!isSegment(presetId)) return { kind: 'error', text: 'capabilities preset-import: presetId must be a valid store segment' }
