@@ -419,7 +419,7 @@ export function createBindingLiveness(ctx) {
       // a terminate fact, or a settle fact whose status is completed or
       // terminated (resumable-lane-workers D6): a blocked settle is a
       // stand-by, not a death certificate — the member may still be resumed.
-      const { records } = await readAuditTail(join(context.root, '.weir', 'audit.jsonl'))
+      const { records, code } = await readAuditTail(join(context.root, '.weir', 'audit.jsonl'))
       const fact = records.findLast((record) =>
         record?.session === ownerSession &&
         (record?.type === 'weir/supervision/terminate'
@@ -427,7 +427,9 @@ export function createBindingLiveness(ctx) {
         && record?.data?.childId === boundChild)
       if (fact) {
         terminalEvidence = { source: 'audit', detail: `${fact.type} (childId ${boundChild})` }
-      } else {
+      } else if (!code) {
+        // A failed read may conceal a later resume. Only fall through on a
+        // completed tail read (including confirmed absence).
         // Ironclad (b): a STATUS: completed report as the child's final word
         // (blocked is, again, not terminal).
         const sessionQuery = ctx.get?.('sessionQuery')

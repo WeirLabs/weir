@@ -31,6 +31,13 @@ export async function second() {
 export default async function probe() {
   const start = performance.now()
   const timer = new Promise(resolve => setTimeout(() => resolve(performance.now() - start), 30))
+  if (route === 'disconnect') {
+    void readAuditTail(file(root))
+    while (!fs.existsSync('hit')) await new Promise(resolve => setTimeout(resolve, 5))
+    const hit = Number(fs.readFileSync('hit'))
+    process.send({ result: { hit }, done: true }, () => process.exit(0))
+    return new Promise(() => {})
+  }
   if (route === 'write' || route === 'fifo') {
     const done = audit(null, 'test', {}, { root: route === 'fifo' ? join(root, 'pipe') : root })
     const immediate = emitted.length
@@ -39,7 +46,9 @@ export default async function probe() {
   }
   if (route === 'binding') {
     const { createBindingLiveness } = await import('../../src/worktree/index.js')
-    const probe = createBindingLiveness({ get: () => new Map() })
+    const probe = createBindingLiveness({ get: name => name === 'agents' ? new Map() : {
+      readSession: async () => ({ events: [{ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'STATUS: completed' }] } } }] }),
+    } })
     fs.appendFileSync(file(root), '{"session":"p","type":"weir/supervision/terminate","data":{"kind":"terminate","childId":"c"}}\n')
     const result = await probe('c', 'p', { root })
     return { elapsed: await timer, hit: Number(fs.readFileSync('hit')), length: Number(Boolean(result.terminalEvidence)), retry: (await probe('c', 'p', { root })).terminalEvidence?.source }

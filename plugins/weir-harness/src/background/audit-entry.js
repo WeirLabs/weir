@@ -56,7 +56,9 @@ function append(dir, file, line) {
   // Never follow a substituted audit symlink or write a special file.
   const record = JSON.parse(line)
   if (typeof record.type !== 'string' || !record.type.startsWith('weir/')) throw new Error()
-  mkdirSync(dir, { recursive: true })
+  try { mkdirSync(dir, { mode: 0o700 }) } catch (error) {
+    if (error.code !== 'EEXIST') throw error
+  }
   if (!lstatSync(dir).isDirectory()) throw new Error()
   const fd = openSync(file, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NONBLOCK | constants.O_NOFOLLOW, 0o600)
   try {

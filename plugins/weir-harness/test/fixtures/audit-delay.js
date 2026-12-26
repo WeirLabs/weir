@@ -12,10 +12,11 @@ fs.openSync = function (file, ...args) {
   if (file === path) descriptor = fd
   return fd
 }
-const original = fs[op]
-fs[op] = function (target, ...args) {
+const original = fs[op === 'denied' ? 'openSync' : op]
+fs[op === 'denied' ? 'openSync' : op] = function (target, ...args) {
   if (target === (op === 'mkdirSync' ? join(process.cwd(), '.weir') : op === 'readSync' || (op === 'appendFileSync' && typeof target === 'number') ? descriptor : path) && !fs.existsSync('hit')) {
     fs.writeFileSync('hit', String(process.pid))
+    if (op === 'denied') throw Object.assign(new Error('private'), { code: 'EACCES' })
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500)
   }
   return original(target, ...args)

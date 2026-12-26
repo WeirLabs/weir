@@ -94,3 +94,13 @@ it('limits observation work, counts failures without recursion and reserves spac
     expect(JSON.parse(readFileSync(join(root, '.weir', 'audit.jsonl'), 'utf8').trim().split('\n').at(-1)).type).toBe('weir/supervision/settle')
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
+
+it('does not recreate a missing workspace when the delayed writer runs', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'weir-audit-missing-'))
+  try {
+    const audit = createAudit({ emit() {} })
+    const result = await audit(null, 'test', {}, { root: join(cwd, 'gone') })
+    expect(result.ok).toBe(false)
+    expect(audit.stats().failed).toBe(1)
+  } finally { rmSync(cwd, { recursive: true, force: true }) }
+})
