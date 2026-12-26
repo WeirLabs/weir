@@ -13,9 +13,9 @@ export function observationRounds(dependencies, unavailable) {
       if (active.size >= 24 || [...active].filter(item => item.id === id).length >= 8) throw unavailable()
       const subscribers = new Set()
       const controller = new AbortController()
-      const until = performance.now() + 5000
+      let until = performance.now() + 5000
       const abort = () => controller.abort(unavailable())
-      const timer = setTimeout(abort, 5000)
+      let timer = setTimeout(abort, 5000)
       timer.unref?.()
       const check = () => {
         if (performance.now() >= until) abort()
@@ -33,7 +33,24 @@ export function observationRounds(dependencies, unavailable) {
         try { return await Promise.race([promise, stopped.promise]) }
         finally { controller.signal.removeEventListener('abort', stop) }
       }
-      const round = { signal: controller.signal, until, check, wait, interrupted: undefined }
+      // Explicit MCP work owns its own limits. Only exclude time outside
+      // ownership observations; a later check spends the same remainder.
+      let remaining = 0
+      const suspend = () => {
+        check()
+        remaining = until - performance.now()
+        until = Infinity
+        clearTimeout(timer)
+      }
+      const resume = () => {
+        if (until === Infinity) {
+          until = performance.now() + remaining
+          timer = setTimeout(abort, Math.ceil(remaining))
+          timer.unref?.()
+        }
+        check()
+      }
+      const round = { signal: controller.signal, until, check, wait, suspend, resume, interrupted: undefined }
       const cleanup = () => {
         clearTimeout(timer)
         dependencies.signal?.removeEventListener('abort', abort)

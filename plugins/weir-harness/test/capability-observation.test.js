@@ -1,12 +1,40 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate as turn } from 'node:timers/promises'
-import { createCapabilityReadService, feedCapabilityReadBridge } from '../src/capabilities/capability-remote.js'
+import { createCapabilityMutationService, createCapabilityReadService, feedCapabilityReadBridge } from '../src/capabilities/capability-remote.js'
 
 function lease(id, release) {
   return { header: { id, cwd: '/workspace' }, events: [], projections: { values: { agentPreset: 'weir' } }, [Symbol.dispose]: release }
 }
 
+test('cancelled MCP ownership never proceeds from a late lease', async () => {
+  const gate = Promise.withResolvers()
+  const controller = new AbortController()
+  let signal
+  let releases = 0
+  const service = createCapabilityMutationService({ async observeSession(id, options) {
+    signal = options?.signal
+    await gate.promise
+    return lease(id, () => releases++)
+  } })
+  const result = service.mutate('target', { action: 'setDefault', identity: 'one', enabled: false }, controller.signal).catch(error => error)
+  await turn()
+  controller.abort()
+  gate.resolve()
+  assert.equal((await result).code, 'channel-unavailable')
+  await turn()
+  assert.equal(signal.aborted, true)
+  assert.equal(releases, 1)
+})
+test('oversized mutation requests never enter Host observation', async () => {
+  let observations = 0
+  const service = createCapabilityMutationService({ observeSession() { observations++ } })
+  for (const method of ['mutate', 'batch', 'skillPathAdd', 'skillPathRemove']) {
+    const result = await service[method]('target', { action: 'setDefault', extra: 'x'.repeat(3 * 1024 * 1024) }).catch(error => error)
+    assert.equal(observations, 0)
+    assert.equal(result.status, 'validation-failed')
+  }
+})
 test('late second observation expires in the original round, releases once and cannot publish', async t => {
   t.after(feedCapabilityReadBridge({ readPresetId: 'weir' }))
   const signals = []

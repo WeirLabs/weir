@@ -31,7 +31,7 @@ import { CONNECTOR_INCARNATION, collectOfficialMcpServers, isConnectorsModeActiv
 import { createConnectorsMcpGate } from './connectors-mcp-gate.js'
 import { mcpDiagnostic } from './mcp-diagnostics.js'
 import { buildReceiptPayload, buildListPayload, buildConditionsPayload } from './read-payloads.js'
-import { feedCapabilityReadBridge, capabilityReadFeed, capabilityOwnership, createCapabilityMutationService, sameMutationOwner } from './capability-remote.js'
+import { feedCapabilityReadBridge, captureCapabilityOwner, createCapabilityMutationService, sameMutationOwner } from './capability-remote.js'
 import { createMcpInstallTool } from './mcp-install-tool.js'
 import { skillSource } from './skill-source-probe.js'
 import { createAudit } from '../shared/audit.js'
@@ -723,6 +723,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
       const connectors = isConnectorsMode()
       const assertOwner = async phase => {
         await options.assertOwner?.(phase)
+        options.signal?.throwIfAborted()
         if (connectors !== isConnectorsMode()) throw Object.assign(new Error('MCP mode changed'), { code: 'owner-changed' })
       }
       // The mutation bridge resolves the preset again after awaiting the session
@@ -821,18 +822,11 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         const sessionQuery = () => ctx.get?.('sessionQuery')
         // Two retained revisions of this preset may feed the bridge at once;
         // the owner is resolved per session through the agent's own revision.
-        const runtime = { agents: () => ctx.get?.('agents'), agentPresets: () => ctx.get?.('agentPresets') }
-        const mutations = createCapabilityMutationService({ sessionQuery, ...runtime })
-        const captureOwnership = async sessionId => {
-          const lease = await sessionQuery()?.observeSession?.(sessionId)
-          if (!lease || typeof lease[Symbol.dispose] !== 'function') throw Object.assign(new Error('MCP install session observation is unavailable'), { code: 'owner-unavailable' })
-          try {
-            const owner = capabilityOwnership(lease, sessionId)
-            const feed = capabilityReadFeed(owner.presetId, sessionId, runtime)
-            const faces = feed.faces ?? feed
-            return { owner, feed, profile: faces.profileContext?.() }
-          } finally { lease[Symbol.dispose]() }
-        }
+        const lifetime = new AbortController()
+        ctx.effect?.(() => () => lifetime.abort())
+        const runtime = { sessionQuery, signal: lifetime.signal, agents: () => ctx.get?.('agents'), agentPresets: () => ctx.get?.('agentPresets') }
+        const mutations = createCapabilityMutationService(runtime)
+        const captureOwnership = captureCapabilityOwner(runtime)
         const visible = agent => agent?.session && (agent.session.header?.delegationDepth ?? 0) < 1
         const tool = createMcpInstallTool({
           isConnectorsMode,
