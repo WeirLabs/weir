@@ -3,6 +3,7 @@ import { validRequest, validReply } from './path-contract.js'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { encode, frames } from '../background/frame.js'
+import { exact } from '../background/validation.js'
 import { check, limited } from './deadline.js'
 
 const entry = fileURLToPath(new URL('./path-entry.js', import.meta.url))
@@ -21,17 +22,21 @@ function start() {
   const unit = { child, dead: false, task: /** @type {(PromiseWithResolvers<any> & { request: any }) | null} */ (null), stop }
   units.add(unit)
   capacity.active++
-  function stop() {
+  function retire() {
     if (unit.dead) return
     unit.dead = true
     clearTimeout(idle)
     for (const pipe of child.stdio) pipe?.destroy()
-    try { child.kill('SIGKILL') } catch { /* retain capacity until confirmed exit */ }
     unit.task?.reject(unavailable())
     unit.task = null
   }
+  function stop() {
+    if (unit.dead) return
+    retire()
+    try { child.kill('SIGKILL') } catch { /* retain capacity until confirmed exit */ }
+  }
   function exited() {
-    stop()
+    retire()
     if (units.delete(unit)) capacity.active--
     schedule()
   }
@@ -40,7 +45,10 @@ function start() {
   child.unref()
   frames(child.stdout, reply => {
     const task = unit.task
-    if (!task || reply.id !== sequence || (reply.ok === true && !validReply(task.request, reply.value))) return stop()
+    if (!task || reply?.id !== sequence) return stop()
+    if (reply.ok === true) {
+      if (!exact(reply, ['id', 'ok', 'value']) || !validReply(task.request, reply.value)) return stop()
+    } else if (reply.ok !== false || !exact(reply, ['id', 'ok'])) return stop()
     unit.task = null
     if (reply.ok === true) task.resolve(reply.value)
     else task.reject(unavailable())
