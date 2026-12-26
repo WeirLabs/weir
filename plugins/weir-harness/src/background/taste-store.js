@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { validProfile, validRoot } from './validation.js'
-import { errors, tasteResult } from './taste-contract.js'
+import { PAGE, errors, tasteResult } from './taste-contract.js'
 import { initialize, supportedVersion } from '../taste/store/db.js'
 import { CURRENT_SCHEMA_VERSION } from '../taste/store/schema.js'
 import { TasteEntriesStore } from '../taste/store/entries.js'
@@ -18,6 +18,23 @@ import { exportSyncOps, importSyncOps } from '../taste/store/sync.js'
 import { summarizeTasteCard } from '../taste/injection/card.js'
 import { createHash } from 'node:crypto'
 import { encode } from './frame.js'
+
+// Volatile, bounded staging. Helpers are profile-affine. Loss of a process or
+// an intermediate frame can only abort the transfer, never commit a prefix.
+const transfers = new Map()
+function begin(transfer, kind, content = '') {
+  if (transfers.size >= 2 || transfers.has(transfer)) throw new TasteContractError('STORE_BUSY')
+  const timer = setTimeout(() => transfers.delete(transfer), 5500)
+  timer.unref()
+  transfers.set(transfer, { kind, content, next: 0, timer })
+}
+function pageOf({ transfer, page }, kind, finish) {
+  const item = transfers.get(transfer)
+  if (item?.kind !== kind || page !== item.next) throw new TasteContractError('STALE')
+  item.next++
+  if (finish) { transfers.delete(transfer); clearTimeout(item.timer) }
+  return item
+}
 
 function storage({ home, name }, directory) {
   if (!validProfile(home, name) || (directory !== undefined && !validRoot(directory))) throw new Error('INVALID')
@@ -48,7 +65,7 @@ function overview(store, workspace, config) {
     return { workspace, counts, hotCard, decayHints: computeDecayHints(entries), storeVersion: store.storeVersion(), tasteLearningEnabled, tasteAutoAnswerDefault }
  }
 
-function prepareExport(entries, { format, writeFile, sinceUpdatedAt }) {
+function prepareExport(entries, { format, writeFile, sinceUpdatedAt, transfer }) {
   let output, prefix
   if (format === 'json') {
     const backup = exportJsonBackup(entries)
@@ -63,7 +80,14 @@ function prepareExport(entries, { format, writeFile, sinceUpdatedAt }) {
     prefix = 'taste-ops'
   }
   const content = output[format]
-  return { output: { ...output, ...tasteExportMetadata(content), fileName: null, saved: writeFile },
+  const metadata = tasteExportMetadata(content)
+  const pages = Math.ceil(content.length / PAGE)
+  if (pages > 1) {
+    begin(transfer, 'export', content)
+    transfers.get(transfer).next = 1
+    output[format] = content.slice(0, PAGE)
+  }
+  return { output: { ...output, ...metadata, pages, fileName: null, saved: writeFile },
     file: writeFile && { content, prefix, extension: format === 'markdown' ? 'md' : format } }
 }
 
@@ -71,6 +95,27 @@ const digest = data => createHash('sha256').update(JSON.stringify(data)).digest(
 function migrationPlan(db, version) {
   const rows = version > 0 && version < 4 ? db.prepare('SELECT * FROM workspace_bindings ORDER BY workspace_key').all() : []
   return { version, fingerprint: rows.length ? digest(rows) : null, roots: rows.map(row => row.workspace_key) }
+}
+
+function snapshot(entries, workspaces, db, transfer) {
+  let bytes = 0, total = 0
+  const batches = [[]]
+  for (const row of entries.list()) {
+    const { entryId, ownerId, status, prefer, revision, deletedAt, tier } = row
+    const entry = LIVE_STATUSES.includes(status) && row.tier !== 'warm'
+      ? { ...row, pendingSuggestions: [] } : { entryId, ownerId, status, prefer, revision, deletedAt, tier }
+    const size = Buffer.byteLength(JSON.stringify(entry)) + 1
+    total += size
+    if (total > 32 * 1024 * 1024) throw new TasteContractError('STORE_BUSY')
+    if (bytes + size > 1024 * 1024) { batches.push([]); bytes = 0 }
+    bytes += size
+    batches.at(-1).push(entry)
+  }
+  if (batches.length > 1) {
+    begin(transfer, 'snapshot', batches)
+    transfers.get(transfer).next = 1
+  }
+  return { ...workspaces.snapshot(db), entries: batches[0], version: entries.storeVersion(), pages: batches.length }
 }
 
 function perform({ op, input }, database, legacy) {
@@ -148,7 +193,7 @@ function perform({ op, input }, database, legacy) {
     case 'tasteBind': return workspaces.bind(database, input.binding)
     case 'tasteOverview': return overview(entries, workspaces.effective(db, target), input.config)
     case 'tasteExport': return prepareExport(entries, input)
-    case 'tasteImport': return importSyncOps(entries, input.jsonl)
+    case 'tasteImport': return importSyncOps(entries, (input.page ? pageOf(input, 'import', true).content : '') + input.chunk)
     case 'tasteCreate': return entries.create(fields, { resolveOwner: target ? resolveOwner : undefined })
     case 'tasteEdit': {
       const { adopt, patch, changeTarget } = input
@@ -179,7 +224,7 @@ function perform({ op, input }, database, legacy) {
     case 'tasteSetToggle': return entries.setSessionAutoAnswer(rootSessionId, enabled)
     case 'tasteCursor': return entries.getCaptureCursor(sessionId)
     case 'tasteAdvance': return entries.advanceCaptureCursor(sessionId, input.lastSeq, input.lastExtractedAt)
-    case 'tasteSnapshot': return { ...workspaces.snapshot(db), entries: entries.list(), version: entries.storeVersion() }
+    case 'tasteSnapshot': return snapshot(entries, workspaces, db, input.transfer)
     case 'tasteDefault': return entries.initSessionAutoAnswerDefault(rootSessionId, enabled)
     case 'tasteToggle': return entries.getSessionAutoAnswer(rootSessionId)
     case 'tasteRemember': return entries.remember(fields, { resolveOwner })
@@ -200,6 +245,22 @@ export async function domainStore(message, { write }, authorize) {
   let db, delivered = false
   try {
     if (!validProfile(profile.home, profile.name)) throw new Error('INVALID')
+    if (op === 'tasteUpload') {
+      if (input.page === 0) begin(input.transfer, 'import')
+      const item = pageOf(input, 'import', false)
+      if (item.content.length + input.chunk.length > 32 * 1024 * 1024) throw new TasteContractError('INVALID_SYNC_OPS')
+      item.content += input.chunk
+      return { data: input.page }
+    }
+    if (op === 'tasteBatch') {
+      const item = pageOf(input, 'snapshot', input.page + 1 >= transfers.get(input.transfer)?.content.length)
+      return { data: item.content[input.page] }
+    }
+    if (op === 'tastePage') {
+      const offset = input.page * PAGE
+      const item = pageOf(input, 'export', offset + PAGE >= transfers.get(input.transfer)?.content.length)
+      return { data: item.content.slice(offset, offset + PAGE) }
+    }
     const legacy = ['tasteLegacy', 'tasteLegacyImport'].includes(op) && readLegacy(join(profile.home, 'weir', 'profiles', profile.name, 'decisions', 'decision.db'))
     if (op === 'tasteLegacy') return { data: legacy.ok ? { ok: true, schemaVersion: legacy.schemaVersion,
       count: legacy.entries.length, roots: [...new Set(legacy.entries.map(e => e.workspaceKey).filter(Boolean))], fingerprint: digest(legacy) } : legacy }

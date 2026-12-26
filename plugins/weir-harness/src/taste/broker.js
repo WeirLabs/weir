@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { PAGE } from '../background/taste-contract.js'
 import { Matching } from './matching.js'
 import { TasteStorage, entryOperations, caseOperations } from './storage.js'
 import { dirname, isAbsolute, join } from 'node:path'
@@ -32,6 +34,7 @@ export class TasteBroker {
   #closed = false
   #closing
   #storePath
+  #defaults = new Map()
 
   constructor({ profileContext, config, agents, sessionQuery, workspaceRegistry, llm, debounceMs, onNotify, audit = () => {} } = {}) {
     this.profileContext = profileContext
@@ -82,6 +85,7 @@ export class TasteBroker {
   close() {
     this.#closed = true
     this.#sessionBaselines = new WeakMap()
+    this.#defaults.clear()
     this.notifications.close()
     this.#lifetime.abort()
     return this.#closing ??= (async () => {
@@ -132,7 +136,7 @@ export class TasteBroker {
     }
     const current = this.readiness()[part]
     if (!this.#closed && current.retryable && generation === current.generation) {
-      void this.matching.run(undefined, true).catch(() => {})
+      void this.reconcileWorkspaces({ existingOnly: true }).catch(() => {})
     }
     return this.readiness()
   }
@@ -140,6 +144,11 @@ export class TasteBroker {
   async reconcileWorkspaces({ session, existingOnly = false } = {}) {
     if (session && this.workspaces.registry()) await this.workspaces.resolve(session)
     await this.matching.run(session, existingOnly)
+    if (!this.#closed && this.#storage.snapshot) {
+      for (const [id, record] of this.#defaults) {
+        if (record.failed) void this.#fillDefault(id, record).catch(() => {})
+      }
+    }
   }
 
   async listWorkspaces({ sessionId } = {}) {
@@ -179,7 +188,11 @@ export class TasteBroker {
   async #export(format, writeFile, action, sinceUpdatedAt = 0) {
     if (typeof writeFile !== 'boolean') throw new TasteContractError('INVALID_INPUT', 'writeFile must be a boolean.')
     await this.matching.flushHints()
-    const result = await this.#storage.run('tasteExport', { format, writeFile, sinceUpdatedAt })
+    const transfer = randomUUID(), deadline = performance.now() + 5000
+    const { pages, ...result } = await this.#storage.run('tasteExport', { format, writeFile, sinceUpdatedAt, transfer }, { deadline })
+    for (let page = 1; page < pages; page++) {
+      result[format] += await this.#storage.run('tastePage', { transfer, page }, { deadline })
+    }
     this.#audit('sync', { action, count: result.opCount ?? result.entryCount ?? result.counts.entries })
     return result
   }
@@ -188,7 +201,13 @@ export class TasteBroker {
   exportSyncOps({ sinceUpdatedAt = 0, writeFile = true } = {}) { return this.#export('jsonl', writeFile, 'export-ops', sinceUpdatedAt) }
 
   async importSyncOps({ jsonl }) {
-    const result = await this.#storage.run('tasteImport', { jsonl }, { refresh: true })
+    if (typeof jsonl !== 'string' || jsonl.length > 32 * 1024 * 1024) throw new TasteContractError('INVALID_SYNC_OPS', 'Invalid sync package.')
+    const transfer = randomUUID(), deadline = performance.now() + 5000
+    const page = Math.max(0, Math.ceil(jsonl.length / PAGE) - 1)
+    for (let i = 0; i < page; i++) {
+      await this.#storage.run('tasteUpload', { transfer, page: i, chunk: jsonl.slice(i * PAGE, (i + 1) * PAGE) }, { deadline })
+    }
+    const result = await this.#storage.run('tasteImport', { transfer, page, chunk: jsonl.slice(page * PAGE) }, { refresh: true, deadline })
     if (result.totalOps) void this.reconcileWorkspaces().catch(() => {})
     const { totalOps, created, merged, skipped, protectedCount } = result
     this.#audit('sync', { action: 'import-ops', count: totalOps, created, merged, skipped, protectedCount })
@@ -356,19 +375,43 @@ export class TasteBroker {
 
   async sessionAutoAnswer(args) {
     const rootSessionId = await this.#rootSessionId(args)
-    return await this.#storage.run('tasteToggle', { rootSessionId }) ?? { rootSessionId, enabled: this.config().tasteAutoAnswerDefault, source: 'fallback' }
+    const row = await this.#storage.run('tasteToggle', { rootSessionId })
+    if (row) return row
+    const pending = this.#defaults.get(rootSessionId)
+    if (pending) return this.#fillDefault(rootSessionId, pending)
+    return { rootSessionId, enabled: this.config().tasteAutoAnswerDefault, source: 'fallback' }
   }
   async setSessionAutoAnswer(args) {
     const rootSessionId = await this.#rootSessionId(args)
     const result = await this.entries.setSessionAutoAnswer(rootSessionId, args.enabled)
+    this.#defaults.delete(rootSessionId)
     this.#audit('session-toggle', { rootSessionId, action: result.enabled ? 'enable' : 'disable' })
     return result
   }
   async initSessionAutoAnswerDefault(session) {
     const id = session?.id ?? session?.header?.id
-    const result = await this.#storage.run('tasteDefault', { rootSessionId: id, enabled: this.config().tasteAutoAnswerDefault })
-    this.#audit('session-toggle', { rootSessionId: id, action: 'initialize' }, session)
-    return result
+    if (!this.#defaults.has(id)) {
+      if (this.#defaults.size >= 128) throw new TasteContractError('BUSY', 'Too many pending session defaults.')
+      this.#defaults.set(id, { session, enabled: this.config().tasteAutoAnswerDefault })
+    }
+    return this.#fillDefault(id, this.#defaults.get(id))
+  }
+
+  #fillDefault(id, record) {
+    if (record.flight) return record.flight
+    record.failed = false
+    record.flight = this.#storage.run('tasteDefault', { rootSessionId: id, enabled: record.enabled }, {
+      isCurrent: () => this.#defaults.get(id) === record && this.current(record.session),
+    }).then(result => {
+      this.#defaults.delete(id)
+      this.#audit('session-toggle', { rootSessionId: id, action: 'initialize' }, record.session)
+      return result
+    }, error => {
+      record.failed = true
+      record.flight = undefined
+      throw error
+    })
+    return record.flight
   }
 
   async inspectLegacyDecision() {
@@ -418,7 +461,7 @@ export class TasteBroker {
       : { outcome: 'ask_user', reason: resolved.kind }
     this.auditAutoAnswer({ action: 'evaluate', outcome: result.outcome, durationMs: Date.now() - started }, session)
     if (resolved.kind !== 'done' || result.outcome !== 'propose') return result
-    if (!this.sameEffectiveWorkspace(workspace, session, result.citedEntryIds)) return { outcome: 'ask_user', reason: 'workspace_changed' }
+    if (!this.current(session, target) || !this.sameEffectiveWorkspace(workspace, session, result.citedEntryIds)) return { outcome: 'ask_user', reason: 'workspace_changed' }
     const proof = { target, ownerId: workspace.ownerId, fallback: this.config().tasteAutoAnswerDefault,
       revisions: Object.fromEntries(resolved.value.entries.map(e => [e.entryId, e.revision])) }
     return { ...result, workspace, proof, citedEntries: resolved.value.entries.filter(entry => result.citedEntryIds.includes(entry.entryId)) }

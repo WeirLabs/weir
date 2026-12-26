@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { createBackground } from '../background/index.js'
 import { TasteContractError } from './store/contracts.js'
 
@@ -92,9 +93,14 @@ export class TasteStorage {
     return this.#opening
   }
 
-  async refresh(deadline) {
+  async refresh(deadline = performance.now() + 5000) {
     const epoch = ++this.#epoch
-    const snapshot = await this.#run('tasteSnapshot', {}, { deadline })
+    const transfer = randomUUID()
+    const snapshot = await this.#run('tasteSnapshot', { transfer }, { deadline })
+    for (let page = 1; page < snapshot.pages; page++) {
+      const rows = await this.#run('tasteBatch', { transfer, page }, { deadline })
+      snapshot.entries.push(...rows)
+    }
     if (!this.#closed && epoch === this.#epoch) this.#snapshot = snapshot
   }
 
@@ -126,9 +132,15 @@ export function entryOperations(storage, workspaces, matching) {
       if (first) matching.decorate(target, entry.ownerId)
       return entry
     },
-    update: (entryId, patch, { target, adopt = false, ...options } = {}) => change('tasteEdit', {
-      entryId, patch, options, adopt, target: target ?? null, changeTarget: target !== undefined,
-    }, { isCurrent: () => workspaces.current(target) }),
+    async update(entryId, patch, { target, adopt = false, ...options } = {}) {
+      await matching.confirm(target)
+      const first = target && !storage.snapshot.bindings.some(b => b.path === target.path)
+      const entry = await change('tasteEdit', {
+        entryId, patch, options, adopt, target: target ?? null, changeTarget: target !== undefined,
+      }, { isCurrent: () => workspaces.current(target) })
+      if (first) matching.decorate(target, entry.ownerId)
+      return entry
+    },
     get: entryId => run('tasteGet', { entryId }),
     list: (filter = {}) => run('tasteList', { filter }),
     storeVersion: () => run('tasteVersion', {}),

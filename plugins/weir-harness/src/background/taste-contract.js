@@ -1,11 +1,21 @@
 import { UUID_PATTERN, validateOwnerId, TASTE_TIERS } from '../taste/store/contracts.js'
 import { exact, validRoot } from './validation.js'
 
+// Six JSON escape bytes per code unit still fit inside one private frame.
+export const PAGE = 256 * 1024
+const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+
 export function tasteOperation(op, input) {
   if (op === 'sqliteReady' && exact(input, [])) return { lane: 'store', target: op }
   if (Object.hasOwn(operations, op)) {
     const [write, keys] = operations[op]
     if (!exact(input, keys) || (keys.includes('target') && !target(input.target))) return
+    if (keys.includes('transfer') && !(typeof input.transfer === 'string' && UUID_PATTERN.test(input.transfer))) return
+    if (keys.includes('page') && (!Number.isSafeInteger(input.page) || input.page < 0 || input.page > 128)) return
+    if (keys.includes('chunk') && (typeof input.chunk !== 'string' || input.chunk.length > PAGE)) return
+    if (keys.includes('childId') && !identifier(input.childId)) return
+    if (keys.includes('slice') && (typeof input.slice !== 'string' || input.slice.length > 65536)) return
+    if (keys.includes('caseId') && !identifier(input.caseId)) return
     if (keys.includes('entryId') && !identifier(input.entryId)) return
     if (keys.includes('fields') && (!input.fields || typeof input.fields !== 'object' || array(input.fields))) return
     if (keys.includes('rootSessionId') && !identifier(input.rootSessionId)) return
@@ -66,8 +76,11 @@ const operations = {
   tasteInventory: [false, ['targets', 'target'], value => array(value?.workspaces) && array(value.owners)],
   tastePreview: [false, ['targets', 'binding'], value => typeof value?.confirmation === 'string'],
   tasteBind: [true, ['targets', 'binding'], value => typeof value?.confirmation === 'string'],
-  tasteExport: [true, ['format', 'writeFile', 'sinceUpdatedAt'], (value, input) => typeof value?.[input.format] === 'string' && value.saved === input.writeFile],
-  tasteImport: [true, ['jsonl'], value => Number.isSafeInteger(value?.totalOps)],
+  tasteUpload: [false, ['transfer', 'page', 'chunk'], (value, input) => value === input.page],
+  tastePage: [false, ['transfer', 'page'], value => typeof value === 'string' && value.length <= PAGE],
+  tasteExport: [true, ['format', 'writeFile', 'sinceUpdatedAt', 'transfer'], (value, input) =>
+    typeof value?.[input.format] === 'string' && value.saved === input.writeFile && digest(value.sha256) && Number.isSafeInteger(value.pages)],
+  tasteImport: [true, ['transfer', 'page', 'chunk'], value => Number.isSafeInteger(value?.totalOps)],
   tasteCreate: [true, ['target', 'fields'], entry],
   tasteEdit: [true, ['target', 'changeTarget', 'entryId', 'patch', 'options', 'adopt'], entry],
   tasteList: [false, ['filter'], value => array(value) && value.every(entry)],
@@ -92,7 +105,9 @@ const operations = {
   tasteAdvance: [true, ['sessionId', 'lastSeq', 'lastExtractedAt'], value => Number.isSafeInteger(value?.lastSeq)],
   tasteInspect: [false, [], value => value === null || Number.isSafeInteger(value?.version)],
   tasteOpen: [true, ['version', 'fingerprint', 'evidence'], Number.isSafeInteger],
-  tasteSnapshot: [false, [], value => array(value?.bindings) && array(value.entries) && value.entries.every(entry)],
+  tasteSnapshot: [false, ['transfer'], value => array(value?.bindings) && array(value.owners) && Number.isSafeInteger(value.version) &&
+    Number.isSafeInteger(value.pages) && array(value.entries) && value.entries.every(entry)],
+  tasteBatch: [false, ['transfer', 'page'], value => array(value) && value.every(entry)],
   tasteDefault: [true, ['rootSessionId', 'enabled'], toggle],
   tasteToggle: [false, ['rootSessionId'], (value, input) => value === null || toggle(value, input)],
   tasteRemember: [true, ['target', 'fields'], entry],

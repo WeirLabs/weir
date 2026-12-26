@@ -50,7 +50,7 @@ async function tryAutoAnswer(getBroker, request) {
   if (proposal?.outcome !== 'propose') return null
   const { tasteGraceMinMs, tasteGraceMaxMs } = broker.config()
   const { answers: proposedAnswers, rationale, citedEntryIds, citedEntries, workspace } = proposal
-  const stillVisible = () => broker.sameEffectiveWorkspace(workspace, session, citedEntryIds)
+  const stillVisible = () => (!proposal.proof || broker.current(session, proposal.proof.target)) && broker.sameEffectiveWorkspace(workspace, session, citedEntryIds)
   return broker.graceCoordinator.startGrace({ agent, rootSessionId, workspaceKey: session.header?.cwd, callId, questions,
     proposedAnswers, rationale, citedEntryIds, citedEntries, signal, minMs: tasteGraceMinMs, maxMs: tasteGraceMaxMs,
     // Recheck the live setting in the create transaction; it could change during inference.

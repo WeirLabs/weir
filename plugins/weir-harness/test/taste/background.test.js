@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtempSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, existsSync, rmSync, chmodSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
@@ -64,4 +64,51 @@ test('workspace tools and management share authoritative revisions without expos
   await assert.rejects(broker.updateEntry({ entryId, patch: tuple, expectedRevision: 1 }), { code: 'REVISION_CONFLICT' })
   assert.equal((await execute('taste_recall', { query: 'plan' })).entries[0].prefer, 'New plan')
   assert.equal(broker.entries.database, undefined)
+})
+
+test('JSONL larger than a private frame remains one idempotent import', async t => {
+  const { broker } = fixture(t)
+  await broker.createEntry(tuple)
+  const packet = await broker.exportSyncOps({ writeFile: false })
+  const jsonl = ' '.repeat(2100000) + packet.jsonl
+  assert.equal((await broker.importSyncOps({ jsonl })).skipped, 1)
+  assert.equal((await broker.listEntries()).length, 1)
+})
+
+
+test('failed startup preserves the captured default and never downgrades a newer store', async t => {
+  const { broker, storePath, settings } = fixture(t)
+  mkdirSync(storePath)
+  const db = new DatabaseSync(broker.databasePath())
+  db.exec('PRAGMA user_version=99; CREATE TABLE future(value)')
+  db.close()
+  const bytes = readFileSync(broker.databasePath())
+  await assert.rejects(broker.initSessionAutoAnswerDefault({ id: 'root' }), { code: 'SCHEMA_TOO_NEW' })
+  assert.deepEqual(readFileSync(broker.databasePath()), bytes)
+  settings.autoAnswerDefault = true
+  const restored = new DatabaseSync(broker.databasePath())
+  restored.exec('DROP TABLE future; PRAGMA user_version=0')
+  restored.close()
+  if (process.platform !== 'win32') {
+    chmodSync(storePath, 0o500)
+    try { await assert.rejects(broker.createEntry(tuple), { code: 'STORE_UNAVAILABLE' }) }
+    finally { chmodSync(storePath, 0o700) }
+  }
+  await broker.reconcileWorkspaces()
+  assert.equal((await broker.sessionAutoAnswer({ rootSessionId: 'root' })).enabled, false)
+})
+
+test('a large cold library still allows scoped FTS, full backup and validated snapshot', async t => {
+  const { broker, home, storePath } = fixture(t)
+  const seed = new (broker.constructor)({ profileContext: { home, name: 'test' }, config: { tasteStorePath: storePath } })
+  await seed.createEntry(tuple)
+  const { jsonl } = await seed.exportSyncOps({ writeFile: false })
+  const original = JSON.parse(jsonl)
+  const lines = Array.from({ length: 720 }, (_, i) => JSON.stringify({ ...original, entryId: crypto.randomUUID(),
+    payload: { ...original.payload, prefer: '条'.repeat(380) + i, when: '件'.repeat(380), because: '例'.repeat(580) } }))
+  await seed.importSyncOps({ jsonl: lines.join('\n') })
+  await seed.close()
+  assert.equal((await broker.listEntries({ query: 'Planning' })).length, 1)
+  const backup = await broker.exportJsonBackup({ writeFile: false })
+  assert.equal(JSON.parse(backup.json).entries.length, 721)
 })
