@@ -135,6 +135,18 @@ describe('mountSupervision eager lifecycle', () => {
     return parent
   }
 
+  it('treats an INVALID audit location as unavailable and retries after repair', async t => {
+    const parent = durableParent(t)
+    const cwd = parent.session.header.cwd
+    parent.session.header.cwd = 'relative'
+    const { mount } = makeMount()
+    t.after(() => mount.dispose())
+    const uncertain = await mount.coordinatorFor(parent)
+    assert.equal(uncertain.snapshot().meta.unavailable, true)
+    assert.throws(() => uncertain.assertGroupAvailable('g'), /unavailable/)
+    parent.session.header.cwd = cwd
+    assert.equal((await mount.coordinatorFor(parent)).memberOf('c1').status, 'running')
+  })
   it('only reconciles committed cold terminal members, even when audit already has their settle', async (t) => {
     for (const test of ['committed', 'report-only', 'running', 'unavailable', 'blocked', 'disputed']) {
       const parent = durableParent(t)

@@ -25,21 +25,25 @@ frames(process.stdin, ({ id, ...request }) => {
 }, stop)
 
 function tail(dir, file, maxBytes) {
-  let size
+  let stat
   try {
     if (!lstatSync(dir).isDirectory()) throw new Error()
-    const stat = statSync(file)
-    if (!stat.isFile()) throw new Error()
-    size = stat.size
+    stat = lstatSync(file)
   } catch (error) {
     if (error.code === 'ENOENT') return { records: [], partial: false, missing: true }
     throw error
   }
+  if (!stat.isFile() || stat.nlink !== 1 || !Number.isSafeInteger(stat.size)) throw new Error()
+  const { size } = stat
+  const same = current => current.isFile() && current.nlink === 1 && current.dev === stat.dev &&
+    current.ino === stat.ino && current.size === size && current.ctimeMs === stat.ctimeMs
+  if (!same(statSync(file))) throw new Error()
   const start = Math.max(0, size - maxBytes)
   const bytes = Buffer.alloc(size - start)
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
-    if (readSync(fd, bytes, 0, bytes.length, start) !== bytes.length) throw new Error()
+    if (!same(fstatSync(fd)) || readSync(fd, bytes, 0, bytes.length, start) !== bytes.length ||
+        !same(lstatSync(file)) || !lstatSync(dir).isDirectory()) throw new Error()
   } finally { closeSync(fd) }
   const lines = bytes.toString('utf8').split('\n')
   let partial = start > 0

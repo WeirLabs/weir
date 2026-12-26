@@ -1,5 +1,5 @@
 import { describe, expect, it } from './helpers.js'
-import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { auditFilePathOf, readAuditTail, readChildFinalText } from '../src/shared/terminal-evidence.js'
@@ -65,6 +65,16 @@ describe('readAuditTail', () => {
   })
 })
 
+it('rejects a dangling mirror and invalid byte budgets, not confirmed absence', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'weir-invalid-'))
+  mkdirSync(join(root, '.weir'))
+  const file = join(root, '.weir', 'audit.jsonl')
+  for (const size of [Infinity, '42', 0, -1, 1.5]) expect((await readAuditTail(file, size)).code).toBe('INVALID')
+  if (process.platform !== 'win32') {
+    symlinkSync(join(root, 'missing'), file)
+    expect((await readAuditTail(file)).code).toBe('UNAVAILABLE')
+  }
+})
 describe('readChildFinalText', () => {
   const sessionQueryOf = (events) => ({ readSession: async () => ({ events }) })
 

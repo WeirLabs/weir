@@ -46,7 +46,9 @@ export function auditFilePathOf(session) {
 /** Only the fixed mirror is addressable. Failure is not a successful empty read. */
 export async function readAuditTail(filePath, maxBytes = TAIL_BYTES, signal = undefined) {
   const root = typeof filePath === 'string' ? dirname(dirname(filePath)) : ''
-  if (!root || filePath !== join(root, '.weir', 'audit.jsonl')) return { records: [], code: 'INVALID', partial: true }
+  if (!root || filePath !== join(root, '.weir', 'audit.jsonl') || !Number.isSafeInteger(maxBytes) || maxBytes < 1) {
+    return { records: [], code: 'INVALID', partial: true }
+  }
   const result = await submitAudit({ op: 'tail', root, maxBytes: Math.min(maxBytes, TAIL_BYTES) }, signal)
   return result.ok ? result.value : { records: [], code: result.code, partial: true }
 }

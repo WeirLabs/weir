@@ -317,14 +317,17 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
   /** Best-effort rehydration inputs for one parent: audit tail + catalog. */
   async function rehydrateForParent({ parent, abort, events, until }) {
     const budget = { signal: abort.signal, until }
+    // Sessions without a workspace can track live activity in memory only.
+    // Never pass a missing path to the reader or infer orphans from it.
+    const file = auditFilePathOf(parent.session)
     const [tail, catalog] = await Promise.all([
-      readAuditTail(auditFilePathOf(parent.session), undefined, abort.signal),
+      file ? readAuditTail(file, undefined, abort.signal) : { records: [], partial: true },
       recoveryRead(() => listDirectChildren(ctx.subagents, parent.id), budget),
     ])
     const records = tail.records.filter(row => row?.session === parent.id)
     const state = rehydrateSupervision({ parentId: parent.id, records, catalogChildren: catalog ?? [] })
     if (!catalog || tail.partial) state.confidence = 'partial'
-    if (tail.code && tail.code !== 'INVALID') {
+    if (tail.code || (!file && parent.session.header?.cwd !== undefined)) {
       state.unavailable = true
       return { state }
     }
