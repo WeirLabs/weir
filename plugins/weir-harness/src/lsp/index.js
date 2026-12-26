@@ -70,17 +70,23 @@ const apply = (ctx, config = {}) => {
     return enabled === true
   }
 
+  let closed = false
+  const capacity = new Set()
+  const reads = new Set()
   let manager = null
   /** Per-session enable state: agentId → { disposers: Function[] } */
   const enabled = new Map()
   /** Every agent this module has seen: agentId → agent (restore sync). */
   const seen = new Map()
+  const retired = new WeakSet()
   /** Capability surface disposers while the gate is on. */
   let surface = null
 
   function ensureManager() {
     if (manager) return manager
     manager = createLspManager({
+      capacity,
+      reads,
       subprocess: ctx.subprocess,
       fs: ctx.fs,
       // `config.platform` is the test seam: the registry resolves the running
@@ -99,35 +105,52 @@ const apply = (ctx, config = {}) => {
     return manager
   }
 
+  // Invoke synchronously to revoke access, but never depend on a host disposer settling.
+  function cleanup(dispose) {
+    try {
+      const result = typeof dispose === 'function' ? dispose() : dispose
+      Promise.resolve(result).then(handle => handle?.dispose?.()).catch(() => {})
+    } catch { /* keep revoking the other registrations */ }
+  }
+
   function enableFor(agent) {
     if (enabled.has(agent.id)) return
     ensureManager()
+    const lifetime = new AbortController()
     const included = includeConditionalTools(
       ctx,
-      createLspTools({ manager, ctx, agent }),
+      createLspTools({ manager, ctx, agent }).map(tool => ({
+        ...tool,
+        execute(args, exec) {
+          const signal = exec.signal ? AbortSignal.any([exec.signal, lifetime.signal]) : lifetime.signal
+          return tool.execute(args, { ...exec, signal })
+        },
+      })),
       (stepAgent) => stepAgent === agent && enabled.has(agent.id),
       { tools: agent.ctx.tools },
     )
-    enabled.set(agent.id, { disposers: [() => included.dispose()] })
+    enabled.set(agent.id, { agent, disposers: [() => lifetime.abort(new Error('lsp: closed')), () => included.dispose()] })
   }
 
   async function disableFor(agent) {
     const entry = enabled.get(agent.id)
-    if (!entry) return
+    if (entry?.agent !== agent) return
     enabled.delete(agent.id)
-    for (const dispose of entry.disposers) dispose()
-    await manager?.releaseSession(agent.id)
+    const release = manager?.releaseSession(agent.id)
+    entry.disposers.forEach(cleanup)
+    await release
   }
 
   /** Restore the session's folded state into this agent (cold resume sync). */
   function syncAgent(agent) {
     const projections = ctx.get?.('sessionProjections')
     const state = liveProjection(projections, agent.session, LSP_PROJECTION_KEY)
-    if (state?.enabled === true) enableFor(agent)
+    if (surface && state?.enabled === true) enableFor(agent)
   }
 
   /** Shared toggle for both control channels. Returns a result record. */
   async function toggleSession(agent, on) {
+    if (retired.has(agent) || (seen.has(agent.id) && seen.get(agent.id) !== agent)) throw new Error('lsp: closed')
     if (on) {
       enableFor(agent)
     } else {
@@ -142,23 +165,24 @@ const apply = (ctx, config = {}) => {
   function setupSurface() {
     if (surface) return
     const disposers = []
+    const live = () => !closed && surface?.disposers === disposers
     const projections = ctx.get?.('sessionProjections')
     if (projections) {
-      disposers.push(
-        projections.register({
-          key: LSP_PROJECTION_KEY,
-          stateVersion: 1,
-          stateSchema: lspStateSchema,
-          init: () => ({ enabled: false }),
-          apply: foldLspState,
-          // Client-visible wire: only wired units reach the browser-side
-          // projection store (the panel switch reads the host-folded state).
-          wire: {
-            viewSchema: lspStateSchema,
-            view: (state) => state,
-          },
-        }),
-      )
+      const registration = projections.register({
+        key: LSP_PROJECTION_KEY,
+        stateVersion: 1,
+        stateSchema: lspStateSchema,
+        init: () => ({ enabled: false }),
+        apply: foldLspState,
+        // Client-visible wire: only wired units reach the browser-side
+        // projection store (the panel switch reads the host-folded state).
+        wire: {
+          viewSchema: lspStateSchema,
+          view: (state) => state,
+        },
+      })
+      registration?.catch?.(() => {})
+      disposers.push(registration)
     }
     disposers.push(
       ctx.tools.register({
@@ -176,6 +200,7 @@ const apply = (ctx, config = {}) => {
           render: (_args, value) => [{ type: 'text', text: `LSP semantic tools ${value.enabled ? 'enabled' : 'disabled'} for this session${value.enabled ? ' (servers start lazily on first use)' : ''}.` }],
         },
         async execute(args, exec) {
+          if (!live()) throw new Error('lsp: closed')
           const agent = exec.agent
           if (!agent) throw new Error('lsp: requires an owning agent session')
           if (args.enabled !== true && args.enabled !== false) throw new Error('lsp: enabled must be a boolean')
@@ -191,6 +216,7 @@ const apply = (ctx, config = {}) => {
           name: 'lsp',
           description: 'Toggle LSP semantic tools for this session (on/off).',
           handler: async (invocation) => {
+            if (!live()) return { kind: 'error', text: 'lsp: closed' }
             const agent = invocation?.agent
             if (!agent) return { kind: 'error', text: 'lsp: requires an owning agent session' }
             const arg = String(invocation.rawInput ?? '').trim().toLowerCase()
@@ -201,7 +227,7 @@ const apply = (ctx, config = {}) => {
         }),
       )
     }
-    surface = { dispose: () => disposers.forEach((dispose) => dispose?.()) }
+    surface = { disposers }
   }
 
   async function teardownSurface() {
@@ -211,31 +237,40 @@ const apply = (ctx, config = {}) => {
     surface = null
     const previousManager = manager
     manager = null
-    if (!current) return
-    current.dispose()
-    const agents = [...enabled.keys()].map((id) => seen.get(id)).filter(Boolean)
-    for (const agent of agents) await disableFor(agent)
-    await previousManager?.dispose()
+    const previous = [...enabled.values()]
+    enabled.clear()
+    const stopping = previousManager?.dispose()
+    for (const entry of previous) entry.disposers.forEach(cleanup)
+    current?.disposers.forEach(cleanup)
+    await stopping
   }
 
   /** Re-evaluate the gate and (de)register the surface accordingly. */
   function applyGate() {
+    if (closed) return
     if (gate()) {
       setupSurface()
       for (const agent of seen.values()) syncAgent(agent)
     } else {
-      void teardownSurface()
+      cleanup(teardownSurface())
     }
   }
 
   ctx.on('agent/created', ({ agent }) => {
+    if (closed || retired.has(agent)) return
+    const previous = seen.get(agent.id) ?? enabled.get(agent.id)?.agent
+    if (previous && previous !== agent) {
+      retired.add(previous)
+      cleanup(disableFor(previous))
+    }
     seen.set(agent.id, agent)
     syncAgent(agent)
   })
 
   ctx.on('agent/disposed', ({ agent }) => {
-    seen.delete(agent.id)
-    void disableFor(agent)
+    retired.add(agent)
+    if (seen.get(agent.id) === agent) seen.delete(agent.id)
+    cleanup(disableFor(agent))
   })
 
   // Live gate + tuning: volatile settings commits re-register the surface
@@ -256,8 +291,10 @@ const apply = (ctx, config = {}) => {
   applyGate()
 
   return () => {
-    offSettings?.()
-    void teardownSurface()
+    closed = true
+    cleanup(offSettings)
+    seen.clear()
+    return teardownSurface()
   }
 }
 

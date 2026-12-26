@@ -39,13 +39,13 @@ describe('lsp client framing', () => {
     expect(await second).toBe('two')
   })
 
-  it('skips malformed headers and resyncs', async () => {
+  it('rejects malformed headers without resyncing into a false success', async () => {
     const { stdin, stdout } = fakeChannel()
     const client = createLspClient({ stdin, stdout })
     const pendingRequest = client.request('m/x', {})
     stdout.write('garbage-header\r\n\r\n')
     stdout.write(framed({ jsonrpc: '2.0', id: 1, result: 'ok' }))
-    expect(await pendingRequest).toBe('ok')
+    await expect(async () => pendingRequest).rejects.toThrow(/header/)
   })
 
   it('dispatches notifications and answers server requests with null', async () => {

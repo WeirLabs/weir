@@ -827,3 +827,81 @@ describe('lsp_rename tool', () => {
     expect(subprocess.spawns).toHaveLength(0)
   })
 })
+
+it('Lifetime: a late dispose for the same ID cannot unregister the new agent', async () => {
+  const ctx = fakeCtx(fakeSubprocess())
+  apply(ctx, { enabled: true })
+  const old = fakeAgent()
+  const fresh = fakeAgent()
+  for (const agent of [old, fresh]) {
+    ctx.handlers['agent/created']({ agent })
+    await lspTool(ctx).execute({ enabled: true }, { agent })
+  }
+  ctx.handlers['agent/disposed']({ agent: old })
+  expect(old.scoped).toHaveLength(0)
+  expect(fresh.scoped).toHaveLength(5)
+})
+
+it('Lifetime: stale gates and events after unload cannot enable tools', async () => {
+  const ctx = fakeCtx(fakeSubprocess())
+  const dispose = apply(ctx, { enabled: true })
+  const old = lspTool(ctx)
+  const agent = fakeAgent('a', { weirLsp: { enabled: true } })
+  ctx.settings.setLsp(false)
+  ctx.handlers['agent/created']({ agent })
+  expect(agent.scoped).toHaveLength(0)
+  ctx.settings.setLsp(true)
+  await expect(async () => old.execute({ enabled: true }, { agent })).rejects.toThrow(/closed/)
+  await dispose()
+  ctx.handlers['agent/created']({ agent })
+  expect(agent.scoped).toHaveLength(0)
+})
+
+it('Lifetime: teardown revokes all sessions synchronously despite broken disposers', async () => {
+  const ctx = fakeCtx(fakeSubprocess())
+  const register = ctx.tools.register
+  ctx.tools.register = def => {
+    const remove = register(def)
+    return async () => { remove(); throw new Error('late failure') }
+  }
+  const dispose = apply(ctx, { enabled: true })
+  const agents = [fakeAgent('a'), fakeAgent('b')]
+  for (const agent of agents) await lspTool(ctx).execute({ enabled: true }, { agent })
+  await dispose()
+  expect(agents.map(a => a.scoped.length)).toEqual([0, 0])
+})
+
+it('Lifetime: disable during target resolution fences late requests', async () => {
+  const ctx = fakeCtx(fakeSubprocess())
+  apply(ctx, { enabled: true })
+  const agent = fakeAgent()
+  await lspTool(ctx).execute({ enabled: true }, { agent })
+  const target = Promise.withResolvers()
+  ctx.fs.resolve = () => target.promise
+  const pending = agent.scoped.find(t => t.name === 'lsp_symbols').execute({ file_path: '/ws/a.ts' }, { agent })
+  await lspTool(ctx).execute({ enabled: false }, { agent })
+  target.resolve({ displayPath: '/ws/a.ts' })
+  await expect(async () => pending).rejects.toThrow(/closed/)
+  expect(ctx.subprocess.spawns).toHaveLength(0)
+})
+
+it('Lifetime: projection registration rejection never escapes to the host', async () => {
+  const ctx = fakeCtx(fakeSubprocess())
+  const get = ctx.get
+  ctx.get = key => key !== 'sessionProjections' ? get(key) : {
+    register: async () => { throw new Error('unavailable') },
+  }
+  const dispose = apply(ctx, { enabled: true })
+  await new Promise(resolve => setImmediate(resolve))
+  await dispose()
+})
+
+it('Lifetime: retired agent cannot reacquire scopes with a current toggle', async () => {
+  const ctx = fakeCtx(fakeSubprocess())
+  apply(ctx, { enabled: true })
+  const agent = fakeAgent()
+  ctx.handlers['agent/created']({ agent })
+  ctx.handlers['agent/disposed']({ agent })
+  await expect(async () => lspTool(ctx).execute({ enabled: true }, { agent })).rejects.toThrow(/closed/)
+  expect(agent.scoped).toHaveLength(0)
+})
