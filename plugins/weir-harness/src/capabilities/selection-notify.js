@@ -114,19 +114,33 @@ const sameNet = (a, b) => a.added.length === b.added.length && a.removed.length 
   && a.added.every((name, index) => name === b.added[index])
   && a.removed.every((name, index) => name === b.removed[index])
 
-/**
- * Subtract exactly the delivered names (D4): an added name leaves the added
- * set, a removed name leaves the removed set. A concurrent Apply's delta merged
- * under the CAS therefore survives a clear.
- * @param {{ added: string[], removed: string[] }} current
- * @param {{ added: string[], removed: string[] }} delivered
- */
-function subtractDelivered(current, delivered) {
-  const added = new Set(current.added)
-  const removed = new Set(current.removed)
-  for (const name of delivered.added) added.delete(name)
-  for (const name of delivered.removed) removed.delete(name)
-  return { added: [...added].sort(), removed: [...removed].sort() }
+// Only names retained across a write need extra metadata. A name with no
+// stamp (including a legacy record) dates from the record's own revision.
+// Thus cancelling and later re-adding a name cannot revive its old stamp.
+function since(payload, name, revision) {
+  const value = payload?.since?.[name]
+  return Number.isSafeInteger(value) && value > 0 && value <= revision ? value : revision
+}
+
+function noticePayload(payload, revision, net) {
+  const previous = noticeNet(payload)
+  const retained = []
+  for (const side of ['added', 'removed']) {
+    const names = new Set(previous[side])
+    for (const name of net[side]) {
+      if (names.has(name)) retained.push([name, since(payload, name, revision)])
+    }
+  }
+  return retained.length ? { ...net, since: Object.fromEntries(retained) } : net
+}
+
+function subtractDelivered(payload, revision, delivered, observed) {
+  const net = noticeNet(payload)
+  for (const side of ['added', 'removed']) {
+    const sent = new Set(delivered[side])
+    net[side] = net[side].filter(name => !sent.has(name) || since(payload, name, revision) > observed)
+  }
+  return noticePayload(payload, revision, net)
 }
 
 /**
@@ -207,7 +221,7 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
         note(sessionId, 'queued', { added: merged.added.length, removed: merged.removed.length, revision: acceptedRevision })
         return merged
       }
-      const result = await store.commit(unitOf(sessionId), record.revision, () => merged)
+      const result = await store.commit(unitOf(sessionId), record.revision, (previous, { revision }) => noticePayload(previous, revision, merged))
         .catch(() => ({ status: 'write-failed' }))
       if (result.status === 'committed') {
         remember(sessionId, { net: merged, revision: result.revision, present: true })
@@ -281,15 +295,16 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
    * delta; a second conflict (or any other failure) leaves the pending intact,
    * which repeats a notice rather than losing one.
    * @param {string} sessionId
-   * @param {{ added?: string[], removed?: string[] }} delivered
+   * @param {{ added?: string[], removed?: string[], revision?: number }} delivered
    * @param {{ revision?: number }} [info] the revision observed when delivering
    * @returns {Promise<{ status: string, revision?: number, kind?: string }>}
    */
   async function clearDelivered(sessionId, delivered, info = {}) {
     if (!store) return { status: 'unsupported' }
     const owed = noticeNet(delivered)
-    /** @type {number | null} */
-    let expected = typeof info.revision === 'number' ? info.revision : null
+    const observed = info.revision ?? delivered.revision
+    if (!isEmptyNet(owed) && (!Number.isSafeInteger(observed) || observed < 1)) return { status: 'missing-revision' }
+    let expected = observed ?? null
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (expected === null) {
         let record
@@ -315,7 +330,8 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
         }
         expected = record.revision
       }
-      const result = await store.commit(unitOf(sessionId), expected, previous => subtractDelivered(noticeNet(previous), owed))
+      const result = await store.commit(unitOf(sessionId), expected, (payload, { revision }) =>
+        subtractDelivered(payload, revision, owed, observed))
       if (result.status === 'committed') {
         remember(sessionId, { net: noticeNet(result.payload), revision: result.revision, present: true })
         note(sessionId, 'cleared', { added: owed.added.length, removed: owed.removed.length, revision: result.revision })
@@ -358,7 +374,7 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
       return 'injection-failed'
     }
     note(sessionId, 'delivered', { added: owed.added.length, removed: owed.removed.length })
-    const cleared = await clearDelivered(sessionId, owed, { revision: owed.revision })
+    const cleared = await clearDelivered(sessionId, owed, { revision: state.revision })
     return cleared.status === 'cleared' || cleared.status === 'absent' || cleared.status === 'empty' ? 'delivered' : 'clear-failed'
   }
 

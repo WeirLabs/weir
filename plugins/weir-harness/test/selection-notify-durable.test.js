@@ -142,7 +142,7 @@ test('2.4b a second consecutive clear conflict leaves the obligation intact (a r
   let attempts = 0
   const contested = { ...store, commit: async () => { attempts += 1; return { status: 'revision-conflict', revision: 99 } } }
   const stuck = createSelectionNotifier({ store: contested })
-  const result = await stuck.clearDelivered(SESSION, { added: ['beta'], removed: [] })
+  const result = await stuck.clearDelivered(SESSION, await stuck.pending(SESSION))
   expect(result.status).toBe('revision-conflict')
   // Bounded: one attempt plus exactly one retry, then it gives up.
   expect(attempts).toBe(2)
@@ -221,4 +221,20 @@ test('a late cold read cannot hide a notice published while the read was pending
   assert.equal(await n.deliver(SESSION, messages), 'delivered')
   assert.match(messages[0].content[0].text, /Added: alpha/)
   assert.equal(await restart().pending(SESSION), null)
+})
+
+test('a stale delivery clears retained names but not removals and additions recreated under the same names', { skip }, async t => {
+  const { notifier, restart } = await fixture(t)
+  const n = notifier()
+  await n.queue(SESSION, { added: ['alpha', 'stable'], removed: ['docs', 'old'] })
+  const sent = await n.pending(SESSION)
+  await restart().queue(SESSION, { removed: ['alpha'], added: ['docs'] })
+  await restart().queue(SESSION, { added: ['alpha'], removed: ['docs'] })
+  await restart().queue(SESSION, { added: ['beta'] })
+  assert.equal((await n.clearDelivered(SESSION, sent, { revision: sent.revision })).status, 'cleared')
+  const owed = await restart().pending(SESSION)
+  assert.deepEqual(owed.added, ['alpha', 'beta'])
+  assert.deepEqual(owed.removed, ['docs'])
+  await restart().clearDelivered(SESSION, sent)
+  assert.deepEqual((await restart().pending(SESSION)).added, ['alpha', 'beta'])
 })
