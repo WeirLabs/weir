@@ -34,7 +34,7 @@ declare module 'node:net' {
     on(event: 'error' | 'close', listener: (error?: SocketError) => void): Server;
   }
   export function createServer(options: { allowHalfOpen?: boolean }, connectionListener?: (socket: Socket) => void): Server;
-  export function createConnection(options: { path: string }): Socket;
+  export function createConnection(options: { path: string; signal?: AbortSignal }): Socket;
 }
 
 declare module 'node:os' {

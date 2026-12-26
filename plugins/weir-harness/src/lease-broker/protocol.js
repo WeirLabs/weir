@@ -1,6 +1,6 @@
 // Wire protocol for `weir-editlockd`: constants plus the frame validator.
 //
-// Pure module — no IO, no clock, no DSH/cordis/@deepseek-ai imports. The same
+// Shared framing and validation — no IO, no DSH/cordis/@deepseek-ai imports. The same
 // file is the single source of truth for what crosses the socket, and
 // docs/features/edit-lock-protocol.md is kept in lockstep with it by
 // test/lease-broker-protocol-doc.test.js (op names and error codes must match
@@ -14,6 +14,62 @@
 /** Protocol major version. Bump only for breaking wire changes; the value is
  * part of the socket address so majors never arbitrate against each other. */
 export const PROTOCOL = 1
+
+/** UTF-8 bytes per JSON line, excluding LF. */
+export const MAX_FRAME_BYTES = 1_048_576
+
+/** Count each fragment once, before retaining or parsing it. Multiple lines
+ * in one read have independent limits. `false` permanently stops the reader.
+ * @param {(line: string) => boolean} onLine
+ * @param {() => void} fail
+ * @param {number} timeoutMs
+ */
+export function frameReader(onLine, fail, timeoutMs = 2_000) {
+  let buffered = ''
+  let bytes = 0
+  let stopped = false
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer
+  function close() {
+    stopped = true
+    buffered = ''
+    clearTimeout(timer)
+  }
+  function overflow() {
+    close()
+    fail()
+  }
+  /** @param {string} chunk */
+  function read(chunk) {
+    let offset = 0
+    while (!stopped && offset < chunk.length) {
+      const end = chunk.indexOf('\n', offset)
+      const fragment = chunk.slice(offset, end < 0 ? undefined : end)
+      bytes += Buffer.byteLength(fragment)
+      if (bytes > MAX_FRAME_BYTES) {
+        overflow()
+        return
+      }
+      buffered += fragment
+      if (end < 0) {
+        // Only the first fragment starts the timer; trickling data cannot renew it.
+        if (timer === undefined) {
+          timer = setTimeout(overflow, timeoutMs)
+          ;/** @type {any} */ (timer).unref?.()
+        }
+        return
+      }
+      clearTimeout(timer)
+      timer = undefined
+      const line = buffered
+      buffered = ''
+      bytes = 0
+      if (line.trim() !== '') stopped = !onLine(line)
+      offset = end + 1
+    }
+  }
+  return { read, close }
+}
 
 /** Request operations accepted after the handshake (`hello` is the handshake). */
 export const OPS = Object.freeze(['hello', 'acquire', 'release', 'hold', 'status', 'request', 'reply'])

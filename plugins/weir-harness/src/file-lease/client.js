@@ -27,7 +27,7 @@
 
 import { isAbsolute } from 'node:path'
 import { createConnection } from 'node:net'
-import { PROTOCOL } from '../lease-broker/protocol.js'
+import { frameReader, MAX_FRAME_BYTES, PROTOCOL } from '../lease-broker/protocol.js'
 import { defaultSocketPath } from '../lease-broker/server.js'
 import { spawnDaemon as defaultSpawnDaemon } from './spawn.js'
 
@@ -91,9 +91,10 @@ export const DEGRADED_AUDIT_WINDOW_MS = 60_000
  * @typedef {object} LeaseClientOptions
  * @property {string} [socketPath] endpoint address; defaults to the daemon's own `defaultSocketPath({protocol})`
  * @property {number} [protocol] protocol major sent in the handshake
- * @property {number} [timeoutMs] per-request deadline
+ * @property {number} [timeoutMs] single dial or frame limit
+ * @property {number} [totalTimeoutMs] operation budget including recovery
  * @property {() => number} [now] injected clock (epoch ms)
- * @property {(socketPath: string) => LeaseConnection | Promise<LeaseConnection>} [connect] dial the endpoint
+ * @property {(socketPath: string, signal: AbortSignal) => LeaseConnection | Promise<LeaseConnection>} [connect] dial the endpoint
  * @property {(() => unknown) | null} [spawnDaemon] called at most once per connection attempt; `null` disables spawning
  * @property {(kind: string, detail: Record<string, any>) => void} [audit] audit sink (`kind` is `'degraded'`)
  * @property {number} [connectRetryMs] pause between connection attempts after a spawn
@@ -128,7 +129,7 @@ function transportError(message, cause) {
 }
 
 /**
- * True for a real conflict — the only refusal that may stop a write.
+ * True for a real ownership conflict, as distinct from other refusals.
  * @param {unknown} error
  * @returns {boolean}
  */
@@ -158,15 +159,17 @@ function delay(ms) {
 /**
  * Default dialer: a plain newline-JSON socket from `node:net`.
  * @param {string} socketPath
+ * @param {AbortSignal} signal
  * @returns {Promise<LeaseConnection>}
  */
-function defaultConnect(socketPath) {
+function defaultConnect(socketPath, signal) {
   return new Promise((resolve, reject) => {
-    const socket = createConnection({ path: socketPath })
+    const socket = createConnection({ path: socketPath, signal })
     socket.setEncoding('utf8')
     let connected = false
     let settled = false
     socket.once('connect', () => {
+      if (settled || signal.aborted) return
       connected = true
       settled = true
       socket.setNoDelay(true)
@@ -182,7 +185,7 @@ function defaultConnect(socketPath) {
       if (typeof timer.unref === 'function') timer.unref()
       resolve(wrapSocket(socket))
     })
-    socket.once('error', (error) => {
+    socket.on('error', (error) => {
       // Pre-connect: the dial failed and the caller decides whether to spawn and
       // re-try. Post-connect: the wrapper's own listener turns it into a close.
       if (connected || settled) return
@@ -278,6 +281,7 @@ export function createLeaseClient({
   socketPath,
   protocol = PROTOCOL,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  totalTimeoutMs = 5_000,
   now = Date.now,
   connect = defaultConnect,
   spawnDaemon = defaultSpawnDaemon,
@@ -287,6 +291,13 @@ export function createLeaseClient({
   degradedAuditWindowMs = DEGRADED_AUDIT_WINDOW_MS,
 } = {}) {
   const endpoint = typeof socketPath === 'string' && socketPath.length > 0 ? socketPath : defaultSocketPath({ protocol })
+
+  const newDeadline = () => performance.now() + totalTimeoutMs
+
+  /** @param {number} deadline */
+  function checkDeadline(deadline) {
+    if (closed || performance.now() >= deadline) throw transportError(closed ? 'lease client closed' : 'lease operation timed out')
+  }
 
   /** @type {LeaseConnection | null} */
   let connection = null
@@ -359,23 +370,36 @@ export function createLeaseClient({
   /**
    * @param {LeaseConnection} target
    * @param {Record<string, any>} frame
+   * @param {number} deadline
    * @returns {Promise<any>}
    */
-  function sendFrame(target, frame) {
+  function sendFrame(target, frame, deadline) {
+    checkDeadline(deadline)
+    if (target !== connection) throw transportError('lease connection lost')
+    const expires = Math.min(deadline, performance.now() + timeoutMs)
     return new Promise((resolve, reject) => {
       const reqId = nextReqId()
-      const timer = setTimeout(() => {
+      // Write reqId last so a caller-supplied payload cannot collide.
+      const line = JSON.stringify({ ...frame, reqId })
+      if (Buffer.byteLength(line) > MAX_FRAME_BYTES) throw leaseError('bad-request', 'lease request too large')
+      checkDeadline(expires)
+      const expire = () => {
         waiters.delete(reqId)
-        reject(transportError(`lease broker did not answer ${String(frame.op)} within ${timeoutMs}ms`))
-      }, timeoutMs)
-      waiters.set(reqId, { resolve, reject, timer })
+        reject(transportError('lease frame timed out'))
+        dropConnection(target)
+      }
+      const timer = setTimeout(expire, Math.ceil(expires - performance.now()))
+      waiters.set(reqId, {
+        resolve: (reply) => performance.now() >= expires && reply.ok !== false ? expire() : resolve(reply),
+        reject, timer,
+      })
       try {
-        // `reqId` is written last so a caller-supplied payload cannot collide.
-        target.write(`${JSON.stringify({ ...frame, reqId })}\n`)
+        target.write(`${line}\n`)
       } catch (error) {
         clearTimeout(timer)
         waiters.delete(reqId)
         reject(transportError(`lease broker write failed at ${endpoint}`, error))
+        dropConnection(target)
       }
     })
   }
@@ -384,10 +408,11 @@ export function createLeaseClient({
    * @param {LeaseConnection} target
    * @param {string} op
    * @param {Record<string, any>} [payload]
+   * @param {number} [deadline]
    * @returns {Promise<any>}
    */
-  async function exchange(target, op, payload = {}) {
-    const reply = await sendFrame(target, { op, ...payload })
+  async function exchange(target, op, payload = {}, deadline = newDeadline()) {
+    const reply = await sendFrame(target, { op, ...payload }, deadline)
     if (reply !== null && typeof reply === 'object' && reply.ok === true) return reply
     const detail = reply !== null && typeof reply === 'object' && reply.error !== null && typeof reply.error === 'object' ? reply.error : {}
     const code = typeof detail.code === 'string' ? detail.code : 'internal'
@@ -423,18 +448,17 @@ export function createLeaseClient({
     }
   }
 
-  /** @param {string} line */
-  function handleFrame(line) {
+  /** @param {string} line @param {LeaseConnection} target */
+  function handleFrame(line, target) {
     /** @type {any} */
     let frame
     try {
       frame = JSON.parse(line)
     } catch {
-      // An undecodable line cannot be matched to anything; the waiter's own
-      // deadline is what reports it.
+      dropConnection(target)
       return
     }
-    if (frame === null || typeof frame !== 'object') return
+    if (frame === null || typeof frame !== 'object' || Array.isArray(frame)) return dropConnection(target)
     if (typeof frame.event === 'string') {
       dispatchEvent(frame)
       return
@@ -532,7 +556,7 @@ export function createLeaseClient({
     // Invalidate first: closing the socket reports its close synchronously, and
     // that report must find nothing left to invalidate (exactly-once reset).
     const invalidated = invalidateConnection(target)
-    closeSocket(target)
+    if (invalidated) closeSocket(target)
     return invalidated
   }
 
@@ -547,19 +571,22 @@ export function createLeaseClient({
    *
    * @template T
    * @param {Promise<T>} work
+   * @param {number} deadline
    * @returns {Promise<T>}
    */
-  function untilClosed(work) {
+  function untilClosed(work, deadline) {
     return new Promise((resolve, reject) => {
       let waiting = true
       /** @param {() => void} settle */
       const finish = (settle) => {
         if (!waiting) return
         waiting = false
+        clearTimeout(timer)
         closeWaiters.delete(onClose)
         settle()
       }
       const onClose = () => finish(() => reject(transportError('lease client is closed')))
+      const timer = setTimeout(() => finish(() => reject(transportError('lease wait timed out'))), Math.ceil(deadline - performance.now()))
       closeWaiters.add(onClose)
       // Attach first: a close may already have fired, and `work`'s outcome must
       // still be handled when this wait is answered by the latch instead.
@@ -571,35 +598,38 @@ export function createLeaseClient({
     })
   }
 
-  /**
-   * Dial once, but not past a close.
-   *
-   * A socket that only arrives after the close is closed on arrival: it can
-   * never be adopted, greeted, replayed or used to serve a request, and the
-   * caller was already answered by the latch.
-   * @returns {Promise<{ connection: LeaseConnection | null, error: any }>}
-   */
-  async function attemptConnect() {
-    /** @type {LeaseConnection | Promise<LeaseConnection>} */
-    let started
-    try {
-      // Started synchronously: the dial is the caller's, not a later task's.
-      started = connect(endpoint)
-    } catch (error) {
-      return { connection: null, error }
+  /** @param {number} deadline
+   * @returns {Promise<{ connection: LeaseConnection | null, error: unknown }>} */
+  async function attemptConnect(deadline) {
+    const controller = new AbortController()
+    const expires = Math.min(deadline, performance.now() + timeoutMs)
+    const timeout = transportError('lease dial timed out')
+    let expired = false
+    const cancel = () => {
+      expired = true
+      controller.abort()
     }
-    /** @type {Promise<LeaseConnection>} */
-    const dial = Promise.resolve(started).then((connection) => {
-      if (closed) {
-        closeSocket(connection)
-        throw transportError('lease client is closed')
-      }
-      return connection
-    })
+    const timer = setTimeout(cancel, Math.ceil(expires - performance.now()))
+    closeWaiters.add(cancel)
     try {
-      return { connection: await untilClosed(dial), error: null }
+      /** @type {LeaseConnection} */
+      const socket = await new Promise((resolve, reject) => {
+        controller.signal.addEventListener('abort', () => reject(timeout), { once: true })
+        // Injected dialers may ignore cancellation: consume either outcome and
+        // dispose a late socket without ever registering it with this client.
+        Promise.resolve(connect(endpoint, controller.signal)).then((fresh) => {
+          if (expired || performance.now() >= expires) {
+            closeSocket(fresh)
+            reject(timeout)
+          } else resolve(fresh)
+        }, reject)
+      })
+      return { connection: socket, error: null }
     } catch (error) {
       return { connection: null, error }
+    } finally {
+      clearTimeout(timer)
+      closeWaiters.delete(cancel)
     }
   }
 
@@ -625,17 +655,14 @@ export function createLeaseClient({
    * be able to start the daemon again on the next call, because "the daemon is
    * gone" is a transient condition, not a decision to stop arbitrating.
    *
-   * The wait is bounded by this client's lifetime, never by a dial timeout: a
-   * close answers it through the latch, and `connect` is left to settle on its
-   * own. A dial that never returns therefore cannot park a caller.
-   *
+   * @param {number} budget
    * @returns {Promise<LeaseConnection>}
    */
-  async function openConnection() {
+  async function openConnection(budget) {
     // A close requested before or during the dial is terminal: never spawn,
     // adopt or keep waiting for an arbiter on behalf of a client that is gone.
     if (closed) throw transportError('lease client closed')
-    const first = await attemptConnect()
+    const first = await attemptConnect(budget)
     if (closed) {
       closeSocket(first.connection)
       throw transportError('lease client closed')
@@ -644,17 +671,19 @@ export function createLeaseClient({
     if (!isAbsentEndpoint(first.error)) {
       throw transportError(`lease broker is unreachable at ${endpoint}`, first.error)
     }
+    checkDeadline(budget)
     spawnOnce()
-    const deadline = now() + connectRetryBudgetMs
+    const deadline = Math.min(budget, performance.now() + connectRetryBudgetMs)
     // A frozen or absent clock must not turn this into an endless loop: the
     // attempt count is what actually bounds the wait.
     const maxAttempts = Math.max(1, Math.ceil(connectRetryBudgetMs / Math.max(1, connectRetryMs))) + 2
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       if (closed) throw transportError('lease client closed')
-      if (now() >= deadline) break
-      await untilClosed(delay(connectRetryMs))
+      if (performance.now() >= deadline) break
+      await untilClosed(delay(Math.min(connectRetryMs, deadline - performance.now())), deadline)
       if (closed) throw transportError('lease client closed')
-      const retry = await attemptConnect()
+      if (performance.now() >= deadline) break
+      const retry = await attemptConnect(deadline)
       if (closed) {
         closeSocket(retry.connection)
         throw transportError('lease client closed')
@@ -670,10 +699,11 @@ export function createLeaseClient({
   /**
    * Establish the connection and complete the handshake, replaying retained
    * leases when the daemon turns out to be a different incarnation (D6).
+   * @param {number} deadline
    * @returns {Promise<LeaseConnection>}
    */
-  async function establish() {
-    const fresh = await openConnection()
+  async function establish(deadline) {
+    const fresh = await openConnection(deadline)
     // A close during the dial owns the socket now: it is closed instead of
     // installed, so no handshake, replay or lease can happen after close.
     if (closed) {
@@ -683,29 +713,28 @@ export function createLeaseClient({
     const previousStartedAt = startedAt
     connection = fresh
     greeted = false
-    let buffered = ''
+    const reader = frameReader((line) => {
+      handleFrame(line, fresh)
+      return connection === fresh
+    }, () => dropConnection(fresh), timeoutMs)
     fresh.onData((chunk) => {
-      buffered += chunk
-      let index = buffered.indexOf('\n')
-      while (index >= 0) {
-        const line = buffered.slice(0, index)
-        buffered = buffered.slice(index + 1)
-        if (line.trim() !== '') handleFrame(line)
-        index = buffered.indexOf('\n')
-      }
+      if (connection === fresh) reader.read(chunk)
     })
-    fresh.onClose(() => handleDisconnect(fresh))
+    fresh.onClose(() => {
+      reader.close()
+      handleDisconnect(fresh)
+    })
     /** @type {any} */
     let hello
     try {
-      hello = await sendFrame(fresh, { op: 'hello', protocol })
+      hello = await sendFrame(fresh, { op: 'hello', protocol }, deadline)
     } catch (error) {
       dropConnection(fresh)
       throw transportError(`lease broker handshake failed at ${endpoint}`, error)
     }
     // A close may have invalidated this connection while the hello was in
     // flight; even an already-delivered reply must not resurrect it.
-    if (closed) {
+    if (closed || connection !== fresh || performance.now() >= deadline) {
       dropConnection(fresh)
       throw transportError('lease client closed')
     }
@@ -733,18 +762,18 @@ export function createLeaseClient({
     return fresh
   }
 
-  /** @returns {Promise<LeaseConnection>} */
-  async function ensureConnection() {
-    if (closed) throw transportError('lease client is closed')
+  /** @param {number} deadline @returns {Promise<LeaseConnection>} */
+  async function ensureConnection(deadline) {
+    checkDeadline(deadline)
     /** @type {LeaseConnection} */
     let target
     if (connection !== null && greeted) {
       target = connection
     } else if (connecting !== null) {
-      target = await connecting
+      target = await untilClosed(connecting, deadline)
     } else {
       /** @type {Promise<LeaseConnection>} */
-      const attempt = establish().finally(() => {
+      const attempt = establish(deadline).finally(() => {
         if (connecting === attempt) connecting = null
       })
       connecting = attempt
@@ -760,21 +789,22 @@ export function createLeaseClient({
    * Send one protocol request on a live connection.
    * @param {string} op
    * @param {Record<string, any>} [payload]
+   * @param {number} [deadline]
    * @returns {Promise<any>}
    */
-  async function request(op, payload = {}) {
+  async function request(op, payload = {}, deadline = newDeadline()) {
     if (typeof op !== 'string' || op.length === 0) throw new TypeError('lease request requires an operation name')
-    const target = await ensureConnection()
+    const target = await ensureConnection(deadline)
     if (closed) throw transportError('lease client is closed')
-    if (replayQueued) {
+    if (op !== 'release' && (replayQueued || replaying !== null)) {
       // Flush before the caller's own frame so an observe-after-reconnect call
       // reports the world the replay has already restored.
       replayQueued = false
-      await runReplay()
+      await runReplay(target, deadline)
       // The replay is wire I/O too: a close during it stops this request as well.
       if (closed) throw transportError('lease client is closed')
     }
-    return await exchange(target, op, payload)
+    return await exchange(target, op, payload, deadline)
   }
 
   // ---------------------------------------------------------------------
@@ -897,13 +927,14 @@ export function createLeaseClient({
    * @param {any} owner
    * @param {string[]} paths
    * @param {string} scope
+   * @param {number} [deadline]
    * @returns {Promise<any>}
    */
-  async function acquire(owner, paths, scope) {
+  async function acquire(owner, paths, scope, deadline = newDeadline()) {
     const holder = normalizeOwner(owner)
     const list = normalizePaths(paths)
     const leaseScope = requireScope(scope)
-    const reply = await request('acquire', { owner: holder, scope: leaseScope, paths: list })
+    const reply = await request('acquire', { owner: holder, scope: leaseScope, paths: list }, deadline)
     if (Array.isArray(reply.granted)) remember(reply.granted, holder, leaseScope)
     return reply
   }
@@ -915,18 +946,15 @@ export function createLeaseClient({
    * @param {{ id: string, session: string, label: string }} owner
    * @param {string[]} paths
    * @param {string} scope
+   * @param {number} deadline
    * @returns {Promise<boolean>}
    */
-  async function retryAcquire(owner, paths, scope) {
-    const stale = connection
-    if (stale !== null) dropConnection(stale)
+  async function retryAcquire(owner, paths, scope, deadline) {
     try {
-      await acquire(owner, paths, scope)
+      await acquire(owner, paths, scope, deadline)
       return true
     } catch (error) {
-      if (isLeaseConflict(error)) throw error
-      const broken = connection
-      if (broken !== null) dropConnection(broken)
+      if (closed || errorCode(error) !== TRANSPORT_CODE) throw error
       return false
     }
   }
@@ -944,12 +972,13 @@ export function createLeaseClient({
    * @returns {Promise<void>}
    */
   async function acquireOrDegrade(owner, paths, scope) {
+    const deadline = newDeadline()
     try {
-      await acquire(owner, paths, scope)
+      await acquire(owner, paths, scope, deadline)
       return
     } catch (error) {
-      if (isLeaseConflict(error)) throw error
-      if (await retryAcquire(owner, paths, scope)) return
+      if (closed || errorCode(error) !== TRANSPORT_CODE) throw error
+      if (await retryAcquire(owner, paths, scope, deadline)) return
       auditDegraded({
         code: errorCode(error),
         session: owner.session,
@@ -964,7 +993,7 @@ export function createLeaseClient({
    * Hold the leases for `owner` for the duration of `fn` (design D2): the leases
    * are acquired once and NOT released in a `finally` — ownership lasts until the
    * turn ends (`releaseSession`) or the process does (`releaseAll`/connection
-   * close). `fn` runs exactly once on every path that is not a real conflict.
+   * close). `fn` runs once after a grant or transport degradation, never after refusal or shutdown.
    *
    * @template T
    * @param {any} owner `{id, session, label}` (or a bare lineage id)
@@ -979,6 +1008,7 @@ export function createLeaseClient({
     const list = normalizePaths(paths)
     const leaseScope = requireScope(scope)
     if (list.length > 0) await acquireOrDegrade(holder, list, leaseScope)
+    if (closed) throw transportError('lease client closed')
     return await fn()
   }
 
@@ -1112,6 +1142,7 @@ export function createLeaseClient({
    * @returns {Promise<{ released: string[] }>}
    */
   async function releaseMatching(match) {
+    const deadline = performance.now() + Math.min(totalTimeoutMs, 2_000)
     /** @type {Map<string, { session: string, paths: string[] }>} */
     const groups = new Map()
     for (const [path, record] of [...ledger]) {
@@ -1127,8 +1158,9 @@ export function createLeaseClient({
     /** @type {string[]} */
     const released = []
     for (const [lineage, group] of groups) {
+      if (closed || performance.now() >= deadline) break
       try {
-        const response = await request('release', { owner: ownerOf(lineage, group.session), paths: group.paths })
+        const response = await request('release', { owner: ownerOf(lineage, group.session), paths: group.paths }, deadline)
         if (Array.isArray(response.released)) released.push(...response.released)
       } catch {
         // See above: never throw at a turn boundary, never keep state to retry.
@@ -1144,21 +1176,24 @@ export function createLeaseClient({
    * @returns {Promise<{ replayed: number, dropped: number }>}
    */
   async function replayHolds() {
-    await ensureConnection()
+    const deadline = newDeadline()
+    const target = await ensureConnection(deadline)
     if (closed) throw transportError('lease client is closed')
     // An explicit replay satisfies a queued one: never send the same retention
     // twice just because a reconnect happened to arm it.
     replayQueued = false
-    return await runReplay()
+    return await runReplay(target, deadline)
   }
 
   /**
+   * @param {LeaseConnection} target
+   * @param {number} deadline
    * @returns {Promise<{ replayed: number, dropped: number }>}
    */
-  function runReplay() {
-    if (replaying !== null) return replaying
+  function runReplay(target, deadline) {
+    if (replaying !== null) return untilClosed(replaying, deadline)
     /** @type {Promise<{ replayed: number, dropped: number }>} */
-    const attempt = replayOnce().finally(() => {
+    const attempt = replayOnce(target, deadline).finally(() => {
       if (replaying === attempt) replaying = null
     })
     replaying = attempt
@@ -1175,18 +1210,22 @@ export function createLeaseClient({
    * @param {'granted' | 'held'} field
    * @param {{ id: string, session: string, label: string }} owner
    * @param {string} path
+   * @param {LeaseConnection} target
+   * @param {number} deadline
    */
-  async function releaseStaleReplayGrant(reply, field, owner, path) {
+  async function releaseStaleReplayGrant(reply, field, owner, path, target, deadline) {
     if (ledger.get(path) !== undefined) return
     const grants = Array.isArray(reply?.[field]) ? reply[field] : []
     if (!grants.some((entry) => entry?.path === path)) return
-    await request('release', { owner, paths: [path] })
+    await exchange(target, 'release', { owner, paths: [path] }, deadline)
   }
 
   /**
+   * @param {LeaseConnection} target
+   * @param {number} deadline
    * @returns {Promise<{ replayed: number, dropped: number }>}
    */
-  async function replayOnce() {
+  async function replayOnce(target, deadline) {
     let replayed = 0
     let dropped = 0
     const at = now()
@@ -1194,23 +1233,22 @@ export function createLeaseClient({
       if (record.holdUntil === null || record.holdUntil <= at) continue
       const owner = ownerOf(record.lineage, record.session)
       const scope = lastScope
-      let current = record
+      if (ledger.get(path) !== record) continue
       try {
         // Re-acquire first: after a daemon restart the table is empty, so a bare
         // `hold` would be `not-owned`. The pair is idempotent by protocol. Unlike
         // an ordinary acquire, replay must prove its snapshot is still current
         // before either response writes the path back into the ledger.
         const leaseScope = requireScope(scope)
-        const acquired = await request('acquire', { owner, scope: leaseScope, paths: [path] })
+        const acquired = await exchange(target, 'acquire', { owner, scope: leaseScope, paths: [path] }, deadline)
         if (ledger.get(path) !== record) {
-          await releaseStaleReplayGrant(acquired, 'granted', owner, path)
+          await releaseStaleReplayGrant(acquired, 'granted', owner, path, target, deadline)
           continue
         }
-        if (Array.isArray(acquired.granted)) remember(acquired.granted, owner, leaseScope)
-        current = ledger.get(path) ?? record
-        const response = await request('hold', { owner, paths: [path], minutes: holdMinutes(record.holdUntil - at) })
-        if (ledger.get(path) !== current) {
-          await releaseStaleReplayGrant(response, 'held', owner, path)
+        // Keep the retention intent intact until hold itself is confirmed.
+        const response = await exchange(target, 'hold', { owner, paths: [path], minutes: holdMinutes(record.holdUntil - at) }, deadline)
+        if (ledger.get(path) !== record) {
+          await releaseStaleReplayGrant(response, 'held', owner, path, target, deadline)
           continue
         }
         applyHold(response, owner)
@@ -1219,11 +1257,12 @@ export function createLeaseClient({
         if (errorCode(error) === TRANSPORT_CODE) {
           // The connection died again: keep the rest for the next reconnect
           // rather than forgetting a retention nobody has seen fail.
-          break
+          dropConnection(target)
+          throw error
         }
         // A late failure is stale for the same reason as a late grant: neither
         // may delete a newer record installed after this snapshot was taken.
-        if (ledger.get(path) === current) ledger.delete(path)
+        if (ledger.get(path) === record) ledger.delete(path)
         dropped += 1
       }
     }
