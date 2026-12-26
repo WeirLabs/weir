@@ -22,6 +22,17 @@ function endpoints(t, deps = {}) {
   return { calls, close, action: routes.get('/api/weir-notify/permissions/action'), routes }
 }
 
+test('buffered POST without a body works for status but cannot authorize an action', async t => {
+  const { routes, action, calls } = endpoints(t)
+  const empty = () => new Request('https://example.invalid/', { method: 'POST' })
+  assert.equal((await action(empty())).status, 400)
+  assert.equal((await routes.get('/api/weir-lsp/install')(empty())).status, 400)
+  assert.deepEqual(calls, [])
+  for (const path of ['/api/weir-lsp/status', '/api/weir-notify/permissions/status']) {
+    const response = await routes.get(path)(empty())
+    assert.equal((await response.json()).ok, true, path)
+  }
+})
 test('management routes reject oversized UTF-8 and invalid bytes before any external action', async t => {
   const { routes, calls, action } = endpoints(t)
   const body = JSON.stringify({ action: 'test', family: 'typescript', sessionId: 'cold', sessionIds: ['live'], text: '长'.repeat(24000) })
