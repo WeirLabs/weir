@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, realpath, rm, writeFile, mkdir } from 'node:fs/promises'
 import { hostname, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { createNodeFs } from '../src/capabilities/store/fs-adapter.js'
 import { openCapabilityStore } from '../src/capabilities/store/store.js'
 import { createStubLiveness } from './helpers/stub-liveness.js'
 import { AUDIT_TYPES, createAudit } from '../src/shared/audit.js'
@@ -195,5 +196,29 @@ test('concurrent requests inject one durable notice only once', { skip }, async 
   assert.deepEqual(await Promise.all([n.deliver(SESSION, first), n.deliver(SESSION, second)]), ['delivered', 'absent'])
   assert.equal(first.length, 1)
   assert.equal(second.length, 0)
+  assert.equal(await restart().pending(SESSION), null)
+})
+
+test('a late cold read cannot hide a notice published while the read was pending', { skip }, async t => {
+  const { root, restart } = await fixture(t)
+  const started = Promise.withResolvers(), resume = Promise.withResolvers()
+  const fs = createNodeFs()
+  let first = true
+  const store = openCapabilityStore({ root, platform: 'darwin', liveness: createStubLiveness(), fs: {
+    ...fs,
+    async readText(path) {
+      if (path !== noticePath(root) || !first) return fs.readText(path)
+      first = false
+      try { return await fs.readText(path) } finally { started.resolve(); await resume.promise }
+    },
+  } })
+  const n = createSelectionNotifier({ store })
+  const cold = n.pending(SESSION)
+  await started.promise
+  try { await n.queue(SESSION, { added: ['alpha'] }) } finally { resume.resolve() }
+  await cold
+  const messages = []
+  assert.equal(await n.deliver(SESSION, messages), 'delivered')
+  assert.match(messages[0].content[0].text, /Added: alpha/)
   assert.equal(await restart().pending(SESSION), null)
 })

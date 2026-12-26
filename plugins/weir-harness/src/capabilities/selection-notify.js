@@ -254,8 +254,12 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
     }
     const present = record.kind === 'ok'
     const net = present ? noticeNet(record.payload) : NO_CHANGES
-    remember(sessionId, { net, revision: present ? record.revision : 0, present })
-    return present && !isEmptyNet(net) ? { kind: 'owed', net, revision: record.revision } : { kind: 'none' }
+    // A diagnostic read can overlap a publication or clear. Never let it
+    // regress the mirror or return an obligation that was already settled.
+    const newer = mirror.get(sessionId)
+    const current = newer && newer.revision >= record.revision ? newer : { net, revision: record.revision, present }
+    remember(sessionId, current)
+    return !isEmptyNet(current.net) ? { kind: 'owed', net: current.net, revision: current.revision } : { kind: 'none' }
   }
 
   /**
@@ -266,8 +270,9 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
    * @returns {Promise<PendingNotice | null>}
    */
   async function pending(sessionId) {
+    await tails.get(sessionId)
     const state = await loadPending(sessionId)
-    return state.kind === 'owed' ? { ...state.net, revision: state.revision } : null
+    return state.kind === 'owed' ? { ...structuredClone(state.net), revision: state.revision } : null
   }
 
   /**
