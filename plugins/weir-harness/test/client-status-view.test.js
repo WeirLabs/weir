@@ -202,3 +202,84 @@ for (const [locale, quiet, user] of [
     assert.ok(interaction.includes(user) && !interaction.includes(quiet))
   })
 }
+
+test('confirmed cold sessions show an inactive root without inventing supervision or live leases', async t => {
+  for (const preset of ['weir', 'weir-creative']) {
+    let raw = { sessionId: 's', presetId: preset, isWeir: true, phase: 'idle', live: false, rootStatus: 'cold',
+      children: null, activeChildrenCount: null, blockedChildrenCount: null, telemetry: { blackboard: null, worktree: null } }
+    const reader = view.createStatusReader({ model, document: browser().document, fetchView: async () => raw })
+    const store = reader.acquire('s', preset)
+    t.after(store.subscribe(() => {})); await flush()
+    const render = () => view.SessionSurface({ sessionId: 's', preset, reader, model, ui, t: translate, tabAction: name => () => name })
+    const panel = render()
+    assert.ok(panel)
+    const [run, lane, board, lease] = panel.props.children
+    hooks = []
+    assert.match(run.type(run.props)[0].props.label, /Not running/)
+    assert.equal(lease.props.live, false)
+    assert.equal(board.props.label, 'Blackboard · Unknown')
+    assert.equal(lane.props.render(null).props.action(), 'weir-worktrees')
+    raw = { ...raw, live: true }; store.refresh(); await flush()
+    assert.equal(store.getSnapshot().stale, true)
+    raw = { ...raw, presetId: null }; store.refresh(); await flush()
+    assert.equal(render(), null)
+  }
+})
+
+test('a failed lane detail keeps verified counts, root and board independently refreshable', async t => {
+  let raw = { sessionId: 's', presetId: 'weir', isWeir: true, live: true, phase: 'running', children: [], blockedChildrenCount: 0,
+    telemetry: { blackboard: null, worktree: { enabled: true, activeCount: 0, dirtyCount: 0, landableCount: 0 } } }
+  const reader = view.createStatusReader({ model, document: browser().document, fetchView: async () => raw })
+  t.after(reader.acquire('s', 'weir').subscribe(() => {})); await flush()
+  const render = () => view.SessionSurface({ sessionId: 's', preset: 'weir', reader, model, ui, t: translate, tabAction: name => () => name }).props.children
+  const [run, lanes, board,, refresh] = render()
+  hooks = []
+  assert.match(run.type(run.props)[0].props.label, /Running/)
+  assert.match(lanes.props.render(null).props.detail, /0 active lanes.*Loading/)
+  assert.match(lanes.props.render({ error: true }).props.detail, /0 active lanes.*Unavailable/)
+  assert.equal(board.props.action(), 'weir-blackboard')
+  assert.match(board.props.label, /Unknown/)
+  raw = { ...raw, telemetry: { blackboard: { entryCount: 7 }, worktree: null } }
+  const button = refresh.type(refresh.props).props.children[0]
+  assert.equal(button.type, 'button'); button.props.onClick(); await flush()
+  assert.match(render()[2].props.label, /7 entries/)
+  assert.equal(render()[1].props.render({ error: true }).props.detail, 'Unavailable')
+})
+
+test('the panel shell can retry an offline first read without showing unverified session data', async t => {
+  let online = false
+  const reader = view.createStatusReader({ document: browser().document, model, fetchView: async () => {
+    if (!online) throw Error('offline')
+    return { sessionId: 's', presetId: 'weir', isWeir: true, phase: 'idle', children: [], blockedChildrenCount: 0 }
+  } })
+  t.after(reader.acquire('s', 'weir').subscribe(() => {}))
+  const render = warning => view.SessionSurface({ sessionId: 's', preset: 'weir', reader, model, ui, t: translate,
+    warning, showReadState: true, tabAction: () => undefined })
+  assert.match(JSON.stringify(render()), /Loading/)
+  await flush()
+  assert.equal(render(true), null)
+  const offline = render()
+  assert.equal(offline.props.role, 'status')
+  assert.doesNotMatch(JSON.stringify(offline), /Blackboard|Worktree|data-weir-session/)
+  online = true
+  offline.props.children.props.action(); await flush()
+  assert.equal(render().props['data-weir-session'], 's')
+})
+
+test('switching presets retires the prior observer before its late running response', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const calls = []
+  const reader = view.createStatusReader({ model, document: browser().document,
+    fetchView: (_, signal) => new Promise(resolve => calls.push({ signal, resolve })) })
+  const old = reader.acquire('s', 'weir')
+  t.after(old.subscribe(() => {})); await flush()
+  const current = reader.acquire('s', 'weir-creative')
+  t.after(current.subscribe(() => {})); await flush()
+  const value = { sessionId: 's', isWeir: true, children: [], blockedChildrenCount: 0 }
+  calls[1].resolve({ ...value, phase: 'idle', presetId: 'weir-creative' })
+  calls[0].resolve({ ...value, phase: 'running', presetId: 'weir' }); await flush()
+  t.mock.timers.tick(2500); await flush()
+  assert.equal(calls.length, 2)
+  assert.equal(old.getSnapshot().snapshot, null)
+  assert.equal(current.getSnapshot().snapshot.phase, 'idle')
+})

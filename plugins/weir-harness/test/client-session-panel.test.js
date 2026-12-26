@@ -154,3 +154,68 @@ for (const [language, brief, full] of [
     assert.equal(render(false).children[1].props.children, brief.replace(/(Stale|过期) · /, ''))
   }
 })
+
+const lease = await load('file-lease-badge')
+for (const kind of ['status', 'sidebar', 'lanes', 'lease']) test(`${kind}: cancelled reads keep their physical slots until settlement`, async ctx => {
+  ctx.mock.timers.enable({ apis: ['setTimeout'] })
+  const document = new EventTarget(), calls = []
+  const fetchView = (id, signal) => new Promise(resolve => calls.push({ signal, resolve }))
+  const reader = kind === 'status' ? surface.createStatusReader({ model: status, document, fetchView }) :
+    kind === 'sidebar' ? surface.createSidebarReader({ document, fetchSidebar: fetchView }) :
+    kind === 'lanes' ? lanes.createLaneReader({ model, document, fetchView }) : lease.createLeaseReader({ document, fetchView })
+  const mount = () => kind === 'status' ? reader.acquire('s', 'weir').subscribe(() => {}, false) : reader.subscribe('s', () => {}, true)
+  const value = n => kind === 'status' ? { sessionId: 's', isWeir: true, presetId: 'weir', children: [], blockedChildrenCount: 0, phase: 'idle', n } :
+    kind === 'sidebar' ? { s: { n } } : kind === 'lanes' ? { available: true, lanes: [], ownedBySession: [], repo: { branch: String(n) } } :
+    { mine: [], others: [], arbiter: 'ok', n }
+  const latest = () => kind === 'status' ? reader.get('s').getSnapshot().snapshot?.n : kind === 'sidebar' ? reader.getSnapshot('s')?.n :
+    kind === 'lanes' ? Number(reader.get('s').view?.repo.branch) : reader.get('s')?.view?.n
+  const tick = async () => { ctx.mock.timers.tick(50); await flush() }
+  for (let i = 0; i < 6; i++) { const stop = mount(); await tick(); stop() }
+  const stop = mount(); ctx.after(stop); await tick()
+  assert.ok(calls.length > 0 && calls.length <= 2, `${calls.length} physical reads`)
+  const old = calls.splice(0)
+  for (const call of old) { assert.ok(call.signal.aborted); call.resolve(value(99)) }
+  await flush(); await tick()
+  assert.notEqual(latest(), 99)
+  assert.equal(calls.length, 1)
+  ctx.mock.timers.tick(6000); await flush()
+  assert.ok(calls[0].signal.aborted)
+  calls[0].resolve(value(99)); await flush()
+  assert.notEqual(latest(), 99)
+  document.dispatchEvent(new Event('visibilitychange')); await tick()
+  calls.at(-1).resolve(value(3)); await flush()
+  assert.equal(latest(), 3)
+})
+
+for (const [locale, refreshLabel, unknown] of [['en', 'Refresh status', 'Unknown'], ['zh', '刷新状态', '未知']]) {
+  test(`partial panel exposes wrapping and accessible actions (${locale})`, () => {
+    const snapshot = { sessionId: 's', presetId: 'weir', isWeir: true, live: true, phase: 'running', telemetry: { blackboard: null } }
+    const reader = { get: () => ({ getSnapshot: () => ({ snapshot }) }) }
+    const translate = (key, args) => status[locale][key].replace(/\{(\w+)\}/g, (_, k) => args[k])
+    const panel = surface.SessionSurface({ reader, sessionId: 's', preset: 'weir', ui, model: status, t: translate, tabAction: () => () => {} })
+    const [,, board,, refresh] = panel.props.children
+    for (const [item, text] of [[board, unknown], [refresh, refreshLabel]]) {
+      const button = item.type(item.props).props.children[0]
+      assert.equal(button.type, 'button')
+      assert.ok(button.props['aria-label'].includes(text))
+      assert.equal(button.props.children[1].props['data-wrap'], true)
+    }
+  })
+}
+
+test('cold lane summary avoids live command enumeration and keeps navigation available', async ctx => {
+  const calls = []
+  const reader = lanes.createLaneReader({ document: new EventTarget(), model,
+    commandsList: async id => { calls.push(id); return [] }, fetchView: async id => { calls.push(id); return null } })
+  const { exports: source } = await loadClientChunk('lib/client.worktree-view.js', id => id === 'react' ? {
+    useMemo: make => make(), useSyncExternalStore: (subscribe, get) => { ctx.after(subscribe(() => {})); return get() },
+  } : { jsx, jsxs: jsx })
+  const snapshot = { sessionId: 's', presetId: 'weir', isWeir: true, live: false, phase: 'idle', children: null }
+  const panel = surface.SessionSurface({ reader: { get: () => ({ getSnapshot: () => ({ snapshot }) }) }, sessionId: 's',
+    preset: 'weir', t, ui, model: status, tabAction: name => () => name })
+  const row = source.LaneSummary({ ...panel.props.children[1].props, reader })
+  await flush()
+  assert.deepEqual(calls, [])
+  assert.equal(row.props.action(), 'weir-worktrees')
+  assert.match(row.props.detail, /暂不可用/)
+})

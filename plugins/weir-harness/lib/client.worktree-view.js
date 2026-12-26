@@ -189,12 +189,16 @@ window.__ModuleLoader__.load({
 		// The right pane observes repository transitions, the panel and warning only owned ones.
 		function createLaneReader({ model, fetchView, commandsList, subscribe, document }) {
 			const sessions = new Map();
+			// An aborted transport still consumes capacity across component remounts.
+			const active = new Map(), waiting = new Set();
+			let total = 0;
 			function create(id) {
 				const listeners = new Map();
 				let state = {}, request, timer, queued, pending, off;
 				const full = () => [...listeners.values()].includes(true);
 				function pause() {
 					clearTimeout(timer);
+					waiting.delete(refresh);
 					request?.abort(); request = null; pending = false;
 				}
 				function schedule() {
@@ -205,7 +209,27 @@ window.__ModuleLoader__.load({
 					if (!listeners.size || document.hidden) return;
 					if (request) { pending = true; return; }
 					clearTimeout(timer);
+					function unavailable() {
+						state = { ...state, stale: !!state.view, error: true };
+						for (const listener of listeners.keys()) listener();
+					}
+					if (total >= 16 || active.get(id) >= 2) {
+						waiting.add(refresh);
+						unavailable();
+						return;
+					}
+					waiting.delete(refresh);
+					active.set(id, (active.get(id) ?? 0) + 1);
+					total++;
 					const controller = request = new AbortController();
+					const deadline = setTimeout(() => {
+						if (request !== controller) return;
+						request = null;
+						pending = false;
+						controller.abort();
+						unavailable();
+					}, 5000);
+					controller.signal.addEventListener("abort", () => clearTimeout(deadline), { once: true });
 					try {
 						if (!full() && commandsList && !state.view) {
 							const commands = await commandsList(id);
@@ -215,7 +239,7 @@ window.__ModuleLoader__.load({
 						const raw = await fetchView(id, controller.signal);
 						if (controller.signal.aborted) return;
 						const view = model.narrowView(raw);
-						if (!view || typeof raw.available !== "boolean" || (view.available && !Array.isArray(raw.lanes))) throw Error("Invalid lane view");
+						if (!view || typeof raw.available !== "boolean" || (view.available && (!Array.isArray(raw.lanes) || raw.lanes.length !== view.lanes.length))) throw Error("Invalid lane view");
 						let summary = model.summaryOf(view, true, id);
 						const stale = summary.baseMoved == null && state.summary?.baseMoved != null;
 						if (stale) summary = { ...state.summary, mode: summary.mode ?? state.summary.mode, transient: false };
@@ -223,6 +247,11 @@ window.__ModuleLoader__.load({
 					} catch {
 						if (!controller.signal.aborted) state = { ...state, stale: !!state.view, error: true };
 					} finally {
+						clearTimeout(deadline);
+						total--;
+						if (active.get(id) === 1) active.delete(id);
+						else active.set(id, active.get(id) - 1);
+						for (const retry of [...waiting]) retry();
 						if (request === controller) {
 							request = null;
 							for (const listener of listeners.keys()) listener();
@@ -291,8 +320,9 @@ window.__ModuleLoader__.load({
 				],
 			});
 		}
-		function LaneSummary({ reader, sessionId, render }) {
-			const state = useLaneView(reader, sessionId, false);
+		function LaneSummary({ reader, sessionId, render, cold }) {
+			const state = useLaneView(reader, !cold && sessionId, false);
+			if (cold) return render({});
 			return render(state?.view || state?.error || state?.disabled ? state : null);
 		}
 		/** One lane card in the panel. */
@@ -452,7 +482,8 @@ window.__ModuleLoader__.load({
 			const reader = props.getLanes(props.view, model);
 			const state = useLaneView(reader, enabled && props.sessionId, true) ?? {};
 			const reload = () => reader.refresh(props.sessionId);
-			const [busy, setBusy] = react.useState(false);
+			const [running, setBusy] = react.useState(false);
+			const busy = running || !!state.error || !!state.stale;
 			const [error, setError] = react.useState(null);
 			const [history, setHistory] = react.useState(false);
 			const [init, setInit] = react.useState(null);
@@ -460,9 +491,13 @@ window.__ModuleLoader__.load({
 			const [setupWarning, setSetupWarning] = react.useState(null);
 			const [rows, setRows] = react.useState([]);
 			const view = state.view;
+			const canRun = () => {
+				const current = reader.get(props.sessionId);
+				return enabled && !busy && current?.view?.available && !current.error && !current.stale;
+			};
 			const groups = model.groupLanes(view?.lanes ?? []);
 			const runLine = (line) => {
-				if (busy) return Promise.resolve();
+				if (!canRun()) return Promise.resolve();
 				// Fail closed: an unconstructable command line (null/blank) is
 				// never dispatched — template-string coercion would turn it into
 				// a literal "null" verb and the command layer would answer with
@@ -496,6 +531,7 @@ window.__ModuleLoader__.load({
 				}
 			};
 			const openConfig = () => {
+				if (!canRun()) return;
 				setError(null);
 				Promise.resolve(props.runWorktree("init")).then(
 					(outcome) => {
@@ -511,6 +547,7 @@ window.__ModuleLoader__.load({
 				);
 			};
 			const saveConfig = () => {
+				if (!canRun()) return;
 				const payload = model.configPayload(setup, rows);
 				setBusy(true);
 				Promise.resolve(props.runWorktree(`init write ${payload}`)).then(
@@ -546,7 +583,7 @@ window.__ModuleLoader__.load({
 			if (!view) {
 				children.push(jsx("div", {
 					style: { ...text.meta, textAlign: "center", padding: "18px 12px", color: "var(--dsw-alias-label-tertiary)" },
-					children: state.error ? t("loadFailed") : t("loading"),
+					role: "status", children: state.error ? t("loadFailed") : t("loading"),
 				}, "loading"));
 			} else if (view.available === false) {
 				children.push(jsx("div", {
@@ -573,7 +610,7 @@ window.__ModuleLoader__.load({
 					verifyRow.push(jsx("span", { style: text.meta, children: t("verificationOff") }, "label"));
 				}
 				if (!verification?.enabled || verification?.error) {
-					verifyRow.push(jsx("button", { type: "button", style: ghostStyle, onClick: openConfig, "data-weir-worktree-action": "configure", children: t("configure") }, "configure"));
+					verifyRow.push(jsx("button", { type: "button", style: ghostStyle, disabled: busy, onClick: openConfig, "data-weir-worktree-action": "configure", children: t("configure") }, "configure"));
 				}
 				children.push(jsxs("div", { "data-weir-worktree-repo": "", style: { ...cardStyle, padding: "8px 10px", display: "flex", flexDirection: "column", gap: "4px" }, children: [
 					jsxs("div", { style: { display: "flex", alignItems: "center", gap: "6px", minWidth: 0 }, children: [
@@ -595,7 +632,7 @@ window.__ModuleLoader__.load({
 				// Toolbar: refresh, verification configure, history toggle, spacer, mode toggle.
 				children.push(jsxs("div", { style: { display: "flex", alignItems: "center", gap: "2px", marginTop: "8px" }, children: [
 					jsx("button", { type: "button", style: { ...ghostStyle, padding: "3px 5px" }, onClick: reload, title: t("refresh"), "aria-label": t("refresh"), "data-weir-worktree-action": "refresh", children: jsx(Icon, { name: "refresh", size: 13 }) }, "refresh"),
-					btn("configure", t("configure"), openConfig, ghostStyle, false, t("configure"), "sliders"),
+					btn("configure", t("configure"), openConfig, ghostStyle, busy, t("configure"), "sliders"),
 					groups.history.length ? btn("history", history ? t("hideHistory") : t("showHistory").replace("{n}", String(groups.history.length)), () => setHistory(!history), ghostStyle, false, null, "history") : null,
 					jsx("span", { style: { flex: 1 } }, "spacer"),
 					approveSwitch,
@@ -651,8 +688,12 @@ window.__ModuleLoader__.load({
 					children.push(jsx("div", { style: { ...text.foot, marginTop: "10px" }, "data-weir-worktree-unmanaged": "", children: t("unmanaged").replace("{n}", String(view.unmanaged.length)) }, "unmanaged"));
 				}
 			}
+			if (enabled && (!view?.available && (view || state.error))) {
+				children.push(jsx("button", { type: "button", style: ghostStyle, onClick: reload,
+					"data-weir-worktree-action": "refresh", children: t("refresh") }, "refresh"));
+			}
 			if (error) children.push(jsx("div", { style: { ...calloutStyle(ERROR), marginTop: "8px" }, "data-weir-worktree-error": "", children: error }, "error"));
-			if (state.error && view) children.push(jsxs("div", { style: { ...text.foot, marginTop: "8px", display: "flex", alignItems: "center", gap: "4px", color: WARN }, children: [jsx(Icon, { name: "warn", size: 11 }, "icon"), jsx("span", { children: t("staleData") }, "label")] }, "stale"));
+			if (state.error && view) children.push(jsxs("div", { role: "status", style: { ...text.foot, marginTop: "8px", display: "flex", alignItems: "center", gap: "4px", color: WARN }, children: [jsx(Icon, { name: "warn", size: 11 }, "icon"), jsx("span", { children: t("staleData") }, "label")] }, "stale"));
 			return jsx("div", { "data-weir-worktree-panel": "", style: { padding: "8px 2px", minWidth: 0, maxWidth: "100%", overflowX: "hidden" }, children }, NS_LABEL);
 		}
 		/** U6 — conversation tool cards for lane tools. */

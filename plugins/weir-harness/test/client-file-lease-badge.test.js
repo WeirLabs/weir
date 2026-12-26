@@ -66,3 +66,15 @@ test('reopening refreshes without polling and old generations cannot overwrite a
   render(null, { reader })[0].action(); assert.equal(pending.length, 3)
   stop(); assert.equal(reader.get('s'), undefined)
 })
+
+test('a cold or stale panel cannot seed lease claims for a later live scope', () => {
+  const calls = []
+  const reader = { get: () => undefined, refresh: id => calls.push(id) }
+  expanded = false
+  const cold = render(null, { reader, live: false })
+  cold[0].action()
+  assert.deepEqual(calls, [])
+  assert.match(cold[0].label, /未知/)
+  const live = render(null, { reader })
+  assert.match(live[0].label, /加载/)
+})
