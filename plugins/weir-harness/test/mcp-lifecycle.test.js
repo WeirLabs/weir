@@ -288,3 +288,48 @@ test('retained same-identity mounts keep independent deferLoading facts', async 
   expect(Object.hasOwn(groups.get(newRevision.groupId).config[0].config, 'deferLoading')).toBe(false)
   for (const group of groups.values()) expect(Object.hasOwn(group.config[1].config, 'deferLoading')).toBe(false)
 })
+
+test('absent Loader rows alone do not prove an earlier unconfirmed transport closed', async () => {
+  const fixture = loaderFixture()
+  const mount = createMcpMount({ loader: fixture.loader })
+  await mount.mount(mountedInput(fixture))
+  let closed = false
+  const confirmClosed = () => closed
+  assert.equal((await mount.unmount('docs', {}, { confirmClosed })).status, 'cleanup-unknown')
+  assert.equal(fixture.entries.size, 0)
+  assert.equal((await mount.unmount('docs')).status, 'cleanup-unknown')
+  assert.deepEqual(await mount.sweepResidue(['weir-mcp-docs']), [])
+  await assert.rejects(mount.mount(mountedInput(fixture)), error => error.status === 'cleanup-unknown')
+  closed = true
+  assert.equal((await mount.unmount('docs')).status, 'cleaned')
+  assert.equal((await mount.mount(mountedInput(fixture))).status, 'mounted')
+})
+
+test('a direct cleanup retry joins a timed-out disposal rather than racing its continuation', async () => {
+  const fixture = loaderFixture()
+  const mount = createMcpMount({ loader: fixture.loader, cleanupTimeoutMs: 30 })
+  await mount.mount(mountedInput(fixture))
+  fixture.disposeDelay = deferred()
+  assert.equal((await mount.unmount('docs')).status, 'cleanup-unknown')
+  const retry = mount.unmount('docs')
+  await new Promise(resolve => setImmediate(resolve))
+  fixture.disposeDelay.resolve()
+  assert.equal((await retry).status, 'cleaned')
+  assert.equal(fixture.removed.length, 1)
+  assert.equal(fixture.order.filter(event => event.startsWith('dispose:')).length, 3)
+})
+
+test('recovery cannot take ownership of a foreign row replacing the captured group during disposal', async () => {
+  const fixture = loaderFixture()
+  const mount = createMcpMount({ loader: fixture.loader })
+  const { groupId } = await mount.mount(mountedInput(fixture))
+  fixture.disposeDelay = deferred()
+  const pending = mount.unmount('docs')
+  await new Promise(resolve => setImmediate(resolve))
+  const replacement = fixture.add(groupId, { name: 'unmanaged' })
+  fixture.disposeDelay.resolve()
+  assert.equal((await pending).status, 'cleanup-unknown')
+  assert.equal((await mount.unmount('docs')).status, 'cleanup-unknown')
+  assert.equal(fixture.entries.get(groupId), replacement)
+  assert.equal(replacement.fiber.state, 2)
+})

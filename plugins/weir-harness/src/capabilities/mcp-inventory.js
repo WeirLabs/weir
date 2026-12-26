@@ -71,6 +71,7 @@ export function partitionMcpInventory(rows, mounted, registryServers, options) {
  *   receipts: { mount: Map<string, any>, test: Map<string, any> },
  *   listRows: () => any[],
  *   startErrors: Array<{ identity: string | null, reason: string }>,
+ *   starting?: Set<string>,
  *   discoveryFor: (identity: string, generation: any) => any,
  *   support: () => any,
  *   isResidue: (id: string) => boolean,
@@ -118,9 +119,11 @@ export function createMcpInventoryProjection(dependencies) {
       // their existing mount readback, but never let a different actual group
       // satisfy this manager's strict mount evidence.
       const mountedRecord = ownMount && (facts.length === 0 || ownLoaderFact) ? ownMount : null
-      const isMounted = phase.phase === 'mounted' && phase.generation === entry.generation && mountedRecord?.generation === entry.generation
+      const isMounted = phase.phase === 'mounted' && phase.generation === entry.generation
+        && (phase.incarnation ?? null) === (entry.incarnation ?? null)
+        && mountedRecord?.generation === entry.generation && (mountedRecord.state ?? 'mounted') === 'mounted'
       const holder = holdsReservation(rows, entry.client?.serverName ?? entry.identity)
-      const state = holder ? 'conflict' : isMounted ? 'mounted' : phase.phase === 'saved-degraded' ? 'degraded' : ['cleanup-failed', 'cleanup-unknown'].includes(phase.phase) ? phase.phase : phase.phase === 'replacing' ? 'starting' : 'registered'
+      const state = holder ? 'conflict' : isMounted ? 'mounted' : phase.phase === 'saved-degraded' ? 'degraded' : ['cleanup-failed', 'cleanup-unknown'].includes(phase.phase) ? phase.phase : phase.phase === 'replacing' || dependencies.starting?.has(entry.identity) ? 'starting' : 'registered'
       const discovery = discoveryFor(entry.identity, entry.generation)
       return {
         identity: entry.identity,

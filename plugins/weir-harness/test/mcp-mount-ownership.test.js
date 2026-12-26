@@ -255,3 +255,18 @@ test('a global Host legacy group remains authoritative during scoped allocation'
   assert.equal(host.entries.has(hostOptions.id), true)
   await host.tree.root.remove(hostOptions.id)
 })
+
+test('a second manager sharing the same tree cannot evade an unconfirmed close by allocating a suffix', async () => {
+  const ownership = createMcpMountOwnership()
+  const f = scopedFixture()
+  const first = createMcpMount({ ownership, ephemeralTree: f.ephemeralTree })
+  const next = createMcpMount({ ownership, ephemeralTree: resolveScopedMcpTree(f.tree) })
+  await first.mount(input(f))
+  let closed = false
+  assert.equal((await first.unmount('shared', {}, { confirmClosed: () => closed })).status, 'cleanup-unknown')
+  await assert.rejects(next.mount(input(f)), error => error.status === 'cleanup-unknown')
+  closed = true
+  assert.equal((await first.unmount('shared')).status, 'cleaned')
+  assert.equal((await next.mount(input(f))).status, 'mounted')
+  await next.unmount('shared')
+})
