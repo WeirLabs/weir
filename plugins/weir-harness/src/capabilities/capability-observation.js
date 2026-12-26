@@ -1,19 +1,19 @@
-// Only coalesce callers before sampling any authority or payload. A refresh
-// after sampling can never borrow an earlier observation or its result.
+// A refresh can still accept subscribers until its first lease is validated.
+// Never admit another subscriber once payload sampling has begun.
 const active = new Set()
 
-export function observationRounds(dependencies, unavailable, capture = undefined) {
+export function observationRounds(dependencies, unavailable, capture) {
   const pending = new Map()
   // One stalled sample still leaves a lane for a fresh read. Further calls
   // share one unsampled round until either physical operation finishes.
   function dispatch(key) {
     const next = pending.get(key)
-    if (!next) return
+    if (!next || next.started) return
     const running = [...active].filter(item => item.scope === pending && item.key === key && item.started)
     // One recovery attempt after both original waits expired. Early
     // cancellation alone cannot open it; all stragglers still count in active.
     if (running.length >= 3 || (running.length === 2 && running.some(item => item.deadline > next.admitted))) return
-    pending.delete(key)
+    if (!running.length) pending.delete(key)
     next.start()
   }
   return async function run(id, method, signal, work) {
@@ -21,9 +21,10 @@ export function observationRounds(dependencies, unavailable, capture = undefined
       || signal?.aborted || dependencies.signal?.aborted) throw unavailable()
     const admitted = performance.now()
     const deadline = admitted + 5000
-    const validate = capture?.(id)
+    const admission = capture(id)
     const key = `${method}:${id}`
     let task = method && pending.get(key)
+    if (task?.started && !admission.matches(task.admission)) task = null
     if (!task) {
       if (active.size >= 24 || [...active].filter(item => item.id === id).length >= 8) throw unavailable()
       const subscribers = new Set()
@@ -68,6 +69,7 @@ export function observationRounds(dependencies, unavailable, capture = undefined
       // The projected preset is only known after observation. Compare it to
       // each caller's admission snapshot before touching the payload.
       const authorize = first => {
+        if (pending.get(key) === task) pending.delete(key)
         for (const listener of subscribers) {
           try { listener.validate(first) } catch (error) {
             subscribers.delete(listener)
@@ -87,7 +89,7 @@ export function observationRounds(dependencies, unavailable, capture = undefined
         cleanup()
         if (pending.get(key) === task) {
           pending.delete(key)
-          active.delete(task)
+          if (!task.started) active.delete(task)
         }
         for (const listener of subscribers) {
           if (round.interrupted) listener.resolve(round.interrupted)
@@ -95,7 +97,7 @@ export function observationRounds(dependencies, unavailable, capture = undefined
         }
         subscribers.clear()
       }, { once: true })
-      task = { id, subscribers, controller, scope: pending, key, admitted, deadline, started: false }
+      task = { id, subscribers, controller, scope: pending, key, admission, admitted, deadline, started: false }
       active.add(task)
       task.start = async () => {
         task.started = true
@@ -108,6 +110,7 @@ export function observationRounds(dependencies, unavailable, capture = undefined
           for (const listener of subscribers) listener.reject(cause)
         } finally {
           cleanup()
+          if (pending.get(key) === task) pending.delete(key)
           if (draining.size) await Promise.allSettled(draining)
           active.delete(task)
           if (method) dispatch(key)
@@ -127,7 +130,7 @@ export function observationRounds(dependencies, unavailable, capture = undefined
       oldest.reject(unavailable())
     }
     const listener = Promise.withResolvers()
-    listener.validate = validate
+    listener.validate = admission.validate
     subscribers.add(listener)
     const cancel = () => {
       if (!subscribers.has(listener)) return

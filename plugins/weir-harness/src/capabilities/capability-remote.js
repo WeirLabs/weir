@@ -204,12 +204,15 @@ function ownerRounds(dependencies, bridgeFor) {
         } catch { /* An unconfirmed revision cannot later become eligible. */ }
       }
     }
-    return first => {
+    const matches = other => agent === other.agent && candidates.size === other.candidates.size
+      && [...candidates].every(([feed, profile]) => other.candidates.has(feed) && sameProfile(profile, other.candidates.get(feed)))
+    const validate = first => {
       const { feed, owner } = first
       if (!candidates.has(feed) || !sameMutationOwner(first, { agent, feed, owner, profile: candidates.get(feed) })) {
         throw new CapabilityReadError('owner-changed', 'Capability owner changed since admission')
       }
     }
+    return { agent, candidates, matches, validate }
   })
 }
 
@@ -298,13 +301,15 @@ export const CAPABILITY_MUTATION_SERVICE_KEY = 'weirCapabilityMutationReceiver'
 export const CAPABILITY_MUTATION_NAMESPACE = 'weirCapabilityMutations'
 export const CAPABILITY_MUTATION_METHODS = ['mutate', 'batch', 'skillPathAdd', 'skillPathRemove']
 
+function sameProfile(a, b) {
+  return a === b || Boolean(a && b && typeof a === 'object' && typeof b === 'object' && a.home === b.home && a.name === b.name)
+}
 export function sameMutationOwner(first, second) {
-  const profile = value => value && typeof value === 'object' ? JSON.stringify([value.home, value.name]) : value
   return first.owner.presetId === second.owner.presetId
     && first.owner.cwd === second.owner.cwd
     && first.feed === second.feed
     && first.agent === second.agent
-    && profile(first.profile) === profile(second.profile)
+    && sameProfile(first.profile, second.profile)
 }
 
 /** Call every accepting-process provider for exactly one changed Profile. */

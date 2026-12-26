@@ -106,6 +106,31 @@ test('one burst shares two independent observations; cancelling a subscriber doe
   assert.ok(settled.some(r => r.status === 'rejected' && r.reason.code === 'channel-unavailable'))
 })
 
+for (const cancelled of [0, 1]) {
+  test(`three staggered reads use at most one refresh when caller ${cancelled + 1} cancels`, async t => {
+    t.after(feedCapabilityReadBridge({ readPresetId: 'weir' }))
+    const gate = Promise.withResolvers()
+    const callers = Array.from({ length: 3 }, () => new AbortController())
+    let observations = 0, releases = 0
+    const service = createCapabilityReadService({ async observeSession(id) {
+      observations++
+      await gate.promise
+      return lease(id, () => releases++)
+    } })
+    const reads = []
+    for (const caller of callers) {
+      reads.push(service.conditions('a', caller.signal).catch(error => error))
+      await turn()
+    }
+    callers[cancelled].abort()
+    gate.resolve()
+    const results = await Promise.all(reads)
+    assert.equal(results[cancelled].code, 'channel-unavailable')
+    for (const [i, result] of results.entries()) if (i !== cancelled) assert.ok(!(result instanceof Error))
+    assert.ok(observations <= 4, `started ${observations} observations`)
+    assert.equal(releases, observations)
+  })
+}
 for (const change of ['Agent', 'Profile', 'feed']) {
   test(`queued refresh cannot cross ${change} replacement with the same session ID`, async t => {
     let agent = { id: 'a' }
