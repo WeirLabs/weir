@@ -3,6 +3,7 @@
 // /api/weir-worktree/view and /api/weir-worktree/diff must answer from the
 // persisted log (a sessionQuery observation driving a pseudo session) instead
 // of requiring a live session — while the live path stays byte-identical.
+import { Readable } from 'node:stream'
 import { describe, expect, it } from './helpers.js'
 import { apply } from '../src/worktree/index.js'
 import { WORKTREE_PROJECTION_KEY } from '../src/worktree/projection.js'
@@ -18,8 +19,8 @@ const gitStub = {
       ? { code: 0, stdout: 'git version 2.43.0\n', stderr: '' }
       : { code: 128, stdout: '', stderr: 'fatal: not a git repository' }
     return {
-      stdout: { on: (event, push) => { if (event === 'data' && payload.stdout) push(Buffer.from(payload.stdout)) } },
-      stderr: { on: (event, push) => { if (event === 'data' && payload.stderr) push(Buffer.from(payload.stderr)) } },
+      stdout: Readable.from(Buffer.from(payload.stdout)),
+      stderr: Readable.from(Buffer.from(payload.stderr)),
       done: Promise.resolve({ exitCode: payload.code }),
       terminate: () => {},
     }

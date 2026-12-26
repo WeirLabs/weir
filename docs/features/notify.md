@@ -117,9 +117,10 @@
 
 > 历史：最初的实现经 `osascript` 发出，macOS 把它算到「脚本编辑器」，而它在系统通知偏好里只有一条没有授权值的记录、**不会出现在「系统设置 → 通知」的应用列表里**，无从授权，通知很可能被静默丢弃。改为页面网页通知后，来源与授权都落在 DSH 自己身上；`osascript` 只作兜底，不再需要用户管理它。
 
-- **显示条件**：以**宿主**平台为准（不看浏览器所在平台）。设置页挂载时向宿主探测一次，宿主为 macOS 才渲染入口；探测失败或非 macOS 一律不显示。
+- **显示条件**：以宿主平台为准，不看浏览器所在平台。读取时在设置行提示「检测中…」，失败可点「重新检测」；确认不支持的平台不显示入口。重查只读权限，不发送通知、不修改系统设置。
 - **检测**：宿主经 `osascript -l JavaScript` 的 `CFPreferencesCopyAppValue` 只读读取 `com.apple.ncprefs`，取 `com.deepseek.dsh` 的 `auth`/`flags`（约 0.1 秒，无需额外权限）。三态判定：`auth` 含弹出提醒位（4）→ **已允许**；`auth` 明确为 0 或不含该位 → **未允许**；没有该发送方记录、`auth` 缺失（沿用系统默认）、读取失败 → **无法判定**，并给出具体原因。不依据 `flags` 样式位提升为已允许——实测它与 `auth` 不同步。该偏好格式未公开，面板明示「仅供参考」。同时显示页面自己的 `Notification.permission`（已允许 / 已禁止 / 尚未询问）；已禁止时说明页面无法再次询问，引导去系统设置手动开启。
 - **引导流程**：一次只突出一个主动作。未允许/无法判定时：「发送测试通知」（在这次点击里先请求页面权限——浏览器只在用户手势里弹授权提示——再经**真实投递路径**发出，所见即所得；首次可触发授权）→「打开系统通知设置」（打开 `x-apple.systempreferences:com.apple.Notifications-Settings.extension`，提示在列表中找到「DeepSeek Harness」、打开「允许通知」并选「横幅」或「提醒」）→ 等待。打开设置后每 2 秒自动重新检测，最长 3 分钟；检测到已允许即停止轮询并请你再发一条测试通知，最后由你确认「看到了/没看到」。选「没看到」会提示检查专注模式/勿扰、提醒样式、以及窗口在前台时的设置，并可重来。系统设置里的开关始终由你亲手打开，**不会尝试代点**。测试通知用 `foreground: 'always'`，因为你此刻正看着设置页。
+- **取消与结果不明**：检测等候最多 10 秒。若已关闭面板，迟到的授权回复不会再触发尚未发出的测试。已交付的测试不等于已显示；动作失联时面板提示重新检测，不自动重投。
 - **端点**：`POST /api/weir-notify/permissions/status`（任意平台可调，返回 `supported`）与 `POST /api/weir-notify/permissions/action`（仅 macOS；白名单 `test` / `open-settings`，无参数，未知动作与非 macOS 一律拒绝且不执行命令）。`test` 走 `sendTest`（即真实通道），不自带命令；`open-settings` 用绝对路径 `/usr/bin/open`，读取用 `/usr/bin/osascript`（GUI 进程 PATH 最小化，S21）。端点由 `weir-notify` 行经 `ctx.inject(['connection'])` 接线（S19/S20），不新增包子路径，所以**无需重启**，重新应用 bundle 即可。
 - **模块**：宿主 `src/notify/permissions.js`（判定、读取、动作）与 `permissions-admin.js`（端点接线）；浏览器 `lib/client.notify-permissions.js`（面板，带错误边界）与 `lib/client.notify-web.js`（投递引擎）。面板用官方 `Modal` 与 `Button`，Escape、遮罩点击与焦点还原由其内建。投递引擎由入口 `apply` 启动、**不依赖设置页是否打开**。
 - **探针的结论已并入主流程**：早先面板里有个独立的「以 DeepSeek Harness 名义发送（测试）」实验区块，用来验证网页通知能否以 DSH 名义弹出；实测通过后已删除，其发送能力成为真实投递路径，面板的「发送测试通知」直接走它。
@@ -159,7 +160,7 @@
   - 接线：结算窗口与撤销（`agent/status`、新回合）、最短时长、子会话/用户中止静默、审批合并与归属顶层、提问/计划即时、`worktree/question` 即时投递与裁剪、无效载荷降级、`onAttention` 关闭即静默、重放保护、设置覆盖层实时生效与非法值回退、dispose（四个监听器全部注销）、监听器内异常不外溢。
 - Worktree 侧：`test/worktree-ask-notify.test.js`（ask 漏斗的 side-emit：`merge`/`abandon` 白名单 emit 携带会话与问题、`cleanup` 与未知 id 及空问题列表静默、缺 `userQuestions` 服务拒 `NO_PROVIDER` 且不 emit、emit 抛错只告警不打断 ask）。
 - 设置：`test/client-settings-page.test.js` 与 `test/settings-fields.test.js` 钉住 `FIELDS` ↔ patch 行 ↔ 设置页字段集对拍。
-- 权限面板：`test/notify-permissions.test.js`（判定矩阵、探测输出解析、固定白名单命令、端点形状/拒绝/幂等 disposer、非 macOS 不执行命令）；`test/client-notify-permissions.test.js`（非 macOS 与探测失败不渲染、打开即检测、三态下的单一主动作、动作负载、轮询间隔/授权后停止/关闭停止/3 分钟上限、错误态含手动路径、错误边界、两份字典与 chunk 源码的键对拍）；`test/client.test.js`、`test/client-settings-page.test.js` 同步 chunk 清单与行数。
+- 权限面板：`test/notify-permissions.test.js` 覆盖权限判定、探测输出、固定白名单、端点拒绝与注销；`test/client-notify-permissions.test.js` 覆盖不支持的平台、局部重查、三态引导、关闭时取消、动作失联、轮询截止、手动路径和双语提示。`test/client.test.js`、`test/client-settings-page.test.js` 核对分块和设置行。这些测试不操作真实系统权限。
 - 投递路由：`test/notify-web-channel.test.js`（同文件含 `tagFor` 用例：同会话同类型相同、不同会话/类型不同、特殊字符安全；通道用例：无页面直接兜底、多拉取者互斥、终态与兜底结果矩阵、确认超时、迟到 ack、`pending` 只告警一次且不兜底、`shown` 不告警、取走后断开、dispose）、`test/notify.test.js` 的路由用例（`usesPageDelivery` 平台表、`apply` 按平台注册端点（win32 只有两个权限端点、darwin 四个）、经通道发出带 tag/renotify/foreground、子会话归属顶层、前台设置即时生效与非法值回退）、`test/client-notify-web.test.js`（前台抑制与始终通知、tag 先关后开、权限请求、六种结果码、退避与上限、ack 失败不卡轮询、stop 关闭并中止）、`test/client.test.js`（入口 apply 启动与 dispose 停止、chunk 加载失败无害）。
 - Windows 品牌化：`plugins/weir-harness/test/notify-windows-branding.test.js`（22 字节 PNG-in-ICO 二进制头、超过 256px 拒绝、`\\?\` 剥离与 `file:///` 编码、安装目录图标探测与缺失降级）及 `test/notify.test.js`（HKCU AUMID 注册脚本、XML `appLogoOverride`/归属行、转义安全、首次 `0x80070490` 容错、自定义 AUMID 失败自动降级与单次告警、Weir 编排周期通知与无唤醒兜底全矩阵）。
 - 集成测试：`plugins/weir-test-harness` 的 `notify-orchestration`（真实后台委派跨越 `settleMs` 期间零提前通知 + 真实聚合器观测 `waiting_children` + 子代理结算唤醒主代理汇总后恰好送达 1 条含编排总耗时与 `1 subagent` 的完成通知）与 `notify-worktree`（真实 `worktree_land` 合并批准卡片触发 `worktree/question` 投递；收尾卡片保持静默；win32 跳过 PATH-stub 断言）。桌面冒烟（重启后触发一次审批/提问/长任务）与 Windows 品牌化 Toast 实机弹窗登记为人工验收项。

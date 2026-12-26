@@ -14,14 +14,16 @@ import { spawnArgv } from '../src/process/index.js'
 const resolvedAs = (command) => `/resolved/${command}`
 
 /** True when the spec's argv is exactly what the shipped launch shape produces. */
-const launched = (spec, executable, args) => JSON.stringify(spec.argv) === JSON.stringify(spawnArgv(executable, args))
+const launched = async (spec, executable, args) => JSON.stringify(spec.argv) === JSON.stringify(await spawnArgv(executable, args))
 
 function fakeSubprocess({ present = ['npm'], versions = {} } = {}) {
-  const spawns = []
+  const spawns = [], launches = []
+  let next = 0
+  function launch(index) { return launches[index] ??= Promise.withResolvers() }
   return {
-    spawns,
+    spawns, started: launch(0).promise, next: () => launch(next++).promise,
     resolveExecutable: async (command) => {
-      if (!present.includes(command)) throw new Error(`${command} not found`)
+      if (!present.includes(command)) throw Object.assign(new Error(`${command} not found`), { code: 'SUBPROCESS_EXECUTABLE_NOT_FOUND' })
       return resolvedAs(command)
     },
     spawn(spec) {
@@ -54,6 +56,7 @@ function fakeSubprocess({ present = ['npm'], versions = {} } = {}) {
           resolveDone({ exitCode })
         },
       }
+      launch(spawns.length).resolve()
       spawns.push(handle)
       return handle
     },
@@ -82,7 +85,7 @@ it('aborting an installation terminates its child and stops collecting output', 
   const endpoints = [], subprocess = fakeSubprocess(), controller = new AbortController()
   const off = apply({ connection: { fetch: { register: route => endpoints.push(route) } }, subprocess }, { dirs: [] })
   const response = endpoints[1].fetch(new Request(fakeRequest({ family: 'typescript' }), { signal: controller.signal }))
-  await new Promise(resolve => setImmediate(resolve))
+  await subprocess.started
   controller.abort()
   expect((await response).ok).toBe(false)
   expect(subprocess.spawns[0].terminated).toBe(1)
@@ -94,7 +97,7 @@ it('oversized installer output cannot yield successful HTTP results', async () =
   const endpoints = [], subprocess = fakeSubprocess()
   const off = apply({ connection: { fetch: { register: route => endpoints.push(route) } }, subprocess }, { dirs: [] })
   const response = endpoints[1].fetch(fakeRequest({ family: 'typescript' }))
-  await new Promise(resolve => setImmediate(resolve))
+  await subprocess.started
   subprocess.spawns[0].finish(0, ['x'.repeat(512 * 1024)])
   expect((await response).ok).toBe(false)
   expect(subprocess.spawns[0].terminated).toBe(1)
@@ -104,7 +107,7 @@ it('oversized installer output cannot yield successful HTTP results', async () =
 it('an installer exit still collects both pipe tails through EOF', async () => {
   const subprocess = fakeSubprocess()
   const pending = runInstall(DEFAULT_SERVERS, subprocess, 'typescript', 5000, [])
-  await new Promise(resolve => setImmediate(resolve))
+  await subprocess.started
   const child = subprocess.spawns[0]
   child.exit()
   await new Promise(resolve => setImmediate(resolve))
@@ -121,7 +124,7 @@ for (const mode of ['premature close', 'late error', 'late overflow']) {
       { dirs: [], installTimeoutMs: 300 })
     try {
       const response = endpoints[1].fetch(fakeRequest({ family: 'typescript' }))
-      await new Promise(resolve => setImmediate(resolve))
+      await subprocess.started
       const child = subprocess.spawns[0]
       child.stdout.end('partial')
       child.exit()
@@ -156,7 +159,7 @@ for (const mode of ['cancel', 'timeout', 'overflow', 'pipe failure']) {
     const off = apply({ connection: { fetch: { register: route => endpoints.push(route) } }, subprocess },
       { dirs: [], installTimeoutMs: mode === 'timeout' ? 30 : 5000 })
     const response = endpoints[1].fetch(new Request(fakeRequest({ family: 'typescript' }), { signal: controller.signal }))
-    await new Promise(resolve => setImmediate(resolve))
+    await subprocess.started
     const child = subprocess.spawns[0]
     let stops = 0
     child.terminate = () => { stops++ }
@@ -204,18 +207,22 @@ describe('lsp admin pure logic', () => {
   it('probeVersion returns the first plausible output line and null on garbage', async () => {
     const subprocess = fakeSubprocess()
     const pending = probeVersion(subprocess, '/resolved/npm', ['--version'])
+    await subprocess.next()
     subprocess.spawns[0].finish(0, ['10.2.3', 'extra'])
     expect(await pending).toBe('10.2.3')
     const empty = probeVersion(subprocess, '/resolved/npm', ['--version'])
+    await subprocess.next()
     subprocess.spawns[1].finish(0, [])
     expect(await empty).toBe(null)
     // stack traces from servers without --version support are not versions
     const garbage = probeVersion(subprocess, '/resolved/npm', ['--version'])
+    await subprocess.next()
     subprocess.spawns[2].stderr.write('/Users/x/.npm-global/lib/node_modules/vscode-langservers-extracted/node_modules/vscode-languageserver/lib/node/main.js:214\n')
     subprocess.spawns[2].finish(0, ['  throw new Error(\'Connection input stream is not set\')'])
     expect(await garbage).toBe(null)
     // gopls-style module paths with a version are still accepted
     const gopls = probeVersion(subprocess, '/resolved/gopls', ['version'])
+    await subprocess.next()
     subprocess.spawns[3].finish(0, ['golang.org/x/tools/gopls v0.16.2'])
     expect(await gopls).toBe('golang.org/x/tools/gopls v0.16.2')
     // empty versionArgs skip the probe entirely
@@ -257,10 +264,10 @@ describe('lsp admin pure logic', () => {
   it('runs the win32 install spec through the launch shape', async () => {
     const subprocess = fakeSubprocess({ present: ['winget'] })
     const pending = runInstall(DEFAULT_SERVERS, subprocess, 'cpp', 5_000, [], 'win32')
-    await new Promise((resolve) => setImmediate(resolve))
+    await subprocess.started
     const handle = subprocess.spawns[0]
     const installArgs = ['install', '--id', 'LLVM.LLVM', '-e', '--accept-source-agreements', '--accept-package-agreements']
-    expect(launched(handle.spec, resolvedAs('winget'), installArgs)).toBe(true)
+    expect(await launched(handle.spec, resolvedAs('winget'), installArgs)).toBe(true)
     handle.finish(0, ['Successfully installed LLVM'])
     const result = await pending
     expect(result.exitCode).toBe(0)
@@ -271,19 +278,19 @@ describe('lsp admin pure logic', () => {
   it('runInstall captures output and normalizes the exit code', async () => {
     const subprocess = fakeSubprocess({ present: ['npm'] })
     const pending = runInstall(DEFAULT_SERVERS, subprocess, 'typescript', 5_000, [])
-    await new Promise((resolve) => setImmediate(resolve))
+    await subprocess.started
     const handle = subprocess.spawns[0]
     // npm installs pin a user-writable prefix (root-owned /usr/local → EACCES)
     const installer = resolvedAs('npm')
     const installArgs = ['--prefix', npmGlobalPrefix(), 'install', '-g', 'typescript-language-server', 'typescript']
     // the installer goes through the shipped launch shape (on win32 that means
     // the resolved .cmd is unwrapped or wrapped — never handed to CreateProcess raw)
-    expect(launched(handle.spec, installer, installArgs)).toBe(true)
+    expect(await launched(handle.spec, installer, installArgs)).toBe(true)
     expect(handle.spec.argv).toContain('--prefix')
     expect(handle.spec.argv).toContain(npmGlobalPrefix())
     expect(handle.spec.argv.slice(-4)).toEqual(['install', '-g', 'typescript-language-server', 'typescript'])
     // the child env carries the augmented PATH so `env node` scripts resolve
-    expect(handle.spec.env.PATH).toBe(augmentedPath())
+    expect(handle.spec.env.PATH).toBe(await augmentedPath())
     handle.stderr.write('warning line\n')
     handle.finish(0, ['added 2 packages'])
     const result = await pending
@@ -342,7 +349,7 @@ describe('lsp admin plugin', () => {
 
     // install endpoint: valid family runs and reports output
     const pending = endpoints[1].fetch(fakeRequest({ family: 'typescript' }))
-    await new Promise((resolve) => setImmediate(resolve))
+    await subprocess.started
     subprocess.spawns[0].finish(0, ['done'])
     const installResponse = await pending
     const installBody = JSON.parse(await installResponse.text())
@@ -375,7 +382,7 @@ describe('lsp admin plugin', () => {
 
     // installing the custom family runs its own install spec
     const installPending = endpoints[1].fetch(fakeRequest({ family: 'zig' }))
-    await new Promise((resolve) => setImmediate(resolve))
+    await subprocess.started
     subprocess.spawns[0].finish(0, ['zls added'])
     const installBody = JSON.parse(await (await installPending).text())
     expect(installBody.ok).toBe(true)
@@ -422,4 +429,39 @@ describe('wireLspAdmin', () => {
     expect(typeof dispose).toBe('function')
     dispose() // no throw
   })
+})
+
+it('a plausible line from a failed version command is not a version', async () => {
+  const subprocess = fakeSubprocess()
+  const pending = probeVersion(subprocess, '/mock/server')
+  await subprocess.started
+  subprocess.spawns[0].finish(1, ['v1.2.3'])
+  expect(await pending).toBe(null)
+})
+
+it('installer discovery cannot spend the launch deadline then still start', async () => {
+  const subprocess = fakeSubprocess()
+  subprocess.resolveExecutable = async () => {
+    await new Promise(resolve => setTimeout(resolve, 100))
+    return '/late/npm'
+  }
+  await augmentedPath()
+  const guard = setTimeout(() => {}, 500)
+  try {
+    const result = await runInstall(DEFAULT_SERVERS, subprocess, 'typescript', 30, [])
+    expect(result.timedOut).toBe(true)
+    await new Promise(resolve => setTimeout(resolve, 120))
+    expect(subprocess.spawns).toHaveLength(0)
+  } finally { clearTimeout(guard) }
+})
+
+it('status cannot publish a missing server from a late executable check', async () => {
+  const subprocess = fakeSubprocess()
+  subprocess.resolveExecutable = async () => {
+    await new Promise(resolve => setTimeout(resolve, 90))
+    return undefined
+  }
+  await expect(async () => lspStatusFor({ sample: { command: 'sample' } }, subprocess, {
+    dirs: [], timeoutMs: 30,
+  })).rejects.toThrow(/timed out/)
 })

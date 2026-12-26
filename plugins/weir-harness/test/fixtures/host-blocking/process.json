@@ -1,9 +1,1 @@
-[
-  "src/process/index.js extraBinDirectories fs.readdirSync readdirSync ( nvmBase )",
-  "src/process/index.js isExecutableFile fs.accessSync accessSync ( path , constants . X_OK )",
-  "src/process/index.js isExecutableFile fs.statSync statSync ( path )",
-  "src/process/index.js npmGlobalPrefix fs.mkdirSync mkdirSync ( prefix , { recursive : true } )",
-  "src/process/index.js resolveExecutable fs.existsSync existsSync ( dir )",
-  "src/process/index.js spawnArgv fs.readFileSync readFileSync ( command , 'utf8' )",
-  "src/process/index.js spawnArgv fs.statSync statSync ( path )"
-]
+[]

@@ -9,7 +9,7 @@ import { WORKTREE_CODES, WorktreeError } from './errors.js'
 import { gitAtLeast, parseGitVersion, parseMergeTree, parseStatus, parseWorktreeList } from './rules.js'
 
 /**
- * @typedef {(argv: string[], options: { cwd: string, timeoutMs?: number }) => Promise<{ code: number, stdout: string, stderr: string }>} GitRun
+ * @typedef {(argv: string[], options: { cwd: string, timeoutMs?: number }) => Promise<{ code: number, stdout: string, stderr: string, timedOut?: boolean, truncated?: boolean, exited?: boolean, aborted?: boolean, signal?: string|null, complete?: boolean }>} GitRun
  */
 
 // Parse only Git's C-locale discovery miss. "not a git repository: <path>"
@@ -20,7 +20,8 @@ const NOT_IN_WORKTREE = /^fatal: not a git repository(?: \(or any of the parent 
 function probeFailure(operation, { code, stderr }) {
   // A probe can surface config values or private paths in stderr. Classify
   // the cause, but never copy the raw diagnostic to the panel or tool.
-  const detail = code === 0 ? 'invalid or incomplete output'
+  const detail = code === 125 ? 'interrupted; outcome unknown'
+    : code === 0 ? 'invalid or incomplete output'
     : code === 124 ? 'timed out'
     : code === 127 ? 'could not launch the Git executable'
     : /dubious ownership/i.test(stderr) ? 'repository ownership check failed'
@@ -28,27 +29,52 @@ function probeFailure(operation, { code, stderr }) {
     : /missing config (?:key|value)|command-line config|bad config|GIT_CONFIG_/i.test(stderr) ? 'invalid Git configuration'
     : `exit ${code}`
   return new WorktreeError(WORKTREE_CODES.GIT_FAILED, `git ${operation}: ${detail}`, {
-    next: { hint: 'Check Git configuration and repository access, then retry.' },
+    next: { hint: [124, 125].includes(code) ? 'Check actual repository state before any further action.' : 'Check Git configuration and repository access, then retry.' },
   })
+}
+
+const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
+function requireRecord(operation, valid) {
+  if (!valid) throw probeFailure(operation, { code: 0, stderr: '' })
+}
+
+function counts(text, length) {
+  const fields = text.split(/\s+/)
+  requireRecord('rev-list', fields.length === length && fields.every(field => /^\d+$/.test(field) && Number.isSafeInteger(Number(field))))
+  return fields.map(Number)
 }
 
 /** @param {GitRun} run */
 export function createGit(run) {
   /** @param {string} cwd @param {string[]} args @param {{ ok?: number[], timeoutMs?: number }} [options] */
   async function git(cwd, args, options = {}) {
-    const result = await run(['git', ...args], { cwd, timeoutMs: options.timeoutMs })
+    const result = await probe(cwd, args, options.timeoutMs)
     const ok = options.ok ?? [0]
     if (!ok.includes(result.code)) {
-      throw new WorktreeError(WORKTREE_CODES.GIT_FAILED, `git ${args.join(' ')} exited ${result.code}: ${(result.stderr || result.stdout).trim().split('\n').slice(-3).join(' | ')}`)
+      throw probeFailure(args[0], result)
     }
     return result
   }
   const out = (/** @type {{ stdout: string }} */ result) => result.stdout.trim()
 
-  /** @param {string} cwd @param {string[]} args */
-  async function probe(cwd, args) {
-    try { return await run(['git', ...args], { cwd }) }
+  /** @param {string} cwd @param {string[]} args @param {number} [timeoutMs] */
+  async function probe(cwd, args, timeoutMs = undefined) {
+    let result
+    try { result = await run(['git', ...args], { cwd, timeoutMs }) }
     catch { throw probeFailure(args[0], { code: 127, stderr: '' }) }
+    if (result?.timedOut || result?.code === 124) throw probeFailure(args[0], { code: 124, stderr: '' })
+    if (result?.code === 125 || result?.exited === false && result.code !== 127) throw probeFailure(args[0], { code: 125, stderr: '' })
+    if (result?.code === 127) throw probeFailure(args[0], result)
+    if (!Number.isInteger(result?.code) || result.code < 0 || result.truncated ||
+        result.signal || result.aborted || result.complete === false ||
+        typeof result.stdout !== 'string' || typeof result.stderr !== 'string') {
+      throw probeFailure(args[0], { code: 0, stderr: '' })
+    }
+    // Git can skip unreadable directories with exit 0. A warning is not a
+    // clean status, including the raw -z delivery check.
+    const operation = args[0] === '-C' ? args[2] : args[0] === '--no-optional-locks' ? args[3] : args[0]
+    if (operation === 'status' && result.stderr) throw probeFailure('status', result)
+    return result
   }
 
   /** @param {string} cwd */
@@ -56,7 +82,24 @@ export function createGit(run) {
     const result = await probe(cwd, ['worktree', 'list', '--porcelain'])
     const entries = result.code === 0 ? parseWorktreeList(result.stdout) : []
     if (!entries.length || entries.some(row => !isAbsolute(row.path))) throw probeFailure('worktree list', result)
+    const blocks = result.stdout.replace(/\r\n/g, '\n').split('\n\n')
+    requireRecord('worktree list', blocks.pop() === '' && blocks.length === entries.length && blocks.every(block => {
+      const [path, head, branch, ...notes] = block.split('\n')
+      return path.startsWith('worktree ') && (head === 'bare' && !branch ||
+        head?.startsWith('HEAD ') && objectId.test(head.slice(5)) && (branch === 'detached' || /^branch refs\/heads\/.+$/.test(branch)) &&
+        notes.every(note => /^(locked|prunable)( |$)/.test(note)))
+    }))
     return entries
+  }
+
+  async function statusRows(cwd, args) {
+    const result = await probe(cwd, args)
+    const { stdout } = result
+    if (result.code !== 0 || (stdout && (!stdout.endsWith('\n') ||
+      stdout.replace(/\r?\n$/, '').split(/\r?\n/).some(line => !/^(?:\?\?|[ MADRCUT]{2}) .+$/u.test(line) || line.startsWith('  '))))) {
+      throw probeFailure('status', result)
+    }
+    return parseStatus(stdout)
   }
 
   return {
@@ -89,12 +132,13 @@ export function createGit(run) {
     },
     /** @param {string} cwd @param {string} [rev] */
     async revParse(cwd, rev = 'HEAD') {
-      return out(await git(cwd, ['rev-parse', '--verify', '--quiet', rev]))
+      const id = out(await git(cwd, ['rev-parse', '--verify', '--quiet', rev]))
+      requireRecord('rev-parse', objectId.test(id))
+      return id
     },
     /** @param {string} cwd */
     async tree(cwd) {
-      const result = await run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD^{tree}'], { cwd })
-      return result.code === 0 ? result.stdout.trim() : null
+      return this.revParse(cwd, 'HEAD^{tree}')
     },
     /** @param {string} cwd @param {string} branch */
     async branchExists(cwd, branch) {
@@ -114,55 +158,40 @@ export function createGit(run) {
      * @param {string} cwd @param {string} path @param {{ force?: boolean }} [options]
      */
     async worktreeRemove(cwd, path, options = {}) {
-      const result = await run(['git', 'worktree', 'remove', ...(options.force === true ? ['--force'] : []), path], { cwd })
-      if (result.code !== 0) throw new WorktreeError(WORKTREE_CODES.REMOVE_BLOCKED, `git worktree remove ${path}: ${(result.stderr || result.stdout).trim()}`)
-      await run(['git', 'worktree', 'prune'], { cwd })
+      const result = await probe(cwd, ['worktree', 'remove', ...(options.force === true ? ['--force'] : []), path])
+      if (result.code !== 0) throw new WorktreeError(WORKTREE_CODES.REMOVE_BLOCKED, `git worktree remove exited ${result.code}`)
+      await git(cwd, ['worktree', 'prune'])
     },
     /**
      * Read-only dirty probe of a lane worktree: bounded `git status --porcelain`
      * counts (untracked = `??` entries, modified = any other entry; ignored
-     * files are not listed and never counted). NEVER throws — a missing or
-     * non-git directory, a non-zero exit, or malformed output all read as clean.
-     * @param {string} lanePath @returns {Promise<{ modified: number, untracked: number }>}
+     * files are not listed). Failure never proves cleanliness.
+     * @param {string} lanePath
      */
     async dirtyCounts(lanePath) {
-      const clean = { modified: 0, untracked: 0 }
-      let result
-      try {
-        result = await run(['git', '-C', lanePath, 'status', '--porcelain'], { cwd: lanePath })
-      } catch {
-        return clean
-      }
-      if (result.code !== 0) return clean
-      let modified = 0
-      let untracked = 0
-      for (const line of result.stdout.split(/\r?\n/)) {
-        if (line === '') continue
-        // Porcelain v1: two status columns, a space, then the path. Anything
-        // else is malformed output — the whole probe reads as clean.
-        if (!/^.{2} /u.test(line)) return clean
-        if (line.startsWith('??')) untracked += 1
-        else modified += 1
-      }
-      return { modified, untracked }
+      const rows = await statusRows(lanePath, ['-C', lanePath, 'status', '--porcelain'])
+      const untracked = rows.filter(row => row.untracked).length
+      return { modified: rows.length - untracked, untracked }
     },
     /** @param {string} cwd */
     async status(cwd) {
-      return parseStatus((await git(cwd, ['status', '--porcelain', '--untracked-files=all'])).stdout)
+      return statusRows(cwd, ['status', '--porcelain', '--untracked-files=all'])
     },
     /** @param {string} cwd */
     async indexEmpty(cwd) {
-      const result = await run(['git', 'diff', '--cached', '--quiet'], { cwd })
+      const result = await git(cwd, ['diff', '--cached', '--quiet'], { ok: [0, 1] })
       return result.code === 0
     },
     /** Commits on `branch` not on `base` (ahead) and the reverse (behind). @param {string} cwd @param {string} base @param {string} branch */
     async aheadBehind(cwd, base, branch) {
-      const [behind, ahead] = out(await git(cwd, ['rev-list', '--left-right', '--count', `${base}...${branch}`])).split(/\s+/).map(Number)
-      return { ahead: ahead || 0, behind: behind || 0 }
+      const [behind, ahead] = counts(out(await git(cwd, ['rev-list', '--left-right', '--count', `${base}...${branch}`])), 2)
+      return { ahead, behind }
     },
     /** @param {string} cwd @param {string} base @param {string} branch */
     async changedFiles(cwd, base, branch) {
-      return out(await git(cwd, ['diff', '--name-only', `${base}...${branch}`])).split(/\r?\n/).filter(Boolean)
+      const text = (await git(cwd, ['diff', '--name-only', `${base}...${branch}`])).stdout
+      requireRecord('diff', !text || text.endsWith('\n'))
+      return text.split(/\r?\n/).filter(Boolean)
     },
     /** @param {string} cwd @param {string} base @param {string} branch */
     async diffStat(cwd, base, branch) {
@@ -189,23 +218,27 @@ export function createGit(run) {
     /** Unified diff for presentation (bounded). @param {string} cwd @param {string} base @param {string} branch */
     async diff(cwd, base, branch, maxBytes = 200_000) {
       const text = (await git(cwd, ['diff', '--no-color', `${base}...${branch}`])).stdout
-      return text.length > maxBytes ? `${text.slice(0, maxBytes)}\n… (diff truncated)` : text
+      if (Buffer.byteLength(text) <= maxBytes) return text
+      const bytes = Buffer.from(text.slice(0, maxBytes))
+      const prefix = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes.subarray(0, maxBytes), { stream: true })
+      return `${prefix}\n… (diff truncated)`
     },
     /** Side-effect-free conflict precheck. @param {string} cwd @param {string} base @param {string} branch */
     async mergeTreeCheck(cwd, base, branch) {
       const result = await git(cwd, ['merge-tree', '--write-tree', '--name-only', base, branch], { ok: [0, 1] })
+      requireRecord('merge-tree', objectId.test(result.stdout.split(/\r?\n/, 1)[0]))
       return parseMergeTree(result.code, result.stdout)
     },
     /**
-     * `--no-ff` merge into the CURRENT branch of `cwd`; a failed merge is
-     * aborted so the main worktree is left as it was.
+     * `--no-ff` merge into the CURRENT branch of `cwd`; only a confirmed conflict
+     * exit may initiate abort. Never infer rollback after interruption.
      * @param {string} cwd @param {string} branch @param {string} message
      */
     async mergeNoFf(cwd, branch, message) {
-      const result = await run(['git', 'merge', '--no-ff', '--no-edit', '-m', message, branch], { cwd })
+      const result = await git(cwd, ['merge', '--no-ff', '--no-edit', '-m', message, branch], { ok: [0, 1] })
       if (result.code !== 0) {
-        await run(['git', 'merge', '--abort'], { cwd })
-        return { ok: false, detail: (result.stderr || result.stdout).trim() }
+        await git(cwd, ['merge', '--abort'])
+        return { ok: false, detail: `git merge exited ${result.code}` }
       }
       return { ok: true, commit: await this.revParse(cwd, 'HEAD') }
     },
@@ -215,7 +248,7 @@ export function createGit(run) {
     },
     /** @param {string} cwd @param {string} base @param {string} branch */
     async unmergedCount(cwd, base, branch) {
-      return Number(out(await git(cwd, ['rev-list', '--count', `${base}..${branch}`]))) || 0
+      return counts(out(await git(cwd, ['rev-list', '--count', `${base}..${branch}`])), 1)[0]
     },
   }
 }

@@ -9,7 +9,7 @@ import { makeRepo, nodeGitRun, sh } from './helpers/worktree-fixtures.js'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { flushAudit } from '../src/shared/audit.js'
-import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 import { join } from 'node:path'
 
 const parent = { id: 'parent-session', session: { id: 'parent-session', header: {} } }
@@ -463,9 +463,9 @@ test('real land attempt requires actual merge even after failed preflight, decli
     return { stopReason: 'completed', output: [{ type: 'text', text: 'delivered' }] }
   } })
   h.ctx.subprocess = { spawn({ argv, cwd }) {
-    const stdout = new EventEmitter(), stderr = new EventEmitter()
+    const stdout = new PassThrough(), stderr = new PassThrough()
     const done = nodeGitRun(argv, { cwd }).then(result => {
-      stdout.emit('data', result.stdout); stderr.emit('data', result.stderr)
+      stdout.end(result.stdout); stderr.end(result.stderr)
       return { exitCode: result.code }
     })
     return { stdout, stderr, done }

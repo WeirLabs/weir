@@ -700,3 +700,43 @@ test('a Classic test finishing after a switch cannot revive its editor or crash 
   f.props.listing.mcpMode = 'classic'
   expect(buttons(f.render(), 'Paste JSON')[0].disabled).toBe(false)
 })
+
+test('Classic starting stays distinct alongside mounted and cleanup-unknown in both languages', async () => {
+  const f = await fixture({ server: { state: 'starting' } }).init()
+  f.props.managed.push(server({ identity: 'healthy', state: 'mounted' }), server({ identity: 'old', state: 'cleanup-unknown' }))
+  for (const [locale, labels] of [['en', ['Starting…', 'mounted', 'Cleanup unconfirmed']], ['zh', ['启动中…', '已挂载', '清理待确认']]]) {
+    f.props.t = (key, fallback) => model.mcpDictionaries[locale][key] ?? model.dictionaries[locale][key] ?? fallback
+    const tree = f.render()
+    for (const label of labels) expect(findAll(tree, node => node.children === label), label).toHaveLength(1)
+    expect(findAll(tree, node => node.role === 'status').length).toBeGreaterThan(0)
+  }
+  expect(f.calls.mutate).toHaveLength(0)
+})
+
+test('lost restart receipt requires fresh inventory, never repeats restart', async () => {
+  const f = await fixture({ mutate: () => { throw Error('lost') } }).init()
+  const restart = buttons(f.render(), 'Restart')[0]
+  restart.onClick()
+  restart.onClick()
+  await flush()
+  expect(f.calls.mutate).toHaveLength(1)
+  expect(f.calls.refresh).toBe(1)
+  expect(JSON.stringify(f.render())).toContain('Outcome unknown')
+})
+
+test('stalled preview frees the draft and never turns into a late confirmation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const old = Promise.withResolvers()
+  const f = await fixture({ preview: () => old.promise }).init()
+  click(f.render(), 'Edit')
+  setInput(input(f.render(), 'public server name'), 'changed')
+  click(f.render(), 'Preview')
+  t.mock.timers.tick(60000)
+  await new Promise(resolve => setImmediate(resolve))
+  expect(buttons(f.render(), 'Preview')[0].disabled).toBe(false)
+  old.resolve({ status: 'preview', targets: [] })
+  await new Promise(resolve => setImmediate(resolve))
+  expect(input(f.render(), 'public server name').value).toBe('changed')
+  expect(buttons(f.render(), 'Confirm')).toHaveLength(0)
+  expect(f.calls.mutate).toHaveLength(0)
+})

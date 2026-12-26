@@ -325,3 +325,11 @@ describe('createSetupResolver against the real host', () => {
     }
   })
 })
+
+it('a late system lookup is a timeout, not proof of absence or permission to use the bundle', async () => {
+  const resolve = createSetupResolver({ timeoutMs: 30, findExecutable: async () => {
+    await new Promise(resolve => setTimeout(resolve, 120))
+    return '/mock/tool'
+  } })
+  await expect(async () => resolve('pnpm')).rejects.toThrow(/timed out/)
+})

@@ -304,6 +304,37 @@ describe('client.notify-permissions chunk', () => {
     expect(buttonKeys(modalOf(tree)).find((button) => button.variant === 'primary').children).toBe('notifyPermSendTest')
   })
 
+  it('close revokes an unsent test and a late permission cannot restart it', async () => {
+    const { render, flush, calls } = await setup({ responses: () => ok(UNKNOWN) })
+    render(); await flush()
+    render().children[0].children[1].onClick(); await flush()
+    const modal = modalOf(render())
+    buttonKeys(modal)[0].onClick()
+    modal.onClose()
+    await flush()
+    render().children[0].children[1].onClick(); await flush()
+    expect(calls.filter(call => call.path.endsWith('/action'))).toHaveLength(0)
+    expect(buttonKeys(modalOf(render()))[0].disabled).toBe(false)
+  })
+
+  it('slow permissions offer local recheck, lost test only allows checking', async () => {
+    let first = true
+    const { render, flush, timers, calls } = await setup({ responses: path => {
+      if (first) { first = false; return new Promise(() => {}) }
+      return path.endsWith('/status') ? ok(UNKNOWN) : new Error('lost')
+    } })
+    render(); await flush()
+    expect(textOf(render())).toContain('notifyPermChecking')
+    timers.at(-1).fn(); await flush()
+    buttonKeys(render())[0].onClick(); await flush()
+    render().children[0].children[1].onClick(); await flush()
+    buttonKeys(modalOf(render()))[0].onClick(); await flush()
+    expect(textOf(render())).toContain('notifyPermUnknown')
+    expect(buttonKeys(modalOf(render()))[0].disabled).toBe(true)
+    modalOf(render()).footer.children[0].onClick(); await flush()
+    expect(calls.filter(call => call.path.endsWith('/action'))).toHaveLength(1)
+  })
+
   it('the footer rechecks and closes', async () => {
     const { render, flush, calls } = await setup({ responses: () => ok(GRANTED) })
     render(); await flush()
