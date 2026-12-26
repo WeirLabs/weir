@@ -22,6 +22,14 @@ import { createPresetInvalidation } from './preset-invalidation.js'
 const message = error => (error instanceof Error ? error.message : String(error))
 const now = () => Date.now()
 
+async function forIdentities(items, visit) {
+  let next = 0
+  async function worker() {
+    for (let index = next++; index < items.length; index = next++) await visit(items[index], index)
+  }
+  await Promise.all(Array.from({ length: Math.min(4, items.length) }, worker))
+}
+
 export function partitionMcpRows(rows, mounted, registryServers, ownership = mcpMountOwnership) {
   return partitionMcpInventory(rows, mounted, registryServers, { isResidue: isMcpResidueId, groupPrefix: MCP_GROUP_PREFIX, ownership })
 }
@@ -535,12 +543,12 @@ export function createMcpManager(dependencies = {}) {
         return { mounted: 0, ambiguity }
       }
       let mountedCount = 0
-      for (const entry of Object.values(current.servers)) {
-        if (isConnectorsMode() || !defaultLifecycleActive) break
+      await forIdentities(Object.values(current.servers), async entry => {
+        if (isConnectorsMode() || !defaultLifecycleActive) return
         const result = await reconcileOne(entry.identity, entry)
         if (result.status === 'mounted') mountedCount += 1
         else if (result.status !== 'saved-degraded') startErrors.push({ identity: entry.identity, reason: result.status })
-      }
+      })
       return { mounted: mountedCount }
     }
     function pauseForConnectors() {
@@ -745,8 +753,9 @@ export function createMcpManager(dependencies = {}) {
       redactEntry: redactMcpEntry, fingerprintEntry: fingerprintMcpEntry,
     })
     async function list() {
-      await syncMode()
+      const pending = syncMode()
       if (isConnectorsMode()) {
+        await pending
         const listing = await projectConnectorsMcpInventory({
           ctx, registry, listRows, isResidue: isMcpResidueId, groupPrefix: MCP_GROUP_PREFIX, ownership, credentials: credentialsFor(),
         })

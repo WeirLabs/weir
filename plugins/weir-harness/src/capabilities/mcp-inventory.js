@@ -120,7 +120,7 @@ export function createMcpInventoryProjection(dependencies) {
       const mountedRecord = ownMount && (facts.length === 0 || ownLoaderFact) ? ownMount : null
       const isMounted = phase.phase === 'mounted' && phase.generation === entry.generation && mountedRecord?.generation === entry.generation
       const holder = holdsReservation(rows, entry.client?.serverName ?? entry.identity)
-      const state = holder ? 'conflict' : isMounted ? 'mounted' : phase.phase === 'saved-degraded' ? 'degraded' : ['cleanup-failed', 'cleanup-unknown'].includes(phase.phase) ? phase.phase : 'registered'
+      const state = holder ? 'conflict' : isMounted ? 'mounted' : phase.phase === 'saved-degraded' ? 'degraded' : ['cleanup-failed', 'cleanup-unknown'].includes(phase.phase) ? phase.phase : phase.phase === 'replacing' ? 'starting' : 'registered'
       const discovery = discoveryFor(entry.identity, entry.generation)
       return {
         identity: entry.identity,
