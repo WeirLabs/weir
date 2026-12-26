@@ -18,7 +18,12 @@ fs[method] = function (target, ...args) {
   const matches = method === 'readSync' || (method === 'appendFileSync' && typeof target === 'number')
     ? descriptors.has(target) : target === (op === 'mkdirSync' ? join(process.cwd(), '.weir') : path)
   if (matches && !fs.existsSync('hit')) {
-    fs.writeFileSync('hit', String(process.pid))
+    // The disconnect probe exits as soon as the marker appears. Publish the
+    // whole PID at once, never the empty file between create and write.
+    const marker = join(process.cwd(), 'hit')
+    const staged = marker + '.stage'
+    fs.writeFileSync(staged, String(process.pid), { flag: 'wx' })
+    fs.renameSync(staged, marker)
     if (op === 'drop') return
     if (op === 'denied') throw Object.assign(new Error('private'), { code: 'EACCES' })
     if (op === 'swap') {
