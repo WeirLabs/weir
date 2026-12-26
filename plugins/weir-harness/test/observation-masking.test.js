@@ -143,17 +143,18 @@ test('installed DSH publishes the entire batch atomically and reprices live and 
 }, async t => {
   const load = name => import(`${process.env.WEIR_MASK_NATIVE_PACKAGES}/${name}/lib/index.js`)
   const { apply } = await import('../src/context-guard/index.js')
-  const { Context } = await load('cordis')
-  const { Session, SessionStore, interruptedTurnClosers } = await load('dsh-session')
+  const { installedSessions } = await import('./helpers/installed-session.js')
+  const { Session } = await load('dsh-session-store')
+  const { interruptedTurnClosers } = await load('dsh-session')
   const { SessionQueryEngine } = await load('dsh-session-query')
   const { agentEvents } = await load('dsh-agent')
-  const ctx = new Context()
-  await ctx.plugin(SessionStore)
-  for (const name of ['dsh-session-projection', 'dsh-token-meter', 'dsh-system-prompt', 'dsh-tools', 'dsh-compaction-tool-result-pruner']) {
+  const { ctx, data, create } = await installedSessions(t, load)
+  for (const name of ['dsh-token-meter', 'dsh-system-prompt', 'dsh-tools', 'dsh-compaction-tool-result-pruner']) {
     await ctx.plugin((await load(name)).default)
   }
+  await ctx.plugin(await load('dsh-tool-registry-native'))
   await ctx.plugin(SessionQueryEngine)
-  const session = ctx.get('sessions').create('observation-mask-probe')
+  const session = await create('observation-mask-probe')
   const agent = { id: session.id, session, status: 'running', inject() { throw Error('unexpected injection') } }
   const settings = { maskMinReclaimTokens: 1400 }
   ctx.reflect.provide('agents', { get: id => id === agent.id ? agent : undefined })
@@ -188,10 +189,8 @@ test('installed DSH publishes the entire batch atomically and reprices live and 
   const tools = ctx.get('tools')
   const step = () => dispatch.waterfall('agent/pre-step', { turn: 9, step: 1, messages: [], signal, modelSelection },
     () => Promise.resolve({ kind: 'enter', messages: [] }))
-  const resolve = () => tools.resolve({ agent, signal, modelSelection })
-  const off = await resolve()
-  assert.equal(tools.get('reread_observation', agent, off), undefined)
-  off.dispose()
+  const resolveReader = () => tools.get('reread_observation', agent)
+  assert.equal(resolveReader(), undefined)
   const initialRevision = session.seq
   const oldPressure = meter.measure(session).totalTokens
   await step()
@@ -199,10 +198,8 @@ test('installed DSH publishes the entire batch atomically and reprices live and 
   const audits = []
   ctx.on('weir/observation-masking', value => audits.push(value.data))
   settings.observationMaskingEnabled = true
-  const on = await resolve()
-  const reader = tools.get('reread_observation', agent, on)
+  const reader = resolveReader()
   assert.ok(reader)
-  on.dispose()
   await step()
   assert.equal(session.seq, initialRevision, 'the previous 63.6% canary now yields to compaction')
   assert.equal(audits.length, 0)
@@ -244,10 +241,8 @@ test('installed DSH publishes the entire batch atomically and reprices live and 
     cacheState: 'unknown', effectivePenaltyRatio: 25, reuseSteps: 30 })
   assert.ok(before > after && before / 1_000_000 < 0.55)
   settings.observationMaskingEnabled = false
-  const disabled = await resolve()
-  const disabledReader = tools.get('reread_observation', agent, disabled)
+  const disabledReader = resolveReader()
   assert.ok(disabledReader)
-  disabled.dispose()
   assert.deepEqual(await disabledReader.execute({ seq: shell.seq }, { agent, signal }), { content: shell.data.message.content })
   await assert.rejects(disabledReader.execute({ seq: stale.seq }, { agent, signal }), /not a masked observation/)
   await assert.rejects(disabledReader.execute({ seq: edit.seq }, { agent, signal }), /not a masked observation/)
@@ -260,7 +255,7 @@ test('installed DSH publishes the entire batch atomically and reprices live and 
     assert.deepEqual(replacement.surfaceOp, { op: 'replace', startSeq: target, endSeq: target })
     assert.deepEqual({ ...replacement.data, message: { ...replacement.data.message, content: shell.data.message.content } }, shell.data)
     assert.equal(lease.events.filter(event => event.type === 'tool/call' && event.data.callId === shell.data.message.toolCallId).length, 1)
-    const replay = Session.create(session.id, structuredClone(lease.events), lease.header)
+    const replay = Session.fromData(await data.create(lease.header, { seed: structuredClone(lease.events) }), { mode: 'restore' })
     assert.deepEqual(replay.surface.nodes, session.surface.nodes)
     assert.equal(meter.measure(replay).totalTokens, after)
   } finally { lease[Symbol.dispose]() }
@@ -284,9 +279,7 @@ test('installed DSH publishes the entire batch atomically and reprices live and 
     assert.equal(result.data.message.toolCallId, callId)
     session.append([[result.type, result.data, { surfaceOp: result.surfaceOp }], [stepEnd.type, stepEnd.data], [turnEnd.type, turnEnd.data]])
     assert.deepEqual(await reader.execute({ seq: shell.seq }, { agent, signal }), { content: shell.data.message.content })
-    const admitted = await resolve()
-    try { assert.equal(tools.get('reread_observation', agent, admitted), reader) }
-    finally { admitted.dispose() }
+    assert.equal(resolveReader(), reader)
   })
   const pointerSeq = revision + 1
   session.append('tool/result', {
@@ -296,8 +289,6 @@ test('installed DSH publishes the entire batch atomically and reprices live and 
     await assert.rejects(reader.execute({ seq: shell.seq }, { agent, signal }), /not a masked observation/)
   })
   await t.test('same-slot native replacement hides disabled reader', async () => {
-    const admitted = await resolve()
-    try { assert.equal(tools.get('reread_observation', agent, admitted), undefined) }
-    finally { admitted.dispose() }
+    assert.equal(resolveReader(), undefined)
   })
 })
