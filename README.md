@@ -74,6 +74,7 @@ DSH 0.2.1 和 0.2.0 的最后兼容版分别是 `weir-harness@2.1.3` 和 `weir-h
 - **挑选模型**：在[设置 → Weir 模型路由](docs/features/category-delegation.md#配置)为不同任务指定首选和备选模型，不设置也可以使用。
 - **按提示词触发工作方式**：[意图门](docs/features/intent-gate.md)会忽略代码和引文中的关键词。自定义规则超时或检查不完整时，原提示词照常发送，不会在下一轮补发指令。
 - **选择本次可用的工具**：在右栏 [Capabilities](docs/features/session-capability-manager.md) 勾选技能和受管 [MCP 服务](docs/features/mcp-server-management.md)，点击 **Apply**。安装不等于本会话启用。经典模式下，各服务独立启动；已就绪且选中的服务可以先用，不必等齐。需要查定义、引用或跨文件重命名时，先在设置中开启 [LSP](docs/features/lsp-integration.md)，再在会话里启用。同一工作区的会话可共用语言服务，关闭本会话的开关不会中断其他会话的使用。
+- **核对已应用的选择**：如果提示能力已应用、但未能确认变更通知已保存，请在 [Capabilities](docs/features/session-capability-manager.md) 核对当前选择。通知是给模型的说明，不决定权限，无需为了补通知再点一次 **Apply**。
 - **遇到读取失败**：在相应面板重试即可。模型目录或语言服务状态暂时不可用时，正在编辑的选择和草稿会保留。安装、重启服务或发送测试通知后若没有收到结果，请先核对当前状态，避免重复操作。
 
 <details>
