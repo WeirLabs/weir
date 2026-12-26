@@ -1,11 +1,12 @@
 import { CONTEXT_TRACKER_KEY } from '../context-guard/tracker-key.js'
 import { readStatusDetail, readStatusProbe } from './bridge.js'
+import { detailBudget, subscribeDetail } from './detail.js'
 
 /**
  * @typedef {{ get?: (key: string) => any }} Host
  * @typedef {{ childId?: string, jobId?: string, label?: string, group?: string, retries?: number, summary?: string, lane: string, status: string, active: boolean }} ChildStatus
  * @typedef {{ startedAt: number | null, awaitingChildren: boolean, waitingUser: boolean, lastOutcome: string | null, subagentIds: ReadonlySet<string>, settling?: boolean }} NotifyState
- * @typedef {{ notifyState?: (id: string) => NotifyState | null }} SnapshotOptions
+ * @typedef {{ signal?: AbortSignal, mount?: object, notifyState?: (id: string) => NotifyState | null }} SnapshotOptions
  */
 
 /** @param {unknown} presetId */
@@ -142,20 +143,43 @@ function episodeOf(state, at) {
 
 /** @param {Host} ctx @param {string} sessionId @param {SnapshotOptions} [options] */
 export async function snapshotSession(ctx, sessionId, options = {}) {
+  const deadline = performance.now() + detailBudget
+  const sessionOf = () => optional(() => ctx.get?.('sessions')?.get?.(sessionId))
+  const agentOf = () => optional(() => ctx.get?.('agents')?.get?.(sessionId))
+  const session = sessionOf(), agent = agentOf()
+  const initialPreset = session && presetOf(ctx, session)
+  const details = { sessionId, session, agent, presetId: initialPreset, mount: options.mount ?? ctx, signal: options.signal }
+  let lanesCurrent = () => false, boardCurrent = () => false
+  const [lanes, board] = isWeirPreset(initialPreset)
+    ? await Promise.all([
+        readStatusDetail('worktree', details, deadline, check => { lanesCurrent = check }),
+        readStatusDetail('blackboard', details, deadline, check => { boardCurrent = check }),
+      ]) : [null, null]
+  const cold = session ? null : await subscribeDetail('cold', options.mount ?? ctx, { ...details, deadline },
+    signal => observeCold(ctx, sessionId, signal))
   const updatedAt = Date.now()
-  const session = optional(() => ctx.get?.('sessions')?.get?.(sessionId))
-  if (session) {
-    const details = { sessionId, session, agent: optional(() => ctx.get?.('agents')?.get?.(sessionId)) }
-    const [worktree, blackboard] = isWeirPreset(presetOf(ctx, session))
-      ? await Promise.all([readStatusDetail('worktree', details), readStatusDetail('blackboard', details)]) : [null, null]
-    // Read the current task *after* asynchronous probes: a pause can land during I/O.
-    const { isWeir, presetId, phase, rootStatus, activeChildrenCount, blockedChildrenCount, children, state, todoDriver, context } = readLive(ctx, session, sessionId, options)
+  const current = sessionOf()
+  if (current) {
+    // A pause, preset change or same-id replacement can land during I/O.
+    const { isWeir, presetId, phase, rootStatus, activeChildrenCount, blockedChildrenCount, children, state, todoDriver, context } = readLive(ctx, current, sessionId, options)
+    const same = current === session && agent === agentOf() && initialPreset === presetId
+    const worktree = same && lanesCurrent() ? lanes : null
+    const blackboard = same && boardCurrent() ? board : null
     const todos = todoDriver?.source === 'todo' && todoDriver.todos?.total ? { ...todoDriver.todos } : null
     return { sessionId, isWeir, presetId, live: true, phase, rootStatus, activeChildrenCount, blockedChildrenCount, children,
       episode: episodeOf(state, updatedAt), notifyGate: { awaitingChildren: state?.awaitingChildren ?? false, settling: state?.settling ?? false, waitingUser: state?.waitingUser ?? false },
       telemetry: { todos, todoDriver, context, worktree, blackboard }, updatedAt }
   }
 
+  const { presetId = null, context = null } = cold ?? {}
+  return { sessionId, isWeir: isWeirPreset(presetId), presetId, live: false, phase: 'idle', rootStatus: 'cold',
+    activeChildrenCount: null, blockedChildrenCount: null, children: null, episode: null,
+    notifyGate: { awaitingChildren: false, settling: false, waitingUser: false },
+    telemetry: { todos: null, todoDriver: null, context, worktree: null, blackboard: null }, updatedAt }
+}
+
+/** @param {Host} ctx @param {string} sessionId @param {AbortSignal} signal */
+async function observeCold(ctx, sessionId, signal) {
   /** @type {any} */
   let observation
   /** @type {string | null} */
@@ -163,7 +187,8 @@ export async function snapshotSession(ctx, sessionId, options = {}) {
   /** @type {{ ratio: null, level: 'unknown', compactionState: 'idle', masking: { enabled: false, batchCount: number, maskedCount: number, activeMaskedCount: number, totalShadowedTokens: number, totalReclaimedTokens: number } } | null} */
   let context = null
   try {
-    observation = await ctx.get?.('sessionQuery')?.observeSession?.(sessionId)
+    observation = await ctx.get?.('sessionQuery')?.observeSession?.(sessionId, { signal })
+    if (signal.aborted) return null
     const values = observation?.projections?.values
     const preset = values?.agentPreset ?? observation?.header?.agentPreset
     presetId = typeof preset === 'string' ? preset : null
@@ -171,12 +196,8 @@ export async function snapshotSession(ctx, sessionId, options = {}) {
       const summary = values?.[CONTEXT_TRACKER_KEY]?.summary
       if (summary?.maskedCount > 0) context = { ratio: null, level: 'unknown', compactionState: 'idle', masking: { enabled: false, ...summary } }
     }
-  } catch { /* A missing or unreadable session stays cold. */ }
-  finally { optional(() => observation?.[Symbol.dispose]?.()) }
-  return { sessionId, isWeir: isWeirPreset(presetId), presetId, live: false, phase: 'idle', rootStatus: 'cold',
-    activeChildrenCount: 0, blockedChildrenCount: 0, children: [], episode: null,
-    notifyGate: { awaitingChildren: false, settling: false, waitingUser: false },
-    telemetry: { todos: null, todoDriver: null, context, worktree: null, blackboard: null }, updatedAt }
+    return { presetId, context }
+  } finally { optional(() => observation?.[Symbol.dispose]?.()) }
 }
 
 /** @param {Host} ctx @param {readonly string[]} sessionIds @param {Pick<SnapshotOptions, 'notifyState'>} [options] */

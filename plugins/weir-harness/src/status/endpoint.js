@@ -8,10 +8,11 @@ export function wireStatusEndpoints(ctx, options = {}) {
     const fetch = scope.connection?.fetch
     if (!fetch?.register) return
     const routes = adminRoutes(scope.connection, 'weir-status')
-    routes.post('/api/weir-status/view', async body => {
+    const mount = {}
+    routes.post('/api/weir-status/view', async (body, signal) => {
       const sessionId = body?.sessionId
       if (typeof sessionId !== 'string' || !sessionId.trim()) return invalid('body needs { sessionId }')
-      return jsonResponse({ ok: true, value: await snapshotSession(ctx, sessionId, options) })
+      return jsonResponse({ ok: true, value: await snapshotSession(ctx, sessionId, { ...options, mount, signal }) })
     })
     routes.post('/api/weir-status/sidebar', async body => {
       const sessionIds = body?.sessionIds
