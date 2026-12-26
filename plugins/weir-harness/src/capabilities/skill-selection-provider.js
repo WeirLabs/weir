@@ -43,13 +43,14 @@ export function validateSkillSelection(identities) {
  * Apply (acceptSelection), and status keeps showing the reason and hint even
  * when there is no collect error.
  */
-export function createSkillSelectionProvider({ control, readSelection, inventory, denials = () => [], fs = { readFile, realpath } }) {
+export function createSkillSelectionProvider({ control, readSelection, inventory, denials = () => [], active = () => true, fs = { readFile, realpath } }) {
   const states = new Map()
   let emitting = false
   let scheduled
   let disposed = false
   const keyOf = options => JSON.stringify([options.scope?.session?.id ?? null, options.cwd ?? null])
   const stateOf = options => {
+    if (!active(options.scope)) return { options, retired: true, conflicts: [] }
     const key = keyOf(options)
     if (!states.has(key)) states.set(key, { options, selected: null, snapshot: null, result: null, pending: null, epoch: 0, error: null, failure: null, note: null, conflicts: [] })
     return states.get(key)
@@ -61,7 +62,7 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
   }
   const clear = state => { state.epoch++; state.result = null }
   async function collect(state) {
-    if (disposed) return { candidates: denials(), complete: false }
+    if (disposed || state.retired) return { candidates: denials(), complete: false }
     // A pinned resume failure keeps the menu empty (task 5.3): never fall
     // back to a non-empty list while the note stands.
     if (state.note) return { candidates: denials(), complete: false }
@@ -70,7 +71,7 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
     // Keep all readers on one promise across skills/change and Apply. Never
     // publish a stale snapshot (or its failure) into the replacement epoch.
     state.pending = (async () => {
-      for (let retry = 0; retry <= MAX_EPOCH_RETRIES && !disposed && !state.note; retry++) {
+      for (let retry = 0; retry <= MAX_EPOCH_RETRIES && !disposed && !state.retired && !state.note; retry++) {
         const epoch = state.epoch
         try {
           const selection = validateSkillSelection(state.selected ?? await readSelection(state.options))
@@ -171,7 +172,17 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
       const selection = validateSkillSelection(identities)
       state.conflicts = selection.conflicts
       if (selection.conflicts.length) return { accepted: false, conflicts: structuredClone(selection.conflicts) }
-      state.selected = Object.freeze(selection.identities)
+      const selected = Object.freeze(selection.identities)
+      const id = options.scope?.session?.id
+      if (id) {
+        for (const other of states.values()) {
+          if (other === state || other.options.scope?.session?.id !== id) continue
+          other.selected = selected
+          other.note = null
+          clear(other)
+        }
+      }
+      state.selected = selected
       // An accepted Apply proves the session live and working: any pinned
       // resume-failure note is obsolete.
       state.note = null
@@ -209,6 +220,20 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
       scheduled = Promise.resolve().then(() => { scheduled = null })
       // Invalidate synchronously while every observer's burst guard is active;
       // deferring the emission would let multiple mounted providers ping-pong.
+      invalidate()
+    },
+    resetSession(id) {
+      for (const [key, state] of states) {
+        if (state.options.scope?.session?.id !== id) continue
+        state.retired = true
+        clear(state)
+        states.delete(key)
+      }
+    },
+    refreshSession(id) {
+      for (const state of states.values()) {
+        if (state.options.scope?.session?.id === id && !state.pending) clear(state)
+      }
       invalidate()
     },
     dispose() { disposed = true; states.clear() },

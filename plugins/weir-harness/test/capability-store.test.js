@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { hostname, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createNodeFs, instrumentFs } from '../src/capabilities/store/fs-adapter.js'
@@ -81,6 +81,22 @@ test('commit is compare-and-set on the unit revision and leaves no lock or temp 
   assert.equal(read.kind, 'ok')
   assert.deepEqual(read.payload, { previous: null, skills: ['a'] })
   assert.deepEqual(await readdir(unitDir(root)), ['selection.json'])
+})
+
+test('authority CAS refuses a changed owner or record after asynchronous mutation', async t => {
+  for (const replaceOwner of [true, false]) {
+    const root = await fixture(t)
+    const store = openCapabilityStore({ root, platform: 'darwin' })
+    const lock = join(unitDir(root), 'selection.lock')
+    const outcome = await store.commit(unit, 0, async () => {
+      if (replaceOwner) await writeFile(lock, deadLock())
+      else await writeFile(recordPath(root), JSON.stringify(encodeRecord(7, { skills: [] }, [])))
+      return { skills: ['stale'] }
+    })
+    assert.notEqual(outcome.status, 'committed')
+    assert.equal((await store.read(unit)).revision, replaceOwner ? 0 : 7)
+    if (replaceOwner) assert.equal((await store.inspect(unit)).lock.ownerToken, 'deadbeefdeadbeef')
+  }
 })
 
 test('concurrent in-process commits on one revision accept exactly one', async t => {
@@ -166,14 +182,14 @@ test('a live lock makes commit fail with locked and writes nothing', async t => 
   assert.equal((await holder.commit(unit, 0, () => ({ v: 1 }))).status, 'committed')
   await writeFile(join(unitDir(root), 'selection.lock'), deadLock({ startIdentity: { osStart: null, bootNonce: 'x' }, pid: 1, leaseUntil: Date.now() + 60_000 }))
   const bytes = await readFile(recordPath(root), 'utf8')
-  const store = openCapabilityStore({ root, platform: 'darwin', deadlineMs: 30 })
+  const store = openCapabilityStore({ root, platform: 'darwin', deadlineMs: 300 })
   assert.deepEqual(await store.commit(unit, 1, () => ({ v: 2 })), { status: 'locked', reason: 'locked' })
   assert.equal(await readFile(recordPath(root), 'utf8'), bytes)
 })
 
 test('a dead expired lock is reclaimed; unknown owners and unreadable locks are not', async t => {
   const root = await fixture(t)
-  const store = openCapabilityStore({ root, platform: 'darwin', deadlineMs: 30 })
+  const store = openCapabilityStore({ root, platform: 'darwin', deadlineMs: 300 })
   const lockPath = join(unitDir(root), 'selection.lock')
   await mkdir(unitDir(root), { recursive: true })
   await writeFile(lockPath, deadLock())
@@ -190,7 +206,7 @@ test('a dead expired lock is reclaimed; unknown owners and unreadable locks are 
 
 test('an expired lease with a live owner is not reclaimed', async t => {
   const root = await fixture(t)
-  const store = openCapabilityStore({ root, platform: 'darwin', deadlineMs: 30 })
+  const store = openCapabilityStore({ root, platform: 'darwin', deadlineMs: 300 })
   await mkdir(unitDir(root), { recursive: true })
   // leaseUntil: 0 (expired) but the owner identity is THIS live process.
   const own = JSON.parse(deadLock())
@@ -203,7 +219,7 @@ test('an expired lease with a live owner is not reclaimed', async t => {
 
 test('an interrupted reclamation needs manual recovery, which re-checks what was shown', async t => {
   const root = await fixture(t)
-  const store = openCapabilityStore({ root, platform: 'darwin', deadlineMs: 30 })
+  const store = openCapabilityStore({ root, platform: 'darwin', deadlineMs: 300 })
   await mkdir(unitDir(root), { recursive: true })
   await writeFile(join(unitDir(root), 'selection.lock'), deadLock())
   await writeFile(join(unitDir(root), 'selection.lock.recover'), deadLock({ ownerToken: 'feedfacefeedface' }))
@@ -290,4 +306,46 @@ test('a committed result reports the payload the commit replaced as committedOve
   assert.equal(second.status, 'committed')
   assert.deepEqual(second.committedOver, { skills: ['a'] })
   assert.deepEqual(second.payload, { skills: ['b'] })
+})
+
+test('an unresolved authority rename cannot prove absence or allow a second writer', { timeout: 2500 }, async t => {
+  const root = await fixture(t)
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers()
+  const fs = instrumentFs(createNodeFs(), async (op, args, phase) => {
+    if (phase === 'after' && op === 'rename' && args[1] === recordPath(root)) {
+      entered.resolve()
+      await resume.promise
+    }
+  })
+  const store = openCapabilityStore({ root, platform: 'darwin', fs, deadlineMs: 150 })
+  const other = openCapabilityStore({ root, platform: 'darwin' })
+  const first = store.commit(unit, 0, () => ({ skills: [] }))
+  await entered.promise
+  try {
+    await assert.rejects(first, /publication unknown/)
+    await assert.rejects(other.read(unit), /publication unknown/)
+    assert.equal((await other.read({ ...unit, sessionId: 'healthy' })).kind, 'absent')
+  } finally { resume.resolve() }
+  const next = await other.commit(unit, 0, () => assert.fail('stale writer'))
+  assert.equal(next.status, 'revision-conflict')
+  assert.equal((await other.read(unit)).revision, 1)
+})
+
+test('oversized or linked authority is neither a grant nor evidence of absence', async t => {
+  const root = await fixture(t)
+  const store = openCapabilityStore({ root, platform: 'darwin' })
+  const dir = unitDir(root)
+  await mkdir(dir, { recursive: true })
+  const record = JSON.stringify(encodeRecord(1, { skills: [], mcpServers: ['docs'] }, []))
+  await writeFile(recordPath(root), ' '.repeat(2 * 1024 * 1024) + record)
+  await assert.rejects(store.read(unit))
+  const inherited = { ...unit, kind: 'inherited' }
+  const write = await store.commit(inherited, 0, () => ({ skills: ['x'.repeat(2 * 1024 * 1024)] }))
+  assert.equal(write.status, 'write-failed')
+  assert.equal((await store.read(inherited)).kind, 'absent')
+  if (process.platform !== 'win32') {
+    await writeFile(join(root, 'other.json'), record)
+    await symlink(join(root, 'other.json'), join(dir, 'inherited.json'))
+    await assert.rejects(store.read(inherited))
+  }
 })

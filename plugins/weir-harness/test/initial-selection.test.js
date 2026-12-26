@@ -137,7 +137,7 @@ function mount(home, { inventoryCandidates, lifecycle, manager = null }) {
   createSkillSelectionPlugin({
     inventory: async () => ({ complete: true, candidates: inventoryCandidates }),
     office: async () => ({ complete: true, candidates: [] }),
-    lifecycle: lifecycle ?? { agentCreated: () => undefined },
+    lifecycle,
   })(ctx)
   return registered
 }
@@ -217,8 +217,12 @@ test('6.5+6.2 mounted: a captured inherited snapshot drives a subagent without a
   const dir = home()
   const store = openCapabilityStore({ root: rootOf(dir), platform: 'darwin' })
   await store.commit({ kind: 'inherited', sessionId: 'child-1' }, 0, () => ({ skills: [alpha], mcpServers: [], origin: 'inherited' }))
-  const provider = mount(dir, { inventoryCandidates: [candidateOf(alpha), candidateOf(builtinA)] })
+  const lifecycle = createLifecycleSnapshots({ root: rootOf(dir), platform: 'darwin' })
+  const provider = mount(dir, { inventoryCandidates: [candidateOf(alpha), candidateOf(builtinA)], lifecycle })
   const options = { cwd: '/ws', scope: { session: { id: 'child-1', header: { delegationDepth: 1, parentSession: 'p' } } } }
+  expect((await provider.list(options)).complete).toBe(false)
+  lifecycle.publish('p', { revision: 1, skills: [alpha, builtinA] })
+  lifecycle.agentCreated({ agent: options.scope })
   const list = await provider.list(options)
   const enabled = list.candidates.filter(item => item.invocation.modelInvocable).map(item => item.name)
   expect(enabled).toEqual(['alpha'])
@@ -342,11 +346,6 @@ test('live visibility: initial selection syncs the current session immediately a
   const dir = home()
   const lifecycle = createLifecycleSnapshots({ root: rootOf(dir), platform: 'darwin' })
   const order = []
-  const publish = lifecycle.publish
-  lifecycle.publish = (sessionId, snapshot) => {
-    order.push(`publish:${sessionId}`)
-    return publish(sessionId, snapshot)
-  }
   const manager = {
     syncSession(sessionId) {
       expect(lifecycle.snapshotFor(sessionId)?.state).toBe('ready')
@@ -357,8 +356,50 @@ test('live visibility: initial selection syncs the current session immediately a
   await provider.list(options('sess-initial-visibility', null))
   order.push('response')
   expect(order).toEqual([
-    'publish:sess-initial-visibility',
     'sync:sess-initial-visibility',
     'response',
   ])
 })
+
+
+for (const readPresetId of ['weir', 'weir-creative']) {
+  test(`${readPresetId}: an Apply during cold initialization wins for the first catalog and for inheritance`, { skip: storePlatformSkip }, async () => {
+    const { skillSelectionFor } = await import('../src/capabilities/skill-selection-plugin.js')
+    const dir = home()
+    const started = Promise.withResolvers(), resume = Promise.withResolvers()
+    const byEvent = new Map()
+    const ctx = {
+      skills: { registerProvider(create) { create({ invalidate() {} }) } },
+      get: name => name === 'profileContext' ? { home: dir, name: 'it' } : undefined,
+      on(name, handler) { byEvent.set(name, [...byEvent.get(name) ?? [], handler]) },
+    }
+    let first = true
+    createSkillSelectionPlugin({
+      inventory: async () => {
+        if (first) { first = false; started.resolve(); await resume.promise }
+        return { complete: true, candidates: [candidateOf(builtinA)] }
+      },
+      office: async () => ({ complete: true, candidates: [] }),
+    })(ctx, { readPresetId })
+    const face = skillSelectionFor(ctx)
+    const agent = { id: 'root', session: { id: 'root', header: { cwd: dir, agentPreset: readPresetId } } }
+    for (const handler of byEvent.get('agent/created')) expect(handler({ agent })).toBeUndefined()
+    const view = { scope: agent, cwd: dir }
+    const early = face.provider.list(view)
+    await started.promise
+    expect(face.lifecycle.snapshotFor('root')).toBeNull()
+    const applied = await face.applySelection({ sessionId: 'root', cwd: dir, presetId: readPresetId }, {
+      requestId: 'remove', expectedRevision: 0, selection: { skills: [], mcpServers: [] },
+    })
+    resume.resolve()
+    expect(applied.status).toBe('applied')
+    expect((await early).candidates.some(candidate => candidate.selected)).toBe(false)
+    expect(face.lifecycle.snapshotFor('root').revision).toBe(1)
+    expect(face.initialReport('root')).toBeNull()
+    face.lifecycle.agentCreated({ agent: { session: { id: 'fork', header: { parentSession: 'root' } } } })
+    expect((await face.lifecycle.ready('fork')).skills).toEqual([])
+    for (const handler of byEvent.get('agent/disposed')) handler({ agent })
+    expect(face.lifecycle.snapshotFor('root')).toBeNull()
+    expect((await face.provider.list(view)).complete).toBe(false)
+  })
+}

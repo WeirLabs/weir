@@ -145,7 +145,7 @@ function decide(options, obs) {
   if (!history.includes('done recapture')) {
     return toolCallChunks('lifecycle_probe', { op: 'recapture' })
   }
-  // ---- real agents.create depth-0 forks (task 3.1) ----
+  // ---- real session/fork RPCs (task 3.1) ----
   // After the narrowing apply the caller's accepted set is fixture-a +
   // fork-gate; the forks below must inherit exactly that.
   if (!history.includes('done fork-accepted')) {
@@ -192,7 +192,7 @@ async function run(ctx) {
   rmSync(join(ctx.IT_ROOT, 'home', 'weir', 'profiles', 'weir-it', 'capabilities', 'sessions'), { recursive: true, force: true })
   rmSync(join(ctx.IT_ROOT, 'home', 'weir', 'profiles', 'weir-it', 'capabilities', 'workspaces'), { recursive: true, force: true })
   const trace = join(ctx.IT_ROOT, `trace-${id}.jsonl`)
-  const main = await ctx.spawnHeadless(['weir-it', prompt], ctx.scenarioEnv(id, trace, { WEIR_IT_LIFECYCLE: '1' }))
+  const main = await ctx.spawnHeadless(['weir-it', prompt], ctx.scenarioEnv(id, trace, { WEIR_IT_LIFECYCLE: '1', WEIR_IT_BLACKBOARD_FORK: '1', WEIR_IT_BLACKBOARD: '1' }))
   return { scenario: id, trace, code: main.code, stdout: main.stdout, stderr: main.stderr }
 }
 
@@ -222,7 +222,7 @@ function assert(run) {
 
   run.check('the explicit recapture is child-previous ∩ current-parent (6.3)', report?.recapture?.revision === 2 && (report?.recapture?.skillNames ?? []).join(',') === 'fixture-a', JSON.stringify(report?.recapture ?? null))
 
-  // ---- real agents.create depth-0 forks (task 3.1) ----
+  // ---- real session/fork RPCs (task 3.1) ----
   // The fork phase runs after the delegation phase, immediately before the
   // final report, so a run that reached its closing marker always executed it.
   // Recorded replay traces predate the phase and carry no fork report: they
@@ -234,6 +234,7 @@ function assert(run) {
   const initialFork = forkRuns.get('fork-initial')
   const sameSet = (left, right) => Array.isArray(left) && Array.isArray(right)
     && left.length === right.length && [...left].sort().join(',') === [...right].sort().join(',')
+  if (run.code !== null) run.check('live controller fork phase ran', forkRan, run.stdout.slice(-300))
   if (forkRan) {
   run.check('the real-fork phase produced its report', Boolean(forkReport), JSON.stringify(forkReport ?? null).slice(0, 300))
   run.check('the probe measured all three real forks', forkRuns.size === 3, JSON.stringify(forkReport ?? null).slice(0, 300))

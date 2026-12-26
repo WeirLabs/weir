@@ -13,38 +13,26 @@ export function mcpIncarnationMatches(snapshot, identity, entry) {
   return entry.incarnation == null
 }
 
-export function acceptedSnapshot(lifecycle, agent, { parentFallback = false } = {}) {
+export function acceptedSnapshot(lifecycle, agent) {
   const sessionId = agent?.session?.id
   if (typeof sessionId !== 'string' || sessionId.length === 0) return null
-  let snapshot = lifecycle.snapshotFor(sessionId)
-  if (snapshot == null && parentFallback) {
-    const parentId = agent?.session?.header?.parentSession
-    if (typeof parentId === 'string' && parentId.length > 0) snapshot = lifecycle.snapshotFor(parentId)
-  }
+  const snapshot = lifecycle.snapshotFor(sessionId, agent)
   return snapshot?.state === 'ready' ? snapshot : null
 }
 
-export function createMcpGate({ registry, lifecycle, sessionMcpServers, registrationFor, runtime }) {
-  const acceptedOf = sessionId => {
-    if (typeof sessionMcpServers === 'function') return sessionMcpServers(sessionId)
-    const snapshot = lifecycle.snapshotFor(sessionId)
-    if (snapshot?.state !== 'ready') return null
-    return snapshot.mcpServers
-  }
-
+export function createMcpGate({ registry, lifecycle, registrationFor, runtime }) {
   async function permit(agent, identity, generation) {
     const sessionId = agent?.session?.id
     if (typeof sessionId !== 'string' || sessionId.length === 0) return null
     if (runtime?.enabledFor && runtime.enabledFor(identity) === false) return null
     const snapshot = acceptedSnapshot(lifecycle, agent)
-    if (!snapshot) return null
-    const accepted = acceptedOf(sessionId)
-    if (!Array.isArray(accepted) || !accepted.includes(identity)) return null
+    if (!snapshot?.mcpServers?.includes(identity)) return null
     if (runtime?.beforeRead && runtime.beforeRead(identity) === false) return null
     const current = await registry.read()
-    if (current.kind !== 'ok') return null
+    const latest = acceptedSnapshot(lifecycle, agent)
+    if (current.kind !== 'ok' || !latest?.mcpServers?.includes(identity)) return null
     const entry = current.servers[identity]
-    if (!entry || entry.generation !== generation || !mcpIncarnationMatches(snapshot, identity, entry)) return null
+    if (!entry || entry.generation !== generation || !mcpIncarnationMatches(latest, identity, entry)) return null
     if (runtime?.afterRead && runtime.afterRead(identity) === false) return null
     if (runtime?.permit) return runtime.permit(identity, { generation, incarnation: entry.incarnation ?? null })
     return { identity, generation, incarnation: entry.incarnation ?? null, operationId: null }
@@ -55,7 +43,7 @@ export function createMcpGate({ registry, lifecycle, sessionMcpServers, registra
 
   function enabledFor(agent, identity) {
     if (runtime?.enabledFor && runtime.enabledFor(identity) === false) return false
-    const snapshot = acceptedSnapshot(lifecycle, agent, { parentFallback: true })
+    const snapshot = acceptedSnapshot(lifecycle, agent)
     if (!snapshot || !Array.isArray(snapshot.mcpServers) || !snapshot.mcpServers.includes(identity)) return false
     if (typeof registrationFor !== 'function') {
       // Pure legacy tests without a runtime registry still get mapping-shape

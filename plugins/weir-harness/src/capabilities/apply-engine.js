@@ -630,9 +630,8 @@ export function createApplyEngine(options) {
     // Task 6.1: load the accepted selection into the shared lifecycle memory
     // snapshot inside the SAME non-async segment (committed or recovered), so
     // the agent/created listener's synchronous read never observes a durable
-    // acceptance this process has not published. A publication failure
-    // degrades to the listener's blocking synchronous disk read of the
-    // just-committed record — reported, never fatal.
+    // acceptance this process has not published. Never synchronously reread
+    // a committed record to cover a publication failure.
     try {
       const sets = safeSets(payload)
       publishSnapshot?.(sessionId, { revision, skills: structuredClone(sets.skills), mcpServers: [...sets.mcpServers], ...(sets.mcpIncarnations ? { mcpIncarnations: structuredClone(sets.mcpIncarnations) } : {}) })

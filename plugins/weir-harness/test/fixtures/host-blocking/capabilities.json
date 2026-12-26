@@ -1,7 +1,5 @@
 [
   "src/capabilities/lifecycle-snapshot.js captureInherited fs.readSync store . readSync ( unit )",
-  "src/capabilities/lifecycle-snapshot.js snapshotFor fs.readSync store . readSync ( { kind : 'selection' , sessionId } )",
-  "src/capabilities/lifecycle-snapshot.js snapshotFromInherited fs.readSync store . readSync ( { kind : 'inherited' , sessionId } )",
   "src/capabilities/preset-package-install.js ensureDir open-loop while ( ! ( await exists ( current ) ) ) { missing . push ( current ) const parent = dirname ( current ) if ( parent === current ) break current = parent }",
   "src/capabilities/skill-inventory.js findProjectRoot open-loop while ( true ) { try { await fs . access ( join ( current , '.git' ) ) ; return current } catch { } const parent = dirname ( current ) if ( parent === current ) return initial current = parent }",
   "src/capabilities/skill-office-adapter.js isOfficialOfficeSkillIdentity fs.realpathSync realpathSync ( locator )",

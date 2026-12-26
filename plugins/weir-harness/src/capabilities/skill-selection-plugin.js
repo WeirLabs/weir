@@ -13,7 +13,6 @@ import { assertBuiltinSkillMigration } from './skill-builtin-migration.js'
 import { createOfficeAdapter, DOCUMENT_TOOL_NAMES, isOfficialOfficeSkillIdentity, officeDenials } from './skill-office-adapter.js'
 import { createPresetInvalidation, emitPresetSelected } from './preset-invalidation.js'
 import { createLifecycleSnapshots } from './lifecycle-snapshot.js'
-import { preloadLifecycleSnapshots } from './lifecycle-preload.js'
 import { lifecycleFeedRegistry } from './lifecycle-feed.js'
 import { classifySelectionFailure } from './selection-status.js'
 import { resolveInitialSelection, baselineSkillIdentities, bindDefaultSkillNames } from './initial-selection.js'
@@ -72,6 +71,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
     /** Task 6.5 initialization reports per session (manager surface). */
     let initialReports = new Map()
     let lifecycle = null
+    let preparation
     const isConnectorsMode = () => isConnectorsModeActive(ctx)
     async function resolveMcpInventory() {
       if (!isConnectorsMode()) return createMcpRegistry({ store: storeFor() }).read()
@@ -95,47 +95,15 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           // Fail closed empty for the standing key — an expected cold
           // condition, not a policy failure (no error state is raised).
           if (!sessionId) return []
-          const store = openCapabilityStore({ profileContext: ctx.get('profileContext') })
-          let record
-          try {
-            record = await store.read({ kind: 'selection', sessionId })
-          } catch (cause) {
-            // 6.4 root rule: an unreadable record (permissions/fs error) is a
-            // distinct classified failure, never silently treated as absent.
-            throw new Error('Skill selection policy is unreadable', { cause })
-          }
-          if (record.kind === 'absent') {
-            // Subagent inheritance (6.2/6.3): a captured inherited snapshot is
-            // the child's accepted selection. A snapshot-LESS subagent (crash
-            // between the host's session publication and our capture, or a
-            // hand-built session) is REFUSED — never granted the root
-            // baseline (6.4 subagent rule; explicit resume recaptures).
-            //
-            // Only a TRUE delegated child (depth > 0) is refused: a depth-0
-            // fork also carries a parentSession header, and when its source
-            // never established any effective snapshot the creation-time
-            // capture is skipped on purpose so that this read performs the
-            // ordinary root initialization for the fork itself.
-            const header = options.scope?.session?.header ?? {}
-            const isDelegatedChild = (header.delegationDepth ?? 0) > 0
-            let inherited
-            try {
-              inherited = await store.read({ kind: 'inherited', sessionId })
-            } catch (cause) {
-              throw new Error('Skill selection policy is unreadable', { cause })
-            }
-            if (inherited.kind === 'ok') return inherited.payload?.skills
-            if (inherited.kind !== 'absent') throw new Error(`Inherited skill snapshot is ${inherited.kind}`)
-            if (isDelegatedChild) throw new Error('Inherited skill snapshot is absent')
-            // Root initialization is only for a PROVEN absent source. A depth-0
-            // fork whose capture or existing policy already became BLOCKED must
-            // keep the inherited-snapshot failure, never bypass it with a fresh
-            // baseline; an explicit accepted Apply remains the recovery path.
-            if (lifecycle?.snapshotFor?.(sessionId)?.state === 'blocked') throw new Error('Inherited skill snapshot is absent')
-            return initialSelection(options)
-          }
-          if (record.kind !== 'ok') throw new Error(`Skill selection policy is ${record.kind}`)
-          return record.payload?.skills
+          const header = options.scope.session.header ?? {}
+          // A delegated child must pass the creation window. An old inherited
+          // file alone never authorizes a call before that window.
+          const child = header.delegationDepth > 0
+          const snapshot = child ? lifecycle.peek(sessionId) : await lifecycle.prepare(sessionId, preparation(options))
+          if (snapshot?.state === 'ready') return snapshot.skills
+          if (child || snapshot?.inherited) throw new Error('Inherited skill snapshot is unavailable')
+          if (snapshot?.reason === 'defaults') throw new Error('Workspace default selection is unreadable')
+          throw new Error(`Skill selection policy is ${snapshot?.reason ?? 'unreadable'}`)
         })
         const filesystem = dependencies.inventory ?? (async (options, previous) => {
           const profile = ctx.get('profileContext')
@@ -167,7 +135,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
          * baseline plus the managed MCP identities the composition enables.
          * Nothing is inferred from historical content, nothing is persisted.
          */
-        const initialSelection = dependencies.initialSelection ?? (async options => {
+        const initialSelection = async (options, check) => {
           const store = openCapabilityStore({ profileContext: ctx.get('profileContext') })
           const workspaceKey = workspaceKeyOf(options)
           let defaultsRecord = /** @type {any} */ ({ kind: 'absent', revision: 0 })
@@ -180,7 +148,9 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           }
           let builtinIdentities = []
           let enabledMcpIdentities = []
+          check()
           const registry = await resolveMcpInventory()
+          check()
           if (registry.kind !== 'ok' && registry.kind !== 'absent') throw new Error(`MCP registry is ${registry.kind}`)
           const registryServers = registry.kind === 'ok' ? registry.servers : {}
           // Only a FULLY formed initial result may become a lifecycle snapshot:
@@ -216,32 +186,29 @@ export function createSkillSelectionPlugin(dependencies = {}) {
             resolved.selection.skills = bound.skills
             resolved.missing = [...resolved.missing, ...bound.missing]
           }
-          const sessionId = options.scope?.session?.id
-          if (typeof sessionId === 'string' && sessionId.length) {
-            initialReports.set(sessionId, { source: resolved.source, missing: resolved.missing, mcpServers: resolved.selection.mcpServers })
-            // Effective-set publication for Fork inheritance: a depth-0 fork of a
-            // session whose initial set was already resolved must inherit THAT
-            // set, not an empty one. The result is published as the session's
-            // revision-0 lifecycle snapshot — never persisted, never an accepted
-            // record. A snapshot that appeared while this async resolution was
-            // in flight (an accepted Apply, a captured inheritance) wins, and a
-            // partially resolved/incomplete result is not published at all.
-            if (complete && lifecycle && typeof lifecycle.peek === 'function' && typeof lifecycle.publish === 'function'
-              && lifecycle.peek(sessionId) === null) {
-              lifecycle.publish(sessionId, {
-                revision: 0,
-                skills: resolved.selection.skills,
-                mcpServers: resolved.selection.mcpServers,
-                mcpIncarnations: resolved.selection.mcpIncarnations,
-                captured: null,
-              })
-              if (docMasks.has(options.scope)) syncDocumentTools(options.scope)
-              syncMcpSession(ctx, sessionId, connectorsGate)
+          check()
+          if (!complete) return null
+          return { revision: 0, ...resolved.selection, report: { source: resolved.source, missing: resolved.missing, mcpServers: resolved.selection.mcpServers } }
+        }
+        preparation = options => ({
+          header: options.scope.session.header,
+          initial: async check => {
+            try { return await initialSelection(options, check) }
+            catch (cause) {
+              return { reason: cause.message?.includes('Workspace default') ? 'defaults' : 'unreadable' }
             }
-          }
-          return resolved.selection.skills
+          },
+          settled(snapshot, result) {
+            const id = snapshot.sessionId
+            if (result.report) initialReports.set(id, result.report)
+            if (docMasks.has(options.scope)) syncDocumentTools(options.scope)
+            syncMcpSession(ctx, id, connectorsGate)
+            provider.refreshSession(id)
+          },
         })
-        provider = createSkillSelectionProvider({ control, readSelection, inventory, denials: officeDenials })
+        provider = createSkillSelectionProvider({ control, readSelection, inventory, denials: officeDenials,
+          active: scope => lifecycle?.active?.(scope) !== false,
+        })
         return provider
       })
       ctx.on('skills/change', () => provider.sourceChanged())
@@ -262,31 +229,27 @@ export function createSkillSelectionPlugin(dependencies = {}) {
       // the root preset sessions this change re-emits for (found by the
       // cold-session integration scenario, task 5.5).
       ctx.on('agent/created', payload => { invalidation.agentCreated(payload) })
-      // Tasks 6.1/6.2 (design D6): lifecycle readiness listener — a SEPARATE
-      // agent/created row with a single responsibility (the 5.2 re-emission
-      // row above stays untouched). It synchronously readies the session's
-      // in-memory snapshot and, for subagents, durably captures the inherited
-      // snapshot with blocking synchronous I/O. It NEVER yields the event
-      // loop (G4b EXECUTED: yielding, not slowness, is the failure shape) and
-      // returns undefined on every success path; on the subagent fail-closed
-      // paths it THROWS — an intentional bail that rejects that subagent's
-      // creation while the parent session continues (6.4 rule), never a
-      // silent unrestricted pass.
-      lifecycle = dependencies.lifecycle ?? createLifecycleSnapshots({
+      const supplied = dependencies.lifecycle
+      lifecycle = (supplied?.snapshotFor || dependencies.readSelection && supplied) ? supplied : createLifecycleSnapshots({
         profileContext: ctx.get?.('profileContext'),
         warn: text => ctx.logger?.warn?.(text),
       })
-      const readiness = lifecycle
-      ctx.on('agent/created', payload => { readiness.agentCreated(payload) })
-      // Task 6.1: preload known sessions' accepted selections into memory at
-      // plugin apply. Fire-and-forget: a memory miss is served by the
-      // listener's blocking synchronous disk read, so a slow or failed
-      // preload only costs one disk read per agent creation.
-      void Promise.resolve(preloadLifecycleSnapshots({
-        lifecycle,
-        profileContext: ctx.get?.('profileContext'),
-        warn: text => ctx.logger?.warn?.(text),
-      })).catch(cause => ctx.logger?.warn?.(`lifecycle snapshot preload failed: ${cause instanceof Error ? cause.message : String(cause)}`))
+      ctx.on('agent/created', ({ agent }) => {
+        if (!agent?.session?.id) {
+          lifecycle.agentCreated({ agent })
+          return
+        }
+        const id = agent.session.id
+        initialReports.delete(id)
+        provider.resetSession(id)
+        lifecycle.agentCreated({ agent }, preparation({ scope: agent, cwd: agent.session.header?.cwd }))
+      })
+      ctx.on('agent/disposed', ({ agent }) => {
+        if (!lifecycle.forget?.(agent)) return
+        initialReports.delete(agent.session.id)
+        provider.resetSession(agent.session.id)
+      })
+      ctx.effect?.(() => () => lifecycle.close?.(), 'weir-selection-preparation')
     } catch (cause) {
       // Registration errors must not break the preset either (e.g. duplicate row).
       error = cause instanceof Error ? cause.message : String(cause)
@@ -301,10 +264,10 @@ export function createSkillSelectionPlugin(dependencies = {}) {
     const docMasks = new Map()
     const hasOfficialOffice = agent => {
       if (!agent?.session?.id) return false
-      const snap = lifecycle?.snapshotFor?.(agent.session.id)
-      if (snap?.state === 'blocked') return false
+      const snap = lifecycle?.snapshotFor?.(agent.session.id, agent)
+      if (snap?.state !== 'ready') return false
       const skills = provider?.acceptedSelection({ scope: agent, cwd: agent.session.header?.cwd })
-        ?? (snap?.state === 'ready' ? snap.skills : null)
+        ?? snap.skills
       return Array.isArray(skills) && skills.some(skill => isOfficialOfficeSkillIdentity(skill, machineId))
     }
     const syncDocumentTools = (agent) => {
@@ -669,6 +632,14 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         const current = () => {
           const agents = ctx.get?.('agents')
           return agent.session === session && (!agents?.get || agents.get(agent.id) === agent)
+        }
+        if (session?.id && !session.header?.delegationDepth && !owner.aborted && !signal?.aborted) {
+          const cancelled = signal ? AbortSignal.any([signal, owner]) : owner
+          const waiting = Promise.withResolvers()
+          const stop = () => waiting.resolve()
+          cancelled.addEventListener('abort', stop, { once: true })
+          try { await Promise.race([lifecycle?.ready?.(session.id), waiting.promise]) }
+          finally { cancelled.removeEventListener('abort', stop) }
         }
         const outcome = await notifier.deliver(agent.id, messages, signal ? AbortSignal.any([signal, owner]) : owner, current)
         if (outcome === 'injection-failed' || outcome === 'clear-failed') {

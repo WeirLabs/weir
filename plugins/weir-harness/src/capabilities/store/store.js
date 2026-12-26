@@ -23,6 +23,51 @@ import { decodeRecord, digestOf, encodeRecord } from './record.js'
 export const SUPPORTED_PLATFORMS = Object.freeze(['darwin', 'win32'])
 
 const NOTICE_BYTES = 256 * 1024
+const AUTHORITY_BYTES = 2 * 1024 * 1024
+// Mounts and remote reads can open distinct store handles. A logical timeout
+// must not free physical capacity or turn a late rename into proven absence.
+const publishing = new Set()
+let active = 0
+function bounded(record, deadlineMs, task, requestCheck, writing = false) {
+  if (active >= 64) {
+    if (writing) return Promise.resolve({ status: 'locked', reason: 'busy' })
+    throw new Error('authority store busy')
+  }
+  const deadline = performance.now() + deadlineMs
+  let expired = false, handed = false, reason = 'locked'
+  const check = () => {
+    if (expired || performance.now() >= deadline) throw new Error('authority deadline')
+    requestCheck?.()
+  }
+  check.contended = value => { reason = value }
+  check.handoff = () => {
+    check()
+    requestCheck?.handoff?.()
+    handed = true
+    publishing.add(record)
+  }
+  active++
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      expired = true
+      if (handed) reject(new Error('publication unknown'))
+      else if (writing) resolve({ status: 'locked', reason })
+      else reject(new Error('authority deadline'))
+    }, deadlineMs)
+    const finish = () => {
+      clearTimeout(timer)
+      if (handed) publishing.delete(record)
+      active--
+    }
+    task(check).then(value => { finish(); resolve(value) }, error => {
+      finish()
+      if (writing && !handed && performance.now() >= deadline) resolve({ status: 'locked', reason })
+      else reject(error)
+    })
+  })
+}
+const authority = unit => ['selection', 'inherited', 'defaults', 'mcp-registry'].includes(unit.kind)
+const limitFor = unit => unit.kind === 'notice' ? NOTICE_BYTES : authority(unit) ? AUTHORITY_BYTES : undefined
 
 /**
  * @typedef {import('./paths.js').Unit} Unit
@@ -113,7 +158,14 @@ export function openCapabilityStore(options) {
   async function read(unit) {
     const { record } = locate(unit)
     if (!support.supported) return { kind: 'unsupported', reason: support.reason }
-    return readRecord(record, unit.kind === 'notice' ? NOTICE_BYTES : undefined)
+    if (!authority(unit)) return readRecord(record, limitFor(unit))
+    return bounded(record, options.deadlineMs ?? 5000, async check => {
+      if (publishing.has(record)) throw new Error('publication unknown')
+      const result = await readRecord(record, AUTHORITY_BYTES)
+      check()
+      if (publishing.has(record)) throw new Error('publication unknown')
+      return result
+    })
   }
 
   /** Hold the accepted-selection unit lock during the preset CAS. Apply takes
@@ -131,7 +183,7 @@ export function openCapabilityStore(options) {
       try {
         await lock.cleanup(dir, layout.name, acquired.token)
         let current
-        try { current = await readRecord(record) }
+        try { current = await readRecord(record, AUTHORITY_BYTES) }
         catch (error) { return { status: 'unreadable', reason: String(error) } }
         if (current.kind !== 'ok' && current.kind !== 'absent') return { status: 'unreadable', kind: current.kind }
         return await task(current)
@@ -211,11 +263,11 @@ export function openCapabilityStore(options) {
   async function transact(unit, expectedRevision, mutate, request, prepare) {
     const { layout, dir, record } = locate(unit)
     if (!support.supported) return { status: 'unsupported', reason: support.reason }
-    const { requestId, requestDigest, check } = request
+    const { requestId, requestDigest, check: requestCheck } = request
     if (requestId !== undefined && (typeof requestId !== 'string' || requestId.length === 0 || typeof requestDigest !== 'string')) {
       throw new TypeError('requestId requires a non-empty id and a requestDigest')
     }
-    return serialize(layout.key, async () => {
+    const run = check => serialize(layout.key, async () => {
       check?.()
       await fs.mkdirp(dir)
       check?.()
@@ -225,7 +277,7 @@ export function openCapabilityStore(options) {
         check?.()
         await lock.cleanup(dir, layout.name, acquired.token, check)
         check?.()
-        const maxBytes = unit.kind === 'notice' ? NOTICE_BYTES : undefined
+        const maxBytes = limitFor(unit)
         const current = await readRecord(record, maxBytes)
         if (current.kind !== 'ok' && current.kind !== 'absent') return { status: 'unreadable', kind: current.kind }
         const receipts = current.kind === 'ok' ? current.receipts : []
@@ -256,6 +308,10 @@ export function openCapabilityStore(options) {
           await fs.createExclusive(temp, text)
           check?.()
           await fs.fsyncFile(temp)
+          if (authority(unit)) {
+            const latest = await readRecord(record, maxBytes)
+            if (latest.kind !== current.kind || (current.kind === 'ok' && latest.digest !== current.digest)) throw new Error('authority changed')
+          }
           if (check && !await lock.owns(dir, layout.name, acquired.token)) throw new Error('lock changed')
           check?.()
         } catch (error) {
@@ -280,6 +336,7 @@ export function openCapabilityStore(options) {
         await lock.release(dir, layout.name, acquired.token).catch(() => {})
       }
     })
+    return authority(unit) ? bounded(record, options.deadlineMs ?? 5000, run, requestCheck, true) : run(requestCheck)
   }
 
   /**

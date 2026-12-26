@@ -46,10 +46,12 @@ test('6.3 create: the child inherits the parent accepted set verbatim, constrain
   const root = base()
   await seedSelection(root, 'parent', 1, [alpha, beta], ['docs', 'web'])
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
+  await lifecycle.prepare('parent')
   lifecycle.agentCreated(childPayload('child-a', 'parent'))
   expect(names((await inheritedRecord(root, 'child-a')).payload.skills)).toEqual(['alpha', 'beta'])
   // Constraints intersect: beta dropped, and gamma (not in the parent) never appears.
   const narrowed = createLifecycleSnapshots({ root, platform: 'darwin' })
+  await narrowed.prepare('parent')
   narrowed.captureInherited('child-b', 'parent', { allowSkills: [alpha, gamma], allowMcpServers: ['web'] })
   const record = await inheritedRecord(root, 'child-b')
   expect(names(record.payload.skills)).toEqual(['alpha'])
@@ -60,11 +62,13 @@ test('6.3 resume after the parent narrowed: the removed capability never returns
   const root = base()
   await seedSelection(root, 'parent', 1, [alpha, beta], ['docs', 'web'])
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
+  await lifecycle.prepare('parent')
   lifecycle.agentCreated(childPayload('child-c', 'parent'))
   // Parent narrows to alpha-only.
   await seedSelection(root, 'parent', 1, [alpha], ['docs'])
   // A fresh lifecycle (cold process) re-reads everything from disk.
   const cold = createLifecycleSnapshots({ root, platform: 'darwin' })
+  await cold.prepare('parent')
   cold.agentCreated(childPayload('child-c', 'parent'))
   const record = await inheritedRecord(root, 'child-c')
   expect(record.revision).toBe(2)
@@ -76,6 +80,7 @@ test('6.3 a live child is never widened: parent additions arrive only at an expl
   const root = base()
   await seedSelection(root, 'parent', 1, [alpha], ['docs'])
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
+  await lifecycle.prepare('parent')
   lifecycle.agentCreated(childPayload('child-d', 'parent'))
   // Parent widens with gamma. Messaging the live child produces NO
   // agent/created, so no recapture: the durable record stays revision 1.
@@ -86,6 +91,7 @@ test('6.3 a live child is never widened: parent additions arrive only at an expl
   // An explicit resume recomputes child-previous ∩ current-parent: gamma is
   // NOT granted (the child never had it), alpha is kept.
   const cold = createLifecycleSnapshots({ root, platform: 'darwin' })
+  await cold.prepare('parent')
   cold.agentCreated(childPayload('child-d', 'parent'))
   const record = await inheritedRecord(root, 'child-d')
   expect(record.revision).toBe(2)
@@ -97,20 +103,35 @@ test('6.3 escalation follows the resume rule and constraints still apply on top'
   const root = base()
   await seedSelection(root, 'parent', 1, [alpha, beta], ['docs'])
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
+  await lifecycle.prepare('parent')
   lifecycle.agentCreated(childPayload('child-e', 'parent'))
   await seedSelection(root, 'parent', 1, [beta], ['docs'])
   const cold = createLifecycleSnapshots({ root, platform: 'darwin' })
   // Escalation re-announces agent/created: resume ∩ plus constraints.
+  await cold.prepare('parent')
   cold.captureInherited('child-e', 'parent', { allowSkills: [alpha] })
   const record = await inheritedRecord(root, 'child-e')
   expect(names(record.payload.skills)).toEqual([]) // previous {α,β} ∩ current {β} = {β}, ∩ allow {α} = ∅
   expect(record.payload.mcpServers).toEqual(['docs'])
 })
 
-test('6.3 a parent without any accepted record yields an empty inherited set', () => {
+test('6.3 missing parent authority refuses a delegated child', () => {
   const lifecycle = createLifecycleSnapshots({ root: base(), platform: 'darwin' })
-  const snapshot = lifecycle.captureInherited('child-f', 'no-such-parent')
-  expect(snapshot.state).toBe('ready')
-  expect(snapshot.skills).toEqual([])
-  expect(snapshot.mcpServers).toEqual([])
+  assert.throws(() => lifecycle.captureInherited('child-f', 'no-such-parent'), /not ready/)
+})
+
+test('preparing a reserved inheritance writes a restricted candidate but never admits the child', async () => {
+  const root = base()
+  const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
+  const parent = lifecycle.publish('parent', { revision: 3, skills: [alpha, beta], mcpServers: ['docs'] })
+  const check = () => assert.equal(lifecycle.peek('parent'), parent)
+  const candidate = await lifecycle.prepareInherited('reserved', parent, { allowSkills: [alpha], allowMcpServers: [] }, check)
+  expect(candidate.skills).toEqual([alpha])
+  expect(candidate.mcpServers).toEqual([])
+  expect(lifecycle.snapshotFor('reserved')).toBeNull()
+  expect((await inheritedRecord(root, 'reserved')).payload.parent).toEqual({ sessionId: 'parent', revision: 3 })
+  const cancelled = lifecycle.prepareInherited('cancelled', parent, {}, check)
+  lifecycle.publish('parent', { revision: 4, skills: [], mcpServers: [] })
+  await assert.rejects(cancelled)
+  expect((await inheritedRecord(root, 'cancelled')).kind).toBe('absent')
 })

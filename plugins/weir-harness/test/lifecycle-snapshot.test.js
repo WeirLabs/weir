@@ -7,10 +7,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { createLifecycleSnapshots, INHERITED_ORIGIN } from '../src/capabilities/lifecycle-snapshot.js'
-import { preloadLifecycleSnapshots } from '../src/capabilities/lifecycle-preload.js'
 import { openCapabilityStore } from '../src/capabilities/store/store.js'
 import { createSkillIdentity } from '../src/capabilities/skill-identity.js'
 
@@ -40,7 +38,7 @@ const childPayload = (sessionId, parentSession, depth = 1) => ({
 const rootPayload = sessionId => ({ agent: { session: { id: sessionId, header: { delegationDepth: 0 } } } })
 
 test('6.1 memory snapshot: publish then read hits memory, snapshots are frozen', () => {
-  const lifecycle = createLifecycleSnapshots({ root: base() })
+  const lifecycle = createLifecycleSnapshots({ root: base(), platform: 'darwin' })
   const snapshot = lifecycle.publish('s1', { revision: 3, skills: [alpha], mcpServers: ['docs'] })
   expect(snapshot.state).toBe('ready')
   expect(lifecycle.snapshotFor('s1')).toBe(snapshot)
@@ -49,10 +47,13 @@ test('6.1 memory snapshot: publish then read hits memory, snapshots are frozen',
   assert.throws(() => { snapshot.skills.push(beta) }, TypeError)
 })
 
-test('6.1 disk-miss performs one blocking synchronous read and caches the record', async () => {
+test('cold creation denies until async restoration, then admits only the accepted revision', async () => {
   const root = base()
   await seedSelection(root, 's2', 2, [alpha, beta], ['docs'])
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
+  expect(lifecycle.agentCreated(rootPayload('s2'))).toBeUndefined()
+  expect(lifecycle.snapshotFor('s2')).toBeNull()
+  await lifecycle.prepare('s2')
   const snapshot = lifecycle.snapshotFor('s2')
   expect(snapshot?.state).toBe('ready')
   expect(snapshot?.revision).toBe(2)
@@ -61,7 +62,7 @@ test('6.1 disk-miss performs one blocking synchronous read and caches the record
 })
 
 test('6.1 absent record returns null (cold state, not a failure)', () => {
-  const lifecycle = createLifecycleSnapshots({ root: base() })
+  const lifecycle = createLifecycleSnapshots({ root: base(), platform: 'darwin' })
   expect(lifecycle.snapshotFor('never-accepted')).toBeNull()
 })
 
@@ -80,6 +81,7 @@ test('6.4 root rule: corrupt, unknown-schema and torn records become BLOCKED and
   torn.revision = 5 // digest no longer matches
   writeFileSync(tornPath, JSON.stringify(torn))
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
+  for (const id of ['corrupt-session', 'schema-session', 'torn-session']) await lifecycle.prepare(id)
   expect(lifecycle.snapshotFor('corrupt-session')?.reason).toBe('corrupt')
   expect(lifecycle.snapshotFor('schema-session')?.reason).toBe('unknown-schema')
   expect(lifecycle.snapshotFor('torn-session')?.reason).toBe('torn')
@@ -90,11 +92,11 @@ test('6.4 root rule: corrupt, unknown-schema and torn records become BLOCKED and
   expect(readFileSync(join(root, 'sessions', 'corrupt-session', 'selection.json'), 'utf8')).toBe('{')
 })
 
-test('6.4 root rule: an unreadable record (EISDIR) becomes BLOCKED, never a guessed authorization', () => {
+test('6.4 root rule: an unreadable record (EISDIR) becomes BLOCKED, never a guessed authorization', async () => {
   const root = base()
   mkdirSync(join(root, 'sessions', 'unreadable-session', 'selection.json'), { recursive: true })
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
-  const snapshot = lifecycle.snapshotFor('unreadable-session')
+  const snapshot = await lifecycle.prepare('unreadable-session')
   expect(snapshot?.state).toBe('blocked')
   expect(snapshot?.reason).toBe('unreadable')
 })
@@ -110,6 +112,7 @@ test('6.2 capture: subagent listener durably captures the parent snapshot verbat
   const root = base()
   await seedSelection(root, 'parent', 2, [alpha, beta], ['docs'])
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
+  await lifecycle.prepare('parent')
   expect(lifecycle.agentCreated(childPayload('child-1', 'parent'))).toBeUndefined()
   // Interop: the captured record decodes through the async group-2 store.
   const store = openCapabilityStore({ root, platform: 'darwin' })
@@ -129,6 +132,7 @@ test('6.2 capture: a second capture of the same subagent writes the next revisio
   const root = base()
   await seedSelection(root, 'parent', 1, [alpha])
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
+  await lifecycle.prepare('parent')
   lifecycle.agentCreated(childPayload('child-2', 'parent'))
   lifecycle.agentCreated(childPayload('child-2', 'parent'))
   const store = openCapabilityStore({ root, platform: 'darwin' })
@@ -138,7 +142,7 @@ test('6.2 capture: a second capture of the same subagent writes the next revisio
 })
 
 test('6.2 fail closed: a subagent without a parent session id is refused (listener throws)', () => {
-  const lifecycle = createLifecycleSnapshots({ root: base() })
+  const lifecycle = createLifecycleSnapshots({ root: base(), platform: 'darwin' })
   assert.throws(() => lifecycle.agentCreated(childPayload('orphan', null)), /no parent session id/)
 })
 
@@ -147,6 +151,7 @@ test('6.2 fail closed: an unreadable parent snapshot refuses the capture and wri
   mkdirSync(join(root, 'sessions', 'parent'), { recursive: true })
   writeFileSync(join(root, 'sessions', 'parent', 'selection.json'), '{')
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
+  await lifecycle.prepare('parent')
   assert.throws(() => lifecycle.agentCreated(childPayload('child-3', 'parent')), /unreadable/)
   const store = openCapabilityStore({ root, platform: 'darwin' })
   expect((await store.read({ kind: 'inherited', sessionId: 'child-3' })).kind).toBe('absent')
@@ -159,35 +164,34 @@ test('6.2 fail closed: an existing undecodable inherited record is never overwri
   const recordPath = join(root, 'sessions', 'child-4', 'inherited.json')
   writeFileSync(recordPath, 'not json')
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
+  await lifecycle.prepare('parent')
   assert.throws(() => lifecycle.captureInherited('child-4', 'parent'), /refusing to overwrite/)
   expect(readFileSync(recordPath, 'utf8')).toBe('not json')
 })
 
 test('6.2 capture refuses self-inheritance', () => {
-  const lifecycle = createLifecycleSnapshots({ root: base() })
+  const lifecycle = createLifecycleSnapshots({ root: base(), platform: 'darwin' })
   assert.throws(() => lifecycle.captureInherited('self', 'self'), /cannot inherit from itself/)
 })
 
-test('6.1 listener is synchronous: no await anywhere in the module and every success path returns undefined', async () => {
-  const source = readFileSync(fileURLToPath(new URL('../src/capabilities/lifecycle-snapshot.js', import.meta.url)), 'utf8')
-  // The whole module is the listener path (G4b: yielding, not slowness, is
-  // the failure shape) — the token must not appear even in comments.
-  expect(/\bawait\b/.test(source)).toBe(false)
+test('creation never yields; a child cannot start on an unprepared parent', async () => {
   const root = base()
   await seedSelection(root, 'parent', 1, [alpha])
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   expect(lifecycle.agentCreated.constructor.name).toBe('Function')
   expect(lifecycle.agentCreated(rootPayload('parent'))).toBeUndefined()
+  assert.throws(() => lifecycle.agentCreated(childPayload('early', 'parent')), /not ready/)
+  await lifecycle.prepare('parent')
   expect(lifecycle.agentCreated(childPayload('child-5', 'parent'))).toBeUndefined()
 })
 
 test('6.1 listener timing: a warm synchronous read stays in the sub-millisecond class', async () => {
   const root = base()
   await seedSelection(root, 'parent', 1, [alpha])
-  const lifecycle = createLifecycleSnapshots({ root })
-  lifecycle.agentCreated(rootPayload('parent')) // warm the memory snapshot
+  const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
+  await lifecycle.prepare('parent')
   const started = performance.now()
-  for (let i = 0; i < 50; i += 1) lifecycle.agentCreated(rootPayload('parent'))
+  for (let i = 0; i < 50; i += 1) lifecycle.snapshotFor('parent')
   const elapsed = performance.now() - started
   // G4b measured ~0.2 ms per read; 50 warm reads must stay far below any
   // event-loop-yielding budget (generous CI ceiling).
@@ -199,28 +203,25 @@ test('6.1 preload: accepted records of known sessions load at apply, corrupt one
   await seedSelection(root, 'known', 1, [alpha], ['docs'])
   mkdirSync(join(root, 'sessions', 'broken'), { recursive: true })
   writeFileSync(join(root, 'sessions', 'broken', 'selection.json'), '{')
-  const lifecycle = createLifecycleSnapshots({ root })
+  const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   const fresher = lifecycle.publish('known', { revision: 9, skills: [beta], mcpServers: [] })
-  const result = await preloadLifecycleSnapshots({ lifecycle, store: openCapabilityStore({ root, platform: 'darwin' }) })
-  expect(result.loaded).toBe(0) // 'known' already had a fresher in-memory publication
-  expect(result.blocked).toBe(1)
+  await lifecycle.prepare('known')
+  await lifecycle.prepare('broken')
   expect(lifecycle.snapshotFor('known')).toBe(fresher)
   expect(lifecycle.snapshotFor('broken')?.state).toBe('blocked')
-  const cold = createLifecycleSnapshots({ root })
-  const second = await preloadLifecycleSnapshots({ lifecycle: cold, store: openCapabilityStore({ root, platform: 'darwin' }) })
-  expect(second.loaded).toBe(1)
+  const cold = createLifecycleSnapshots({ root, platform: 'darwin' })
+  await cold.prepare('known')
   expect(cold.snapshotFor('known')?.skills.map(s => s.name)).toEqual(['alpha'])
 })
 
-test('6.1 preload: unsupported stores report instead of throwing', async () => {
-  const result = await preloadLifecycleSnapshots({ lifecycle: createLifecycleSnapshots({ root: base() }), platform: 'win32' })
-  expect(result.loaded).toBe(0)
-  expect(typeof result.unsupported).toBe('string')
+test('6.1 preparation: unsupported stores report instead of throwing', async () => {
+  const lifecycle = createLifecycleSnapshots({ platform: 'win32' })
+  expect((await lifecycle.prepare('session')).state).toBe('blocked')
 })
 
 test('6.1 Apply acceptance loads the shared lifecycle snapshot via the engine publishSnapshot hook', async () => {
   const root = base()
-  const lifecycle = createLifecycleSnapshots({ root })
+  const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   const { createApplyEngine } = await import('../src/capabilities/apply-engine.js')
   const digest = createHash('sha256').update('req-1').digest('hex')
   const engine = createApplyEngine({
@@ -257,6 +258,7 @@ test('D1 incarnation: a depth-0 session with a parentSession captures the parent
   await seedSelection(root, 'parent', 2, [alpha, beta], ['docs'])
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   expect(lifecycle.agentCreated(incarnationPayload('incarnation-1', 'parent'))).toBeUndefined()
+  await lifecycle.prepare('incarnation-1')
   // Interop: the captured record decodes through the async group-2 store.
   const store = openCapabilityStore({ root, platform: 'darwin' })
   const record = await store.read({ kind: 'inherited', sessionId: 'incarnation-1' })
@@ -279,6 +281,7 @@ test('D1 incarnation: an unavailable parent snapshot blocks like an unreadable r
   const lifecycle = createLifecycleSnapshots({ root, warn: text => warnings.push(text) })
   // The ROOT failure rule (6.4), never the subagent rule: creation is NOT rejected.
   expect(lifecycle.agentCreated(incarnationPayload('incarnation-2', 'parent'))).toBeUndefined()
+  await lifecycle.prepare('incarnation-2')
   const snapshot = lifecycle.snapshotFor('incarnation-2')
   expect(snapshot?.state).toBe('blocked')
   expect(snapshot?.reason).toBe('unreadable')
@@ -288,9 +291,10 @@ test('D1 incarnation: an unavailable parent snapshot blocks like an unreadable r
   expect((await store.read({ kind: 'inherited', sessionId: 'incarnation-2' })).kind).toBe('absent')
 })
 
-test('D1 incarnation: a parentSession equal to the session id is treated as no parent (defensive)', () => {
-  const lifecycle = createLifecycleSnapshots({ root: base() })
+test('D1 incarnation: a parentSession equal to the session id is treated as no parent (defensive)', async () => {
+  const lifecycle = createLifecycleSnapshots({ root: base(), platform: 'darwin' })
   expect(lifecycle.agentCreated(incarnationPayload('self-incarnation', 'self-incarnation'))).toBeUndefined()
+  await lifecycle.prepare('self-incarnation')
   // No capture, no block: the cold absent state is legitimate.
   expect(lifecycle.snapshotFor('self-incarnation')).toBeNull()
 })
@@ -301,6 +305,7 @@ test('D1 incarnation: an own accepted record wins — no capture, the user selec
   await seedSelection(root, 'incarnation-3', 1, [alpha, beta], ['docs', 'web'])
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   expect(lifecycle.agentCreated(incarnationPayload('incarnation-3', 'parent'))).toBeUndefined()
+  await lifecycle.prepare('incarnation-3')
   const snapshot = lifecycle.snapshotFor('incarnation-3')
   expect(snapshot?.state).toBe('ready')
   expect(snapshot?.skills.map(s => s.name)).toEqual(['alpha', 'beta'])
@@ -332,6 +337,7 @@ test('Fork: a source with only an inherited snapshot is inherited, never an empt
   await seedInherited(root, 'source-fork', [alpha, beta], ['docs'], { sessionId: 'grandparent', revision: 4 })
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   expect(lifecycle.agentCreated(incarnationPayload('fork-1', 'source-fork'))).toBeUndefined()
+  await lifecycle.prepare('fork-1')
   const store = openCapabilityStore({ root, platform: 'darwin' })
   const record = await store.read({ kind: 'inherited', sessionId: 'fork-1' })
   expect(record.kind).toBe('ok')
@@ -349,7 +355,7 @@ test('Fork: a cold read restores the inherited set and its lineage metadata', as
   const root = base()
   await seedInherited(root, 'fork-cold', [alpha], ['docs'], { sessionId: 'parent', revision: 3 })
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
-  const snapshot = lifecycle.snapshotFor('fork-cold')
+  const snapshot = await lifecycle.prepare('fork-cold')
   expect(snapshot?.state).toBe('ready')
   expect(snapshot?.revision).toBe(1)
   expect(snapshot?.skills.map(s => s.name)).toEqual(['alpha'])
@@ -364,6 +370,7 @@ test('Fork: a source whose initial set was already resolved publishes at revisio
   const resolvedInitial = { revision: 0, skills: [alpha], mcpServers: ['docs'], captured: null }
   lifecycle.publish('source-initial', resolvedInitial)
   expect(lifecycle.agentCreated(incarnationPayload('fork-2', 'source-initial'))).toBeUndefined()
+  await lifecycle.prepare('fork-2')
   const store = openCapabilityStore({ root, platform: 'darwin' })
   const record = await store.read({ kind: 'inherited', sessionId: 'fork-2' })
   expect(record.kind).toBe('ok')
@@ -381,6 +388,7 @@ test('Consecutive forks preserve the effective set across both captures and cold
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   lifecycle.agentCreated(incarnationPayload('fork-a', 'root-parent'))
   lifecycle.agentCreated(incarnationPayload('fork-b', 'fork-a'))
+  await lifecycle.prepare('fork-b')
   const store = openCapabilityStore({ root, platform: 'darwin' })
   for (const [sessionId, parent] of [['fork-a', 'root-parent'], ['fork-b', 'fork-a']]) {
     const record = await store.read({ kind: 'inherited', sessionId })
@@ -392,7 +400,7 @@ test('Consecutive forks preserve the effective set across both captures and cold
   // Cold: a fresh process restores the same set for both forks from their own records.
   const cold = createLifecycleSnapshots({ root, platform: 'darwin' })
   for (const sessionId of ['fork-a', 'fork-b']) {
-    const snapshot = cold.snapshotFor(sessionId)
+    const snapshot = await cold.prepare(sessionId)
     expect(snapshot?.state).toBe('ready')
     expect(snapshot?.skills.map(s => s.name)).toEqual(['alpha', 'beta'])
     expect(snapshot?.mcpServers).toEqual(['docs', 'web'])
@@ -404,6 +412,7 @@ test('Fork: a source with no effective snapshot writes no empty inherited record
   const root = base()
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   expect(lifecycle.agentCreated(incarnationPayload('fork-empty', 'ghost-parent'))).toBeUndefined()
+  await lifecycle.prepare('fork-empty')
   const store = openCapabilityStore({ root, platform: 'darwin' })
   expect((await store.read({ kind: 'inherited', sessionId: 'fork-empty' })).kind).toBe('absent')
   // No snapshot and no block: the first readSelection runs the ordinary root
@@ -417,6 +426,7 @@ test('Fork: a fork that accepted its own Apply keeps it verbatim (no parent capt
   await seedSelection(root, 'fork-own', 3, [alpha, beta], ['docs', 'web'])
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   expect(lifecycle.agentCreated(incarnationPayload('fork-own', 'parent-apply'))).toBeUndefined()
+  await lifecycle.prepare('fork-own')
   const snapshot = lifecycle.snapshotFor('fork-own')
   expect(snapshot?.revision).toBe(3)
   expect(snapshot?.skills.map(s => s.name)).toEqual(['alpha', 'beta'])
@@ -432,6 +442,7 @@ test('Fork: a corrupt inherited source blocks under the root rule and writes not
   writeFileSync(join(root, 'sessions', 'source-broken', 'inherited.json'), '{')
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   expect(lifecycle.agentCreated(incarnationPayload('fork-blocked', 'source-broken'))).toBeUndefined()
+  await lifecycle.prepare('fork-blocked')
   const snapshot = lifecycle.snapshotFor('fork-blocked')
   expect(snapshot?.state).toBe('blocked')
   expect(snapshot?.reason).toBe('unreadable')
@@ -444,6 +455,7 @@ test('Fork: an unknown-schema inherited record blocks the effective read (no fal
   mkdirSync(join(root, 'sessions', 'fork-schema'), { recursive: true })
   writeFileSync(join(root, 'sessions', 'fork-schema', 'inherited.json'), JSON.stringify({ schemaVersion: 99, revision: 1, payload: {}, receipts: [], digest: 'x' }))
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
+  await lifecycle.prepare('fork-schema')
   expect(lifecycle.snapshotFor('fork-schema')?.state).toBe('blocked')
   expect(lifecycle.snapshotFor('fork-schema')?.reason).toBe('unknown-schema')
   // A delegated child whose only snapshot is unreadable is still refused.
@@ -463,4 +475,20 @@ test('Fork: an inherited record is never reported as an accepted revision', asyn
   }, { scope: { session: { id: 'fork-cas' } } })
   expect(receipt.revision).toBe(0)
   expect(receipt.effective.skills).toEqual(['alpha'])
+})
+
+test('consecutive forks pin their source before a later Apply; a missing seeded source stays blocked', async () => {
+  const lifecycle = createLifecycleSnapshots({ root: base(), platform: 'darwin' })
+  lifecycle.publish('source', { revision: 1, skills: [alpha], mcpServers: ['docs'] })
+  lifecycle.agentCreated(incarnationPayload('first', 'source'))
+  lifecycle.agentCreated(incarnationPayload('second', 'first'))
+  lifecycle.publish('source', { revision: 2, skills: [beta], mcpServers: ['web'] })
+  expect(lifecycle.snapshotFor('second')).toBeNull()
+  const inherited = await lifecycle.prepare('second')
+  expect(inherited.skills).toEqual([alpha])
+  expect(inherited.mcpServers).toEqual(['docs'])
+  const unknown = rootPayload('unknown')
+  unknown.agent.session.header.isSeeded = true
+  lifecycle.agentCreated(unknown)
+  expect((await lifecycle.prepare('unknown')).state).toBe('blocked')
 })

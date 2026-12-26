@@ -197,6 +197,7 @@ export function createLockProtocol(options) {
           else retryNow = true
         } else reason = state === 'alive' ? 'locked' : 'owner-unknown'
       }
+      check?.contended?.(reason)
       check?.()
       const remaining = deadline - performance.now()
       if (remaining <= 0) break

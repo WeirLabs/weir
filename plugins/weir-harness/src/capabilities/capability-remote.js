@@ -183,7 +183,7 @@ export function createCapabilityReadService(dependencies = {}) {
       const feed = bridgeFor(presetId, sessionId)
       if (!feed) throw new CapabilityReadError('bridge-absent', `capability read: no feed for preset ${presetId}`)
       const faces = feed.faces ?? feed
-      const options = { cwd, scope: { session: { id: sessionId } } }
+      const options = { cwd, scope: { session: { id: sessionId, header: first.lease.header } } }
       let payload
       try {
         payload = await build(faces, options)

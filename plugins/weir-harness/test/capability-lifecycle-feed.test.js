@@ -8,7 +8,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createLifecycleFeedRegistry, lifecycleFeedRegistry } from '../src/capabilities/lifecycle-feed.js'
 import { createLifecycleSnapshots, INHERITED_ORIGIN } from '../src/capabilities/lifecycle-snapshot.js'
-import { preloadLifecycleSnapshots } from '../src/capabilities/lifecycle-preload.js'
 import { createMcpGate } from '../src/capabilities/mcp-gate.js'
 import { createMcpManager } from '../src/capabilities/mcp-manager.js'
 import { createMcpRuntime } from '../src/capabilities/mcp-runtime.js'
@@ -209,11 +208,9 @@ test('owning lifecycle keeps accepted-before-inherited preload and inherited-onl
   const gateB = gateFor(managerB)
   const agent = { session: { id: sessionId } }
   try {
-    // A uses the real async preload seam; B deliberately remains cold and must
-    // restore its inherited unit through snapshotFor on the first gate read.
-    expect((await preloadLifecycleSnapshots({ lifecycle: lifecycleA, store: storeA })).loaded).toBe(1)
-    expect(lifecycleB.peek(sessionId)).toBeNull()
-
+    await lifecycleA.prepare(sessionId)
+    expect(await gateB.admit(agent, 'inherited-b', 1)).toBe(false)
+    await lifecycleB.prepare(sessionId)
     expect(await gateA.admit(agent, 'accepted-a', 1)).toBe(true)
     expect(await gateA.admit(agent, 'inherited-a', 1)).toBe(false)
     expect(await gateB.admit(agent, 'inherited-b', 1)).toBe(true)
