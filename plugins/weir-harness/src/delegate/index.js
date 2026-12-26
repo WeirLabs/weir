@@ -91,7 +91,9 @@ const apply = (ctx, config = {}) => {
     audit,
     settings,
     supervisionNow: overlay.supervisionNow,
-    onChildSettled: (childId, parent) => lanes()?.childSettled(childId, parent?.session),
+    onChildSettled: (childId, parent, current) => lanes()?.childSettled(childId, parent.session, {
+      supervised: () => current() && ctx.get?.('agents')?.get?.(parent.id) === parent && lanes()?.enabled() === true,
+    }),
     onColdTerminal: (child, parent, stillCold, onProven) => {
       const receipt = replayStore.read(child.id, parent.session.header?.cwd)
       if (validReceipt(receipt, child.id, parent.id, receiptPolicy) && receipt.lane === 'supervised' && receipt.worktree && !receipt.readOnly) {

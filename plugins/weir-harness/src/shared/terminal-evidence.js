@@ -53,6 +53,25 @@ export async function readAuditTail(filePath, maxBytes = TAIL_BYTES, signal = un
   return result.ok ? result.value : { records: [], code: result.code, partial: true }
 }
 
+// Read only the child's own latest matched turn. The installed host persists
+// inbox inserts as splices; a later insert is not part of this terminal turn.
+export function latestCommittedTurn(read) {
+  const inherited = read?.inheritedEventCount
+  if (!Array.isArray(read?.events) || !Number.isSafeInteger(inherited) || inherited < 0) return null
+  const events = read.events.slice(inherited)
+  const isBoundary = event => event?.type === 'turn/end' || event?.type === 'turn/start'
+  const end = events.findLastIndex(isBoundary)
+  if (end < 0 || events[end].type !== 'turn/end') return null
+  const { turn, reason } = events[end].data ?? {}
+  const start = events.slice(0, end).findLastIndex(isBoundary)
+  if (start < 0 || events[start].type !== 'turn/start' || !Number.isSafeInteger(turn) || events[start].data?.turn !== turn) return null
+  const laterInput = events.slice(end + 1).some(event => event?.type === 'agent/inbox/inserted' ||
+    (event?.type === 'agent/inbox/spliced' && event.data?.inserted?.length > 0))
+  const final = events.slice(start + 1, end).findLast(event => event?.type === 'assistant/message')
+  const text = final?.data?.turn === turn && !final.data.interrupted ? contentText(final.data.message?.content) : null
+  return { reason, laterInput, terminal: parseTerminalStatus(text), text }
+}
+
 /**
  * L3 reader: last assistant text of a child session, or null when unreadable.
  * @param {object} sessionQuery - DSH sessionQuery service

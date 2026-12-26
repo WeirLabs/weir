@@ -333,14 +333,48 @@ describe('createBindingLiveness (worktree/index.js probe)', () => {
     }
   })
 
+  it('returns no terminal evidence when child history stalls, without waiting indefinitely', async () => {
+    const { root, cleanup } = makeRoot()
+    const reader = Promise.withResolvers()
+    let timer
+    try {
+      const probe = createBindingLiveness(makeCtx({ sessionQuery: { readSession: () => reader.promise } }))
+      const result = await Promise.race([probe('child-1', 'owner-1', { root }),
+        new Promise(resolve => { timer = setTimeout(() => resolve('stalled'), 1800) })])
+      assert.notEqual(result, 'stalled')
+      assert.equal(result.terminalEvidence, null)
+    } finally { clearTimeout(timer); reader.resolve(null); cleanup() }
+  })
+  it('rejects superseded or partial evidence and an older word from an unfinished child', async () => {
+    const { root, cleanup } = makeRoot()
+    try {
+      const file = join(root, '.weir', 'audit.jsonl')
+      const sessionQuery = { readSession: async () => ({ session: { id: 'child-1', origin: 'subagent', parentSession: 'owner-1' }, inheritedEventCount: 0, events: [
+        { type: 'turn/start', data: { turn: 1 } },
+        { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: 'STATUS: completed' }] } } },
+        { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+        { type: 'turn/start', data: { turn: 2 } },
+      ] }) }
+      const probe = createBindingLiveness(makeCtx({ sessionQuery }))
+      assert.equal((await probe('child-1', 'owner-1', { root })).terminalEvidence, null)
+      const settled = auditRecord('weir/supervision/settle', { kind: 'settle', childId: 'child-1', status: 'completed' })
+      appendFileSync(file, settled + auditRecord('weir/supervision/resume', { kind: 'resume', childId: 'child-1' }))
+      assert.equal((await probe('child-1', 'owner-1', { root })).terminalEvidence, null)
+      appendFileSync(file, settled + '{"kind":"resume"')
+      assert.equal((await probe('child-1', 'owner-1', { root })).terminalEvidence, null)
+    } finally { cleanup() }
+  })
   it('falls back to the child session log terminal STATUS report', async () => {
     const { root, cleanup } = makeRoot()
     try {
       const sessionQuery = {
         readSession: async (childId) => ({
-          events: childId === 'child-1'
-            ? [{ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'STATUS: completed\nREPORT: shipped' }] } } }]
-            : [],
+          session: { id: childId, origin: 'subagent', parentSession: 'owner-1' }, inheritedEventCount: 0,
+          events: childId === 'child-1' ? [
+            { type: 'turn/start', data: { turn: 1 } },
+            { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: 'STATUS: completed\nREPORT: shipped' }] } } },
+            { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+          ] : [],
         }),
       }
       const verdict = await createBindingLiveness(makeCtx({ sessionQuery }))('child-1', 'owner-1', { root })
@@ -542,7 +576,7 @@ describe('resumable lane workers (resumable-lane-workers D1/D2): terminal-only l
     const parent = { id: 'main-1', session: h.session, status: 'idle', steer: () => {}, followup: () => {} }
     const mount = mountSupervision({
       ctx,
-      audit: (session, type, payload) => audits.push({ session, type, payload }),
+      audit: (session, type, payload) => { audits.push({ session, type, payload }); return Promise.resolve({ ok: true }) },
       supervisionNow: () => ({}),
       onChildSettled: (childId, p) => {
         void h.service.childSettled(childId, p?.session, { silent: true })?.catch?.(() => {})

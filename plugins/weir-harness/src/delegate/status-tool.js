@@ -1,4 +1,4 @@
-import { recoveryRead } from './recovery-budget.js'
+import { recoveryRead } from '../shared/audit-recovery.js'
 // supervised_status: render the supervision registry (children/groups/untracked
 // catalog entries) for the main agent. Depth-0 only, like resume_agent and
 // terminate_agent. Pure-object ToolDefinition (no @deepseek-ai imports).
@@ -91,6 +91,7 @@ export function renderStatus(value) {
   const confidence = value.meta?.confidence
   lines.push(`Supervised registry of this session${confidence ? ` (rehydration confidence: ${confidence})` : ''}:`)
   lines.push('')
+  if (value.meta?.persistenceUncertain) lines.push('Supervision persistence is uncertain. A terminal status does not confirm lane release or signal delivery.')
 
   const byId = new Map(value.children.map((child) => [child.id, child]))
   const renderChild = (child, indent = '') => {

@@ -212,6 +212,7 @@ export function createGroupCoordinator(deps, config = {}) {
         : {
             confidence: meta.confidence,
             ...(meta.unavailable ? { unavailable: true } : {}),
+            ...(deps.persistenceUncertain?.() ? { persistenceUncertain: true } : {}),
             untracked: [...(meta.untracked ?? [])],
             hydrated: meta.hydrated,
           },
@@ -479,6 +480,7 @@ export function createGroupCoordinator(deps, config = {}) {
       }))
     }
     meta = { unavailable: state.unavailable, confidence: state.confidence ?? 'partial', untracked: state.untracked ?? [], hydrated: true }
+    if (meta.unavailable) return
     // A catalog orphan has no durable membership yet. Record the synthetic
     // group before its settle facts so a later replay can attach those facts.
     if (state.recoveredGroup) {
@@ -504,7 +506,7 @@ export function createGroupCoordinator(deps, config = {}) {
     for (const group of groups.values()) {
       // Replay already segmented spawn/seal/release by batch, so a same-name
       // fact belongs to this batch only if the replayer kept it.
-      settleGroup(group, { alreadyRecorded: state.persistedGroupSettled?.has(group.name) === true })
+      settleGroup(group, { alreadyRecorded: state.incompleteTail || state.persistedGroupSettled?.has(group.name) === true })
     }
   }
 
