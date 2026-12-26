@@ -525,9 +525,14 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
       // releases that holder's subscriptions, never another child's tokens.
       if (depth === 0) void Promise.resolve(kernelInstance.unsubscribeHolder(id)).catch(error => ctx.logger?.warn?.(String(error)))
     })
-    const ensureRoot = async ({ agent }) => {
+    const preparing = new WeakSet()
+    const ensureRoot = ({ agent }) => {
       if (!runtime || (agent?.session?.header?.delegationDepth ?? 0) !== 0) return
-      try { await boardOf(agent) } catch (error) { ctx.logger?.warn?.(`blackboard initialization failed: ${String(error)}`) }
+      if (!agent || preparing.has(agent)) return
+      preparing.add(agent)
+      void Promise.resolve(boardOf(agent)).finally(() => preparing.delete(agent)).catch(() => {
+        ctx.logger?.warn?.('blackboard initialization failed')
+      })
     }
     const offCreated = ctx.on('agent/created', ensureRoot)
     if (runtime) for (const agent of ctx.get?.('agents')?.list?.() ?? []) void ensureRoot({ agent })

@@ -120,7 +120,7 @@
   weir-blackboard.lock         # Weir 的短事务锁
 ```
 
-根 Agent 创建以及晚挂载 catch-up 等待 `ctx.sessions.flush(session)` 的持久化参与，再校验真实日志头的 id/cwd，幂等建立空板。首次工具/面板访问使用同一个 ensure 路径。逻辑 Session 未物化、不存在合法日志、缺少 profile 服务或 flush 失败时不创建孤儿旁板、不回退内存假成功。观察到日志缺失后不会仅凭缓存重建 Session 目录。
+根 Agent 创建监听同步返回，不等待黑板。创建和晚挂载 catch-up 在后台等待 `ctx.sessions.flush(session)` 的持久化参与，再校验真实日志头的 id/cwd，幂等建立空板。首次工具/面板访问依序进入同一个 ensure 路径，首次 pre-step 不保证已有旁置。同一挂载对同一 Agent 的并发创建通知合并。持久化 stat/flush 共享 5 秒准备窗口，销毁时终止等待，不把晚到结果用于新实例；不代表已经发出的 flush 已撤销。逻辑 Session 未物化、不存在合法日志、缺少 profile 服务或 flush 失败时不创建孤儿旁板、不回退内存假成功。观察到日志缺失后不会仅凭缓存重建 Session 目录。
 
 安全定位扫描已存在目录，拒绝路径穿越、symlink、外来所有权、错根 ID/cwd、歧义目录或相同日志版本的双物理编码。遵循宿主最高规范版本选择；日志从 v4→v5 或压缩名变化时，在同一根目录固定 Weir 锁下迁移已校验快照，先持久发布相同内容，再清除匹配的旧 `_bb`，之后才允许新变更。多个不一致候选、损坏内容和未知黑板 schema 都明确报错、保留原件，不猜赢家。
 
@@ -130,16 +130,16 @@
 
 fork 是自己的板根（不继承源板），但它的板不从空板开局：`resolveDurableRoot` 在 depth-0 分支首次解析某个 fork 时（先于首次 ensure 物化空旁置）调用 `storage.seedFork(id, sourceId, cwd)`，从源会话的持久根板播种一次性快照。触发时机即 fork 创建：黑板插件的 `agent/created` → `ensureRoot` → `boardOf` → `lifecycle.run` → `resolveDurableRoot`。
 
-**来源判定按序进行**：① **执行期捕获**——当前宿主的普通 fork 不再写任何来源（`agents.create` 的 `meta` 只有 `{cwd, isSeeded}`，子会话头部无 `parentSession`、也无替代字段），来源只在 fork 调用期间存在。`installForkProvenance` 用 `ctx.inject(['sessionController','agents'])` 拿到宿主服务后包装 `sessionController.fork`：把源 session id 放进 `AsyncLocalStorage`，并在同一窗口临时包装 `agents.create`（按在飞 fork 计数，且链接被顶替的处理器）读取其 `sessionId`，形成 `childId → sourceId` 的运行时映射，由 `resolveDurableRoot` 一次性消费。② **头部 `parentSession`**——老日志与老宿主仍然携带，优先使用。两者皆无的 depth-0 会话视为非 fork，不播种；来自映射的来源还要求 `header.isSeeded === true`。
+**来源判定按序进行**：① **执行期捕获**——当前宿主的普通 fork 不再写任何来源（`agents.create` 的 `meta` 只有 `{cwd, isSeeded}`，子会话头部无 `parentSession`、也无替代字段），来源只在 fork 调用期间存在。`installForkProvenance` 用 `ctx.inject(['sessionController','agents'])` 拿到宿主服务后包装 `sessionController.fork`：把源 session id 放进 `AsyncLocalStorage`，并在同一窗口临时包装 `agents.create`（按在飞 fork 计数，且链接被顶替的处理器）读取其 `sessionId`，形成 `childId → sourceId` 的运行时映射，在创建监听入队前同步消费（当前宿主 `agents.createFromData` 同样捕获）。② **头部 `parentSession`**——老日志与老宿主仍然携带，优先使用。两者皆无的 depth-0 会话视为非 fork，不播种；来自映射的来源还要求 `header.isSeeded === true`。
 
 - **源为委派子会话时沿链上行**：被 fork 的源若是 delegated child（`delegationDepth > 0`，自身没有 `_bb`），seedFork 沿磁盘上的 `parentSession` 链上行到 depth-0 根，从根板播种——即源会话实际使用的那块板。环路、非法 depth、超过 64 跳上限分别报 `cyclic Session parent chain` / `invalid Session delegation depth` / `Session ancestry exceeds safety limit`。
-- **双目录定序锁**：源目录与 fork 目录同时持有 `weir-blackboard.lock`，按路径字符串字典序固定加锁顺序；单锁使用者（transact）与定序双锁使用者不会构成死锁。
+- **双目录定序锁**：源目录与 fork 目录同时持有 `weir-blackboard.lock`，按路径字符串字典序固定加锁顺序；单锁使用者（transact）与定序双锁使用者不会构成死锁。创建时先在本进程生命周期队列占位，后续服务写入不能越过播种；解析时在源键串行队列中保留顺序。发布前复查双锁身份、源与目标日志及子板是否已存在。这是本进程内的操作顺序，不是跨宿主的历史版本查询。
 - **幂等**：仅当 fork 目录不存在任何 `_bb` 旁置时才播种并返回 true；已有旁置（已初始化）直接返回 false，永不覆盖或合并。每个 runtime 对同一 fork 只尝试一次（`runtime.forkSeeded`），重启后由磁盘上的「无旁置」检查保证跨进程幂等。
-- **快照内容**：`{ schemaVersion: 1, rootSessionId: <fork-id>, revision: 0, entries }`。条目字段（含 `supersedes`）经 `decodeRecord` 校验后复制，fork 板按自身条目派生 `supersededBy`；令牌、活跃订阅、timer 与晋升工具武装状态不播种。快照按同目录私有临时文件（0600）→ 文件 fsync → 原子 rename → 目录 fsync 的方式发布，发布前经 `decodeRecord` 回读校验。
+- **快照内容**：`{ schemaVersion: 1, rootSessionId: <fork-id>, revision: 0, entries }`。条目字段（含 `supersedes`）经 `decodeRecord` 校验后复制，fork 板按自身条目派生 `supersededBy`；令牌、活跃订阅、timer 与晋升工具武装状态不播种。快照按同目录私有临时文件（0600）→ 文件 fsync → 排他硬链接发布并摘除临时名 → 目录 fsync 的方式发布，发布前经 `decodeRecord` 回读校验。
 - **源侧只读**：播种不修改源旁置字节、`weir-blackboard.writer`、`weir-blackboard.lock` 或 `session.lock`；fork 目录也不会因播种本身留下 writer/lock/临时文件残留。
 - 源根无旁置（从未建板）时不创建任何东西，返回 false——fork 按普通空板开局。
 - **捕获不可用即退化**：headless/SDK 等不含 `sessionController` 的组合、或 `ctx.inject` 的依赖始终缺席时，安装器不注册任何东西（每运行时至多一条告警），fork 仍以空板可用，黑板其它能力不受影响。
-- **已物化的空板不补种**：若子会话的 `_bb` 在播种前已被 `ensure` 建出（空板），播种不覆盖它——这是「已初始化旁置永不覆盖」的必然推论，也正是捕获路径必须落在 `resolveDurableRoot` 内、而不是 fork 返回之后的原因（实测 fork 返回时子板已物化）。
+- **已物化的空板不补种**：若子会话的 `_bb` 在播种前已被 `ensure` 建出（空板），播种不覆盖它——这是「已初始化旁置永不覆盖」的必然推论，也正是捕获路径必须落在 `resolveDurableRoot` 内、而不是 fork 返回之后的原因（现在 fork 返回时可能仍在准备）。
 - **代理安全的安装/还原（v2.4.2 修复）**：宿主把服务方法暴露为 cordis traceable 代理——**每次读取函数属性都返回新的 shadow Proxy**（`createShadowMethod`），所以任何 `agents.create === createCapturing` / `controller.fork === forkCapturing` 形式的身份比较恒为假。旧实现靠它守卫还原，导致补丁在第一次 fork 后永久驻留、第二次 fork 捕获到自身代理并同步自递归（`RangeError: Maximum call stack size exceeded`，进程内所有新建会话失败，仅重启可解）。现行实现：窗口内以 `installed` 标记**只捕获/还原一次**；还原按「安装前是否已有自有属性」分支——宿主的 `create`/`fork` 是 Service 原型方法时用 `delete` 去掉自己的自有属性、回到原型解析（不逐次叠加代理层），若已有第三方自有包装则写回；`sessionController.fork` 按安装时的 `ownFork` 还原。dispose 后两个方法都必须真正回到宿主实现，且后续 fork 不再产生捕获映射。
 
 ### 原子提交与并发边界
@@ -147,6 +147,8 @@ fork 是自己的板根（不继承源板），但它的板不从空板开局：
 Agent 工具和面板 remote 共用同一可等待事务。Agent 批量 read 的计数、竞争申请的 subscribeCount、write/delete/markPromoted 都纳入持久提交；面板 `count:false` 审计 read 和 list 不增加计数。remote 保留原参数、返回信封及 Agent lookup 权限，不增加绕过网关的冷会话身份后门；旧会话重新打开、宿主重新附着 Agent 后即可显示恢复条目。
 
 事务锁下读取最新快照、校验修订，在无副作用的候选 kernel 上执行，然后用同目录私有临时文件（0600）→文件 fsync→原子 rename→目录 fsync 发布。rename 后目录 fsync 结果不确定时，必须复核权威完整字节；无法确认则明确失败。只有已确认提交才更新内存 authority、消费令牌、发送通知和返回成功。提交前故障不修改原快照、不消费令牌或发释放通知。TTL 到期和 Agent disposal 也进入同一进程串行队列，不能在慢 fsync 期间让另一个持有者的令牌被迟到提交消费。
+
+事务锁申请默认单调时钟 5 秒，每把最多 500 次尝试，双锁共用截止。竞争、锁消失或回收后均异步退避，权限失败直接报错。预算限制重试，不能打断单个文件系统调用。锁文件身份或持有者变化时不删除替换者。
 
 跨进程通过独立 Weir writer 身份和事务锁拒绝同时存在的第二个 authority；它不是 DSH 的锁，也不保存任何键授权。已证明原 PID 死亡（同机 `ESRCH`）才可回收；超时、不同模块 nonce、PID 仍存在或外来主机均不构成死亡证明。暂停/卡住的活进程不会被抢占。最后一个使用该板的 live Agent 销毁后，串行释放 Weir 自有 writer 身份，其他宿主可接管；仍有参与者的宿主保持独占，必要时先关闭原宿主。PID 复用或中断的锁恢复须离线人工核验，不能删除锁强抢。
 

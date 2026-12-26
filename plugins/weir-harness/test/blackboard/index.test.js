@@ -591,3 +591,53 @@ it('agent tools await delayed disk rejection instead of returning success', asyn
 it('a production mount without profileContext fails explicitly, never memory fallback', () => {
   assert.throws(() => createBlackboardPlugin()({ get: () => undefined }), /profileContext/)
 })
+
+it('root creation returns immediately, coalesces preparation and fences disposal before flush', async () => {
+  const home = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'board-create-')))
+  const agent = rootExec('root').agent
+  agent.session.header.id = agent.id
+  const started = Promise.withResolvers(), pending = Promise.withResolvers()
+  let stats = 0, flushes = 0
+  const mount = mountStub({ kernel: null, services: {
+    profileContext: { home }, agents: { get: () => agent },
+    sessionPersistence: { stat() { stats++; started.resolve(); return pending.promise } },
+    sessions: { flush() { flushes++; return true } },
+  } })
+  try {
+    const create = mount.handlers.get('agent/created')
+    const first = create({ agent }), second = create({ agent })
+    assert.equal(stats, 0)
+    await started.promise
+    const disposed = mount.handlers.get('agent/disposed')({ agent })
+    pending.resolve(true)
+    await disposed
+    assert.deepEqual([first, second, stats, flushes], [undefined, undefined, 1, 0])
+  } finally {
+    pending.resolve(true)
+    await mount.dispose()
+    await fs.rmdir(home)
+  }
+})
+
+it('closing detaches a pending host stat without resuming preparation', async () => {
+  const home = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'board-close-')))
+  const agent = rootExec('root').agent
+  agent.session.header.id = agent.id
+  const started = Promise.withResolvers(), pending = Promise.withResolvers()
+  const mount = mountStub({ kernel: null, services: {
+    profileContext: { home }, agents: { get: () => agent },
+    sessionPersistence: { stat() { started.resolve(); return pending.promise } },
+  } })
+  mount.handlers.get('agent/created')({ agent })
+  await started.promise
+  const closing = mount.dispose()
+  let timer
+  try {
+    await Promise.race([closing, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('close stalled')), 300) })])
+  } finally {
+    clearTimeout(timer)
+    pending.reject(new Error('late host error'))
+    await closing
+    await fs.rmdir(home)
+  }
+})

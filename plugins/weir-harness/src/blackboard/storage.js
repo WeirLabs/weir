@@ -63,17 +63,21 @@ export async function locateSession(home, id, expectedCwd) {
     const name = logs[0]
     if (logs[1] && /** @type {RegExpExecArray} */ (LOG.exec(logs[1]))[1] === /** @type {RegExpExecArray} */ (LOG.exec(name))[1]) throw new Error('blackboard: ambiguous canonical log')
     const path = join(dir, name)
-    await trusted(path)
+    const logStat = await trusted(path)
     const handle = await fs.open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
     let bytes
-    try { bytes = await handle.readFile() } finally { await handle.close() }
+    try {
+      const opened = await handle.stat()
+      if (opened.dev !== logStat.dev || opened.ino !== logStat.ino || !opened.isFile()) throw new Error('blackboard: log changed')
+      bytes = await handle.readFile()
+    } finally { await handle.close() }
     let header
     try {
       const text = name.endsWith('.zstd') ? zstdDecompressSync(bytes).toString('utf8') : bytes.toString('utf8')
       header = JSON.parse(text.split('\n')[0])
     } catch { throw new Error('blackboard: unreadable Session header') }
     if (header.type !== 'session' || header.id !== id || typeof header.cwd !== 'string' || !isAbsolute(header.cwd) || header.version !== Number(/** @type {RegExpExecArray} */ (LOG.exec(name))[1]) || expectedCwd !== undefined && header.cwd !== expectedCwd) throw new Error('blackboard: Session header identity/cwd mismatch')
-    matches.push({ id, dir, log: path, file: join(dir, name + '_bb'), header })
+    matches.push({ id, dir, identity: `${stat.dev}:${stat.ino}:${logStat.dev}:${logStat.ino}`, log: path, file: join(dir, name + '_bb'), header })
   }
   if (matches.length !== 1) throw new Error(`blackboard: ${matches.length ? 'ambiguous Session directories' : 'durable Session log unavailable; sidecars preserved'}`)
   return matches[0]
@@ -137,7 +141,12 @@ export function createBlackboardStorage({ home, hook = async (_op, _path) => {},
     const fd = await fs.open(dir, 'r')
     try { await fd.sync() } finally { await fd.close() }
   }
-  async function publish(file, text) {
+  async function recheck(where) {
+    const current = await locateSession(home, where.id, where.header.cwd)
+    if (current.file !== where.file || current.identity !== where.identity) throw new Error('blackboard: canonical log changed during commit')
+  }
+  /** @param {string} file @param {string} text @param {() => Promise<void>} [verify] */
+  async function publish(file, text, verify = undefined, exclusive = false) {
     await trusted(dirname(file), 'directory')
     await trusted(file, 'file', true)
     const temp = join(dirname(file), `weir-blackboard.${randomUUID()}.tmp`)
@@ -148,7 +157,11 @@ export function createBlackboardStorage({ home, hook = async (_op, _path) => {},
       try { await fd.writeFile(text); await hook('file-fsync', temp); await fd.sync() } finally { await fd.close() }
       await hook('rename', file)
       await trusted(file, 'file', true)
-      await fs.rename(temp, file)
+      await verify?.()
+      if (exclusive) {
+        await fs.link(temp, file) // atomic no-replace
+        await fs.unlink(temp)
+      } else await fs.rename(temp, file)
       renamed = true
       try { await syncDir(dirname(file)) } catch (error) {
         // Rename may have committed. Confirm the authoritative full bytes;
@@ -159,41 +172,58 @@ export function createBlackboardStorage({ home, hook = async (_op, _path) => {},
       if (!renamed) await fs.unlink(temp).catch(() => {})
     }
   }
-  async function lock(dir) {
+  async function lock(dir, deadline = performance.now() + timeoutMs) {
     const path = join(dir, LOCK)
     const recover = path + '.recover'
     const owner = JSON.stringify({ schemaVersion: 1, token: randomUUID(), host: hostname(), pid: process.pid })
     const candidate = path + '.' + randomUUID() + '.candidate'
     const fd = await fs.open(candidate, 'wx', 0o600)
-    try { await fd.writeFile(owner); await fd.sync() } finally { await fd.close() }
-    const deadline = Date.now() + timeoutMs
+    let identity
+    async function check(target = path) {
+      const stat = await trusted(target, 'file', false, true)
+      if (identity.dev !== stat.dev || identity.ino !== stat.ino || await safeRead(target) !== owner) throw new Error('blackboard: writer lock changed')
+    }
+    let acquired = false
     try {
-      for (;;) {
+      try {
+        identity = await fd.stat()
+        await fd.writeFile(owner)
+        await fd.sync()
+      } finally { await fd.close() }
+      for (let attempt = 0; attempt < 500; attempt++) {
+        if (attempt) await pause(Math.min(10, Math.max(0, deadline - performance.now())))
+        if (performance.now() >= deadline) break
         await trusted(path, 'file', true, true)
-        try { await fs.link(candidate, path); break } catch (error) { if (code(error) !== 'EEXIST') throw error }
+        try { await fs.link(candidate, path); acquired = true; break } catch (error) { if (code(error) !== 'EEXIST') throw error }
+        const prior = await trusted(path, 'file', true, true)
+        if (!prior) continue
         const previous = await safeRead(path).catch(error => { if (code(error) === 'ENOENT') return null; throw error })
         if (previous === null) continue
         let doc
         try { doc = JSON.parse(previous) } catch { throw new Error('blackboard: unreadable writer lock; manual recovery required') }
         if (doc.schemaVersion !== 1) throw new Error('blackboard: unknown writer lock schema')
-        if (dead(doc)) {
-          // Recovery gate is never stolen: interruption fails closed and needs
-          // offline cleanup. It prevents two stale observers removing a successor.
-          await trusted(recover, 'file', true)
-          try { await fs.link(candidate, recover) } catch (error) {
-            if (code(error) !== 'EEXIST') throw error
-            throw new Error('blackboard: recovery already in progress; manual recovery may be required')
-          }
-          try {
-            if (await safeRead(path) === previous && dead(doc)) await fs.unlink(path)
-          } finally { if (await safeRead(recover) === owner) await fs.unlink(recover) }
-          continue
+        if (!dead(doc)) continue
+        // Recovery is never stolen: interruption requires offline inspection.
+        await trusted(recover, 'file', true)
+        try { await fs.link(candidate, recover) } catch (error) {
+          if (code(error) !== 'EEXIST') throw error
+          throw new Error('blackboard: recovery already in progress; manual recovery may be required')
         }
-        if (Date.now() >= deadline) throw new Error('blackboard: writer lock held by a live/unknown process')
-        await pause(10)
+        try {
+          await check(recover)
+          const same = await safeRead(path) === previous
+          const current = await trusted(path, 'file', false, true)
+          if (current.dev !== prior.dev || current.ino !== prior.ino || !same || !dead(doc)) throw new Error('blackboard: writer lock changed')
+          if (performance.now() < deadline) await fs.unlink(path)
+        } finally { await check(recover); await fs.unlink(recover) }
       }
-    } finally { await fs.unlink(candidate) }
-    return async () => { if (await safeRead(path) === owner) await fs.unlink(path) }
+      if (!acquired) throw new Error('blackboard: writer lock held by a live/unknown process')
+    } finally {
+      const stat = await trusted(candidate, 'file', false, true)
+      if (identity?.ino === stat.ino && identity.dev === stat.dev) await fs.unlink(candidate)
+    }
+    const release = async () => { await check(); await fs.unlink(path) }
+    return Object.assign(release, { verify: () => check() })
   }
   async function transact(id, cwd, action) {
     let where = await locateSession(home, id, cwd)
@@ -230,9 +260,9 @@ export function createBlackboardStorage({ home, hook = async (_op, _path) => {},
       const next = { ...previous, revision: previous.revision + (changed ? 1 : 0), entries }
       const encoded = JSON.stringify(decodeRecord(JSON.stringify(next), id)) + '\n'
       if (JSON.stringify(decodeRecord(await safeRead(where.file), id)) !== JSON.stringify(previous)) throw new Error('blackboard: revision conflict')
-      const current = await locateSession(home, id, cwd)
-      if (current.file !== where.file) throw new Error('blackboard: canonical log changed during commit')
-      if (changed) await publish(where.file, encoded)
+      const verify = async () => { await recheck(where); await release.verify() }
+      if (changed) await publish(where.file, encoded, verify)
+      else await verify()
       return result.publish()
     } finally { await release() }
   }
@@ -241,7 +271,7 @@ export function createBlackboardStorage({ home, hook = async (_op, _path) => {},
   // directories stay under the writer lock in deterministic path order, and
   // the fork is only ever seeded while it has no sidecar of its own — a
   // re-seed can never overwrite or merge an initialized board.
-  async function seedFork(id, parentId, cwd) {
+  async function seedFork(id, parentId, cwd, current = () => {}) {
     sessionId(id)
     let hopId = sessionId(parentId)
     // The source's durable root is resolved on disk: a delegated source has
@@ -264,9 +294,10 @@ export function createBlackboardStorage({ home, hook = async (_op, _path) => {},
     // path-string order means single-lock users (transact) can never
     // deadlock with this pair. Distinct Session ids never share a directory.
     const [first, second] = source.dir < child.dir ? [source.dir, child.dir] : [child.dir, source.dir]
-    const releaseFirst = await lock(first)
+    const deadline = performance.now() + timeoutMs
+    const releaseFirst = await lock(first, deadline)
     let releaseSecond
-    try { releaseSecond = await lock(second) } catch (error) { await releaseFirst(); throw error }
+    try { releaseSecond = await lock(second, deadline) } catch (error) { await releaseFirst(); throw error }
     try {
       const records = []
       for (const name of (await fs.readdir(source.dir)).filter(name => SIDE.test(name))) {
@@ -282,7 +313,14 @@ export function createBlackboardStorage({ home, hook = async (_op, _path) => {},
       // revision 0 under its own root identity.
       const seeded = { schemaVersion: 1, rootSessionId: id, revision: 0, entries: structuredClone(records[0].entries) }
       const encoded = JSON.stringify(decodeRecord(JSON.stringify(seeded), id)) + '\n'
-      await publish(child.file, encoded)
+      await publish(child.file, encoded, async () => {
+        await recheck(source)
+        await recheck(child)
+        await releaseFirst.verify()
+        await releaseSecond.verify()
+        if ((await fs.readdir(child.dir)).some(name => SIDE.test(name))) throw new Error('blackboard: fork already initialized')
+        current()
+      }, true)
       return true
     } finally {
       let failure

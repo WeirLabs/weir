@@ -228,7 +228,11 @@ test('SIGKILLed lock owner is reclaimed; a live paused holder is never stolen', 
   await assert.rejects(f.board.list(ID), /live\/unknown/)
   const exited = new Promise(resolve => child.once('exit', resolve))
   child.kill('SIGKILL'); await exited
-  await f.board.write(ID, entry)
+  // Recovery now includes identity checks, fsync and a yielding retry in the
+  // same budget. Use the production budget after testing live contention.
+  const recovered = createDurableBlackboard({ storage: createBlackboardStorage({ home: f.home }) })
+  recovered.bind(ID, f.cwd)
+  await recovered.write(ID, entry)
   assert.equal((await f.board.entriesOf(ID))[0].content, entry.content)
 })
 
@@ -666,4 +670,77 @@ test('schema v1 refuses malformed lineage and never revives derived links', asyn
   const [decoded] = decodeRecord(JSON.stringify(record), ID).entries
   assert.deepEqual(decoded.supersedes, ['missing'])
   assert.equal(Object.hasOwn(decoded, 'supersededBy'), false)
+})
+
+test('seed publication refuses an initialized sidecar that appeared while syncing', async t => {
+  const id = 'session-fork'
+  const empty = JSON.stringify({ schemaVersion: 1, rootSessionId: id, revision: 0, entries: [] })
+  const f = await fixture(t, { hook: async (op, path) => {
+    if (op === 'rename' && path === child.side) await fs.writeFile(path, empty, { flag: 'wx' })
+  } })
+  const child = await forkSession(f, id, ID)
+  await f.board.write(ID, entry)
+  await assert.rejects(f.storage.seedFork(id, ID, f.cwd), /changed|initialized/)
+  assert.equal(await fs.readFile(child.side, 'utf8'), empty)
+})
+
+test('fork rechecks lock identity before commit and leaves a replacement untouched', async t => {
+  const id = 'session-fork'
+  const f = await fixture(t, { hook: async (op, path) => {
+    if (op !== 'rename' || path !== child.side) return
+    await fs.copyFile(lock, lock + '.replacement')
+    assert.equal(await fs.realpath(lock), lock)
+    await fs.rename(lock + '.replacement', lock)
+  } })
+  const child = await forkSession(f, id, ID)
+  const lock = join(child.dir, 'weir-blackboard.lock')
+  await f.board.write(ID, entry)
+  await assert.rejects(f.storage.seedFork(id, ID, f.cwd), /lock/)
+  assert.deepEqual((await fs.readdir(child.dir)).sort(), ['session.v4.jsonl', 'weir-blackboard.lock'])
+})
+
+test('frozen wall time cannot extend lock contention or leak a candidate', async () => {
+  const { runFaultProbe } = await import('../helpers/fault-probe.js')
+  const probe = await runFaultProbe(new URL('../fixtures/blackboard-header-lock.js', import.meta.url), { timeoutMs: 2000 })
+  assert.deepEqual(probe.result, { refused: true, files: ['session.v4.jsonl', 'weir-blackboard.lock'] })
+  assert.ok(probe.heartbeats > 0 && probe.secondBeforeResult)
+  assert.equal(probe.second, 'responsive')
+})
+
+test('fork refuses a replaced canonical log even with identical header and basename', async t => {
+  const id = 'session-fork'
+  const f = await fixture(t, { hook: async (op, path) => {
+    if (op !== 'rename' || path !== child.side) return
+    await fs.copyFile(child.log, child.log + '.new')
+    assert.equal(await fs.realpath(child.log), child.log)
+    await fs.rename(child.log + '.new', child.log)
+  } })
+  const child = await forkSession(f, id, ID)
+  await f.board.write(ID, entry)
+  await assert.rejects(f.storage.seedFork(id, ID, f.cwd), /changed/)
+  assert.deepEqual(await fs.readdir(child.dir), ['session.v4.jsonl'])
+})
+
+test('mounted creation reserves source order synchronously and consecutive forks see independent boards', async t => {
+  const f = await mountedFixture(t), m = f.mount()
+  await m.service.write({ agent: f.agent }, entry)
+  await m.service.apply({ agent: f.agent }, entry.key)
+  async function fork(id, source) {
+    const dir = join(f.home, 'sessions', 'workspace', id)
+    await fs.mkdir(dir)
+    const header = { type: 'session', version: 4, id, cwd: f.cwd, isSeeded: true }
+    await fs.writeFile(join(dir, 'session.v4.jsonl'), JSON.stringify(header) + '\n')
+    const agent = { id, session: { header } }
+    f.agents.set(id, agent)
+    m.runtime.forkSources.set(id, source)
+    assert.equal(m.handlers.get('agent/created')({ agent }), undefined)
+    return agent
+  }
+  const child = await fork('first', ID)
+  await m.runtime.kernel.write(ID, { ...entry, key: 'later' })
+  const next = await fork('second', child.id)
+  await m.service.write({ agent: child }, { ...entry, key: 'after' })
+  assert.deepEqual((await m.service.list({ agent: next })).entries.map(e => e.key), ['knowledge'])
+  assert.deepEqual(await m.service.tokensOf(child.id), [])
+  await m.dispose()
 })
