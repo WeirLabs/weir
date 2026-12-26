@@ -937,11 +937,25 @@ window.__ModuleLoader__.load({
 			const applying = react.useRef(false);
 			const [commit, setCommit] = react.useState(null);
 
+			// RPC has no cancellation port. Retire the observer, never publish late data.
+			const boundedRead = (key, read) => new Promise(resolve => {
+				const owner = observations.current;
+				owner[key]?.();
+				const finish = value => {
+					clearTimeout(timer);
+					if (owner[key] === cancel) delete owner[key];
+					resolve(value);
+				};
+				const cancel = owner[key] = () => finish(null);
+				const timer = setTimeout(cancel, 10000);
+				try { Promise.resolve(read(props.sessionId)).then(finish, cancel); }
+				catch { cancel(); }
+			});
 			const refreshReceipt = async () => {
 				if (typeof props.fetchReceipt !== "function") return null;
 				const request = ++receiptRequest.current;
 				try {
-					const receipt = await props.fetchReceipt(props.sessionId);
+					const receipt = await boundedRead("receipt", props.fetchReceipt);
 					if (request === receiptRequest.current) {
 						setReceiptState({ ...model.badgeStateOf(receipt, null), receipt });
 						setDraft(current => model.draftAfterRefresh(current, receipt));
@@ -955,15 +969,24 @@ window.__ModuleLoader__.load({
 					return null;
 				}
 			};
-			const refreshListing = async () => {
+			const observations = react.useRef({});
+			const refreshListing = async (attempt = 0) => {
+				const owner = observations.current;
+				clearTimeout(owner.poll);
 				if (typeof props.fetchListing !== "function") return null;
 				const request = ++listingRequest.current;
 				let data;
-				try { data = await props.fetchListing(props.sessionId); }
+				try { data = await boundedRead("listing", props.fetchListing); }
 				catch { data = null; }
 				// Frame callbacks outlive the render that subscribed. Fold against live state.
 				const fold = current => model.mcpListingAfterRead(current, data ?? { error: true });
-				if (request === listingRequest.current) setListing(fold);
+				if (request !== listingRequest.current) return null;
+				setListing(fold);
+				if (attempt < 5 && model.mcpModeOf(data) === "classic" && data?.mcpServers?.some(row => row.state === "starting" || row.state === "registered")) {
+					owner.poll = setTimeout(() => {
+						if (request === listingRequest.current && !globalThis.document?.hidden) void refreshListing(attempt + 1);
+					}, 500 * 2 ** attempt);
+				}
 				return fold(listing);
 			};
 			const refreshAll = async () => {
@@ -976,12 +999,14 @@ window.__ModuleLoader__.load({
 				setConditions(null);
 				void refreshAll();
 				if (typeof props.fetchConditions === "function") {
-					props.fetchConditions(props.sessionId).then((data) => { if (alive) setConditions(data); }).catch(() => {});
+					boundedRead("conditions", props.fetchConditions).then((data) => { if (alive) setConditions(data); }).catch(() => {});
 				}
 				const unsubscribe = props.subscribeFrames?.(frame => {
 					if (alive && model.frameRefreshesSession(frame, props.sessionId)) void refreshAll();
 				});
 				return () => {
+					clearTimeout(observations.current.poll);
+					for (const key of ["listing", "receipt", "conditions"]) observations.current[key]?.();
 					alive = false; ++receiptRequest.current; ++listingRequest.current;
 					if (typeof unsubscribe === "function") unsubscribe();
 				};
@@ -1067,14 +1092,14 @@ window.__ModuleLoader__.load({
 			if (listing.error === true) {
 				return react_jsx_runtime.jsx("div", {
 					style: frameStyle,
-					children: react_jsx_runtime.jsx(StatePanel, {
+					role: "alert", children: [react_jsx_runtime.jsx(StatePanel, {
 						icon: "warn",
 						color: DANGER,
 						title: t("capability.error", "Capabilities unavailable for this session."),
 						description: (draft?.skills ?? []).some(entry => typeof entry === "string")
 							? t("capability.inventoryUnavailableName", "The listing is unavailable; legacy names remain unresolved in the draft. Retry later; no source was selected.")
 							: t("capability.state.errorDesc", "The capability listing could not be loaded.")
-					})
+					}), react_jsx_runtime.jsx("button", { type: "button", onClick: () => void refreshListing(), children: t("capability.mcp.refresh", "Refresh") })]
 				});
 			}
 			if (listing.error) {

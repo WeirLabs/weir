@@ -672,3 +672,47 @@ test('a preset reference the listing cannot resolve never disables Apply and rep
   const chip = findAll(tree, node => node.__type === 'span' && typeof node.title === 'string' && node.title.includes('not applicable in this workspace'))
   expect(chip).toHaveLength(1)
 })
+
+test('pending Classic inventory refreshes only listing with a bounded budget and stops on disposal', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const react = makeReactStub({ useState: 0, useEffect: 0 })
+  const { exports } = await loadClientChunk('lib/client.capability-manager.js', requireStubFor(react))
+  let reads = 0, receipts = 0
+  const props = { sessionId: 's1', model: loadModel(), McpManagerView() {},
+    fetchListing: async () => { reads++; return { skills: [], mcpServers: [{ identity: 'docs', state: 'starting' }] } },
+    fetchReceipt: async () => { receipts++; return null },
+  }
+  const render = () => { react.begin(); return exports.CapabilityManagerPanel(props) }
+  const tick = async () => { t.mock.timers.tick(60000); await new Promise(resolve => setImmediate(resolve)) }
+  render()
+  await new Promise(resolve => setImmediate(resolve))
+  render().children[0].children[1].onClick()
+  render()
+  for (let i = 0; i < 12; i++) await tick()
+  expect(reads).toBeGreaterThan(1)
+  expect(reads <= 6).toBe(true)
+  expect(receipts).toBe(1)
+  const count = reads
+  react.unmount()
+  await tick()
+  expect(reads).toBe(count)
+})
+
+test('unanswered first list can retry without accepting its late response', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const react = makeReactStub({ useState: 0, useEffect: 0 })
+  const { exports } = await loadClientChunk('lib/client.capability-manager.js', requireStubFor(react))
+  const old = Promise.withResolvers()
+  let n = 0
+  const props = { sessionId: 's1', model: loadModel(), fetchListing: () => ++n === 1 ? old.promise : Promise.resolve({ skills: [], mcpServers: [] }) }
+  const render = () => { react.begin(); return exports.CapabilityManagerPanel(props) }
+  render()
+  t.mock.timers.tick(60000)
+  await new Promise(resolve => setImmediate(resolve))
+  findAll(render(), node => node.children === 'Refresh')[0].onClick()
+  await new Promise(resolve => setImmediate(resolve))
+  old.resolve({ error: true })
+  await new Promise(resolve => setImmediate(resolve))
+  expect(n).toBe(2)
+  expect(render().children[0].children[1].onClick).toBeTruthy()
+})

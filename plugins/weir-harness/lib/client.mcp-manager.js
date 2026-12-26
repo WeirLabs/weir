@@ -118,6 +118,21 @@ window.__ModuleLoader__.load({
 				const result = await props.refreshAll();
 				return result?.listing ?? null;
 			};
+			// A missing gateway acknowledgement is not a service rejection.
+			const invoke = async (verb, request) => {
+				const source = mode.current;
+				let timer, reply;
+				try {
+					reply = await Promise.race([
+						verb(props.sessionId, request),
+						new Promise(resolve => { timer = setTimeout(resolve, 60000); })
+					]);
+				} catch {} finally { clearTimeout(timer); }
+				if (source !== mode.current) return null;
+				if (typeof reply?.status === "string" && !reply.transportUnknown && !["call-threw", "call-failed", "indeterminate"].includes(reply.status)) return reply;
+				if (request.action === "migrateExecute") return null;
+				return { status: "indeterminate", error: { message: t("capability.mcp.outcomeUnknown", model.dictionaries.en["capability.mcp.outcomeUnknown"]) } };
+			};
 			const resultError = (result, fallback) => result?.error?.message ?? result?.error?.code ?? result?.status ?? fallback;
 			// Discard late Classic editor callbacks after switching inventories.
 			const finishEditor = update => setEditor(current => current?.busy ? update(current) : current);
@@ -179,7 +194,7 @@ window.__ModuleLoader__.load({
 				const { response, config } = editor.preview;
 				setEditor({ ...editor, busy: true, result: null });
 				try {
-					const result = await props.mcpMutate(props.sessionId, {
+					const result = await invoke(props.mcpMutate, {
 						action: draft.mode, identity: draft.identity, config,
 						expectedRevision: response.registryRevision,
 						targetFingerprint: response.targets?.[0]?.fingerprint ?? null,
@@ -191,7 +206,7 @@ window.__ModuleLoader__.load({
 						preview: ["revision-conflict", "conflict", "owner-changed", "indeterminate"].includes(result?.status) ? null : current.preview,
 						draft: clearSecrets(current.draft),
 					}));
-					if (result?.saved) await refresh();
+					if (result?.saved || result?.status === "indeterminate") await refresh();
 				} catch (cause) { finishEditor(current => ({ ...current, busy: false, result: { status: "call-failed", error: { message: String(cause) } }, draft: clearSecrets(current.draft) })); }
 			};
 
@@ -200,7 +215,7 @@ window.__ModuleLoader__.load({
 				const { response, config } = editor.preview;
 				setEditor({ ...editor, busy: true, result: null });
 				try {
-					const result = await props.mcpMutate(props.sessionId, {
+					const result = await invoke(props.mcpMutate, {
 						action: "test", mode: editor.draft.mode, identity: editor.draft.identity, config,
 						expectedRevision: response.registryRevision, targetFingerprint: response.targets?.[0]?.fingerprint ?? null,
 					});
@@ -228,7 +243,7 @@ window.__ModuleLoader__.load({
 				closeConfirmation(false);
 				setEditor(current => ({ ...current, busy: true, result: null }));
 				try {
-					const result = await props.mcpBatch(props.sessionId, { mode: "add", document: editor.text, surface: "ui" });
+					const result = await invoke(props.mcpBatch, { mode: "add", document: editor.text, surface: "ui" });
 					finishEditor(current => ({ ...current, busy: false, result, preview: null }));
 					if (result?.status === "mounted") { setNotice(result); setEditor(null); }
 					await refresh();
@@ -247,19 +262,22 @@ window.__ModuleLoader__.load({
 			};
 
 			const rowOperation = async (action, server) => {
-				if (pending || typeof props.mcpMutate !== "function") return;
+				const source = mode.current;
+				if (source.busy || pending || listing.stale || typeof props.mcpMutate !== "function") return;
+				source.busy = true;
 				setPending(`${action}:${server.identity}`);
 				setNotice(null);
 				try {
-					const result = await props.mcpMutate(props.sessionId, {
+					const result = await invoke(props.mcpMutate, {
 						action, identity: server.identity, expectedRevision: listing.mcpRegistryRevision ?? 0,
 						targetFingerprint: server.fingerprint,
 						...(action === "setDefault" ? { enabled: !server.defaultEnabled } : {}),
 					});
+					if (!result) return;
 					setNotice(result);
 					await refresh();
 				} catch (cause) { setNotice({ status: "call-failed", error: { message: String(cause) } }); }
-				finally { setPending(null); }
+				finally { source.busy = false; setPending(null); }
 			};
 			const previewMigration = async () => {
 				if (!legacy?.count || pending || typeof props.mcpPreview !== "function") return;
@@ -285,7 +303,7 @@ window.__ModuleLoader__.load({
 				setPending("migrateExecute");
 				let result;
 				try {
-					result = await props.mcpMutate(props.sessionId, {
+					result = await invoke(props.mcpMutate, {
 						action: "migrateExecute", expectedDigest: confirmation.preview.digest,
 						identities: confirmation.preview.items.filter(item => item.disposition === "migratable").map(item => item.identity),
 					});
@@ -562,10 +580,11 @@ window.__ModuleLoader__.load({
 				const selected = props.draft?.mcpServers?.includes(identity) === true;
 				if (connectors) return connectorRow(server, selected);
 				const state = model.mcpStateOf(server);
+				const stateKey = "capability.mcp.state" + state.replace(/(^|-)([a-z])/g, (_, dash, letter) => letter.toUpperCase());
 				const discovery = server.discovery?.toolCount;
 				// Row lifecycle actions stay disabled while an editor action (Preview/
 				// Confirm/Test) is in flight; the Host serializes same-identity work too.
-				const rowBusy = pending !== null || editor?.busy === true;
+				const rowBusy = listing.stale === true || pending !== null || editor?.busy === true;
 				// Residue exists when cleanup failed or could not be confirmed; the
 				// Host's mcp 'recover' action sweeps it and strictly remounts.
 				const residue = state === "cleanup-failed" || state === "cleanup-unknown" || server.lastMount?.diagnostic?.recovery?.action === "recover-residue";
@@ -573,7 +592,7 @@ window.__ModuleLoader__.load({
 					react_jsx_runtime.jsxs("div", { style: S.row, children: [
 						sessionCheckbox(identity, selected),
 						react_jsx_runtime.jsx("strong", { style: S.name, children: server.label ?? identity }),
-						tag(state, state === "mounted" ? SUCCESS : state === "degraded" || state === "conflict" ? DANGER : undefined),
+						react_jsx_runtime.jsx("span", { role: state === "starting" ? "status" : undefined, "aria-live": "polite", children: tag(t(stateKey, model.dictionaries.en[stateKey]), state === "mounted" ? SUCCESS : state === "starting" ? WARN : DANGER) }),
 						server.defaultEnabled ? tag(t("capability.mcp.default", "default")) : null,
 						server.config?.deferLoading === true ? tag(t("capability.mcp.deferred", "deferred")) : null,
 						selected ? tag(t("capability.mcp.selected", "selected")) : null,

@@ -644,7 +644,7 @@ window.__ModuleLoader__.load({
 		}
 
 		// ---- Managed MCP inventory, editor, preview and batch model ----
-		const MCP_STATES = new Set(["unknown", "registered", "mounted", "degraded", "cleanup-failed", "cleanup-unknown", "conflict"]);
+		const MCP_STATES = new Set(["unknown", "registered", "starting", "mounted", "degraded", "cleanup-failed", "cleanup-unknown", "conflict"]);
 		const MCP_SERVER_NAME = /^[A-Za-z0-9_-]{1,32}$/;
 		const MCP_CREDENTIAL_REF = /^[A-Za-z_][A-Za-z0-9_]*$/;
 		const MCP_DOCUMENT_LIMIT = 1024 * 1024;
@@ -969,6 +969,13 @@ window.__ModuleLoader__.load({
 				"capability.mcp.groupUnmanaged": "Unmanaged",
 				"capability.mcp.none": "No MCP servers configured.",
 				"capability.mcp.unmanagedHint": "Configured outside Weir; the selection cannot govern it.",
+				"capability.mcp.stateStarting": "Starting…",
+				"capability.mcp.stateUnknown": "Unknown",
+				"capability.mcp.stateCleanupUnknown": "Cleanup unconfirmed",
+				"capability.mcp.stateCleanupFailed": "Cleanup failed",
+				"capability.mcp.stateConflict": "Conflict",
+				"capability.mcp.stateDegraded": "Degraded",
+				"capability.mcp.outcomeUnknown": "Outcome unknown. Check current status before making another change.",
 				"capability.mcp.stateMounted": "mounted",
 				"capability.mcp.stateRegistered": "registered",
 				"capability.unmanaged": "unmanaged",
@@ -1225,6 +1232,13 @@ window.__ModuleLoader__.load({
 				"capability.mcp.groupUnmanaged": "未纳入管理",
 				"capability.mcp.none": "未配置 MCP server。",
 				"capability.mcp.unmanagedHint": "在 Weir 之外配置，会话选择无法管理它。",
+				"capability.mcp.stateStarting": "启动中…",
+				"capability.mcp.stateUnknown": "状态未知",
+				"capability.mcp.stateCleanupUnknown": "清理待确认",
+				"capability.mcp.stateCleanupFailed": "清理失败",
+				"capability.mcp.stateConflict": "配置冲突",
+				"capability.mcp.stateDegraded": "服务异常",
+				"capability.mcp.outcomeUnknown": "操作结果未知。请先核实当前状态，再决定是否变更。",
 				"capability.mcp.stateMounted": "已挂载",
 				"capability.mcp.stateRegistered": "已注册",
 				"capability.unmanaged": "未管理",
