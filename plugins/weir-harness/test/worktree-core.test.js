@@ -486,17 +486,17 @@ describe('worktree git wrapper', () => {
     }
   })
 
-  it('dirtyCounts never throws: missing directories, non-zero exits and malformed output all read as clean', async () => {
+  it('dirtyCounts rejects missing directories, non-zero exits and malformed output', async () => {
     const failing = createGit(async () => ({ code: 1, stdout: '', stderr: 'not a git repo' }))
-    expect(await failing.dirtyCounts('/r/x')).toEqual({ modified: 0, untracked: 0 })
+    await assert.rejects(failing.dirtyCounts('/r/x'), { code: 'GIT_FAILED' })
     const malformed = createGit(async () => ({ code: 0, stdout: 'garbage line\n', stderr: '' }))
-    expect(await malformed.dirtyCounts('/r/x')).toEqual({ modified: 0, untracked: 0 })
+    await assert.rejects(malformed.dirtyCounts('/r/x'), { code: 'GIT_FAILED' })
     const counts = createGit(async () => ({ code: 0, stdout: ' M a.txt\n?? b.txt\n', stderr: '' }))
     expect(await counts.dirtyCounts('/r/x')).toEqual({ modified: 1, untracked: 1 })
-    // a real missing directory: the runner itself fails, the probe stays silent
+    // a real missing directory: the probe also rejects a runner failure
     const { repo, cleanup } = makeRepo()
     try {
-      expect(await createGit(nodeGitRun).dirtyCounts(join(repo, 'no-such-dir'))).toEqual({ modified: 0, untracked: 0 })
+      await assert.rejects(createGit(nodeGitRun).dirtyCounts(join(repo, 'no-such-dir')), { code: 'GIT_FAILED' })
     } finally {
       cleanup()
     }

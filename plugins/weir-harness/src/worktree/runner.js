@@ -8,23 +8,18 @@
 // - shellRunner: user-configured setup / verification commands (shell
 //   strings) through ctx.shell with the calling session's per-call sandbox
 //   policy — the same boundary the bash tool enforces (S23 / S26 S-G).
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { check, limited } from '../process/deadline.js'
+import { pathProbe } from '../process/path-probe.js'
 import { homedir } from 'node:os'
-import { childEnvironment, extraBinDirectories, resolveExecutable } from '../process/index.js'
-import { resolveDerivedSetup } from './pkgmgr.js'
+import { runBounded, resolveExecutable } from '../process/index.js'
+import { MANAGER_INSTALL, resolveDerivedSetup } from './pkgmgr.js'
 
 /** Vendor git install locations, probed when PATH resolution fails. */
 function wellKnownGit(platform = process.platform) {
   const candidates = platform === 'win32'
     ? ['C:\\Program Files\\Git\\cmd\\git.exe', 'C:\\Program Files (x86)\\Git\\cmd\\git.exe']
     : ['/usr/bin/git', '/usr/local/bin/git', '/opt/homebrew/bin/git']
-  return candidates.filter((path) => {
-    try {
-      return statSync(path).isFile()
-    } catch {
-      return false
-    }
-  })
+  return candidates
 }
 
 /**
@@ -33,136 +28,135 @@ function wellKnownGit(platform = process.platform) {
  * and headless CLI runs pass a scrubbed environment to children, so neither
  * alone is enough.
  */
-export async function resolveGit(subprocess, env = process.env) {
-  const fromService = await resolveExecutable(subprocess, 'git')
-  if (fromService) return fromService
-  for (const path of wellKnownGit()) return path
-  for (const dir of extraBinDirectories(env)) {
-    const candidate = `${dir}/git${process.platform === 'win32' ? '.exe' : ''}`
-    if (existsSync(candidate)) return candidate
+export async function resolveGit(subprocess, env = process.env, options = {}) {
+  const lookup = { ...options, env, until: Math.min(options.until ?? Infinity, performance.now() + 5000) }
+  const found = await resolveExecutable(subprocess, 'git', undefined, lookup)
+  if (found) return found
+  for (const path of wellKnownGit()) {
+    if (await resolveExecutable(subprocess, path, undefined, lookup)) return path
   }
   return undefined
 }
 
 const DEFAULT_GIT_TIMEOUT_MS = 120_000
 
-/**
- * @param {any} subprocess - ctx.subprocess
- * @returns {(argv: string[], options: { cwd: string, timeoutMs?: number }) => Promise<{ code: number, stdout: string, stderr: string }>}
- */
 export function createGitRunner(subprocess) {
-  /** @type {Promise<string | undefined> | null} */
-  let gitPath = null
-  return async (argv, { cwd, timeoutMs = DEFAULT_GIT_TIMEOUT_MS }) => {
-    gitPath ??= resolveGit(subprocess).catch(() => undefined)
-    const lookup = gitPath
-    const executable = await lookup
-    if (!executable && gitPath === lookup) gitPath = null
+  const subscribers = { active: 0, max: 32 }
+  let current
+  function lookup(until, signal) {
+    return limited(subscribers, until, signal, async subscriber => {
+      if (!current) {
+        const controller = new AbortController()
+        const promise = resolveGit(subprocess, process.env, { until, signal: controller.signal })
+        current = { controller, promise, count: 0 }
+      }
+      const attempt = current
+      attempt.count++
+      const abort = () => {
+        if (--attempt.count === 0) {
+          attempt.controller.abort(subscriber.reason)
+          if (current === attempt) current = undefined
+        }
+      }
+      subscriber.addEventListener('abort', abort, { once: true })
+      try { return await attempt.promise }
+      finally {
+        subscriber.removeEventListener('abort', abort)
+        if (current === attempt) current = undefined
+      }
+    })
+  }
+  return async (argv, { cwd, timeoutMs = DEFAULT_GIT_TIMEOUT_MS, signal }) => {
+    const until = performance.now() + timeoutMs
+    let executable
+    try { executable = await lookup(until, signal) }
+    catch (error) {
+      return { code: /** @type {any} */ (error)?.code === 'TIMEOUT' ? 124 : 127, stdout: '', stderr: 'Git lookup failed', exited: false }
+    }
     if (!executable) return { code: 127, stdout: '', stderr: 'git executable not found' }
     const [, ...args] = argv
-    const handle = subprocess.spawn({
-      argv: [executable, '-c', 'core.quotepath=off', ...args],
-      cwd,
-      stdio: { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
-      graceMs: 2_000,
-      // DSH scrubs ambient names containing KEY, not GIT_CONFIG_COUNT or
-      // GIT_CONFIG_VALUE_n. Ignore that incomplete overlay only for our Git
-      // children; never restore arbitrary credential-shaped parent variables.
-      env: { ...childEnvironment(), GIT_CONFIG_COUNT: '0', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' },
-    })
-    let stdout = ''
-    let stderr = ''
-    handle.stdout?.on('data', (chunk) => {
-      stdout += chunk.toString()
-    })
-    handle.stderr?.on('data', (chunk) => {
-      stderr += chunk.toString()
-    })
-    let timer
-    const deadline = new Promise((resolve) => {
-      timer = setTimeout(() => {
-        try {
-          handle.terminate?.()
-        } catch {
-          // best-effort
-        }
-        resolve({ exitCode: 124, timedOut: true })
-      }, timeoutMs)
-      timer.unref?.()
-    })
     try {
-      const outcome = /** @type {any} */ (await Promise.race([handle.done.catch((error) => ({ exitCode: 127, error })), deadline]))
-      if (outcome?.timedOut) return { code: 124, stdout, stderr: `${stderr}\ngit timed out after ${timeoutMs}ms` }
-      if (outcome?.error) return { code: 127, stdout, stderr: String(outcome.error?.message ?? outcome.error) }
-      // Let the stream tails drain before reading them.
-      await new Promise((resolve) => setImmediate(resolve))
-      return { code: typeof outcome?.exitCode === 'number' ? outcome.exitCode : 1, stdout, stderr }
-    } finally {
-      clearTimeout(timer)
+      const { stdout, stderr, exitCode, timedOut } = await runBounded(subprocess, {
+        kind: 'git', until, signal, unref: true, cwd,
+        argv: [executable, '-c', 'core.quotepath=off', ...args],
+        // DSH scrubs KEY names. Ignore the incomplete overlay only for our Git children.
+        env: { GIT_CONFIG_COUNT: '0', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' },
+      })
+      return { code: timedOut ? 124 : exitCode, stdout, stderr, timedOut, exited: !timedOut }
+    } catch {
+      return { code: 125, stdout: '', stderr: 'Git command interrupted', exited: false }
     }
   }
 }
 
-/**
- * Resolve DERIVED setup commands against the real host: system package
- * manager first (the LSP module's extended resolver — S21), then the DSH
- * bundled runtime under the deployment's DSH home. Pure decision in
- * pkgmgr.js; this is only the seam wiring.
- * @param {{ subprocess: any, env?: Record<string, string | undefined>, home?: string, findExecutable?: (name: string) => Promise<string | undefined>, platform?: string }} options - `findExecutable` exists so tests can pin the lookup without fighting the host's real PATH scan; `platform` defaults to process.platform and exists so tests can pin it
- * @returns {(manager: string) => Promise<ReturnType<typeof resolveDerivedSetup>>}
- */
-export function createSetupResolver({ subprocess, env = process.env, home = homedir(), findExecutable, platform = process.platform }) {
-  const find = findExecutable ?? ((name) => resolveExecutable(subprocess, name).catch(() => undefined))
-  return async (manager) => {
-    // Manager and node are resolved INDEPENDENTLY: the core asks the seam
-    // for 'node' too, and feeding it the manager's path would inject the
-    // manager's directory where a node directory belongs (B2 review).
+const setupPool = { active: 0, max: 8 }
+
+/** Resolve the system manager and Node independently, before any bundle probe. */
+export function createSetupResolver({ subprocess, env = process.env, home = homedir(), findExecutable, platform = process.platform, timeoutMs = 5000 }) {
+  return async (manager, options = {}) => {
+    if (!Object.hasOwn(MANAGER_INSTALL, manager)) throw new Error('Invalid package manager')
+    const until = performance.now() + Math.min(options.timeoutMs ?? timeoutMs, timeoutMs, 5000)
+    const signal = options.signal
+    const find = name => findExecutable
+      ? limited(setupPool, until, signal, () => findExecutable(name))
+      : resolveExecutable(subprocess, name, undefined, { until, signal, platform, env })
     const [foundManager, foundNode] = await Promise.all([find(manager), find('node')])
+    check(until, signal)
+    const dshHome = env.DSH_HOME ?? `${home}/.dsh`
+    const runtime = !(foundManager && foundNode) && ['pnpm', 'npm'].includes(manager)
+      ? await pathProbe({ op: 'bundle', manager, dshHome, platform }, { until, signal }) : null
+    check(until, signal)
     return resolveDerivedSetup(manager, {
-      foundOnPath: (name) => (name === 'node' ? foundNode : name === manager ? foundManager : undefined),
-      listDirs: (dir) => {
-        try {
-          return readdirSync(dir)
-        } catch {
-          return []
-        }
-      },
-      isFile: (path) => {
-        try {
-          return statSync(path).isFile()
-        } catch {
-          return false
-        }
-      },
-      dshHome: env.DSH_HOME,
-      home,
-      platform,
+      foundOnPath: name => name === 'node' ? foundNode : name === manager ? foundManager : undefined,
+      listDirs: () => runtime ? [runtime] : [],
+      isFile: path => runtime && path.startsWith(`${dshHome}/dsh-runtimes/${runtime}/`),
+      dshHome, platform,
     })
   }
 }
 
-/**
- * @param {any} shell - ctx.shell (absent on compositions without a bash executor)
- * @param {any} sandboxPolicy - ctx.sandboxPolicy (optional)
- * @returns {null | ((request: { command: string, cwd: string, timeoutMs: number, session?: any }) => Promise<{ code: number, output: string, denied: boolean, timedOut: boolean }>)}
- */
+function display(stream) {
+  const text = stream?.text ?? ''
+  if (!stream?.truncated && text.length <= 65536) return text
+  // Slice before joining or encoding potentially very large Host strings.
+  return '[truncated]\n' + text.slice(-65536).replace(/^[\udc00-\udfff]/, '')
+}
+
+const shellPool = { active: 0, max: 16 }
 export function createShellRunner(shell, sandboxPolicy) {
   if (!shell?.resolve || !shell?.execute) return null
-  return async ({ command, cwd, timeoutMs, session }) => {
-    const policy = sandboxPolicy?.resolve?.(session ? { session } : {})
-    const spec = shell.resolve({
-      command,
-      workdir: cwd,
-      timeoutMs,
-      ...(policy ? { sandboxPolicy: policy } : {}),
-    })
-    const result = await (await shell.execute(spec)).result()
-    const output = [result.stdout?.text ?? '', result.stderr?.text ?? ''].filter(Boolean).join('\n')
+  return async ({ command, cwd, timeoutMs, session, signal }) => {
+    const until = performance.now() + timeoutMs
+    let result
+    try {
+      result = await limited(shellPool, until, signal, async current => {
+        const policy = sandboxPolicy?.resolve?.(session ? { session } : {})
+        const spec = shell.resolve({
+          command, workdir: cwd, signal: current, onExpiry: 'kill',
+          timeoutMs: Math.ceil(until - performance.now()), stdoutMaxBytes: 128 * 1024,
+          ...(policy ? { sandboxPolicy: policy } : {}),
+        })
+        check(until, current)
+        const handle = await shell.execute(spec)
+        function stop() {
+          try { Promise.resolve(handle.kill?.()).catch(() => {}) } catch { /* best effort */ }
+        }
+        if (current.aborted || performance.now() >= until) stop()
+        else current.addEventListener('abort', stop, { once: true })
+        try { return await handle.result() }
+        finally { current.removeEventListener('abort', stop) }
+      })
+    } catch (error) {
+      if (/** @type {any} */ (error)?.code !== 'TIMEOUT') throw new Error('Shell command unavailable or interrupted; check current status')
+      return { code: 124, output: 'Shell timed out; check current status', denied: false, timedOut: true }
+    }
+    const denied = result.sandbox?.denied === true
+    const timedOut = result.timedOut === true
+    const failed = denied || timedOut || result.aborted || result.signal || !Number.isInteger(result.exitCode)
     return {
-      code: typeof result.exitCode === 'number' ? result.exitCode : 1,
-      output,
-      denied: result.sandbox?.denied === true,
-      timedOut: result.timedOut === true,
+      code: failed ? result.exitCode || 1 : result.exitCode,
+      output: [display(result.stdout), display(result.stderr)].filter(Boolean).join('\n'),
+      denied, timedOut,
     }
   }
 }

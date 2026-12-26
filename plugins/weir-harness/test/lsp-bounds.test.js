@@ -93,7 +93,7 @@ test('bounds writes even when the peer never reads', async () => {
 })
 
 function service(options = {}, answer = () => ({ capabilities: {} })) {
-  const handles = []
+  const handles = [], started = Promise.withResolvers()
   const subprocess = {
     resolveExecutable: async name => name,
     spawn(spec) {
@@ -103,6 +103,7 @@ function service(options = {}, answer = () => ({ capabilities: {} })) {
         terminated: 0, terminate() { this.terminated++ }, done: done.promise, finish: done.resolve,
       }
       handles.push(handle)
+      started.resolve()
       handle.stdin.on('data', chunk => {
         const msg = JSON.parse(String(chunk).split('\r\n\r\n')[1])
         const result = answer(msg, handle)
@@ -115,7 +116,7 @@ function service(options = {}, answer = () => ({ capabilities: {} })) {
   const registry = { typescript: { command: 'ts', args: [] } }
   const manager = createLspManager({ subprocess, fs, options, registry })
   const caps = (id = 'a', signal) => manager.capabilitiesOf('typescript', '/ws', id, signal)
-  return { handles, caps, manager, subprocess, fs }
+  return { handles, caps, manager, subprocess, fs, started: started.promise }
 }
 
 test('does not publish an invalid initialize result', async () => {
@@ -156,9 +157,9 @@ test('release during lookup retires that attempt before a replacement starts', a
 })
 
 test('dispose promptly closes a stalled handshake and seals admission', async () => {
-  const { caps, handles, manager } = service({ requestTimeoutMs: 200 }, () => undefined)
+  const { caps, handles, manager, started } = service({ requestTimeoutMs: 2000 }, () => undefined)
   const old = assert.rejects(caps(), /closed/)
-  await new Promise(resolve => setImmediate(resolve))
+  await started
   await manager.dispose()
   await old
   await assert.rejects(caps(), /closed/)
@@ -353,4 +354,17 @@ test('reentrant notifications cannot multiply the next turn budget', async () =>
   await new Promise(resolve => setImmediate(resolve))
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(seen, 128)
+})
+
+test('last holder release aborts the resolver before any late launch', async () => {
+  const { caps, manager, subprocess, handles } = service()
+  const gate = Promise.withResolvers(), started = Promise.withResolvers()
+  subprocess.resolveExecutable = (_, env, signal) => { started.resolve(signal); return gate.promise }
+  const result = assert.rejects(caps(), /closed/)
+  const signal = await started.promise
+  await manager.releaseSession('a')
+  gate.resolve('/mock/server')
+  await result
+  assert.equal(signal?.aborted, true)
+  assert.equal(handles.length, 0)
 })

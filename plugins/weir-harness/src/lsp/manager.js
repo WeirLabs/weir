@@ -4,7 +4,8 @@ import { isDeepStrictEqual } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createLspClient, handshake, shutdownClient } from './client.js'
 import { familyForLanguageId } from './registry.js'
-import { childEnvironment, spawnArgv } from '../process/index.js'
+import { check } from '../process/deadline.js'
+import { childEnvironment, spawnArgv, resolveExecutable } from '../process/index.js'
 import { pathToUri } from './uri.js'
 
 export const LSP_DEFAULTS = {
@@ -22,12 +23,7 @@ function validDiagnostic(item) {
     (start.line < end.line || (start.line === end.line && start.character <= end.character))
 }
 
-/** Default resolution: the subprocess service only (manager unit tests). */
-function defaultResolveExecutable(subprocess) {
-  return async (command) => subprocess.resolveExecutable(command)
-}
-
-export function createLspManager({ subprocess, fs, registry, capacity = new Set(), reads = new Set(), options = {}, resolveExecutable: resolveExec = defaultResolveExecutable(subprocess) }) {
+export function createLspManager({ subprocess, fs, registry, capacity = new Set(), reads = new Set(), options = {}, extraBinDirs }) {
   const opts = { ...LSP_DEFAULTS, ...options }
   let disposed = false
   let currentRegistry = registry
@@ -43,6 +39,8 @@ export function createLspManager({ subprocess, fs, registry, capacity = new Set(
       record = { key, family, holders: new Set(), active: new Set(), diagnostics: new Map(), openDocs: new Map() }
       capacity.add(record)
       servers.set(key, record)
+      record.startup = new AbortController()
+      record.until = performance.now() + opts.requestTimeoutMs
       record.startTimer = setTimeout(() => retire(record, true, new Error('lsp: startup timed out')), opts.requestTimeoutMs)
       record.startTimer.unref?.()
       record.ready = start(record, cwd).catch(error => {
@@ -60,17 +58,22 @@ export function createLspManager({ subprocess, fs, registry, capacity = new Set(
     const { family } = record
     const definition = currentRegistry[family]
     if (!definition) throw new Error(`lsp: no language server registered for '${family}'`)
-    const command = await resolveExec(definition.command).catch(() => undefined)
+    const budget = { until: record.until, signal: record.startup.signal }
+    const command = await resolveExecutable(subprocess, definition.command, extraBinDirs, budget)
     if (record.closed) throw new Error('lsp: closed')
     if (!command) {
       throw new Error(`lsp: language server '${definition.command}' not found on PATH — install it first: ${definition.installHint}`)
     }
+    const argv = await spawnArgv(command, definition.args, process.platform, budget)
+    const env = await childEnvironment(process.env, process.platform, budget)
+    check(record.until, budget.signal)
+    if (record.closed) throw new Error('lsp: closed')
     const handle = subprocess.spawn({
-      argv: spawnArgv(command, definition.args),
+      argv,
       cwd,
       stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
       graceMs: 1_000,
-      env: childEnvironment(),
+      env,
     })
     record.handle = handle
     const exited = () => {
@@ -108,6 +111,7 @@ export function createLspManager({ subprocess, fs, registry, capacity = new Set(
   function retire(record, broken = false, reason = new Error('lsp: closed')) {
     if (record.closed) return
     record.closed = true
+    record.startup.abort(reason)
     clearTimeout(record.startTimer)
     clearTimeout(record.idleTimer)
     if (servers.get(record.key) === record) servers.delete(record.key)

@@ -8,7 +8,6 @@
 // ESM, ctx-only.
 import { createLspManager, LSP_DEFAULTS } from './manager.js'
 import { buildRegistry } from './registry.js'
-import { resolveExecutable as extendedResolveExecutable } from '../process/index.js'
 import { createLspTools } from './tools.js'
 import { includeConditionalTools } from '../shared/conditional-tools.js'
 import { liveProjection } from '../shared/session-state.js'
@@ -95,7 +94,7 @@ const apply = (ctx, config = {}) => {
       registry: buildRegistry(option('servers', config.servers), config.platform ?? process.platform),
       // config.extraBinDirs overrides the extended-resolution scan dirs
       // (hermetic tests; power users with exotic install locations)
-      resolveExecutable: (command) => extendedResolveExecutable(ctx.subprocess, command, config.extraBinDirs),
+      extraBinDirs: config.extraBinDirs,
       options: {
         idleMs: option('idleMs', config.idleMs ?? LSP_DEFAULTS.idleMs),
         requestTimeoutMs: option('requestTimeoutMs', config.requestTimeoutMs ?? LSP_DEFAULTS.requestTimeoutMs),
