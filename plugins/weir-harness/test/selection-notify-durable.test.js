@@ -6,6 +6,7 @@
 // nothing.
 import { test, expect, storePlatformSkip } from './helpers.js'
 import assert from 'node:assert/strict'
+import { setTimeout as delay, setImmediate as turn } from 'node:timers/promises'
 import { mkdtemp, readFile, realpath, rm, writeFile, mkdir } from 'node:fs/promises'
 import { hostname, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -278,4 +279,147 @@ test('failed acknowledgement retries the clear without injecting the same messag
   assert.doesNotMatch(next[0].content[0].text, /alpha/)
   assert.equal(await restart().pending(SESSION), null)
   assert.doesNotMatch(JSON.stringify(noticeAudits(emitted)), /private path|alpha|beta/)
+})
+
+test('abort settles both waiters before an uncooperative read releases, without consuming the notice', { skip }, async t => {
+  const { store, notifier, restart } = await fixture(t)
+  await notifier().queue(SESSION, { added: ['alpha'] })
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  const n = createSelectionNotifier({ store: { ...store, async read(unit) {
+    const record = await store.read(unit)
+    entered.resolve()
+    await release.promise
+    return record
+  } } })
+  const controller = new AbortController(), messages = []
+  const head = n.deliver(SESSION, messages, controller.signal)
+  await entered.promise
+  const queued = n.deliver(SESSION, messages, controller.signal)
+  controller.abort()
+  try {
+    assert.deepEqual(await Promise.race([Promise.all([head, queued]), delay(300, 'stalled')]), ['cancelled', 'cancelled'])
+  } finally { release.resolve() }
+  await turn()
+  assert.equal(n.has(SESSION), false)
+  assert.deepEqual(messages, [])
+  assert.deepEqual((await restart().pending(SESSION)).added, ['alpha'])
+})
+
+test('cancelled reads still occupy finite capacity across notifier instances until actual completion', { skip }, async t => {
+  const { store } = await fixture(t)
+  const release = Promise.withResolvers()
+  let reads = 0
+  const slow = { ...store, async read(unit) {
+    reads++
+    await release.promise
+    return { kind: 'absent', revision: 0 }
+  } }
+  for (let i = 0; i < 80; i++) {
+    const controller = new AbortController()
+    const attempt = createSelectionNotifier({ store: slow }).deliver('s' + i, [], controller.signal)
+    await turn()
+    controller.abort()
+    await attempt
+  }
+  try {
+    assert.ok(reads > 0 && reads <= 32, `started ${reads} uncooperative reads`)
+    assert.equal(await createSelectionNotifier({ store }).deliver(OTHER, []), 'unreadable')
+    await assert.rejects(createSelectionNotifier({ store }).pending(OTHER), /busy/)
+  } finally { release.resolve() }
+  await turn()
+  assert.equal(await createSelectionNotifier({ store }).deliver(OTHER, []), 'absent')
+})
+
+test('one enqueue deadline covers a stalled merge and the next request; neither may run late', { skip }, async t => {
+  const { store, notifier, restart } = await fixture(t)
+  await notifier().queue(SESSION, { added: ['alpha'] })
+  const release = Promise.withResolvers(), entered = Promise.withResolvers()
+  let writes = 0
+  const n = createSelectionNotifier({ timeoutMs: 100, store: {
+    ...store,
+    async read(unit) {
+      const record = await store.read(unit)
+      entered.resolve()
+      await release.promise
+      return record
+    },
+    async commit(...args) { writes++; return store.commit(...args) },
+  } })
+  const messages = []
+  const save = n.queue(SESSION, { added: ['beta'] }).then(() => 'saved', e => e.message)
+  await entered.promise
+  const delivery = n.deliver(SESSION, messages)
+  const check = n.pending(SESSION).then(() => 'settled', e => e.message)
+  try {
+    const outcomes = await Promise.race([Promise.all([save, delivery, check]), delay(600, 'waiting')])
+    assert.notEqual(outcomes, 'waiting')
+    assert.match(outcomes[0], /timeout/)
+    assert.equal(outcomes[1], 'unreadable')
+    assert.match(outcomes[2], /timeout/)
+  } finally { release.resolve() }
+  await turn()
+  assert.deepEqual((await restart().pending(SESSION)).added, ['alpha'])
+  assert.equal(writes, 0)
+  assert.deepEqual(messages, [])
+})
+
+test('an unknown rename stays exclusive until it returns; a cached absence cannot hide its durable result', { skip }, async t => {
+  const { root, restart } = await fixture(t)
+  const fs = createNodeFs(), entered = Promise.withResolvers(), release = Promise.withResolvers()
+  let renames = 0
+  const store = openCapabilityStore({ root, platform: 'darwin', liveness: createStubLiveness(), fs: {
+    ...fs,
+    async rename(from, to) {
+      if (to === noticePath(root) && ++renames === 1) {
+        entered.resolve()
+        await release.promise
+      }
+      return fs.rename(from, to)
+    },
+  } })
+  const n = createSelectionNotifier({ store, timeoutMs: 350 })
+  assert.equal(await n.pending(SESSION), null)
+  const save = assert.rejects(n.queue(SESSION, { added: ['alpha'] }), /unknown/)
+  await entered.promise
+  const messages = []
+  try {
+    await save
+    const second = createSelectionNotifier({ store, timeoutMs: 100 })
+    await assert.rejects(second.queue(SESSION, { added: ['beta'] }), /unknown|timeout/)
+    assert.equal(await second.deliver(SESSION, messages), 'unreadable')
+    assert.deepEqual(messages, [])
+    assert.equal(renames, 1)
+  } finally { release.resolve() }
+  assert.equal(await n.deliver(SESSION, messages), 'delivered')
+  assert.match(messages[0].content[0].text, /Added: alpha\./)
+  assert.equal(await restart().pending(SESSION), null)
+  assert.equal(renames, 2)
+})
+
+test('a cancelled clear after injection settles by revision without a second injection', { skip }, async t => {
+  const { store, notifier, restart } = await fixture(t)
+  await notifier().queue(SESSION, { added: ['alpha'] })
+  const controller = new AbortController()
+  const n = createSelectionNotifier({ store })
+  const messages = []
+  messages.push = message => {
+    Array.prototype.push.call(messages, message)
+    controller.abort()
+  }
+  assert.equal(await n.deliver(SESSION, messages, controller.signal), 'cancelled')
+  assert.equal(messages.length, 1)
+  assert.deepEqual((await restart().pending(SESSION)).added, ['alpha'])
+  const retry = []
+  assert.equal(await n.deliver(SESSION, retry), 'absent')
+  assert.deepEqual(retry, [])
+  assert.equal(await restart().pending(SESSION), null)
+})
+
+test('a retained notifier with a warm empty view cannot miss a different mount’s publication', { skip }, async t => {
+  const { notifier, restart } = await fixture(t)
+  const retained = notifier(), messages = []
+  assert.equal(await retained.deliver(SESSION, messages), 'absent')
+  await restart().queue(SESSION, { added: ['beta'] })
+  assert.equal(await retained.deliver(SESSION, messages), 'delivered')
+  assert.match(messages[0].content[0].text, /Added: beta\./)
 })

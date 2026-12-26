@@ -19,6 +19,7 @@
 // (AUDIT_TYPES.capabilityNotice; counts, never names).
 import { AUDIT_TYPES } from '../shared/audit.js'
 import { userTextMessage } from '../shared/user-message.js'
+import { NoticeStopped, noticeVersion, scheduleNotice } from './selection-notify-lifetime.js'
 
 export const NOTIFY_SOURCE = 'weir-selection-notify'
 
@@ -146,40 +147,30 @@ function subtractDelivered(payload, revision, delivered, observed) {
 /**
  * @typedef {{ added: string[], removed: string[] }} NetChange
  * @typedef {{ added: string[], removed: string[], revision: number }} PendingNotice
- * @typedef {{ read(unit: unknown): Promise<any>,
- *   commit(unit: unknown, expectedRevision: number, mutate: (payload: unknown, info: { revision: number }) => unknown): Promise<any> }} NoticeStore
+ * @typedef {{ support?: { root?: string }, read(unit: unknown): Promise<any>,
+ *   commit(unit: unknown, expectedRevision: number, mutate: (payload: unknown, info: { revision: number }) => unknown, request: { check: () => void }): Promise<any> }} NoticeStore
  */
 
 /**
  * Apply reserves its position before returning a Promise. The next request
  * waits for that write (including failure), without holding up other sessions.
- * @param {{ store?: NoticeStore, audit?: (session: { id?: string } | null, type: string, data?: unknown) => void }} [options]
+ * @param {{ store?: NoticeStore, timeoutMs?: number, audit?: (session: { id?: string } | null, type: string, data?: unknown) => void }} [options]
  */
-export function createSelectionNotifier({ store, audit: emitAudit = () => {} } = {}) {
-  /** @type {Map<string, { net: NetChange, revision: number, present: boolean }>} */
+export function createSelectionNotifier({ store, timeoutMs = 5000, audit: emitAudit = () => {} } = {}) {
+  /** @type {Map<string, { net: NetChange, revision: number, present: boolean, version: object }>} */
   const mirror = new Map()
-  const tails = new Map()
+  const target = id => JSON.stringify([store?.support?.root, id])
   // A push cannot be rolled back if persisting its clear subsequently fails.
   // Keep one acknowledgement until we reconcile with the durable revision.
   const acknowledgements = new Map()
 
-  async function settleAcknowledgement(id) {
+  async function settleAcknowledgement(id, check) {
     const sent = acknowledgements.get(id)
     if (!sent) return true
-    const result = await clearDelivered(id, sent)
+    const result = await clearDelivered(id, check, sent)
     if (!['absent', 'empty', 'cleared'].includes(result.status)) return false
     acknowledgements.delete(id)
     return true
-  }
-
-  /** @template T @param {string} id @param {() => Promise<T>} work @returns {Promise<T>} */
-  function ordered(id, work) {
-    const previous = tails.get(id) ?? Promise.resolve()
-    const run = previous.then(work)
-    const tail = run.then(done, done)
-    tails.set(id, tail)
-    function done() { if (tails.get(id) === tail) tails.delete(id) }
-    return run
   }
 
   /** @param {string} sessionId */
@@ -194,29 +185,39 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
   }
 
   /** @param {string} sessionId @param {{ net: NetChange, revision: number, present: boolean }} entry */
-  const remember = (sessionId, entry) => { mirror.set(sessionId, entry) }
+  function remember(sessionId, entry, version = noticeVersion(target(sessionId), true)) {
+    mirror.delete(sessionId)
+    if (mirror.size >= 64) mirror.delete(mirror.keys().next().value)
+    mirror.set(sessionId, { ...entry, version })
+  }
+  function known(id) {
+    const entry = mirror.get(id)
+    return entry?.version === noticeVersion(target(id)) ? entry : undefined
+  }
 
   /**
    * Queue a net delta for a session, merged with whatever is already durable.
    * Reject on failure so the engine can degrade the response.
    * @param {string} sessionId
+   * @param {() => void} check
    * @param {{ added?: string[], removed?: string[] }} delta
    * @param {{ revision?: number }} [info] the accepted revision (diagnosis/audit)
    * @returns {Promise<NetChange>}
    */
-  async function queue(sessionId, delta, info = {}) {
+  async function queue(sessionId, check, delta, info = {}) {
     const acceptedRevision = typeof info.revision === 'number' ? info.revision : undefined
     if (!store) {
       note(sessionId, 'queue-failed', { status: 'unavailable', revision: acceptedRevision })
       throw new Error('capability notice queue failed: unavailable')
     }
-    if (!await settleAcknowledgement(sessionId)) {
+    if (!await settleAcknowledgement(sessionId, check)) {
       note(sessionId, 'queue-failed', { status: 'clear-failed', revision: acceptedRevision })
       throw new Error('capability notice queue failed: clear-failed')
     }
     // One retry on a lost CAS race (a foreign writer landed between read and
     // write); every other outcome fails loudly on the first attempt.
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      check()
       let record
       try {
         record = await store.read(unitOf(sessionId))
@@ -224,6 +225,7 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
         note(sessionId, 'queue-failed', { status: 'read-failed', revision: acceptedRevision })
         throw new Error('capability notice queue failed: read-failed')
       }
+      check()
       if (record.kind !== 'ok' && record.kind !== 'absent') {
         // Never repaired by a rewrite: a damaged unit is reported and left alone.
         note(sessionId, 'queue-failed', { status: record.kind, revision: acceptedRevision })
@@ -237,8 +239,10 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
         note(sessionId, 'queued', { added: merged.added.length, removed: merged.removed.length, revision: acceptedRevision })
         return merged
       }
-      const result = await store.commit(unitOf(sessionId), record.revision, (previous, { revision }) => noticePayload(previous, revision, merged))
+      check()
+      const result = await store.commit(unitOf(sessionId), record.revision, (previous, { revision }) => noticePayload(previous, revision, merged), { check })
         .catch(() => ({ status: 'write-failed' }))
+      check()
       if (result.status === 'committed') {
         remember(sessionId, { net: merged, revision: result.revision, present: true })
         note(sessionId, 'queued', { added: merged.added.length, removed: merged.removed.length, revision: acceptedRevision })
@@ -259,10 +263,13 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
    * delivers nothing, because the notice is advisory and must not block a
    * request. One cold read per session per process, then the mirror.
    * @param {string} sessionId
+   * @param {() => void} check
    * @returns {Promise<{ kind: 'owed', net: NetChange, revision: number } | { kind: 'none' } | { kind: 'unreadable', status: string }>}
    */
-  async function loadPending(sessionId) {
-    const cached = mirror.get(sessionId)
+  async function loadPending(sessionId, check) {
+    check()
+    const version = noticeVersion(target(sessionId))
+    const cached = known(sessionId)
     if (cached) return cached.present && !isEmptyNet(cached.net)
       ? { kind: 'owed', net: cached.net, revision: cached.revision }
       : { kind: 'none' }
@@ -274,6 +281,7 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
       note(sessionId, 'unreadable', { status: 'read-failed' })
       return { kind: 'unreadable', status: 'read-failed' }
     }
+    check()
     // The platform gate is not an error: no durable queue exists, and no
     // accepted selection can owe a notice here (the same store backs Apply).
     if (record.kind === 'unsupported') return { kind: 'none' }
@@ -286,22 +294,24 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
     const net = present ? noticeNet(record.payload) : NO_CHANGES
     // A diagnostic read can overlap a publication or clear. Never let it
     // regress the mirror or return an obligation that was already settled.
-    const newer = mirror.get(sessionId)
-    const current = newer && newer.revision >= record.revision ? newer : { net, revision: record.revision, present }
-    remember(sessionId, current)
+    const newer = known(sessionId)
+    if (!newer && version !== noticeVersion(target(sessionId))) return { kind: 'unreadable', status: 'stale' }
+    const current = newer ?? { net, revision: record.revision, present }
+    remember(sessionId, current, newer?.version ?? version)
     return !isEmptyNet(current.net) ? { kind: 'owed', net: current.net, revision: current.revision } : { kind: 'none' }
   }
 
   /**
    * The obligation owed to this session right now, or null when nothing is owed
    * (absent unit, an empty unit, an unsupported store). A unit that cannot be
-   * read also answers null — `deliver` reports that case separately.
+   * read rejects instead of being confused with an absent record.
    * @param {string} sessionId
+   * @param {() => void} check
    * @returns {Promise<PendingNotice | null>}
    */
-  async function pending(sessionId) {
-    await tails.get(sessionId)
-    const state = await loadPending(sessionId)
+  async function pending(sessionId, check) {
+    const state = await loadPending(sessionId, check)
+    if (state.kind === 'unreadable') throw new Error('capability notice unreadable')
     return state.kind === 'owed' ? { ...structuredClone(state.net), revision: state.revision } : null
   }
 
@@ -311,17 +321,19 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
    * delta; a second conflict (or any other failure) leaves the pending intact,
    * which repeats a notice rather than losing one.
    * @param {string} sessionId
+   * @param {() => void} check
    * @param {{ added?: string[], removed?: string[], revision?: number }} delivered
    * @param {{ revision?: number }} [info] the revision observed when delivering
    * @returns {Promise<{ status: string, revision?: number, kind?: string }>}
    */
-  async function clearDelivered(sessionId, delivered, info = {}) {
+  async function clearDelivered(sessionId, check, delivered, info = {}) {
     if (!store) return { status: 'unsupported' }
     const owed = noticeNet(delivered)
     const observed = info.revision ?? delivered.revision
     if (!isEmptyNet(owed) && (!Number.isSafeInteger(observed) || observed < 1)) return { status: 'missing-revision' }
     let expected = observed ?? null
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      check()
       if (expected === null) {
         let record
         try {
@@ -330,6 +342,7 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
           note(sessionId, 'clear-failed', { status: 'read-failed' })
           return { status: 'read-failed' }
         }
+        check()
         if (record.kind === 'unsupported') return { status: 'unsupported' }
         if (record.kind === 'absent') {
           remember(sessionId, { net: NO_CHANGES, revision: 0, present: false })
@@ -346,8 +359,10 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
         }
         expected = record.revision
       }
+      check()
       const result = await store.commit(unitOf(sessionId), expected, (payload, { revision }) =>
-        subtractDelivered(payload, revision, owed, observed)).catch(() => ({ status: 'write-failed' }))
+        subtractDelivered(payload, revision, owed, observed), { check }).catch(() => ({ status: 'write-failed' }))
+      check()
       if (result.status === 'committed') {
         remember(sessionId, { net: noticeNet(result.payload), revision: result.revision, present: true })
         note(sessionId, 'cleared', { added: owed.added.length, removed: owed.removed.length, revision: result.revision })
@@ -370,17 +385,17 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
    * message landed, so a failed injection leaves it for the next boundary — the
    * old consume-before-push lost it silently.
    * @param {string} sessionId @param {unknown[] | unknown} messages
-   * @param {AbortSignal} [signal]
+   * @param {() => void} check
    * @returns {Promise<'cancelled'|'absent'|'delivered'|'injection-failed'|'clear-failed'|'unreadable'>}
    */
-  async function deliver(sessionId, messages, signal) {
-    if (signal?.aborted) return 'cancelled'
-    if (!await settleAcknowledgement(sessionId)) return 'clear-failed'
+  async function deliver(sessionId, messages, check) {
+    if (!await settleAcknowledgement(sessionId, check)) return 'clear-failed'
     if (!store) return 'absent'
     for (let attempt = 0; attempt < 2; attempt++) {
-      const state = await loadPending(sessionId)
+      const state = await loadPending(sessionId, check)
       if (state.kind === 'unreadable') return 'unreadable'
       if (state.kind !== 'owed') return 'absent'
+      check()
       const counts = { added: state.net.added.length, removed: state.net.removed.length }
       // A second reader can have the same cached obligation. Only the winner
       // of the locked CAS may push; throwing from mutate aborts the clear.
@@ -388,28 +403,33 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
       let result
       try {
         result = await store.commit(unitOf(sessionId), state.revision, () => {
-          signal?.throwIfAborted()
+          check()
           injecting = true
           if (!Array.isArray(messages)) throw new TypeError('messages is not an array')
-          messages.push(userTextMessage(notificationText(state.net), NOTIFY_SOURCE))
+          const message = userTextMessage(notificationText(state.net), NOTIFY_SOURCE)
+          check()
+          messages.push(message)
           injected = true
+          // Injection is irrevocable even if the request aborts inside push.
+          acknowledgements.set(sessionId, { ...state.net, revision: state.revision })
+          note(sessionId, 'delivered', counts)
           return NO_CHANGES
-        })
+        }, { check })
       } catch {
-        if (signal?.aborted && !injected) return 'cancelled'
+        check()
         if (injecting && !injected) {
           note(sessionId, 'injection-failed', counts)
           return 'injection-failed'
         }
         result = { status: 'write-failed' }
       }
-      if (injected) note(sessionId, 'delivered', counts)
+      if (injected && result.status === 'committed') acknowledgements.delete(sessionId)
+      check()
       if (result.status === 'committed') {
         remember(sessionId, { net: NO_CHANGES, revision: result.revision, present: true })
         note(sessionId, 'cleared', { ...counts, revision: result.revision })
         return 'delivered'
       }
-      if (injected) acknowledgements.set(sessionId, { ...state.net, revision: state.revision })
       mirror.delete(sessionId)
       if (!injected && result.status === 'revision-conflict' && attempt === 0) continue
       note(sessionId, injected ? 'clear-failed' : 'unreadable', { ...counts, status: result.status })
@@ -419,12 +439,28 @@ export function createSelectionNotifier({ store, audit: emitAudit = () => {} } =
   }
 
   // Diagnostic only: never synchronously read a cold session.
-  const has = sessionId => !isEmptyNet(mirror.get(sessionId)?.net ?? NO_CHANGES)
+  const has = sessionId => !isEmptyNet(known(sessionId)?.net ?? NO_CHANGES)
+
+  async function submit(id, outcome, work, signal = undefined, diagnostic = false) {
+    try { return await scheduleNotice(target(id), work, { timeoutMs, signal, diagnostic }) }
+    catch (error) {
+      if (error instanceof NoticeStopped) {
+        if (error.message === 'unknown') noticeVersion(target(id), true)
+        note(id, outcome, { status: error.message })
+      }
+      throw error
+    }
+  }
 
   return {
-    queue: (id, delta, info) => ordered(id, () => queue(id, delta, info)),
-    deliver: (id, messages, signal) => ordered(id, () => deliver(id, messages, signal)),
-    clearDelivered: (id, delivered, info) => ordered(id, () => clearDelivered(id, delivered, info)),
-    pending, has,
+    queue: (id, delta, info) => submit(id, 'queue-failed', check => queue(id, check, delta, info)),
+    async deliver(id, messages, signal) {
+      try { return await submit(id, 'unreadable', check => deliver(id, messages, check), signal) }
+      catch { return signal?.aborted ? 'cancelled' : 'unreadable' }
+    },
+    clearDelivered: (id, delivered, info) => submit(id, 'clear-failed', check => clearDelivered(id, check, delivered, info))
+      .catch(() => ({ status: 'unreadable' })),
+    pending: (id, signal) => submit(id, 'unreadable', check => pending(id, check), signal, true),
+    has,
   }
 }

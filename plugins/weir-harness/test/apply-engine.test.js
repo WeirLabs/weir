@@ -712,6 +712,37 @@ test('a delayed notification failure degrades only the response, not synchronous
   assert.deepEqual((await store.read(unit)).payload.skills, [alpha])
 })
 
+test('expired notice preparation cannot publish on resume after Apply has reported degradation', async t => {
+  const entered = Promise.withResolvers(), release = Promise.withResolvers(), unlocked = Promise.withResolvers()
+  let renames = 0
+  const fs = instrumentFs(createNodeFs(), async (op, [path, dest], phase) => {
+    if (op === 'fsyncFile' && phase === 'after' && /notice\..+\.tmp$/.test(path)) {
+      entered.resolve()
+      await release.promise
+    }
+    if (op === 'rename' && phase === 'before' && dest.endsWith('notice.json')) renames++
+    if (op === 'unlink' && phase === 'after' && path.endsWith('notice.lock')) unlocked.resolve()
+  })
+  let notifier
+  const { engine, store, fence } = await fixture(t, { storeOptions: { fs }, engineOptions: {
+    onAccepted: (...args) => notifier.queue(...args),
+  } })
+  notifier = createSelectionNotifier({ store, timeoutMs: 400 })
+  const applied = engine.apply(auth, request())
+  await entered.promise
+  try {
+    assert.equal(fence.admit(SESSION), true)
+    assert.equal(engine.authority(SESSION).revision, 1)
+    const result = await applied
+    assert.equal(result.status, 'applied')
+    assert.deepEqual(result.warnings, ['accepted-notification-degraded'])
+  } finally { release.resolve() }
+  await unlocked.promise
+  assert.equal(renames, 0)
+  assert.equal((await store.read({ kind: 'notice', sessionId: SESSION })).kind, 'absent')
+  assert.equal((await engine.apply(auth, request())).status, 'duplicate')
+})
+
 test('3.1 the committed publication reports the accepted revision to onAccepted; an empty delta stays silent and a throwing hook only degrades the response', async t => {
   const calls = []
   const { store, engine } = await fixture(t, { engineOptions: { onAccepted: (sessionId, delta, info) => calls.push({ sessionId, delta, info }) } })

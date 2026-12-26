@@ -9,8 +9,8 @@ import { constants, link, lstat, mkdir, open, readFile, readdir, rename, unlink 
  *   readText(path: string, maxBytes?: number): Promise<string>,
  *   createExclusive(path: string, text: string): Promise<void>,
  *   fsyncFile(path: string): Promise<void>,
- *   link(from: string, to: string): Promise<void>,
- *   rename(from: string, to: string): Promise<void>,
+ *   link(from: string, to: string, check?: () => void): Promise<void>,
+ *   rename(from: string, to: string, check?: () => void): Promise<void>,
  *   unlink(path: string): Promise<void>,
  *   readdir(path: string): Promise<string[]>,
  *   mkdirp(path: string): Promise<void>,
@@ -34,8 +34,9 @@ const WINDOWS = process.platform === 'win32'
 const TRANSIENT_LOCK = new Set(['EPERM', 'EACCES', 'EBUSY'])
 
 /** @param {() => Promise<unknown>} op @returns {Promise<void>} */
-async function retryTransientLock(op) {
-  for (let attempt = 0; ; attempt++) {
+async function retryTransientLock(op, check) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    check?.()
     try {
       await op()
       return
@@ -85,8 +86,8 @@ export function createNodeFs() {
         await handle.close()
       }
     },
-    link: (from, to) => retryTransientLock(() => link(from, to)),
-    rename: (from, to) => retryTransientLock(() => rename(from, to)),
+    link: (from, to, check) => retryTransientLock(() => link(from, to), check),
+    rename: (from, to, check) => retryTransientLock(() => rename(from, to), check),
     unlink: path => retryTransientLock(() => unlink(path)),
     readdir: path => readdir(path),
     async mkdirp(path) {

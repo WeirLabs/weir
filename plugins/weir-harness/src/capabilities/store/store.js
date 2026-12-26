@@ -28,7 +28,7 @@ const NOTICE_BYTES = 256 * 1024
  * @typedef {import('./paths.js').Unit} Unit
  * @typedef {import('./record.js').Receipt} Receipt
  * @typedef {import('./record.js').RecordRead} RecordRead
- * @typedef {{ requestId?: string, requestDigest?: string }} RequestRef
+ * @typedef {{ requestId?: string, requestDigest?: string, check?: (() => void) & { handoff?: () => void } }} RequestRef
  * @typedef {{ status: 'committed', revision: number, payload: unknown, receipt: Receipt|null, committedOver: unknown }
  *   | { status: 'duplicate', revision: number, receipt: Receipt }
  *   | { status: 'revision-conflict', revision: number }
@@ -211,16 +211,20 @@ export function openCapabilityStore(options) {
   async function transact(unit, expectedRevision, mutate, request, prepare) {
     const { layout, dir, record } = locate(unit)
     if (!support.supported) return { status: 'unsupported', reason: support.reason }
-    const { requestId, requestDigest } = request
+    const { requestId, requestDigest, check } = request
     if (requestId !== undefined && (typeof requestId !== 'string' || requestId.length === 0 || typeof requestDigest !== 'string')) {
       throw new TypeError('requestId requires a non-empty id and a requestDigest')
     }
     return serialize(layout.key, async () => {
+      check?.()
       await fs.mkdirp(dir)
-      const acquired = await lock.acquire(dir, layout.name)
+      check?.()
+      const acquired = await lock.acquire(dir, layout.name, check)
       if (!acquired.ok) return { status: 'locked', reason: acquired.reason }
       try {
-        await lock.cleanup(dir, layout.name, acquired.token)
+        check?.()
+        await lock.cleanup(dir, layout.name, acquired.token, check)
+        check?.()
         const maxBytes = unit.kind === 'notice' ? NOTICE_BYTES : undefined
         const current = await readRecord(record, maxBytes)
         if (current.kind !== 'ok' && current.kind !== 'absent') return { status: 'unreadable', kind: current.kind }
@@ -231,7 +235,9 @@ export function openCapabilityStore(options) {
         }
         if (current.revision !== expectedRevision) return { status: 'revision-conflict', revision: current.revision }
         const revision = current.revision + 1
+        check?.()
         const payload = await mutate(current.kind === 'ok' ? current.payload : undefined, { revision: current.revision })
+        check?.()
         if (prepare) {
           const prepared = await prepare({ dir, ownerToken: acquired.token })
           if (prepared !== 'ok') return { status: prepared }
@@ -243,14 +249,19 @@ export function openCapabilityStore(options) {
         try {
           const text = JSON.stringify(next)
           if (maxBytes !== undefined && Buffer.byteLength(text) > maxBytes) throw new Error('capability file exceeds limit')
+          check?.()
           await fs.createExclusive(temp, text)
+          check?.()
           await fs.fsyncFile(temp)
+          if (check && !await lock.owns(dir, layout.name, acquired.token)) throw new Error('lock changed')
+          check?.()
         } catch (error) {
           await fs.unlink(temp).catch(() => {})
           return { status: 'write-failed', error }
         }
         try {
-          await fs.rename(temp, record)
+          check?.handoff?.()
+          await fs.rename(temp, record, check)
           await fs.fsyncDir(dir)
         } catch (error) {
           await fs.unlink(temp).catch(() => {})
