@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from './helpers.js'
 import { createChildComposition, SPAWN_FACT_RECORD_TYPE, SPAWN_FACT_TYPE } from '../src/delegate/child-composition.js'
 import { createChildReplayStore } from '../src/delegate/child-replay-store.js'
-import { createAudit } from '../src/shared/audit.js'
+import { createAudit, flushAudit } from '../src/shared/audit.js'
 import { CHILD_DENY_TOOLS } from '../src/shared/child-scope.js'
 
 const KNOWN = new Set(['bash', 'read', 'write', 'delegate', 'send_message', 'workflow'])
@@ -166,8 +166,8 @@ describe('child-composition cold resume', () => {
   const composition = { lane: 'supervised', childId: 'child-1', target: { kind: 'category', name: 'quick' }, persona: 'WORKER', readOnly: false, toolFilter: { deny: [] } }
   function fixture(t) {
     const root = mkdtempSync(join(tmpdir(), 'weir-composition-'))
-    t.after(() => rmSync(root, { recursive: true, force: true }))
     const cwd = join(root, 'ws')
+    t.after(async () => { await flushAudit(cwd); rmSync(root, { recursive: true, force: true }) })
     mkdirSync(join(cwd, '.weir'), { recursive: true })
     const profile = { home: root, name: 'it' }
     const file = join(cwd, '.weir', 'audit.jsonl')
@@ -190,6 +190,7 @@ describe('child-composition cold resume', () => {
     const timeline = { tree: 'private-tree', tasks: ['leaf'] }
     f.spawn({ timeline })
     assert.deepEqual(JSON.parse(readFileSync(f.authority)).timeline, timeline)
+    await flushAudit(f.cwd)
     assert.doesNotMatch(readFileSync(f.file, 'utf8'), /private-tree/)
     const lanes = () => ({ writerBindingOf: async () => 'unbound' })
     await assert.rejects(async () => resume(f.boot({ lanes }), f.fresh().agent), /Timeline/)
@@ -275,7 +276,7 @@ describe('child-composition cold resume', () => {
   })
 
   for (const kind of ['absent', 'legacy', 'malformed', 'aged-out', 'audit-only']) {
-    it(`refuses ${kind} evidence without changing anything on the child`, (t) => {
+    it(`refuses ${kind} evidence without changing anything on the child`, async (t) => {
       const f = fixture(t)
       const audit = sinkRecord('parent-1', SPAWN_FACT_TYPE, kind === 'legacy' ? { childId: 'child-1' } : composition)
       const lines = kind === 'absent' ? '' : JSON.stringify(audit) + '\n'
@@ -283,6 +284,7 @@ describe('child-composition cold resume', () => {
       writeFileSync(f.file, lines + padding)
       if (kind === 'malformed') {
         f.spawn({})
+        await flushAudit(f.cwd)
         writeFileSync(f.authority, '{ truncated')
       }
       const before = readFileSync(f.file)
@@ -328,6 +330,7 @@ describe('child-composition cold resume', () => {
     assert.equal(SPAWN_FACT_TYPE, 'delegate/spawn')
     assert.equal(SPAWN_FACT_RECORD_TYPE, 'weir/delegate/spawn')
     assert.deepEqual(emitted, [SPAWN_FACT_RECORD_TYPE])
+    await flushAudit(f.cwd)
     assert.equal(JSON.parse(readFileSync(f.file, 'utf8')).type, SPAWN_FACT_RECORD_TYPE)
     writeFileSync(f.file, '')
     const { agent, applied } = f.fresh()

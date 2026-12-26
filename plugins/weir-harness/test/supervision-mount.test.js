@@ -4,13 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from './helpers.js'
 import { listDirectChildren, mountSupervision } from '../src/delegate/supervision-mount.js'
+import { createStatusTool } from '../src/delegate/status-tool.js'
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const flush = async () => { for (let i = 0; i < 8; i += 1) await Promise.resolve() }
 
 // Duck ctx: only the four faces the mount consumes (on / subagents / get /
 // logger), plus the audit sink as a plain recorder.
-function makeMount({ settings, supervisionNow, subagents = {}, onChildSettled, onColdTerminal, sessionQuery, live = [] } = {}) {
+function makeMount({ receipt, settings, supervisionNow, subagents = {}, onChildSettled, onColdTerminal, sessionQuery, live = [] } = {}) {
   const handlers = new Map()
   const warnings = []
   const audits = []
@@ -31,7 +32,7 @@ function makeMount({ settings, supervisionNow, subagents = {}, onChildSettled, o
     get: (name) => name === 'agents' ? { list: () => live, get: id => live.find(agent => agent.id === id) } : name === 'sessionQuery' ? sessionQuery : undefined,
     logger: { warn: (message) => warnings.push(message) },
   }
-  const audit = (session, type, payload) => audits.push({ session, type, payload })
+  const audit = (session, type, payload) => { audits.push({ session, type, payload }); return receipt?.(type) ?? { ok: true } }
   const mount = mountSupervision({ ctx, audit, settings, supervisionNow: supervisionNow ?? (() => ({})), onChildSettled, onColdTerminal })
   const feed = (session, event) => handlers.get('session/event')(session, event)
   return { mount, handlers, warnings, audits, sent, interrupts, feed }
@@ -70,12 +71,12 @@ function liveSettings(initial = {}) {
 }
 
 describe('mountSupervision coordinator registry', () => {
-  it('caches one coordinator per parent id', async () => {
+  it('caches one coordinator per parent instance', async () => {
     const { mount } = makeMount()
     const parent = fakeParent()
     const first = await mount.coordinatorFor(parent)
     expect(await mount.coordinatorFor(parent)).toBe(first)
-    expect(await mount.coordinatorFor(fakeParent({ id: 'p1', status: 'streaming' }))).toBe(first)
+    expect(await mount.coordinatorFor(fakeParent({ id: 'p1', status: 'streaming' }))).not.toBe(first)
     expect(await mount.coordinatorFor(fakeParent({ id: 'p2' }))).not.toBe(first)
   })
 
@@ -131,10 +132,416 @@ describe('mountSupervision eager lifecycle', () => {
     parent.session.header.cwd = cwd
     mkdirSync(join(cwd, '.weir'))
     const facts = [{ kind: 'spawn', childId: 'c1', group: 'g' }, { kind: 'seal', group: 'g', memberIds: ['c1'] }]
-    writeFileSync(join(cwd, '.weir', 'audit.jsonl'), facts.map((data) => JSON.stringify({ session: parent.id, type: `weir/supervision/${data.kind}`, data })).join('\n'))
+    writeFileSync(join(cwd, '.weir', 'audit.jsonl'), facts.map((data) => JSON.stringify({ session: parent.id, type: `weir/supervision/${data.kind}`, data })).join('\n') + '\n')
     return parent
   }
 
+  it('treats an INVALID audit location as unavailable and retries after repair', async t => {
+    const parent = durableParent(t)
+    const cwd = parent.session.header.cwd
+    parent.session.header.cwd = 'relative'
+    const { mount } = makeMount()
+    t.after(() => mount.dispose())
+    const uncertain = await mount.coordinatorFor(parent)
+    assert.equal(uncertain.snapshot().meta.unavailable, true)
+    assert.throws(() => uncertain.assertGroupAvailable('g'), /unavailable/)
+    parent.session.header.cwd = cwd
+    assert.equal((await mount.coordinatorFor(parent)).memberOf('c1').status, 'running')
+  })
+  it('ignores a previous committed turn when the catalog already has a running activation', async t => {
+    const parent = durableParent(t)
+    const { mount, audits } = makeMount({ live: [parent],
+      subagents: { listDescendants: async () => [{ kind: 'child', id: 'c1', parentId: parent.id, activity: 'running' }] },
+      sessionQuery: { readSession: async () => ({ session: { id: 'c1', parentSession: parent.id, origin: 'subagent' }, inheritedEventCount: 0, events: [
+        { type: 'turn/start', data: { turn: 1 } },
+        { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: 'STATUS: completed' }] } } },
+        { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+      ] }) },
+    })
+    t.after(() => mount.dispose())
+    const c = await mount.coordinatorFor(parent)
+    assert.equal(c.memberOf('c1').status, 'running')
+    assert.deepEqual(audits, [])
+  })
+  async function show(mount, parent, catalog = async () => []) {
+    const status = createStatusTool({ coordinatorFor: mount.coordinatorFor, listDirectChildren: catalog })
+    const value = await status.execute({}, { agent: parent })
+    return status.output.render({}, value)[0].text
+  }
+
+  function recordCompletion(parent, suffix = '') {
+    const data = { kind: 'settle', childId: 'c1', status: 'completed', report: 'ok' }
+    appendFileSync(join(parent.session.header.cwd, '.weir', 'audit.jsonl'),
+      JSON.stringify({ session: parent.id, type: 'weir/supervision/settle', data }) + '\n' + suffix)
+  }
+  const inactive = { kind: 'child', id: 'c1', mode: 'continuable', activity: 'inactive', parentId: 'p1' }
+  const committed = () => ({ session: { id: 'c1', parentSession: 'p1', origin: 'subagent' }, inheritedEventCount: 0, events: [
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: 'STATUS: completed\nREPORT: ok' }] } } },
+    { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+  ] })
+
+  it('shows a read-only child report across audit gaps without settling or inventing membership', async t => {
+    for (const gap of ['torn', 'missing', 'truncated', 'unreadable']) {
+      const parent = durableParent(t)
+      const file = join(parent.session.header.cwd, '.weir', 'audit.jsonl')
+      if (gap === 'torn') appendFileSync(file, '{broken')
+      if (gap === 'truncated') appendFileSync(file, JSON.stringify({ padding: 'x'.repeat(300000) }) + '\n')
+      if (gap === 'missing' || gap === 'unreadable') {
+        parent.session.header.cwd = mkdtempSync(join(parent.session.header.cwd, 'empty-'))
+        if (gap === 'unreadable') mkdirSync(join(parent.session.header.cwd, '.weir', 'audit.jsonl'), { recursive: true })
+      }
+      const catalog = () => [inactive]
+      const releases = []
+      const { mount, audits } = makeMount({ live: [parent], subagents: { listDescendants: catalog },
+        sessionQuery: { readSession: committed }, onColdTerminal: child => releases.push(child.id) })
+      t.after(() => mount.dispose())
+      const text = await show(mount, parent, catalog)
+      assert.match(text, /Read-only.*uncertain/i, gap)
+      assert.match(text, /c1.*STATUS: completed.*REPORT: ok/, gap)
+      const c = await mount.coordinatorFor(parent)
+      assert.equal(c.memberOf('c1')?.status, gap === 'torn' ? 'running' : undefined)
+      assert.deepEqual([...audits, ...releases, ...parent.followedUp], [])
+    }
+  })
+  it('withdraws an observation on ambiguous ownership or newer child input', async t => {
+    const parent = durableParent(t)
+    appendFileSync(join(parent.session.header.cwd, '.weir', 'audit.jsonl'), '{')
+    let rows = [inactive]
+    const subagents = { listDescendants: () => rows }
+    const { mount, feed } = makeMount({ live: [parent], subagents, sessionQuery: { readSession: committed } })
+    t.after(() => mount.dispose())
+    const status = () => show(mount, parent, id => listDirectChildren(subagents, id))
+    assert.match(await status(), /REPORT: ok/)
+    rows = [inactive, { ...inactive, kind: 'diagnostic' }]
+    assert.doesNotMatch(await status(), /REPORT: ok/)
+    rows = [inactive]
+    feed({ id: 'c1', header: { parentSession: parent.id } }, { type: 'user/message' })
+    assert.doesNotMatch(await status(), /REPORT: ok/)
+  })
+  it('rejects a stale report even if input arrives during the child read', async t => {
+    const parent = durableParent(t)
+    writeFileSync(join(parent.session.header.cwd, '.weir', 'audit.jsonl'), '{')
+    const catalog = () => [inactive]
+    const { mount, feed } = makeMount({ subagents: { listDescendants: catalog }, sessionQuery: { readSession() {
+      feed({ id: 'c1', header: { parentSession: parent.id } }, { type: 'agent/inbox/inserted' })
+      return committed()
+    } } })
+    t.after(() => mount.dispose())
+    assert.doesNotMatch(await show(mount, parent, catalog), /REPORT: ok/)
+  })
+  it('only shows matching direct subagent logs with no later input or unfinished turn', async t => {
+    const parent = durableParent(t)
+    writeFileSync(join(parent.session.header.cwd, '.weir', 'audit.jsonl'), '{')
+    const catalog = () => ['valid', 'foreign', 'wrong', 'fork', 'input', 'next', 'queued'].map(id => ({ ...inactive, id }))
+    const { mount } = makeMount({ subagents: { listDescendants: catalog }, sessionQuery: { readSession(id) {
+      const log = committed()
+      log.session.id = id === 'wrong' ? 'other' : id
+      if (id === 'foreign') log.session.parentSession = 'other'
+      if (id === 'fork') log.session.origin = 'fork'
+      if (id === 'input') log.events.push({ type: 'user/message' })
+      if (id === 'next') log.events.push({ type: 'turn/start', data: { turn: 2 } })
+      if (id === 'queued') log.events.push({ type: 'agent/inbox/spliced', data: { inserted: [{}] } })
+      return log
+    } } })
+    t.after(() => mount.dispose())
+    const text = await show(mount, parent, catalog)
+    assert.match(text, /valid.*REPORT: ok/)
+    assert.equal(text.match(/REPORT: ok/g)?.length, 1)
+  })
+  it('keeps a supervised dispatch visible but skips both ordinary spawn lanes on a torn tail', async t => {
+    const parent = durableParent(t)
+    const lanes = ['supervised', 'one-shot', 'continuable']
+    const catalog = () => lanes.map((_, i) => ({ ...inactive, id: `c${i + 1}` }))
+    const file = join(parent.session.header.cwd, '.weir', 'audit.jsonl')
+    lanes.forEach((lane, i) => appendFileSync(file, JSON.stringify({ session: parent.id,
+      type: 'weir/delegate/spawn', data: { lane, childId: `c${i + 1}` } }) + '\n'))
+    appendFileSync(file, '{')
+    const reads = []
+    const { mount } = makeMount({ subagents: { listDescendants: catalog }, sessionQuery: {
+      readSession(id) { reads.push(id); return committed() },
+    } })
+    t.after(() => mount.dispose())
+    assert.match(await show(mount, parent, catalog), /c1.*REPORT: ok/)
+    assert.deepEqual(reads, ['c1'])
+  })
+  it('reports known activity when untracked membership is uncertain', async t => {
+    const parent = durableParent(t)
+    writeFileSync(join(parent.session.header.cwd, '.weir', 'audit.jsonl'), '{broken')
+    const catalog = () => [{ ...inactive, activity: 'running' }]
+    const { mount } = makeMount({ live: [parent], subagents: { listDescendants: catalog } })
+    t.after(() => mount.dispose())
+    const text = await show(mount, parent, catalog)
+    assert.match(text, /c1.*running/)
+    assert.match(text, /uncertain/)
+    assert.doesNotMatch(text, /not spawned by this session/)
+  })
+  it('shows conflicting activity rather than only a historical completion', async t => {
+    const parent = durableParent(t)
+    recordCompletion(parent)
+    const catalog = () => [{ ...inactive, activity: 'running' }]
+    const { mount } = makeMount({ live: [parent], subagents: { listDescendants: catalog } })
+    t.after(() => mount.dispose())
+    const text = await show(mount, parent, catalog)
+    assert.match(text, /running/)
+    assert.match(text, /report: ok/)
+    assert.match(text, /uncertain/)
+  })
+  it('never promotes a live one-shot spawn while recovery waits on the catalog', async t => {
+    const parent = durableParent(t)
+    const catalog = Promise.withResolvers()
+    const { mount, audits } = makeMount({ live: [parent], subagents: { listDescendants: () => catalog.promise },
+      sessionQuery: { readSession: () => ({ ...committed(), session: { ...committed().session, id: 'plain' } }) } })
+    t.after(() => mount.dispose())
+    const pending = mount.coordinatorFor(parent)
+    mount.noteSpawnFact({ session: parent.session, childId: 'plain', lane: 'one-shot' })
+    catalog.resolve([{ ...inactive, id: 'plain' }])
+    const c = await pending
+    assert.equal(c.memberOf('plain'), undefined)
+    assert.deepEqual(audits, [])
+  })
+  it('rechecks the catalog after a cold group receipt, even for a stored settle', async t => {
+    const parent = durableParent(t)
+    recordCompletion(parent)
+    const gate = Promise.withResolvers()
+    const row = { ...inactive }
+    const { mount, audits } = makeMount({ live: [parent], subagents: { listDescendants: () => [{ ...row }] },
+      sessionQuery: { readSession: committed }, receipt: () => gate.promise })
+    t.after(() => mount.dispose())
+    await mount.coordinatorFor(parent)
+    assert.deepEqual(audits.map(row => row.type), ['supervision/group-settled'])
+    row.activity = 'running'
+    gate.resolve({ ok: true })
+    await sleep(20)
+    assert.deepEqual(parent.followedUp, [])
+    assert.match(await show(mount, parent), /uncertain/)
+  })
+  it('does not infer an unsent signal when the last live member settles after a recovery gap', async t => {
+    const parent = durableParent(t)
+    appendFileSync(join(parent.session.header.cwd, '.weir', 'audit.jsonl'), '{broken')
+    const { mount, audits } = makeMount({ live: [parent] })
+    t.after(() => mount.dispose())
+    const c = await mount.coordinatorFor(parent)
+    c.terminate('c1')
+    c.noteSettlementNotice('c1')
+    await sleep(15)
+    assert.deepEqual(parent.followedUp, [])
+    assert.deepEqual(audits.map(row => row.type), ['supervision/terminate'])
+  })
+  for (const condition of ['running', 'unknown', 'absent', 'disputed', 'later-input', 'new-run', 'catalog-changed']) {
+    it(`does not wake or hand off a stored terminal after ${condition}`, async t => {
+      const parent = durableParent(t)
+      recordCompletion(parent)
+      let rows = [{ ...inactive }]
+      if (condition === 'running') rows[0].activity = 'running'
+      if (condition === 'unknown') delete rows[0].activity
+      if (condition === 'absent') rows = []
+      if (condition === 'disputed') rows.push({ kind: 'diagnostic', id: 'c1' })
+      const calls = []
+      const { mount, audits, handlers } = makeMount({ live: [parent],
+        subagents: { listDescendants: () => structuredClone(rows) },
+        sessionQuery: { readSession() {
+          if (condition === 'new-run') handlers.get('subagent/start')({ id: 'c1', runId: 'new' })
+          if (condition === 'catalog-changed') rows[0].activity = 'running'
+          const log = committed()
+          if (condition === 'later-input') log.events.push({ type: 'agent/inbox/inserted' })
+          return log
+        } },
+        onColdTerminal: child => calls.push(child.id),
+      })
+      t.after(() => mount.dispose())
+      const text = await show(mount, parent, () => rows)
+      await sleep(15)
+      assert.deepEqual([calls, audits, parent.followedUp], [[], [], []])
+      assert.match(text, /uncertain/)
+      assert.match(text, /c1/)
+    })
+  }
+  for (const fault of ['catalog-error', 'catalog-timeout', 'child-error', 'stored-child-error', 'stored-child-timeout']) {
+    it(`retries ${fault} before cold settlement and handoff, never replaying a late answer`, async t => {
+      const parent = durableParent(t)
+      const stored = fault.startsWith('stored') || fault.startsWith('catalog')
+      if (stored) recordCompletion(parent)
+      const late = Promise.withResolvers(), calls = []
+      let fail = true
+      function read(source, value) {
+        if (!fail || !fault.includes(source)) return value
+        if (fault.endsWith('timeout')) return late.promise
+        throw new Error('read failed')
+      }
+      const { mount, audits } = makeMount({ live: [parent],
+        subagents: { listDescendants: () => read('catalog', [inactive]) },
+        sessionQuery: { readSession: () => read('child', committed()) },
+        onColdTerminal(child, _parent, cold) { if (cold()) calls.push(child.id) },
+      })
+      t.after(() => mount.dispose())
+      const first = await mount.coordinatorFor(parent)
+      assert.equal(first.memberOf('c1').status, stored ? 'completed' : 'running')
+      late.resolve(fault.includes('catalog') ? [inactive] : committed())
+      await sleep(15)
+      assert.deepEqual([calls, audits, parent.followedUp], [[], [], []])
+      assert.equal(first.snapshot().meta.unavailable, true)
+      fail = false
+      const [a, b] = await Promise.all([mount.coordinatorFor(parent), mount.coordinatorFor(parent)])
+      assert.equal(a, b)
+      assert.equal(a.memberOf('c1').status, 'completed')
+      await t.waitFor(() => assert.equal(parent.followedUp.length, 1))
+      assert.deepEqual(calls, ['c1'])
+      assert.deepEqual(audits.map(row => row.type), [...stored ? [] : ['supervision/settle'], 'supervision/group-settled'])
+    })
+  }
+  it('never hands off an old settle across a trailing gap even with a matching child log', async t => {
+    const parent = durableParent(t)
+    recordCompletion(parent, '{"type":"weir/supervision/resu')
+    const calls = []
+    const { mount, audits } = makeMount({ live: [parent], subagents: { listDescendants: () => [inactive] },
+      sessionQuery: { readSession: committed }, onColdTerminal: child => calls.push(child.id) })
+    t.after(() => mount.dispose())
+    const text = await show(mount, parent)
+    assert.match(text, /completed/)
+    assert.match(text, /uncertain/)
+    assert.deepEqual([calls, audits, parent.followedUp], [[], [], []])
+  })
+  it('distinguishes a verified empty registry from missing, damaged or truncated evidence without blocking new groups', async t => {
+    for (const content of ['', null, '{broken', 'x'.repeat(300000) + '\n']) {
+      const parent = durableParent(t)
+      const file = join(parent.session.header.cwd, '.weir', 'audit.jsonl')
+      if (content === null) parent.session.header.cwd = mkdtempSync(join(parent.session.header.cwd, 'empty-'))
+      else writeFileSync(file, content)
+      const { mount } = makeMount({ live: [parent] })
+      t.after(() => mount.dispose())
+      const text = await show(mount, parent)
+      if (content === '') assert.match(text, /No supervised children/)
+      else {
+        assert.doesNotMatch(text, /No supervised (children|groups)/)
+        assert.match(text, /uncertain/)
+      }
+      const c = await mount.coordinatorFor(parent)
+      c.assertGroupAvailable('new')
+      c.registerMember({ id: 'fresh', group: 'new' })
+      c.sealGroup('new')
+      c.terminate('fresh')
+      c.noteSettlementNotice('fresh')
+      await t.waitFor(() => assert.equal(parent.followedUp.length, 1))
+    }
+  })
+  it('shows pending confirmation until every critical receipt settles', async t => {
+    const parent = durableParent(t)
+    const terminal = Promise.withResolvers()
+    const { mount } = makeMount({ live: [parent], receipt: type => type === 'supervision/terminate' ? terminal.promise : { ok: true } })
+    t.after(() => mount.dispose())
+    const c = await mount.coordinatorFor(parent)
+    c.terminate('c1')
+    c.noteSettlementNotice('c1')
+    const pending = await show(mount, parent)
+    assert.match(pending, /pending/i)
+    assert.match(pending, /terminated/)
+    assert.deepEqual(parent.followedUp, [])
+    terminal.resolve({ ok: true })
+    await t.waitFor(() => assert.equal(parent.followedUp.length, 1))
+    assert.doesNotMatch(await show(mount, parent), /pending|uncertain/i)
+  })
+  it('exposes unconfirmed terminal persistence without retrying an unknown write', async t => {
+    const parent = durableParent(t)
+    const { mount, audits, handlers } = makeMount({ live: [parent],
+      receipt: type => type === 'supervision/terminate' ? { ok: false, code: 'TIMEOUT' } : { ok: true },
+    })
+    t.after(() => mount.dispose())
+    const c = await mount.coordinatorFor(parent)
+    c.terminate('c1')
+    handlers.get('subagent/end')({ id: 'c1', runId: 'one' })
+    c.noteSettlementNotice('c1')
+    await sleep(20)
+    const { createStatusTool } = await import('../src/delegate/status-tool.js')
+    const status = createStatusTool({ coordinatorFor: mount.coordinatorFor, listDirectChildren: async () => [] })
+    const result = await status.execute({}, { agent: parent })
+    assert.match(status.output.render({}, result)[0].text, /persistence is uncertain/)
+    assert.equal(result.children[0].status, 'terminated')
+    assert.equal(audits.filter(row => row.type === 'supervision/terminate').length, 1)
+    assert.deepEqual(parent.followedUp, [])
+  })
+  it('retries a timed-out child read without replaying its late answer or duplicating the group wake', async t => {
+    const parent = durableParent(t)
+    const timeout = Promise.withResolvers()
+    let reads = 0
+    const log = { session: { id: 'c1', parentSession: parent.id, origin: 'subagent' }, inheritedEventCount: 0, events: [
+      { type: 'turn/start', data: { turn: 1 } },
+      { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: 'STATUS: completed' }] } } },
+      { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    ] }
+    const { mount, audits } = makeMount({ live: [parent],
+      subagents: { listDescendants: async () => [{ kind: 'child', id: 'c1', parentId: parent.id, activity: 'inactive' }] },
+      sessionQuery: { readSession: () => ++reads === 1 ? timeout.promise : log },
+    })
+    t.after(() => mount.dispose())
+    const first = await mount.coordinatorFor(parent)
+    assert.equal(first.memberOf('c1').status, 'running')
+    assert.equal(first.snapshot().meta.unavailable, true)
+    timeout.resolve(log)
+    await flush()
+    assert.deepEqual(audits, [])
+    const next = await Promise.all([mount.coordinatorFor(parent), mount.coordinatorFor(parent)])
+    assert.equal(next[0], next[1])
+    assert.equal(next[0].memberOf('c1').status, 'completed')
+    await sleep(20)
+    assert.equal(reads, 2)
+    assert.equal(parent.followedUp.length, 1)
+    assert.deepEqual(audits.map(row => row.type), ['supervision/settle', 'supervision/group-settled'])
+  })
+  it('does not persist or wake an apparently settled batch across a malformed tail gap', async t => {
+    const parent = durableParent(t)
+    const data = { kind: 'settle', childId: 'c1', status: 'completed', report: 'done' }
+    const file = join(parent.session.header.cwd, '.weir', 'audit.jsonl')
+    appendFileSync(file, '\n' + JSON.stringify({ session: parent.id, type: 'weir/supervision/settle', data }) + '\n{"type":"weir/supervision/group-settled"')
+    const { mount, audits } = makeMount({ live: [parent] })
+    t.after(() => mount.dispose())
+    const c = await mount.coordinatorFor(parent)
+    assert.equal(c.memberOf('c1').status, 'completed')
+    assert.equal(c.snapshot().meta.confidence, 'partial')
+    await sleep(20)
+    assert.deepEqual(audits, [])
+    assert.deepEqual(parent.followedUp, [])
+  })
+  it('defers cold release until the recovered terminal receipt, never trusting lost or stale proof', async t => {
+    for (const abort of [true, false]) for (const outcome of ['lost', 'active', 'catalog-change', 'confirmed']) {
+      const parent = durableParent(t)
+      const started = Promise.withResolvers(), receipt = Promise.withResolvers()
+      const releases = []
+      const live = [parent]
+      const entry = { kind: 'child', parentId: parent.id, id: 'c1', mode: 'continuable', activity: 'inactive' }
+      const { mount, audits } = makeMount({ live, subagents: { listDescendants: async () => [{ ...entry }] },
+        sessionQuery: { readSession: async () => ({ session: { id: 'c1', parentSession: parent.id, origin: 'subagent' }, inheritedEventCount: 0, events: [
+          { type: 'turn/start', data: { turn: 1 } },
+          { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: 'STATUS: completed' }] } } },
+          { type: 'turn/end', data: { turn: 1, reason: abort ? { kind: 'aborted', reason: { kind: 'parent' } } : { kind: 'completed' } } },
+        ] }) },
+        receipt(type) {
+          if (type === `supervision/${abort ? 'terminate' : 'settle'}`) { started.resolve(); return receipt.promise }
+          return { ok: true }
+        },
+        async onColdTerminal(child, _parent, stillCold, onProven) {
+          if (onProven && await onProven() !== true) return
+          if (stillCold()) releases.push(child.id)
+        },
+      })
+      t.after(() => mount.dispose())
+      const pending = mount.coordinatorFor(parent)
+      await started.promise
+      await flush()
+      assert.deepEqual(releases, [])
+      if (outcome === 'active') live.push({ id: 'c1' })
+      if (outcome === 'catalog-change') entry.activity = 'running'
+      receipt.resolve({ ok: outcome !== 'lost' })
+      const c = await pending
+      await sleep(15)
+      const accepted = outcome === 'confirmed'
+      assert.deepEqual(releases, accepted ? ['c1'] : [], `${abort}/${outcome}`)
+      assert.equal(parent.followedUp.length, Number(accepted))
+      if (abort) assert.equal(c.memberOf('c1').status, accepted ? 'terminated' : 'running')
+      assert.equal(audits.filter(row => ['supervision/settle', 'supervision/terminate'].includes(row.type)).length, 1)
+      mount.dispose()
+    }
+  })
   it('only reconciles committed cold terminal members, even when audit already has their settle', async (t) => {
     for (const test of ['committed', 'report-only', 'running', 'unavailable', 'blocked', 'disputed']) {
       const parent = durableParent(t)
@@ -171,7 +578,7 @@ describe('mountSupervision eager lifecycle', () => {
       if (sample === 'live-child') live.push({ id: 'c1' })
       if (sample === 'blocked') {
         const data = { kind: 'settle', childId: 'c1', report: 'waiting', status: 'blocked' }
-        appendFileSync(join(parent.session.header.cwd, '.weir', 'audit.jsonl'), '\n' + JSON.stringify({ session: parent.id, type: 'weir/supervision/settle', data }))
+        appendFileSync(join(parent.session.header.cwd, '.weir', 'audit.jsonl'), '\n' + JSON.stringify({ session: parent.id, type: 'weir/supervision/settle', data }) + '\n')
       }
       const calls = []
       const { mount, audits } = makeMount({
@@ -187,9 +594,9 @@ describe('mountSupervision eager lifecycle', () => {
             ...(sample === 'pending-input' ? [{ type: 'agent/inbox/spliced', data: { inserted: [{ id: 'queued' }] } }] : []),
           ],
         }) },
-        onColdTerminal(child, _parent, stillCold, onProven) {
+        async onColdTerminal(child, _parent, stillCold, onProven) {
           calls.push([child.id, child.status, stillCold()])
-          if (sample === 'proven') onProven?.()
+          if (sample === 'proven') assert.equal(await onProven(), true)
         },
       })
       const coordinator = await mount.coordinatorFor(parent)
@@ -230,9 +637,9 @@ describe('mountSupervision eager lifecycle', () => {
       // event on drain rather than adding it back to the queue.
       feed({ ...session, id: 'untracked' }, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
       catalog.resolve([])
-      await created
-      assert.ok(audits.some(({ type, payload }) => type === 'supervision/settle' && payload.status === 'completed' && !payload.recovered))
+      assert.equal(created, undefined)
       const coordinator = await mount.coordinatorFor(parent)
+      assert.ok(audits.some(({ type, payload }) => type === 'supervision/settle' && payload.status === 'completed' && !payload.recovered))
       assert.equal(coordinator.memberOf('c1').status, 'completed')
       handlers.get('agent/disposed')({ agent: parent })
       const replacement = fakeParent()
@@ -266,6 +673,7 @@ describe('mountSupervision notifyParent policy', () => {
     children: [{ id: 'c1', name: 'c1', group: 'g', status: 'completed' }],
     groups: [{ name: 'g', sealed: true, settled: true, memberIds: ['c1'] }],
     untracked: [],
+    persistedTerminalChildren: new Set(['c1']),
     confidence: 'full',
   }
 
@@ -587,4 +995,116 @@ describe('supervision without the retired Edit Lock lifecycle bridge', () => {
     await expect(() => strict.resume('c', 'continue')).rejects.toThrow(/delivery rejected/)
     expect(strict.snapshot().children[0].status).toBe('blocked')
   })
+})
+
+it('bounds cold child reads, preserves untracked activity and ignores late evidence', async () => {
+  const parent = fakeParent()
+  const log = Promise.withResolvers()
+  const { mount, audits } = makeMount({
+    live: [parent],
+    subagents: { listDescendants: async () => [{ kind: 'child', parentId: 'p1', id: 'c', activity: 'running' }] },
+    sessionQuery: { readSession: () => log.promise },
+  })
+  const coordinator = await Promise.race([mount.coordinatorFor(parent), sleep(1800).then(() => null)])
+  assert.ok(coordinator)
+  assert.equal(coordinator.snapshot().meta.untracked[0].id, 'c')
+  log.resolve({ session: { id: 'c', parentSession: 'p1' }, inheritedEventCount: 0, events: [] })
+  await flush()
+  assert.deepEqual(audits, [])
+  mount.dispose()
+})
+
+it('does not wake ahead of group confirmation or after a failed member mirror', async () => {
+  for (const ok of [false, true]) {
+    const parent = fakeParent()
+    const group = Promise.withResolvers()
+    const { mount, feed } = makeMount({ receipt: type => type === 'supervision/group-settled' ? group.promise : Promise.resolve({ ok }) })
+    const coordinator = await mount.coordinatorFor(parent)
+    coordinator.registerMember({ id: 'c', name: 'worker', group: 'g' })
+    coordinator.sealGroup('g')
+    coordinator.terminate('c')
+    feed(parent.session, { type: 'user/message', data: { source: { kind: 'subagent-settled', senderSessionId: 'c' } } })
+    await sleep(30)
+    assert.equal(parent.followedUp.length, 0)
+    group.resolve({ ok: true })
+    await sleep(30)
+    assert.equal(parent.followedUp.length, Number(ok))
+    mount.dispose()
+  }
+})
+
+it('does not reuse ended-run quiescence for a later run on the same agent', async () => {
+  const settled = []
+  const parent = fakeParent()
+  const { mount, handlers } = makeMount({ onChildSettled: id => settled.push(id) })
+  const coordinator = await mount.coordinatorFor(parent)
+  coordinator.registerMember({ id: 'c', name: 'worker', group: 'g' })
+  handlers.get('subagent/start')({ id: 'c', runId: 'a' })
+  handlers.get('subagent/end')({ id: 'c', runId: 'a' })
+  handlers.get('subagent/start')({ id: 'c', runId: 'b' })
+  coordinator.terminate('c')
+  handlers.get('subagent/end')({ id: 'c', runId: 'a' })
+  await flush()
+  assert.deepEqual(settled, [])
+  handlers.get('subagent/end')({ id: 'c', runId: 'b' })
+  await flush()
+  assert.deepEqual(settled, ['c'])
+  mount.dispose()
+})
+
+it('does not resurrect an already-settled orphan from truncated history', async t => {
+  const parent = fakeParent()
+  const cwd = mkdtempSync(join(tmpdir(), 'weir-truncated-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  mkdirSync(join(cwd, '.weir'))
+  parent.session.header.cwd = cwd
+  const rows = [{ kind: 'settle', childId: 'c', status: 'completed' }, { kind: 'group-settled', group: 'g' }]
+  writeFileSync(join(cwd, '.weir', 'audit.jsonl'), 'x'.repeat(300000) + '\n' + rows.map(data => JSON.stringify({ session: parent.id, type: `weir/supervision/${data.kind}`, data })).join('\n') + '\n')
+  const { mount, audits } = makeMount({
+    live: [parent], subagents: { listDescendants: async () => [{ kind: 'child', parentId: 'p1', id: 'c', activity: 'inactive' }] },
+    sessionQuery: { readSession: async () => ({ session: { id: 'c', parentSession: 'p1', origin: 'subagent' }, inheritedEventCount: 0, events: [
+      { type: 'turn/start', data: { turn: 1 } },
+      { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: 'STATUS: completed' }] } } },
+      { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    ] }) },
+  })
+  const c = await mount.coordinatorFor(parent)
+  assert.equal(c.snapshot().meta.confidence, 'partial')
+  await sleep(30)
+  assert.deepEqual(audits, [])
+  assert.equal(parent.followedUp.length, 0)
+  mount.dispose()
+})
+
+it('gates the live handoff, status notification and group wake on this run’s terminal receipt', async t => {
+  const { onSupervisionSettled } = await import('../src/status/bridge.js')
+  for (const outcome of ['confirmed', 'lost', 'new-run', 'replaced']) {
+    const parent = fakeParent()
+    const live = [parent]
+    const terminal = Promise.withResolvers()
+    const settled = [], notices = []
+    const off = onSupervisionSettled((_parent, child) => notices.push(child))
+    const { mount, handlers } = makeMount({ live, onChildSettled: id => settled.push(id),
+      receipt: type => type === 'supervision/terminate' ? terminal.promise : { ok: true } })
+    t.after(() => { off(); mount.dispose() })
+    const c = await mount.coordinatorFor(parent)
+    c.registerMember({ id: 'c', group: 'g' })
+    c.sealGroup('g')
+    handlers.get('subagent/start')({ id: 'c', runId: 'one' })
+    c.terminate('c')
+    c.noteSettlementNotice('c')
+    handlers.get('subagent/end')({ id: 'c', runId: 'one' })
+    await flush()
+    assert.deepEqual([settled, notices, parent.followedUp], [[], [], []])
+    if (outcome === 'new-run') handlers.get('subagent/start')({ id: 'c', runId: 'two' })
+    if (outcome === 'replaced') live[0] = fakeParent()
+    terminal.resolve(outcome === 'lost' ? { ok: false, code: 'TIMEOUT' } : { ok: true })
+    handlers.get('subagent/end')({ id: 'c', runId: 'one' })
+    await sleep(15)
+    const expected = outcome === 'confirmed' ? ['c'] : []
+    assert.deepEqual(settled, expected, outcome)
+    assert.deepEqual(notices, expected, outcome)
+    assert.equal(parent.followedUp.length, expected.length, outcome)
+    off(); mount.dispose()
+  }
 })

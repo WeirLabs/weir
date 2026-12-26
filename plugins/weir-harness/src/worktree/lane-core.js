@@ -547,7 +547,7 @@ export function createLaneCore(deps) {
    * suppresses the immediate notice when the caller reports the outcome
    * itself (foreground result / job result); background verification still
    * notifies when it finishes.
-   * @param {string} childId @param {any} parentSession @param {{ silent?: boolean, canRelease?: (current: any) => boolean }} [options]
+   * @param {string} childId @param {any} parentSession @param {{ silent?: boolean, supervised?: () => boolean, canRelease?: (current: any) => boolean }} [options]
    */
   async function childSettled(childId, parentSession, options = {}) {
     let repo
@@ -559,6 +559,9 @@ export function createLaneCore(deps) {
     const lane = await repo.ledger.update((/** @type {any} */ ledger) => {
       const bound = ledger.lanes.find((/** @type {any} */ entry) => entry.boundChild === childId && entry.state === 'working')
       if (!bound || (options.canRelease && !options.canRelease(bound))) return {}
+      if (options.supervised && (bound.ownerSession !== parentSession.id || bound.boundHostPid !== pid ||
+          repoCached(parentSession) !== repo || ledger.lanes.filter((/** @type {any} */ row) => row.boundChild === childId).length !== 1 ||
+          options.supervised() !== true)) return {}
       bound.deliveryChild = childId
       bound.boundChild = null
       delete bound.boundHostPid
@@ -625,16 +628,19 @@ export function createLaneCore(deps) {
     })
   }
 
-  /** @param {string} childId @param {any} session @param {any} guard @param {string} status @param {() => boolean} stillCold @param {() => void} [onProven] */
+  /** @param {string} childId @param {any} session @param {any} guard @param {string} status @param {() => boolean} stillCold @param {() => Promise<boolean>} [onProven] */
   async function recoverChildBinding(childId, session, guard, status, stillCold, onProven) {
     if (!isTerminalStatus(status) || !deps.settings().enabled) return null
     const repo = await repoFor(cwdOf(session))
-    const lane = await repo.ledger.update((/** @type {any} */ ledger) => {
+    const lane = await repo.ledger.update(async (/** @type {any} */ ledger) => {
       const matches = ledger.lanes.filter((/** @type {any} */ row) => row.boundChild === childId)
       const [bound] = matches
-      if (matches.length !== 1 || !matchesWriter(bound, guard, childId, session?.id) ||
-          !existsSync(bound.path) || !coldHostStopped(bound) || stillCold() !== true) return {}
-      onProven?.()
+      const authorized = () => matches.length === 1 && matchesWriter(bound, guard, childId, session?.id) &&
+        repoCached(session) === repo && coldHostStopped(bound) && stillCold() === true
+      if (!authorized() || !existsSync(bound.path)) return {}
+      // The receipt is bounded by the audit pool. Retain the same ledger lock
+      // across this proof; an activation cannot claim the writer in between.
+      if (onProven && (await onProven() !== true || !authorized())) return {}
       bound.deliveryChild = childId
       bound.boundChild = null
       delete bound.boundHostPid

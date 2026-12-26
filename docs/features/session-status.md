@@ -33,6 +33,7 @@ Weir 是以 Orchestrator 为中心的编排式多 Agent 预设：主 Agent 派�
   - 通过 `delegate/index.js` 内 `AsyncLocalStorage` 关联的 `jobId ↔ childId` 精确去重，不依赖 label 猜配；
   - 显式排除常驻 `kind === 'bash'` 后台任务与进入 `idle` 驻留态的 `continuable` 子代理；受监督成员处于供应商错误退避间隙（底层 Agent 瞬时 `idle` 但监督态仍为 `running`）时仍归类为 `retrying` 活跃态；
   - 读取黑板条目计数时绕过会抢占写锁或创建规范侧车的事务路径，采用纯只读观测；
+  - 状态行只显示会话快照里的计数，未知不等于空板。右栏[黑板](blackboard.md)独立读取列表和正文，在可见期间合并慢刷新与同键申请；右栏的失败提示、重试和持权倒计时不改变会话阶段，状态刷新也不会重放申请或写入；
   - 未加载的会话只经 `sessionQuery.observeSession` 读取必要的静态信息，在 `finally` 中释放。历史记录不能推导当前执行许可或重试；不回扫 `todo/write` 填补空清单、不可用或过期投影。
   - 遮蔽指标来自[上下文跟踪投影](context-pressure-guard.md)：活会话用 `contextGuard` 探针读取当前开关与累计指标；冷会话只读当前格式的投影摘要，有历史时显示累计指标，不推断压力或开关状态。
 - **只读 HTTP 视图端点（`src/status/endpoint.js`）**：挂在既有 `weir-notify` profile 行下（复用 `./notify` subpath，避免触发 S19 重启要求），注册 `POST /api/weir-status/view`（单会话完整快照）与 `POST /api/weir-status/sidebar`（最多 100 个会话的轻量批量快照，跳过详情探针与冷读）。

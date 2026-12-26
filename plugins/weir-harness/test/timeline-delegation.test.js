@@ -6,7 +6,9 @@ import { createDelegateTool } from '../src/delegate/tool.js'
 import { apply } from '../src/delegate/index.js'
 import { apply as mountWorktree } from '../src/worktree/index.js'
 import { makeRepo, nodeGitRun, sh } from './helpers/worktree-fixtures.js'
-import { writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { flushAudit } from '../src/shared/audit.js'
 import { EventEmitter } from 'node:events'
 import { join } from 'node:path'
 
@@ -204,8 +206,19 @@ function end(h, agent, kind, text, turn = 1) {
   feed('turn/end', { reason: { kind } })
 }
 
+function auditWorkspace(t) {
+  const cwd = mkdtempSync(join(tmpdir(), 'timeline-'))
+  parent.session.header.cwd = cwd
+  t.after(async () => {
+    delete parent.session.header.cwd
+    await flushAudit(cwd)
+    rmSync(cwd, { recursive: true, force: true })
+  })
+  return cwd
+}
+
 test('backoff pause blocks in place, without spending an attempt, stale timers or lane release', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const cwd = auditWorkspace(t)
   const h = mounted(t)
   const settled = []
   h.services.weirWorktreeLanes = { enabled: () => true,
@@ -214,6 +227,18 @@ test('backoff pause blocks in place, without spending an attempt, stale timers o
   const result = await h.run({ ...item, timeline: ref('a'), mode: 'continuable', worktree: 'lane' })
   const id = result.members[0].id
   const agent = h.agents.get(id)
+  // Advance only the retry clock. Audit IPC and its deadlines stay real.
+  const schedule = globalThis.setTimeout, cancel = globalThis.clearTimeout
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const fakeSchedule = globalThis.setTimeout, fakeCancel = globalThis.clearTimeout
+  const retries = new Set()
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    if (ms !== 30000) return schedule(fn, ms, ...args)
+    const timer = fakeSchedule(fn, ms, ...args)
+    retries.add(timer)
+    return timer
+  })
+  t.mock.method(globalThis, 'clearTimeout', timer => (retries.has(timer) ? fakeCancel : cancel)(timer))
   end(h, agent, 'error')
   assert.deepEqual(h.facts().waiting, ['a'])
   h.scope.paused.push('a'); h.change()
@@ -224,13 +249,16 @@ test('backoff pause blocks in place, without spending an attempt, stale timers o
   assert.equal(h.sent.length, 0)
   await h.call('resume_agent', { agent: id, context: 'explicit' })
   assert.deepEqual(h.facts().waiting, ['a'])
+  await flushAudit(cwd)
+  assert.equal(retries.size, 1)
   t.mock.timers.tick(30001)
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(h.sent.length, 1)
   assert.deepEqual(settled, [])
   end(h, agent, 'completed', 'STATUS: completed\nREPORT: delivered', 2)
   h.handlers['agent/disposed']({ agent })
-  await new Promise(resolve => setImmediate(resolve))
+  await flushAudit(cwd)
+  await t.waitFor(() => assert.ok(settled.length), { interval: 5 })
   assert.deepEqual(settled, [id])
 })
 
@@ -386,6 +414,7 @@ test('a late completion cannot terminalize a paused standby member or release it
 })
 
 test('a stale activation end does not prove quiescence for a replacement run', async t => {
+  const cwd = auditWorkspace(t)
   const h = mounted(t)
   const settled = []
   h.services.weirWorktreeLanes = { childSettled: id => settled.push(id) }
@@ -395,10 +424,11 @@ test('a stale activation end does not prove quiescence for a replacement run', a
   h.handlers['subagent/start'](event)
   end(h, agent, 'completed', 'STATUS: completed\nREPORT: done')
   h.handlers['subagent/end']({ ...event, runId: 'earlier' })
+  await flushAudit(cwd)
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(settled, [])
   h.handlers['subagent/end'](event)
-  await new Promise(resolve => setImmediate(resolve))
+  await t.waitFor(() => assert.ok(settled.length), { interval: 5 })
   assert.deepEqual(settled, [agent.id])
 })
 
