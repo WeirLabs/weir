@@ -110,3 +110,42 @@ test('condition-only retries and synchronous waits need review even with nonempt
     globalThis.Atomics.wait(buf, 0, 0)`)
   assert.deepEqual(hits.map(h => h.operation), ['open-loop', 'busy-wait', 'Atomics.wait'])
 })
+
+function scanPaths(body) {
+  return scan(`import { realpathSync as canonical } from 'node:fs'
+    import * as io from 'node:fs'
+    import * as remote from 'node:fs/promises'
+    function load(path, deps) { ${body} }`).map(hit => hit.operation)
+}
+
+test('native realpath calls and callbacks require the synchronous fs origin', () => {
+  for (const body of [
+    'canonical.native(path)', 'const read = canonical.native; read(path)',
+    "canonical['native'](path)", 'io.realpathSync.native(path)', 'queueMicrotask(canonical.native)',
+  ]) assert.deepEqual(scanPaths(body), ['fs.realpathSync.native'], body)
+  assert.deepEqual(scanPaths('deps.native(path); deps.realpath?.(path); remote.realpath(path)'), [])
+})
+
+test('realpath fallback is checked once at invocation or callback handoff', () => {
+  for (const body of [
+    '(deps.realpath ?? canonical)(path)', '(deps.realpath || canonical)(path)',
+    'const read = deps.realpath ?? canonical; read(path)', 'invoke(deps.resolve ?? canonical)',
+    '(canonical ?? canonical)(path)',
+  ]) assert.deepEqual(scanPaths(body), ['fs.realpathSync'], body)
+  assert.deepEqual(scanPaths('const read = deps.realpath ?? canonical.native; read(path)'), ['fs.realpathSync.native'])
+  assert.deepEqual(scanPaths('const read = deps.realpath ?? remote.realpath; read(path); (deps.alt || deps.native)(path)'), [])
+})
+
+test('realpath call and apply preserve the primitive at the execution site', () => {
+  assert.deepEqual(scanPaths('canonical(path); canonical.call(null, path); canonical.apply(null, [path])'),
+    ['fs.realpathSync', 'fs.realpathSync', 'fs.realpathSync'])
+  assert.deepEqual(scanPaths("invoke(io.realpathSync.native['call'](null, path))"), ['fs.realpathSync.native'])
+  assert.deepEqual(scanPaths('deps.native.call(null, path); remote.realpath.apply(null, [path])'), [])
+})
+
+test('realpath binding alone is inert; execution or forwarding the bound callback counts once', () => {
+  assert.deepEqual(scanPaths('const read = canonical.bind(null); read(path)'), ['fs.realpathSync'])
+  assert.deepEqual(scanPaths('canonical.native.bind(null)(path)'), ['fs.realpathSync.native'])
+  assert.deepEqual(scanPaths('invoke((deps.read ?? canonical).bind(null))'), ['fs.realpathSync'])
+  assert.deepEqual(scanPaths('const read = canonical.bind(null); remote.realpath.bind(null)(path)'), [])
+})
