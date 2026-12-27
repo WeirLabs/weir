@@ -388,7 +388,18 @@ export function createLaneWorkflows(core) {
     // Zombie-binding reconciliation (D1): a lane stuck in `working` on a dead
     // binding settles first, so the bind proceeds from the lane's post-settle
     // state; a standing refusal is re-thrown atomically inside apply below.
-    const stuck = await laneOf(repo, laneId)
+    let stuck
+    try {
+      stuck = await laneOf(repo, laneId)
+    } catch (error) {
+      if (!(error instanceof WorktreeError) || error.code !== 'CONFLICT') throw error
+      // The unlocked read may have straddled atomic publication. Diagnose
+      // under the writer lock once; never reconcile or reserve on this path.
+      const current = await repo.ledger.update(ledger => ({ result: ledger.lanes.find(entry => entry.id === laneId) }))
+      if (!current) throw new WorktreeError(WORKTREE_CODES.UNKNOWN_LANE, `no lane "${laneId}" in ${repo.rootPath}`)
+      if (!isActive(current)) throw new WorktreeError(WORKTREE_CODES.LANE_NOT_DISPATCHABLE, `lane ${laneId} is ${current.state}`, { lane: laneId, next: nextFor(current) })
+      throw error
+    }
     if (stuck.state === 'working' && stuck.boundChild) await reconcileBinding(repo, stuck, parentSession)
     let spec
     const lane = await apply(repo, laneId, async current => {
