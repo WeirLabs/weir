@@ -7,8 +7,21 @@ import { readEffective } from './lifecycle-preload.js'
 import { digestOf } from './store/record.js'
 import { isSegment } from './store/paths.js'
 import { openCapabilityStore } from './store/store.js'
+import { mcpIncarnationMatches } from './mcp-gate.js'
 import { skillIdentityKey } from './skill-identity.js'
 import { peekForkSource } from '../shared/fork-provenance.js'
+import { limited } from '../process/deadline.js'
+
+const inheritancePool = { active: 0, max: 32 }
+
+// Operates only on private, verified JSON, never on the Host or caller objects.
+function freezeCandidate(value) {
+  if (value && typeof value === 'object') {
+    for (const child of Object.values(value)) freezeCandidate(child)
+    Object.freeze(value)
+  }
+  return value
+}
 
 /** origin marker of a captured inherited snapshot payload. */
 export const INHERITED_ORIGIN = 'inherited'
@@ -48,6 +61,7 @@ export function createLifecycleSnapshots(options = {}) {
   const pending = new Map()
   const owners = new Map()
   const retired = new WeakSet()
+  const lifetime = new AbortController()
   let disposed = false
 
   /**
@@ -132,7 +146,7 @@ export function createLifecycleSnapshots(options = {}) {
           throw new Error('unverified source')
         }
         if (parent) {
-          return writeFreshInheritance(sessionId, parentId, parent, {}, check)
+          return writeInheritance(sessionId, parentId, parent, {}, check)
         }
       }
       return initial ? initial(check, { signal: controller.signal, owner: controller, until: deadline }) : null
@@ -177,6 +191,7 @@ export function createLifecycleSnapshots(options = {}) {
 
   function close() {
     disposed = true
+    lifetime.abort()
     owners.clear()
     snapshots.clear()
     for (const ticket of pending.values()) ticket.cancel()
@@ -271,33 +286,133 @@ export function createLifecycleSnapshots(options = {}) {
     return publish(childSessionId, capturedSnapshot(payload, result.revision))
   }
 
-  // Storage only. A reserved ID is not a launch proof: the dispatch owner
-  // must still verify and consume its own attempt before admitting a child.
-  function prepareInherited(childId, parent, constraints, checkAttempt) {
-    const deadline = performance.now() + 5000
-    const check = () => {
-      if (disposed || performance.now() >= deadline || parent?.state !== 'ready' ||
-          parent.sessionId === childId || peek(parent.sessionId) !== parent || owners.has(childId)) {
-        throw new Error('invalid inheritance authority')
-      }
-      checkAttempt()
+  // The store validates the envelope and digest, not the inherited payload.
+  function verifyPrevious(record, parentId, source) {
+    const value = record?.payload
+    const stamps = value?.mcpIncarnations
+    if (record?.kind !== 'ok' || value?.origin !== INHERITED_ORIGIN || value.parent?.sessionId !== parentId ||
+        !Number.isSafeInteger(value.parent.revision) || value.parent.revision < 0 || !Number.isFinite(value.capturedAt) ||
+        !Array.isArray(value.skills) || !Array.isArray(value.mcpServers) ||
+        !value.mcpServers.every(id => typeof id === 'string' && id.length) ||
+        (stamps !== undefined && (!stamps || typeof stamps !== 'object' || Array.isArray(stamps) ||
+          !Object.values(stamps).every(v => v === null || (typeof v === 'string' && v.length))))) {
+      throw new Error('unverified previous inheritance')
     }
-    return writeFreshInheritance(childId, parent?.sessionId, parent, constraints, check)
+    value.skills.forEach(skillIdentityKey)
+    if (source && (source.revision !== record.revision || digestOf(value) !== digestOf({
+      origin: INHERITED_ORIGIN, parent: { sessionId: parentId, revision: source.captured.parentRevision },
+      capturedAt: source.captured.capturedAt, skills: source.skills,
+      mcpServers: source.mcpServers, mcpIncarnations: source.mcpIncarnations,
+    }))) throw new Error('live inheritance differs from storage')
   }
 
-  async function writeFreshInheritance(sessionId, parentId, parent, constraints, check) {
+  /**
+   * Storage only, never admission. Pass the exact accepted parent snapshot
+   * from this mount. Omit previousChildId for a new reservation (CAS 0);
+   * use childId for explicit resume (including a still-live incarnation), or
+   * the earlier ID for escalation to a new reservation. Never call on a live
+   * message. `until` is an absolute performance.now() deadline, capped at 5 s.
+   *
+   * checkAttempt is a repeatable, synchronous memory guard: throw on lost
+   * attempt, owner, reservation or cancellation. Recheck after awaiting. Bind
+   * candidate.previous to the prior launch receipt, not just a file or ID.
+   * Only after private receipt confirmation may the caller arm a one-use
+   * admission tied to this mount, parent agent/snapshot, child incarnation,
+   * attempt and candidate revision/digest. Revalidate and consume synchronously
+   * before use. Rejection forbids admission, not proof of rollback: reconcile
+   * storage before retrying. No fallback to a fresh attempt or audit data.
+   * @param {string} childId
+   * @param {ReadySnapshot} parent
+   * @param {{previousChildId?: string, allowSkills?: unknown[], allowMcpServers?: string[],
+   *   signal?: AbortSignal, until?: number}} constraints
+   * @param {() => void | boolean} checkAttempt
+   */
+  async function prepareInherited(childId, parent, constraints = {}, checkAttempt) {
+    const { signal, until = Infinity, allowSkills, allowMcpServers, previousChildId: sourceId } = constraints
+    const hasSource = 'previousChildId' in constraints
+    if (!isSegment(childId) || (hasSource && !isSegment(sourceId)) ||
+        (allowSkills !== undefined && !Array.isArray(allowSkills)) ||
+        (allowMcpServers !== undefined && !Array.isArray(allowMcpServers))) {
+      throw new Error('invalid inheritance constraints')
+    }
+    const deadline = Math.min(performance.now() + 5000, until)
+    const cancelled = signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal
+    const limits = structuredClone({ allowSkills, allowMcpServers, previousChildId: sourceId })
+    const source = peek(sourceId)
+    const sourceOwner = owners.get(sourceId)
+    const resume = sourceId === childId
+    const check = () => {
+      const valid = /** @type {unknown} */ (checkAttempt())
+      if (valid !== undefined && valid !== true) {
+        if (valid instanceof Promise) void valid.catch(() => {})
+        throw new Error('invalid inheritance attempt')
+      }
+      if (disposed || cancelled.aborted || performance.now() >= deadline || parent?.state !== 'ready' ||
+          parent.sessionId === childId || peek(parent.sessionId) !== parent ||
+          pending.has(childId) || (!resume && (owners.has(childId) || peek(childId))) ||
+          pending.has(sourceId) || owners.get(sourceId) !== sourceOwner || peek(sourceId) !== source ||
+          ((source || sourceOwner) && source?.captured?.parentSessionId !== parent.sessionId)) {
+        throw new Error('invalid inheritance authority')
+      }
+    }
+    const candidate = await limited(inheritancePool, deadline, cancelled, async () => {
+      check()
+      if (!resume) {
+        const own = await store.read({ kind: 'selection', sessionId: childId })
+        check()
+        if (own.kind !== 'absent') throw new Error('unavailable child ID')
+      }
+      let previous = null
+      if (hasSource) {
+        if (sourceId === parent.sessionId) throw new Error('invalid previous child')
+        previous = await store.read({ kind: 'inherited', sessionId: sourceId })
+        check()
+        verifyPrevious(previous, parent.sessionId, source)
+      }
+      return freezeCandidate(await writeInheritance(childId, parent.sessionId, parent, limits, check, previous))
+    })
     check()
-    const payload = inheritedPayload(parentId, parent, null, constraints)
+    return candidate
+  }
+
+  async function writeInheritance(sessionId, parentId, parent, constraints, check, previous = null) {
+    check()
+    const payload = inheritedPayload(parentId, parent, previous, constraints)
+    if (previous) {
+      // An absent mapping is legacy; a present mapping with no key denies.
+      // Keep explicit null stamps even when the current parent is unmapped.
+      const stamps = parent.mcpIncarnations
+      payload.mcpServers = payload.mcpServers.filter(id => (!stamps || Object.hasOwn(stamps, id)) &&
+        mcpIncarnationMatches(previous.payload, id, { incarnation: stamps?.[id] }))
+      payload.mcpIncarnations = mcpIncarnationsFor(payload.mcpServers, stamps ?? previous.payload.mcpIncarnations)
+    }
     const unit = { kind: 'inherited', sessionId }
-    const result = await store.commit(unit, 0, () => payload, { check })
+    const revision = constraints.previousChildId === sessionId ? previous.revision : 0
+    // Different units have different locks. Check the escalation source under
+    // target CAS and again after publication; this is not a two-unit transaction.
+    const verifySource = async () => {
+      check()
+      const latest = await store.read({ kind: 'inherited', sessionId: constraints.previousChildId })
+      check()
+      if (latest.kind !== 'ok' || latest.digest !== previous.digest) throw new Error('previous inheritance changed')
+    }
+    const result = await store.commit(unit, revision, async current => {
+      if (previous && !revision) await verifySource()
+      if (revision && digestOf(current) !== digestOf(previous.payload)) throw new Error('previous inheritance changed')
+      return payload
+    }, { check })
     check()
     if (result.status !== 'committed') throw new Error('capture failed')
+    if (previous && !revision) await verifySource()
     const verified = await store.read(unit)
     check()
     if (verified.kind !== 'ok' || verified.revision !== result.revision || digestOf(verified.payload) !== digestOf(payload)) {
       throw new Error('unverified inheritance')
     }
-    return capturedSnapshot(payload, verified.revision)
+    return {
+      ...capturedSnapshot(verified.payload, verified.revision), sessionId, digest: verified.digest,
+      previous: previous ? { sessionId: constraints.previousChildId, revision: previous.revision, digest: previous.digest } : null,
+    }
   }
 
   function inheritedPayload(parentSessionId, parent, current, constraints) {
