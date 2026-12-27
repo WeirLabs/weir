@@ -9,6 +9,7 @@ import { describe, expect, it } from './helpers.js'
 import { createChildComposition, SPAWN_FACT_RECORD_TYPE, SPAWN_FACT_TYPE } from '../src/delegate/child-composition.js'
 import { createChildReplayIO } from '../src/delegate/child-replay-io.js'
 import { receiptFixture } from './helpers/spawn-harness.js'
+import { childHistory, parentSelection, seedChild } from './helpers/child-admission.js'
 import { createAudit, flushAudit } from '../src/shared/audit.js'
 import { CHILD_DENY_TOOLS } from '../src/shared/child-scope.js'
 
@@ -19,7 +20,7 @@ function fakeAgent({ id = 'child-1', header = {}, toolsKnown = KNOWN } = {}) {
   const applied = { sections: [], restrictions: [], guards: [] }
   const agent = {
     id,
-    session: { header: { delegationDepth: 1, parentSession: 'parent-1', ...header } },
+    session: { id, header: { id, origin: 'subagent', delegationDepth: 1, parentSession: 'parent-1', ...header } },
     ctx: {
       systemPrompt: {
         section: (section) => {
@@ -67,7 +68,7 @@ function mount({ toolsKnown = KNOWN, restrictableNames = () => toolsKnown, audit
     ...policy,
   })
   const start = spec => composition.beginSpawn({ parent, check() {}, target: { kind: 'category', name: 'quick' }, readOnly: false, toolFilter: { deny: [] }, ...spec })
-  return { composition, handlers, registry, start, parent, warnings }
+  return { ctx, replayIO, composition, handlers, registry, start, parent, warnings }
 }
 
 /**
@@ -181,6 +182,14 @@ describe('child-composition cold resume', () => {
       t.after(() => replayIO.close())
       const h = mount({ shellName: 'bash', replayIO, ...deps })
       h.parent.session.header.cwd = cwd
+      h.parent.session.header.agentPreset = 'weir'
+      const selection = parentSelection(profile)
+      selection.register(h.parent)
+      t.after(selection.close)
+      const history = childHistory(h.parent, 'child-1', '', 'weir')
+      h.ctx.subagents = history.subagents
+      h.ctx.get = key => ({ agents: h.registry, agentPresets: selection.agentPresets, profileContext: profile, ...history })[key]
+      h.selection = selection
       return h
     }
     async function spawn(spec, deps = {}) {
@@ -188,14 +197,23 @@ describe('child-composition cold resume', () => {
       const registration = await live.start({ ...composition, ...spec })
       live.handlers['agent/created']({ agent: fresh().agent, source: 'startup' })
       assert.deepEqual(registration.outcome(), { ok: true })
+      seedChild(live.selection, live.parent, 'child-1')
       live.composition.dispose()
     }
     return { cwd, file, authority, fresh, boot, spawn }
   }
   const shellGuard = { bash: { allow: ['ls', 'private-old'], gitAllow: [], deny: ['touch'] } }
-  const resume = (boot, agent) => {
-    boot.registry.set(agent.id, agent)
-    return boot.handlers['agent/created']({ agent, source: 'resume' })
+  const resume = async (boot, agent) => {
+    const create = () => {
+      boot.registry.set(agent.id, agent)
+      assert.equal(boot.handlers['agent/created']({ agent, source: 'resume' }), undefined)
+    }
+    if (agent.session.header.agentPreset !== 'weir') return create()
+    boot.registry.delete(agent.id)
+    const read = await boot.replayIO.read(agent.id, boot.parent.session.header.cwd)
+    if (!read.ok || !read.value) return create()
+    const prepared = await boot.composition.prepareResume(boot.parent, read.value, undefined, () => true)
+    return prepared.deliver(create)
   }
 
   it('retains only the reference privately and refuses a cold start without current authorization', async t => {
@@ -300,7 +318,7 @@ describe('child-composition cold resume', () => {
     const lookup = new Promise(resolve => { finish = resolve })
     const live = f.boot({ lanes: () => ({ claimChildBinding: async () => true, guardSpecOf(session, laneId, options) {
       entered.resolve()
-      assert.equal(session, agent.session)
+      assert.equal(session, live.parent.session)
       assert.equal(laneId, 'a-001')
       assert.deepEqual(options, { cwd: f.cwd, childId: agent.id, readOnly: false })
       return lookup
@@ -309,9 +327,10 @@ describe('child-composition cold resume', () => {
     assert.ok(created instanceof Promise)
     await entered.promise
     assert.equal(applied.guards.length, 0)
-    assert.equal(applied.restrictions.length, 1, 'the saved tool restriction precedes slow lane and optional slice lookups')
+    assert.equal(applied.restrictions.length, 0, 'no creation during slow lane lookup')
     finish(spec)
     await created
+    assert.equal(applied.restrictions.length, 1)
     assert.equal(applied.guards.length, 1)
     assert.match(await dispatch('bash', { command: 'ls', workdir: f.cwd }), /outside the lane/)
     assert.match(await dispatch('write', { file_path: join(worktree.lanePath, 'other', 'x.js') }), /outside the lane scope/)
@@ -382,7 +401,7 @@ describe('child-composition cold resume', () => {
     for (const verdict of ['unbound', 'bound', undefined]) {
       const { agent, applied } = f.fresh()
       const boot = f.boot({ lanes: () => ({ writerBindingOf: async (session, id) => {
-        assert.equal(session, agent.session)
+        assert.equal(session, boot.parent.session)
         assert.equal(id, agent.id)
         return verdict
       } }) })

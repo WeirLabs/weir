@@ -382,6 +382,7 @@ test('child slice is target-specific and finder/scholar have the tighter hard bu
   assert.equal(rendered('category', 'visual', { maxChars: 50 }), '')
 })
 
+import { childHistory, parentSelection, seedChild } from '../helpers/child-admission.js'
 test('delegate applies the private slice and cold replay uses the exact spawn snapshot without auditing taste prose', async t => {
   const { broker, cwd, options, makeBroker, profileContext } = createFixture(t)
   const entry = await broker.createEntry({ ...tuple, prefer: 'PRIVATE COLOR PALETTE', categories: ['ui'] })
@@ -399,10 +400,11 @@ test('delegate applies the private slice and cold replay uses the exact spawn sn
     let created
     const replayIO = createChildReplayIO(profileContext)
     t.after(() => replayIO.close())
-    const composition = createChildComposition({ ctx: { get: key => key === 'agents' ? agents : undefined, on: (_event, fn) => { created = fn } },
+    const ctx = { get: key => key === 'agents' ? agents : undefined, on: (_event, fn) => { created = fn } }
+    const composition = createChildComposition({ ctx,
       audit, replayIO, categories: { visual: {}, custom: {} }, checkOwner: parent => assert.equal(parent, root),
       lanes: () => lanes, readTasteSlice: id => withBroker.loadChildSlice(id) })
-    return { composition, created }
+    return { composition, created, ctx, replayIO }
   }
   const { composition, created } = listen(broker)
   const tool = createDelegateTool({
@@ -434,8 +436,21 @@ test('delegate applies the private slice and cold replay uses the exact spawn sn
   const reopened = makeBroker()
   const replay = listen(reopened)
   const replayed = new Map()
-  agents.set(first, child(first, replayed))
-  await replay.created({ agent: agents.get(first), source: 'resume' })
+  const selection = parentSelection(profileContext)
+  t.after(selection.close)
+  selection.register(root)
+  seedChild(selection, root, first)
+  const receipt = (await replay.replayIO.read(first, cwd)).value
+  const history = childHistory(root, first, 'Arbitrary UI display label')
+  replay.ctx.subagents = history.subagents
+  replay.ctx.get = key => ({ ...history, agents, profileContext, agentPresets: selection.agentPresets })[key]
+  const prepared = await replay.composition.prepareResume(root, receipt, undefined, () => true)
+  await prepared.deliver(() => {
+    const agent = child(first, replayed)
+    agent.session.header = history.header
+    agents.set(first, agent)
+    assert.equal(replay.created({ agent, source: 'resume' }), undefined)
+  })
   assert.equal(replayed.get(first), fresh)
   await reopened.close()
 })

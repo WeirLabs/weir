@@ -63,6 +63,13 @@ export function createTimelineEvidence(ctx, execution, receiptFor, prepareReplay
       }
     })
   }
+  function checkContact(parent, receipt) {
+    const row = parents.get(parent)?.get(receipt.childId)
+    if (!row && !receipt.timeline) return
+    if (!row || row.channel !== receipt.lane || JSON.stringify(row.assignment.ref) !== JSON.stringify(receipt.timeline) ||
+        row.channel === 'supervised' && row.status !== 'running') throw new Error('No live Timeline assignment')
+    assertCurrent(row.assignment, { execution }, parent)
+  }
   function authorizeReplay(agent, receipt) {
     const parent = ctx.get('agents')?.get(receipt.parentId)
     const row = parents.get(parent)?.get(agent.id)
@@ -389,5 +396,6 @@ export function createTimelineEvidence(ctx, execution, receiptFor, prepareReplay
   })
   const offDisposed = ctx.on('agent/disposed', ({ agent }) => { parents.delete(agent) })
   return { landRequested, track, protect, observe, authorizeReplay, restore, prepareResume, reason, publish, replace, settle, tasksFor, tasksUpdating,
+    checkContact,
     dispose() { disposed = true; offCheck?.(); offBoundary?.(); offContext?.(); offTurn?.(); offGuard?.(); offStep?.(); offResult?.(); offDisposed?.(); parents.clear(); starting.clear() } }
 }

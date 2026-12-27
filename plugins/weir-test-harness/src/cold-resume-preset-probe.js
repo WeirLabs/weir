@@ -34,5 +34,5 @@ export async function apply(ctx) {
       await prepareRoot(ctx.agentPresets, agent)
     }
     return next()
-  })
+  }, { prepend: true })
 }

@@ -259,12 +259,11 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
     return undefined
   }
 
-  const admission = replayAdmission({ ctx, lanes, checkOwner, retired,
+  const admission = replayAdmission({ ctx, lanes, checkOwner, retired, readTasteSlice,
     valid: (record, id, owner) => !disposed && validReceipt(record, id, owner, policy) })
 
-  /** Explicit resumes install verified guards before yielding. Other cold
-   * contacts await private I/O within the serial announcement. */
-  async function replay(agent, header, signal) {
+  // No creation-time cold fallback. The host has already touched history here.
+  function replay(agent, header, signal) {
     const preset = header.agentPreset ?? presetOf?.(agent)
     if (preset !== undefined && preset !== 'weir' && preset !== 'weir-creative') return
     const parent = ctx.get('agents')?.get(header.parentSession)
@@ -278,15 +277,9 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
             agent.session.header !== header || header.cwd !== cwd || header.parentSession !== parentSession) throw new Error('stale replay')
         return true
       }
-      let receipt
-      if (attempt) {
-        attempt.accept(agent)
-        receipt = attempt.receipt
-      } else {
-        const result = await replayIO.read(agent.id, cwd, { signal, isCurrent: current })
-        if (result.ok === true && result.value === null && preset === undefined) return
-        if (result.ok === true) receipt = result.value
-      }
+      if (!attempt) throw new Error('No trusted evidence for this delivery')
+      attempt.accept(agent)
+      const receipt = attempt.receipt
       const authorize = () => {
         current()
         attempt?.check()
@@ -304,20 +297,9 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
       const toolFilter = receipt.readOnly && !shellGranted
         ? { allow: receipt.toolFilter.allow.filter((name) => name !== 'bash' && name !== 'pwsh') }
         : receipt.toolFilter
-      // Keep the existing synchronous lane restriction window. Optional
-      // private text must never delay or substitute for this admission floor.
-      if (receipt.worktree || receipt.readOnly) apply(agent, { toolFilter })
-      if (attempt?.spec) attachLaneGuard(agent, attempt.spec)
-      const prepared = attempt ?? await admission.prepare(parent, agent.session, receipt, signal, authorize, agent)
-      prepared.check()
-      if (!receipt.readOnly && !receipt.worktree) apply(agent, { toolFilter })
-      let slice
-      if (receipt.tasteSliceId === agent.id) {
-        try { slice = await readTasteSlice?.(agent.id) } catch { /* Optional, never regenerate. */ }
-      }
-      prepared.check()
+      if (attempt.spec) attachLaneGuard(agent, attempt.spec)
+      apply(agent, { toolFilter, persona: withTasteSlice(receipt.persona, attempt.slice) })
       authorize()
-      apply(agent, { persona: withTasteSlice(receipt.persona, slice) })
     } catch (error) {
       throw refused(agent.id, header.parentSession, error)
     }
@@ -371,7 +353,13 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
 
   return {
     beginSpawn,
-    prepareResume: admission.prepareResume,
+    async prepareResume(parent, receipt, signal, validate, options = {}) {
+      return admission.prepareResume(parent, receipt, signal, validate, { ...options, async confirm() {
+        const read = await replayIO.read(receipt.childId, parent.session.header.cwd, { signal })
+        if (!read.ok || JSON.stringify(read.value) !== JSON.stringify(receipt)) throw new Error('Child receipt changed')
+        await options.confirm?.()
+      } })
+    },
     dispose: () => {
       disposed = true
       pending.clear()

@@ -26,13 +26,31 @@ export function seedChild(selection, parent, id, agent) {
   selection.lifecycle.agentCreated({ agent: child })
   if (!agent) selection.lifecycle.forget(child)
 }
+
+export function childHistory(parent, id, label, agentPreset) {
+  const header = { id, parentSession: parent.id, delegationDepth: 1, origin: 'subagent', cwd: parent.session.header.cwd, agentPreset }
+  const events = [
+    { seq: 0, type: 'subagent/descriptor', data: { provider: 'spawn', mode: 'continuable', label } },
+    { seq: 1, type: 'turn/start', data: { turn: 1 } },
+    { seq: 2, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+  ]
+  const row = { id, parentId: parent.id, depth: 1, kind: 'child', activity: 'inactive', mode: 'continuable', label }
+  return { header, row, subagents: { listDescendants: async () => [row] }, sessionQuery: {
+    async observeSession(target) {
+      assert.equal(target, id)
+      return { header, events, cursor: 2, inheritedEventCount: 0, [Symbol.dispose]() {} }
+    },
+  } }
+}
 // Seed the actual private v1 record before constructing a recovered registry.
 export async function resumeEvidence(parent, childId, lanes, laneId) {
   const { profile, replayIO } = receiptFixture()
   const agents = new Map([[parent.id, parent]])
   const selection = parentSelection(profile)
-  const ctx = { get: key => ({ agents, agentPresets: selection.agentPresets, profileContext: profile })[key], on() {} }
+  const history = childHistory(parent, childId, 'worker')
+  const ctx = { subagents: history.subagents, get: key => ({ ...history, agents, agentPresets: selection.agentPresets, profileContext: profile })[key], on() {} }
   const cwd = parent.session.header.cwd ??= '/repo'
+  history.header.cwd = cwd
   selection.register(parent)
   seedChild(selection, parent, childId)
   const spec = laneId && await lanes.guardSpecOf(parent.session, laneId, { childId, readOnly: false })

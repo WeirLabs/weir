@@ -21,6 +21,7 @@ import { attachWorktreeModeGuard } from './worktree-mode.js'
 import { DOCTRINE_SECTION_ORDER } from '../core/doctrine.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
 import { ChildResumeError } from './child-resume-error.js'
+import { interceptMessages, presetFor } from './child-contact.js'
 import { createChildComposition, validReceipt } from './child-composition.js'
 import { createChildReplayIO } from './child-replay-io.js'
 import { userTextMessage } from '../shared/user-message.js'
@@ -107,7 +108,8 @@ const apply = (ctx, config = {}) => {
       return parent.session === session && session.header.cwd === cwd && (!options?.isCurrent || options.isCurrent() === true)
     }
     const result = await replayIO.read(id, cwd, { ...options, isCurrent })
-    if (result.ok !== true || !isCurrent() || !validReceipt(result.value, id, parent.id, receiptPolicy) || result.value.lane !== 'supervised') {
+    if (result.ok !== true || !isCurrent() || !validReceipt(result.value, id, parent.id, receiptPolicy) ||
+        result.value.lane !== (options?.lane ?? 'supervised')) {
       throw new ChildResumeError(id, new Error('cannot verify the original assignment'))
     }
     return result.value
@@ -206,6 +208,36 @@ const apply = (ctx, config = {}) => {
     readTasteSlice: (childId) => tasteBroker()?.loadChildSlice(childId),
   })
 
+  async function contact(parent, id, signal, send, options = {}) {
+    const lane = options.automatic ? 'supervised' : 'continuable'
+    let prepared
+    try {
+      const current = captureAuthority(parent)
+      const original = ctx.get('agents').get(id)
+      const preset = presetFor(ctx, parent)
+      let receipt, delivering = false
+      const check = () => {
+        signal?.throwIfAborted()
+        current()
+        options.check?.()
+        if (presetFor(ctx, parent) !== preset || !delivering && ctx.get('agents').get(id) !== original ||
+            mount.childStatusFor(parent, id) !== (options.automatic ? 'running' : undefined)) throw new Error('Child channel unavailable')
+        if (receipt) timeline.checkContact(parent, receipt)
+        return true
+      }
+      check()
+      receipt = await receiptFor(parent, id, { signal, lane, isCurrent: check })
+      check()
+      prepared = await composition.prepareResume(parent, receipt, signal, check, { purpose: 'message', confirm: options.confirm })
+      prepared.check()
+      delivering = true
+    } catch (error) {
+      throw error instanceof ChildResumeError ? error : new ChildResumeError(id, new Error('Cannot verify child channel'))
+    }
+    return prepared.deliver(send)
+  }
+  const offMessages = interceptMessages(ctx, contact)
+
   ctx.tools.register(
     createDelegateTool({
       captureAuthority,
@@ -250,6 +282,7 @@ const apply = (ctx, config = {}) => {
   const offStatusProbe = registerStatusProbe('delegate', mount.statusFor)
   return () => {
     closed = true
+    offMessages?.()
     const closing = replayIO.close()
     offStatusProbe()
     offModeGuard()

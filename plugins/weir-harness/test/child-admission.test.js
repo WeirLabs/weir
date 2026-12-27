@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { apply } from '../src/delegate/index.js'
 import { createHandlerRecorder, createSpawnSurface } from './helpers/spawn-harness.js'
 import { createChildReplayIO } from '../src/delegate/child-replay-io.js'
-import { parentSelection } from './helpers/child-admission.js'
+import { parentSelection, childHistory } from './helpers/child-admission.js'
 
 function mount(t) {
   const home = mkdtempSync(join(tmpdir(), 'profile-'))
@@ -22,7 +22,11 @@ function mount(t) {
   const tools = new Map(), facts = []
   const selection = parentSelection(profileContext)
   selection.register(agent)
-  on('agent/created', ({ agent }) => { agent.session.id = agent.id; selection.lifecycle.agentCreated({ agent }) })
+  on('agent/created', ({ agent }) => {
+    agent.session.id = agent.id
+    Object.assign(agent.session.header, { id: agent.id, origin: 'subagent' })
+    selection.lifecycle.agentCreated({ agent })
+  })
   t.after(selection.close)
   const services = { profileContext, agents: surface.agents, agentPresets: selection.agentPresets,
     weirWorktreeLanes: { modeOf: () => false, writerBindingOf: async () => 'unbound' } }
@@ -90,7 +94,7 @@ test('actual supervised role is private before activation and checked again befo
 for (const cut of ['cancel', 'terminate', 'selection', 'parent', 'success']) {
   test(`only one supervised resume can cross the binding check: ${cut}`, async t => {
     const h = mount(t)
-    h.subagents.listDescendants = async () => []
+    h.subagents.listDescendants = async () => h.continued.map(s => childHistory(h.agent, s.childId, s.label).row)
     const { members: [{ id }] } = await h.execute({ group: 'crew', name: 'worker' })
     h.handlers['session/event'](h.agentsById.get(id).session, { type: 'turn/end', data: { reason: { kind: 'aborted', reason: { kind: 'user' } } } })
     const waiting = Promise.withResolvers(), gate = Promise.withResolvers()

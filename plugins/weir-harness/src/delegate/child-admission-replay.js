@@ -1,16 +1,17 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { attachLaneGuard } from '../worktree/guard.js'
 import { ChildResumeError } from './child-resume-error.js'
 import { delegationSelectionFor } from '../capabilities/lifecycle-admission.js'
+import { verifyRun } from './child-contact.js'
+import { limited } from '../process/deadline.js'
+const slices = { active: 0, max: 16 }
 
 const identity = value => value?.[Symbol.for('cordis.original')] ?? value
 
-// Only explicit resume has a pre-delivery window here. The serial creation
-// announcement for other cold contacts must await its own proof.
-export function replayAdmission({ ctx, lanes, checkOwner, valid, retired }) {
+// Only a verified delivery can install a one-use cold composition.
+export function replayAdmission({ ctx, lanes, checkOwner, valid, retired, readTasteSlice }) {
   const resuming = new AsyncLocalStorage()
 
-  async function prepare(parent, session, receipt, signal, validate, agent) {
+  async function prepare(parent, session, receipt, signal, validate, confirm) {
     const { childId, parentId, worktree, readOnly } = receipt
     const service = lanes?.()
     let spec
@@ -19,6 +20,7 @@ export function replayAdmission({ ctx, lanes, checkOwner, valid, retired }) {
       validate()
       checkOwner(parent)
       if (retired.has(parent) || identity(lanes?.()) !== identity(service) ||
+          !worktree && !readOnly && service?.modeOf?.(session) === true ||
           !valid(receipt, childId, parentId) || spec && spec.current() !== true) {
         throw new Error('child replay authority changed')
       }
@@ -32,49 +34,69 @@ export function replayAdmission({ ctx, lanes, checkOwner, valid, retired }) {
         throw new Error(`lane ${laneId}: no matching live guard spec for this child`)
       }
       check()
-      if (agent) attachLaneGuard(agent, spec)
+      await confirm()
+      check()
       if (!readOnly && await service.claimChildBinding(session, spec, childId, parentId, { parent, signal, isCurrent: check }) !== true) {
         throw new Error(`lane ${laneId}: the writer binding could not be claimed by this host`)
       }
     } else if (!readOnly) {
       if (await service?.writerBindingOf(session, childId) !== 'unbound') throw new Error('cannot exclude an authoritative lane binding')
+      await confirm()
+    } else {
+      await confirm()
     }
     check()
     return { spec, check }
   }
 
-  async function prepareResume(parent, receipt, signal, validate) {
+  async function prepareResume(parent, receipt, signal, validate, { purpose = 'resume', confirm } = {}) {
     const { childId } = receipt
     const session = parent.session, cwd = session.header.cwd
     const live = ctx.get('agents').get(childId)
-    let created, open = false
-    let previous
+    let created, used = false, previous, run, slice
     const active = () => {
       validate()
       if (!created) previous?.check()
       const child = ctx.get('agents').get(childId)
+      run?.check(child)
       if (parent.session !== session || session.header.cwd !== cwd || child !== (created ?? live) ||
           child && (retired.has(child) || child.session.header.parentSession !== parent.id)) throw new Error('resume owner changed')
     }
     try {
       active()
-      previous = await delegationSelectionFor(ctx, parent).previousInheritance(childId, { signal })
-      const { check, spec } = await prepare(parent, session, receipt, signal, active)
+      if (receipt.parentId !== parent.id || receipt.lane === 'one-shot' || !valid(receipt, childId, parent.id)) {
+        throw new Error('trusted evidence does not establish the original role and lane restrictions')
+      }
+      const owner = delegationSelectionFor(ctx, parent)
+      run = await verifyRun(ctx, parent, receipt, live, signal, purpose)
+      active()
+      if (!live && receipt.tasteSliceId === childId) {
+        try { slice = await limited(slices, performance.now() + 500, signal, () => readTasteSlice?.(childId)) } catch { /* Optional. */ }
+      }
+      active()
+      previous = await owner.previousInheritance(childId, { signal })
+      const { check, spec } = await prepare(parent, session, receipt, signal, active, async () => {
+        active()
+        await run.confirm()
+        active()
+        await confirm?.()
+        active()
+        const now = await owner.previousInheritance(childId, { signal })
+        if (previous.revision !== now.revision || previous.digest !== now.digest) throw new Error('Previous inheritance changed')
+      })
       return { check, async deliver(send) {
+        if (used) throw new Error('Spent child contact')
+        used = true
         check()
-        open = true
-        const attempt = { receipt, spec, check, accept(agent) {
-          if (!open || created || live || agent.id !== childId || agent.session.header.cwd !== cwd) throw new Error('stale resume attempt')
+        const window = { attempt: live ? undefined : { receipt, spec, check, slice, accept(agent) {
+          if (!window.attempt || created || agent.id !== childId || agent.session.header.cwd !== cwd) throw new Error('stale resume attempt')
+          window.attempt = undefined
           created = agent
           check()
-        } }
-        const window = { attempt }
-        try { return await resuming.run(window, send) } finally {
-          open = false
-          window.attempt = undefined // descendant timers must not retain an old delivery
-        }
+        } } }
+        try { return await resuming.run(window, send) } finally { window.attempt = undefined }
       } }
     } catch (cause) { throw new ChildResumeError(childId, cause) }
   }
-  return { prepare, prepareResume, attempt: () => resuming.getStore()?.attempt }
+  return { prepareResume, attempt: () => resuming.getStore()?.attempt }
 }
