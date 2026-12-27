@@ -260,17 +260,24 @@ test('a retained policy cannot authorize a main guard after replacement or dispo
   const saved = overlay.robashNow()
   const retained = settings.get('robash')
   const stale = createSettingsOverlay({ settings: { get: () => retained }, config: {}, platform: 'linux' })
-  assert.equal(stale.robashNow().enabled, true)
+  const cached = stale.robashNow()
+  assert.equal(cached.enabled, true)
+  let policy = saved
   let guard
   t.after(attachWorktreeModeGuard({ tools: { guard(fn) { guard = fn; return () => {} } } }, {
-    lanes: () => ({ modeOf: () => true }), robash: () => saved,
+    lanes: () => ({ modeOf: () => true }), robash: () => policy,
   }))
   const check = () => guard({ name: 'bash', agent: { session: { header: {} } }, arguments: { command: 'old' } })
   assert.equal(check(), undefined)
+  policy = cached
+  assert.equal(check(), undefined)
+  policy = saved
   config.robashDeny = '["old"]'
   update()
   assert.ok(check())
   assert.equal(stale.robashNow().enabled, false)
+  policy = cached
+  assert.ok(check(), 'a retained section cannot keep its previously resolved guard authorized')
   await dispose()
   assert.ok(check())
 })

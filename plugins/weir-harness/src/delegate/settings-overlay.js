@@ -168,7 +168,7 @@ export function createSettingsOverlay({ settings, config, logger, platform }) {
       lists: Object.freeze({
         // Keep the launch cap even if target resolution yields before attachment.
         current: robashNow,
-        get revoked() { return robashOverrideNow() !== section },
+        get revoked() { return section.ready !== true || robashOverrideNow() !== section },
         bash: Object.freeze({
           allow: merge(defaults.robashAllow, bash.allow, section.allow), gitAllow,
           deny: merge(defaults.robashDeny, bash.deny, section.deny),
