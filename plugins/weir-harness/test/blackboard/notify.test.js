@@ -54,12 +54,13 @@ function makeAgent({ status = 'idle', deliver } = {}) {
 }
 
 /** @param {{ agents?: Map<string, any>, parentOf?: (childId: string) => string | undefined, subagents?: any }} [options] */
-function makeNotifier({ agents = new Map(), parentOf, subagents, signal } = {}) {
+function makeNotifier({ agents = new Map(), parentOf, subagents, signal, contact = (_parent, _id, _signal, deliver) => deliver() } = {}) {
   const clock = createClock()
   const warnings = []
   const notifier = createReleaseNotifier({
     agents: () => ({ get: (id) => agents.get(id) }),
     parentOf,
+    contact,
     signal,
     subagents: () => subagents,
     logger: { warn: (message) => warnings.push(message) },
@@ -197,6 +198,27 @@ describe('subscription delivery (D3: timer-deferred, steer/followup, bounded ret
     expect(agent.messages).toHaveLength(0)
   })
 
+  it('does not reuse a delivery permit on retry after the subscriber becomes live', async () => {
+    const sent = [], agents = new Map([['parent', makeAgent()]])
+    const child = { ...makeAgent(), session: { header: { delegationDepth: 1, parentSession: 'parent' } } }
+    let allowed = true
+    const { notifier, clock, warnings } = makeNotifier({ agents, parentOf: () => 'parent',
+      contact: (parent, id, signal, send) => {
+        if (!allowed) throw new Error('assignment withdrawn')
+        return send()
+      },
+      subagents: { sendMessage() { sent.push('attempt'); allowed = false; throw new Error('unavailable') } },
+    })
+    notifier({ ...EVENT, subscriberIds: ['child'] })
+    for (const delay of [0, 200, 400]) {
+      clock.advance(delay)
+      await new Promise(resolve => setImmediate(resolve))
+      agents.set('child', child)
+    }
+    expect(sent).toEqual(['attempt'])
+    expect(child.messages).toEqual([])
+    expect(warnings[0]).toMatch(/assignment withdrawn/)
+  })
   it('a child between turns (no live agent) receives the notice through its live parent', async () => {
     const sent = []
     const parent = makeAgent({ status: 'running' })

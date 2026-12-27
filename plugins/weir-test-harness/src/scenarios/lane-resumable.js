@@ -75,6 +75,7 @@ function decide(options, obs) {
       workdir: LANE_PATH,
       description: 'Commit draft before blocking',
     })
+    if (process.env.WEIR_IT_LANE_NUDGE && !history.includes('You ended without the required status report')) return textChunks('Worker has prepared the draft.')
     return textChunks(`STATUS: blocked\nREPORT: ${BLOCKED_MARKER}`)
   }
   const refusalTurn = process.env.WEIR_IT_LANE_REFUSAL
@@ -264,6 +265,11 @@ async function run(ctx) {
     await exerciseRefusals(ctx, sessionId, trace, boot)
     const p2 = await boot(trace2, ['--session-id', sessionId, resumePrompt])
     if (p2.code === 0) await exerciseControls(ctx, trace, boot, setPatch)
+    if (p2.code === 0 && process.env.WEIR_IT_LANE_NUDGE) {
+      const calls = readJsonl(trace).filter(row => row.kind === 'inbox-inserted' && row.text?.includes('You ended without the required status report'))
+      const report = readJsonl(join(WS, '.weir', 'audit.jsonl')).find(r => r.data?.report === BLOCKED_MARKER)
+      if (calls.length !== 1 || calls[0].session !== report?.data?.childId) throw new Error('Missing or repeated automatic nudge')
+    }
     return { scenario: id, trace, trace2, sessionId, ...p2 }
   } finally { writeFileSync(patch, originalPatch) }
 }

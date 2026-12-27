@@ -116,6 +116,7 @@ const apply = (ctx, config = {}) => {
   }
   const timeline = createTimelineEvidence(ctx, execution, receiptFor, (...args) => composition.prepareResume(...args), captureAuthority)
   const mount = mountSupervision({
+    contact,
     timeline,
     ctx,
     audit,
@@ -136,6 +137,11 @@ const apply = (ctx, config = {}) => {
   // Delivery companion in the existing delegation realm. The mount checks
   // the exact live parent, not just a reusable session id.
   ctx.reflect?.provide?.('weirSupervisionEvidence', {
+    notifyChild(parent, id, signal, send) {
+      const preset = presetFor(ctx, parent)
+      if (preset && preset !== 'weir' && preset !== 'weir-creative') return send()
+      return contact(parent, id, signal, send)
+    },
     childStatusFor: mount.childStatusFor,
     tasksFor: timeline.tasksFor,
     tasksUpdating: timeline.tasksUpdating,

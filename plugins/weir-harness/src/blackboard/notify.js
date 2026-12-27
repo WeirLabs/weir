@@ -73,12 +73,13 @@ export function renderReleaseNotice({ key, reason }) {
  * @param {() => ({ get?: (id: string) => any } | undefined)} deps.agents - live agents registry accessor (resolved per delivery)
  * @param {(childId: string) => string | undefined | Promise<string | undefined>} [deps.parentOf] - resolves a child's parent session id (live sessions first, persistence-backed fallback)
  * @param {() => ({ sendMessage?: (parent: any, childId: string, blocks: Array<object>, options: object) => Promise<unknown> | unknown } | undefined)} [deps.subagents] - the runtime's subagent channel
+ * @param {(parent: any, id: string, signal: AbortSignal, send: () => unknown) => unknown} deps.contact - owning delegate's per-attempt proof
  * @param {{ warn?: (message: string) => void } | undefined} [deps.logger]
  * @param {(fn: () => void, ms: number) => unknown} [deps.setTimer]
  * @param {AbortSignal} [deps.signal] - lifetime of this notification mount
  * @returns {(event: { key: string, reason: 'write'|'delete'|'expire'|'terminate', subscriberIds: string[] }) => void}
  */
-export function createReleaseNotifier({ agents, parentOf, subagents, logger, setTimer, signal }) {
+export function createReleaseNotifier({ agents, parentOf, subagents, contact, logger, setTimer, signal }) {
   const arm = setTimer ?? ((/** @type {() => void} */ fn, /** @type {number} */ ms) => {
     const handle = globalThis.setTimeout(fn, ms)
     // A pending delivery must never keep the host process alive.
@@ -134,12 +135,23 @@ export function createReleaseNotifier({ agents, parentOf, subagents, logger, set
         if (signal?.aborted) return
         agent = safeGet(agents, subscriberId)
       }
-      if (agent) return agent.status === 'idle' ? agent.followup(message) : agent.steer(message)
+      const direct = () => agent.status === 'idle' ? agent.followup(message) : agent.steer(message)
+      if (agent) {
+        const header = agent.session?.header
+        if (!(header?.delegationDepth > 0 || header?.origin === 'subagent')) return direct()
+        parentId = header.parentSession
+      }
       const parent = typeof parentId === 'string' && parentId.length > 0 ? safeGet(agents, parentId) : undefined
       if (!parent) throw new Error(`subscriber "${subscriberId}" is between turns and its parent agent is unavailable`)
-      const channel = subagentsService()
-      if (!channel?.sendMessage) throw new Error('Subscriber channel unavailable')
-      return channel.sendMessage(parent, subscriberId, [{ type: 'text', text: message.content[0].text }], { signal: signal ?? new AbortController().signal })
+      const attemptSignal = signal ?? new AbortController().signal
+      return contact(parent, subscriberId, attemptSignal, () => {
+        attemptSignal.throwIfAborted()
+        if (safeGet(agents, parentId) !== parent || safeGet(agents, subscriberId) !== agent) throw new Error('Subscriber changed')
+        if (agent) return direct()
+        const channel = subagentsService()
+        if (!channel?.sendMessage) throw new Error('Subscriber channel unavailable')
+        return channel.sendMessage(parent, subscriberId, [{ type: 'text', text: message.content[0].text }], { signal: attemptSignal })
+      })
     }, (error) => {
       logger?.warn?.(`blackboard: release notice delivery to "${subscriberId}" failed after ${MAX_DELIVERY_ATTEMPTS} attempts: ${error?.message ?? error}`)
     })

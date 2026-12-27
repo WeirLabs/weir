@@ -150,6 +150,7 @@ export function createGroupCoordinator(deps, config = {}) {
     let entry = groups.get(group)
     if (!entry || entry.settled) {
       entry = createGroupRecord(group)
+      entry.admitted = Promise.withResolvers()
       groups.set(group, entry)
     }
     entry.memberIds.push(id)
@@ -163,6 +164,7 @@ export function createGroupCoordinator(deps, config = {}) {
     if (entry) {
       if (memberIds) entry.memberIds = [...memberIds]
       entry.sealed = true
+      entry.admitted?.resolve()
       deps.onFact?.({ kind: 'seal', group: name, memberIds: [...entry.memberIds] })
       settleGroup(entry)
     }
@@ -372,7 +374,7 @@ export function createGroupCoordinator(deps, config = {}) {
     if (held) hold(child.id, held)
     if (pending.get(child) !== ticket || child.status !== 'running') return 'settled'
     try {
-      await deps.sendTo(child.id, retry ? RETRY_MESSAGE : NUDGE_MESSAGE, ticket.abort.signal)
+      await deps.sendTo(child.id, retry ? RETRY_MESSAGE : NUDGE_MESSAGE, ticket.abort.signal, groups.get(child.group)?.admitted?.promise)
       return 'nudged'
     } catch (error) {
       if (pending.get(child) === ticket) {

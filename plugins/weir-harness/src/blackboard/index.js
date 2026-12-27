@@ -302,6 +302,10 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
       signal: notices.signal,
       agents: () => ctx.get?.('agents'),
       parentOf,
+      contact(parent, id, signal, send) {
+        const evidence = ctx.get('weirSupervisionEvidence')
+        return evidence.notifyChild(parent, id, signal, send)
+      },
       subagents: () => ctx.get?.('subagents'),
       logger: ctx.logger,
     })
