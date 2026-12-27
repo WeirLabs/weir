@@ -138,6 +138,8 @@
 
 在线受监督交接需同一运行已结束且关键追加得到确认；写回账本前在锁内复查属主、唯一绑定、宿主 PID、当前运行和车道配置。冷恢复补记父中断时，锁内等待终止事实的明确回执，复核宿主退出、冷状态和当前配置再清绑定。恢复出的 completed 同样需先确认；已存在的终态不重复追加。丢回执不等于回滚，不盲目重写，也不凭审计授权子代执行。
 
+恢复写入者领取原绑定时，挂载的 `claimChildBinding` 除了核对账本，还把本次取消信号、父代理对象及委派方的同步复核带进同一操作。等锁期间父代理换成同 ID 的另一实例、操作取消或委派授权撤销，都不能更新 `boundHostPid`。最后复核在辅助进程获得写入许可前；已交付的写入不承诺撤回。`delegate-lane-commit.test.js` 用临时 Git 仓库、已退出的旧进程和真实账本锁对照正常接管与这三种拒绝。
+
 **绑定 commit 权威化（与上面三层正交）**：上述回收路径清掉预留时，`delegate` 侧可能正握着一个尚未 commit 的旧预留（子代理 spawn 途中）。绑定 commit 在账本锁内做 CAS——`boundChild` 仍等于预留 nonce **且**车道仍是 `working` 才把 nonce 换成真实 childId；任一不满足即以 `LANE_RESERVATION_LOST` 拒绝，绝不让旧预留静默空转。拒绝时 `delegate` 先拆除刚 spawn 的子代理（一次性 `dispose`、受监督成员走既有组回滚的 `terminate`）再上浮错误——未授权的子代理绝不运行。commit 的成功与拒绝都写 `worktree/bind` 审计（载荷含车道、nonce、childId 与 `outcome: committed/refused`）。预留的两个合法清除者（force-reclaim 卡、`/worktree reconcile --rebuild`）语义不变；对账 `missing` 把车道转 `abandoned` 时即使 nonce 未清，commit 也因状态非 `working` 而拒绝。
 
 ## 边界与失败语义

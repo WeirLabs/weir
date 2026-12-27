@@ -78,7 +78,7 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
  * @param {(fact: { session?: object | null, childId: string, lane?: string }) => void} [deps.onSpawn] - live spawn-fact sink (supervision catalog cross-check)
  * @param {(childId: string) => string | Promise<string> | undefined} [deps.readTasteSlice] - device-local cold replay reader
  * @param {ReturnType<typeof import('./settings-overlay.js').createSettingsOverlay>['robashNow']} [deps.robash]
- * @param {() => Pick<ReturnType<typeof import('../worktree/lanes.js').createLaneService>, 'guardSpecOf' | 'claimChildBinding' | 'writerBindingOf'> | undefined} [deps.lanes]
+ * @param {() => (Pick<ReturnType<typeof import('../worktree/lanes.js').createLaneService>, 'guardSpecOf' | 'writerBindingOf'> & { claimChildBinding(session: any, guard: any, childId: string, ownerId: string, attempt: { parent: any, signal: AbortSignal, isCurrent(): boolean }): Promise<boolean> }) | undefined} [deps.lanes]
  * @param {ReturnType<typeof import('./child-replay-store.js').createChildReplayStore>} [deps.replayStore]
  * @param {(agent: any) => string | undefined} [deps.presetOf] - host-recorded composition when the header is untagged
  * @param {Record<string, any>} [deps.agents] - configured agent registry
@@ -229,7 +229,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
   }
 
   /** Restore before the serial creation announcement can admit input. */
-  function replay(agent, header) {
+  function replay(agent, header, signal) {
     const preset = header.agentPreset ?? presetOf?.(agent)
     if (preset !== undefined && preset !== 'weir' && preset !== 'weir-creative') return
     const knownWeir = preset === 'weir' || preset === 'weir-creative'
@@ -280,6 +280,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       if (receipt.worktree) {
         const { laneId, lanePath, readOnly, scope } = receipt.worktree
         const service = lanes?.()
+        const parent = ctx.get?.('agents')?.get(receipt.parentId)
         return Promise.resolve(service?.guardSpecOf(agent.session, laneId, {
           readOnly, childId: agent.id, cwd: header.cwd,
         })).then(async (spec) => {
@@ -288,7 +289,12 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
           }
           authorize()
           attachLaneGuard(agent, spec)
-          if (!readOnly && !await service.claimChildBinding(agent.session, spec, agent.id, header.parentSession)) {
+          const isCurrent = () => {
+            authorize()
+            return !disposed && !retired.has(agent) && ctx.get('agents')?.get(receipt.childId) === agent &&
+              agent.session.header === header && lanes() === service
+          }
+          if (!readOnly && !await service.claimChildBinding(agent.session, spec, agent.id, header.parentSession, { parent, signal, isCurrent })) {
             throw new Error(`lane ${laneId}: the writer binding could not be claimed by this host`)
           }
           authorize()
@@ -335,7 +341,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       }
       return
     }
-    if (payload.source === 'resume' || payload.source === 'compact') return replay(agent, header)
+    if (payload.source === 'resume' || payload.source === 'compact') return replay(agent, header, payload.signal)
   }
 
   const offDisposed = ctx.on('agent/disposed', ({ agent }) => { if (agent) retired.add(agent) })
