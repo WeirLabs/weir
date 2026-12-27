@@ -63,9 +63,9 @@ DSH 0.2.1 和 0.2.0 的最后兼容版分别是 `weir-harness@2.1.3` 和 `weir-h
 | 重开有委派记录的会话 | 可以先聊天，Weir 在后台核对[委派记录](docs/features/category-delegation.md#根会话恢复与信号时序)。若记录不全，监督查询会标明哪些结果尚未确认；不能据此认定工作已结束。 |
 | 弄清任务为什么停在这里 | 在[会话面板 → Weir](docs/features/session-status.md)查看等待和重试原因，在时间线查看任务树和报告。工作树、黑板或编辑锁暂时读不到时，点「刷新状态」重新核对，不会让旧任务重新开工。 |
 | 让长任务接得上 | [整理上下文](docs/features/context-pressure-guard.md)成功后，助手可从摘要和交接记录找回当前任务；需要你回应时可发[系统通知](docs/features/notify.md)。 |
-| 让几项改动独立推进 | [Worktree 车道](docs/features/git-worktree.md)隔离分支和目录，能区分普通目录与 Git 检查失败。默认 `auto-clean` 会自动批准合并或放弃并尝试清理分支。要逐次确认，先在会话中输入 `/worktree approve manual`。 |
+| 让几项改动独立推进 | [Worktree 车道](docs/features/git-worktree.md)隔离分支和目录，能区分普通目录与 Git 检查失败。默认 `auto-clean` 自动批准合并或放弃，只尝试移除该车道的工作树和分支，其他工作树即使离线也保留登记。要逐次确认，先输入 `/worktree approve manual`。 |
 | 减少多个会话互相覆盖 | [编辑锁](docs/features/edit-lock.md)随预设启用，协调不同会话的受管写入，不覆盖 shell 和外部编辑器；[锚点编辑](docs/features/hashline-edit.md)发现定位已过期时会拒绝整批修改。 |
-| 编辑较长文件 | 覆盖写、锚点编辑和跨文件重命名会在写入前准备差异。若超出[比较预算](docs/features/hashline-edit.md#写前差异预算)，本次不会写入文件，可缩小修改范围再试。 |
+| 编辑较长文件 | 覆盖写、锚点编辑和跨文件重命名会在写入前准备差异。超出[比较预算](docs/features/hashline-edit.md#写前差异预算)时不会写入。预算按修改前后的全文合计，单个文件过大时，即使只改一行也可能超限。 |
 
 ## 按需调整
 
