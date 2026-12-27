@@ -7,17 +7,24 @@
 // rollback. These pins drive the REAL lane service (makeRepo fixture) so the
 // refusal comes from the real commit closure, not a fake — pre-fix the commit
 // silently no-ops and both tests are red.
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
+import { PassThrough } from 'node:stream'
+import { apply as mountWorktree } from '../src/worktree/index.js'
 import { describe, expect, it } from './helpers.js'
 import { createGit } from '../src/worktree/git.js'
 import { createLaneService } from '../src/worktree/lanes.js'
 import { createDelegateTool } from '../src/delegate/tool.js'
 import { createGroupCoordinator } from '../src/delegate/group-coordinator.js'
 import { makeRepo, nodeGitRun } from './helpers/worktree-fixtures.js'
+import { createSpawnHarness } from './helpers/spawn-harness.js'
 
-function harness() {
+function harness(pid = process.pid) {
   const fixture = makeRepo()
   const audits = []
   const service = createLaneService({
+    pid,
     git: createGit(nodeGitRun),
     shellRun: null,
     settings: () => ({ enabled: true, root: '.weir/worktrees', maxActive: 4, autoSetup: true }),
@@ -48,9 +55,10 @@ function harness() {
     const reserved = ledger.lanes.find((lane) => typeof lane.boundChild === 'string' && lane.boundChild.startsWith('pending:'))
     if (reserved) await service.childSettled(reserved.boundChild, session)
   }
-  const agent = { ctx: { tools: { guard: () => () => {} } } }
+  const h = createSpawnHarness()
   const coordinator = createGroupCoordinator({ sendTo: async () => {}, interruptChild: () => {}, schedule: () => {} })
   const tool = createDelegateTool({
+    ...h.deps,
     resolveTarget: async () => ({ persona: 'p', label: 'quick', readOnly: false }),
     loadSkill: async () => '',
     subagents: {
@@ -58,27 +66,27 @@ function harness() {
       // 'parent' the continuable/supervised lanes. The flat spec is the host
       // contract (0.2.2-rc.2+); the nested envelope is a legacy mirror.
       async startActivation(spec) {
+        await h.subagents.startActivation(spec)
         if (spec.delivery === 'caller') {
           spawned.push(spec)
           if (state.reclaimOnSpawn) await reclaimReservation()
-          const id = `child-${spawned.length}`
+          const id = spec.childId
           return {
             childId: id,
-            agent,
+            agent: h.agents.get(id),
             result: Promise.resolve({ output: [{ type: 'text', text: 'done' }], stopReason: 'completed' }),
             dispose: async () => { disposed.push(id) },
           }
         }
         continued.push(spec)
         if (state.reclaimOnSpawn) await reclaimReservation()
-        return { childId: `child-c${continued.length}`, messageId: `msg-c${continued.length}` }
+        return { childId: spec.childId, messageId: `msg-c${continued.length}` }
       },
       interrupt() {},
     },
     jobs: undefined,
     robash: () => ({ enabled: false, lists: {} }),
     coordinatorFor: async () => coordinator,
-    agents: { get: () => agent },
     lanes: () => lanes,
   })
   const exec = { agent: { id: 'main-1', session }, signal: new AbortController().signal }
@@ -120,17 +128,82 @@ describe('delegate lane-commit refusal', () => {
       expect(error?.code).toBe('LANE_RESERVATION_LOST')
       // The existing group rollback terminated the spawned member and freed
       // the group name: a retry binds and commits cleanly.
-      expect(h.coordinator.memberOf('child-c1')?.status).toBe('terminated')
+      expect(h.coordinator.memberOf('child-1')?.status).toBe('terminated')
       h.state.reclaimOnSpawn = false
       const retry = await h.tool.execute(
         { group: 'crew', worktree: lane, tasks: [{ category: 'quick', prompt: 'TASK: b', name: 'beta' }] },
         h.exec,
       )
       expect(retry.supervised).toBe(true)
-      expect(retry.members).toEqual([{ id: 'child-c2', name: 'quick' }])
-      expect((await h.laneOf(lane)).boundChild).toBe('child-c2')
+      expect(retry.members).toEqual([{ id: 'child-2', name: 'quick' }])
+      expect((await h.laneOf(lane)).boundChild).toBe('child-2')
     } finally {
       h.cleanup()
     }
   })
 })
+
+function mountLanes(agents) {
+  const services = { agents }
+  const close = mountWorktree({
+    get: name => services[name], emit() {}, tools: { register() {} },
+    reflect: { provide: (name, service) => { services[name] = service } },
+    systemPrompt: { section() {}, variable() {} },
+    subprocess: {
+      async resolveExecutable() { return '/mock/git' },
+      spawn({ argv, cwd }) {
+        const stdout = new PassThrough(), stderr = new PassThrough()
+        const done = nodeGitRun(['git', ...argv.slice(3)], { cwd }).then(value => {
+          stdout.end(value.stdout); stderr.end(value.stderr)
+          return { exitCode: value.code }
+        })
+        return { stdout, stderr, done }
+      },
+    },
+  })
+  return { lanes: services.weirWorktreeLanes, close }
+}
+
+for (const change of ['replace parent', 'abort', 'revoke', 'none']) {
+  it(`mounted writer claim under ledger contention: ${change}`, async () => {
+    const old = spawnSync(process.execPath, ['-e', ''], { env: { ELECTRON_RUN_AS_NODE: '1' } })
+    assert.equal(old.status, 0)
+    assert.throws(() => process.kill(old.pid, 0), { code: 'ESRCH' })
+    const h = harness(old.pid), parent = h.exec.agent
+    const agents = new Map([[parent.id, parent]])
+    const { lanes, close } = mountLanes(agents)
+    try {
+      const { lane } = await h.service.open(parent.session, { title: 'writer claim' })
+      const binding = await h.service.prepareBind(parent.session, lane, { readOnly: false })
+      await binding.commit('writer')
+      const session = { id: 'writer', header: { cwd: h.repo, parentSession: parent.id, delegationDepth: 1 } }
+      const guard = await lanes.guardSpecOf(session, lane, { childId: session.id, readOnly: false, cwd: h.repo })
+      assert.equal(guard.laneId, lane)
+      const { ledger } = await h.service.repoFor(h.repo)
+      const before = await readFile(ledger.file)
+      const controller = new AbortController()
+      let valid = true, pending
+      await ledger.update(async () => {
+        pending = lanes.claimChildBinding(session, guard, session.id, parent.id, {
+          parent, signal: controller.signal, isCurrent: () => valid,
+        }).then(result => result === true, () => false)
+        // The competing transaction cannot acquire until this callback returns.
+        await new Promise(resolve => setImmediate(resolve))
+        if (change === 'replace parent') agents.set(parent.id, { ...parent })
+        if (change === 'abort') controller.abort()
+        if (change === 'revoke') valid = false
+        return {}
+      })
+      const accepted = await pending
+      const row = await h.laneOf(lane)
+      assert.equal(row.boundChild, 'writer')
+      assert.equal(row.boundHostPid, change === 'none' ? process.pid : old.pid)
+      assert.equal(accepted, change === 'none')
+      if (!accepted) assert.deepEqual(await readFile(ledger.file), before)
+      await ledger.update(() => ({})) // lock released on either outcome
+    } finally {
+      await close()
+      h.cleanup()
+    }
+  })
+}

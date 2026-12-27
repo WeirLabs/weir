@@ -70,7 +70,14 @@ test('preset root preserves exact definitions and isolates live snapshots, inclu
   }
   const child = agent('child')
   child.session.header.parentSession = 'a'
-  assert.equal(root.get(echo.name, child), echo)
+  for (const delegationDepth of [0, 1]) {
+    child.session.header.delegationDepth = delegationDepth
+    assert.equal(root.get(echo.name, child), undefined)
+    assert.deepEqual(root.getAll(child), [raw])
+    for (const name of [echo.name, 'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']) {
+      assert.match(guard({ agent: child, name, arguments: { server: 'foo' } }), /foo/)
+    }
+  }
   selections.set('child', ready())
   assert.equal(root.get(echo.name, child), undefined)
 })

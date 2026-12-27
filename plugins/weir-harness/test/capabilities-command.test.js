@@ -564,6 +564,7 @@ const writeSkill = (dir, name) => {
 /** Mount the /capabilities command over a hermetic two-workspace fixture. */
 const mountApply = (root, { customSkillDirs = [], supplementalSkillDirs = [], agentsHome, inventory, sessionId = 'sess-ws-b', config = {} } = {}) => {
   const registeredCommands = []
+  const selected = []
   let provider
   const ctx = {
     skills: {
@@ -572,6 +573,7 @@ const mountApply = (root, { customSkillDirs = [], supplementalSkillDirs = [], ag
       layers: { global: { providers: new Map() } },
     },
     on() {},
+    emit(event, ...args) { if (event === 'agent-preset/selected') selected.push(args) },
     effect(fn) { fn(); return () => {} },
     logger: { warn() {} },
     get(name) {
@@ -591,7 +593,7 @@ const mountApply = (root, { customSkillDirs = [], supplementalSkillDirs = [], ag
   const command = registeredCommands.find(entry => entry.name === 'capabilities')
   const agent = { id: sessionId, session: { id: sessionId, header: { cwd: root } } }
   const call = async rawInput => JSON.parse((await command.handler({ agent, rawInput })).text)
-  return { command, agent, call }
+  return { command, agent, call, selected }
 }
 
 const identityOf = (listing, name, scope) =>
@@ -791,7 +793,7 @@ test('cross-workspace partition helper: evidence gates, reasons and ordering', a
   const local = { scope: 'project', root: '/ws-b/.dsh/skills', name: 'travel', opaqueId: 'local' }
   const unknownUser = { scope: 'user', root: '/home/skills', name: 'ghost', opaqueId: 'ghost' }
 
-  const partitioned = partitionUnresolvedSkills([foreign, local, unknownUser, 'creative-only', 'nowhere'],
+  const partitioned = await partitionUnresolvedSkills([foreign, local, unknownUser, 'creative-only', 'nowhere'],
     { roots, complete: true, knownSupplemental: name => name === 'creative-only' })
   expect(partitioned).toEqual({
     skipped: [
@@ -802,11 +804,11 @@ test('cross-workspace partition helper: evidence gates, reasons and ordering', a
   })
 
   // Absence authorizes nothing without a COMPLETE inventory and a resolvable root set.
-  expect(partitionUnresolvedSkills([foreign], { roots, complete: false }).unknown).toEqual(['travel'])
-  expect(partitionUnresolvedSkills([foreign], { roots: [], complete: true }).unknown).toEqual(['travel'])
-  expect(partitionUnresolvedSkills([foreign], { roots: [{ key: 'c', root: { path: '/ws-b/custom', scope: 'custom', source: 'custom', rank: 300 } }], complete: true }).unknown).toEqual(['travel'])
+  expect((await partitionUnresolvedSkills([foreign], { roots, complete: false })).unknown).toEqual(['travel'])
+  expect((await partitionUnresolvedSkills([foreign], { roots: [], complete: true })).unknown).toEqual(['travel'])
+  expect((await partitionUnresolvedSkills([foreign], { roots: [{ key: 'c', root: { path: '/ws-b/custom', scope: 'custom', source: 'custom', rank: 300 } }], complete: true })).unknown).toEqual(['travel'])
   // Duplicates and order follow the draft: the receipt reports the request as received.
-  expect(partitionUnresolvedSkills([foreign, foreign, local, foreign], { roots, complete: true }).skipped).toEqual([
+  expect((await partitionUnresolvedSkills([foreign, foreign, local, foreign], { roots, complete: true })).skipped).toEqual([
     { name: 'travel', reason: NOT_APPLICABLE_IN_WORKSPACE },
     { name: 'travel', reason: NOT_APPLICABLE_IN_WORKSPACE },
     { name: 'travel', reason: NOT_APPLICABLE_IN_WORKSPACE },
@@ -816,33 +818,33 @@ test('cross-workspace partition helper: evidence gates, reasons and ordering', a
   // never catches a user/project identity that merely went missing.
   const { hostBundleSkillRoots, isHostBundleIdentity, NOT_PROVIDED_BY_HOST } = await import('../src/capabilities/skill-applicability.js')
   const hostRoot = '/applications/dsh/app.asar/dsh-agent-preset/skills'
-  const hostRoots = hostBundleSkillRoots([hostRoot])
+  const hostRoots = await hostBundleSkillRoots([hostRoot])
   const retired = { scope: 'custom', root: hostRoot, name: 'cordis-plugin-development', opaqueId: 'retired' }
   expect(hostRoots.size).toBe(1)
-  expect(isHostBundleIdentity(retired, hostRoots)).toBe(true)
-  expect(partitionUnresolvedSkills([retired], { roots, complete: true, hostSkillRoots: hostRoots }))
+  expect(await isHostBundleIdentity(retired, hostRoots)).toBe(true)
+  expect(await partitionUnresolvedSkills([retired], { roots, complete: true, hostSkillRoots: hostRoots }))
     .toEqual({ skipped: [{ name: 'cordis-plugin-development', reason: NOT_PROVIDED_BY_HOST }], unknown: [] })
-  expect(partitionUnresolvedSkills([retired], { roots, complete: false, hostSkillRoots: hostRoots }))
+  expect(await partitionUnresolvedSkills([retired], { roots, complete: false, hostSkillRoots: hostRoots }))
     .toEqual({ skipped: [], unknown: ['cordis-plugin-development'] })
-  expect(partitionUnresolvedSkills([unknownUser], { roots, complete: true, hostSkillRoots: hostRoots }))
+  expect(await partitionUnresolvedSkills([unknownUser], { roots, complete: true, hostSkillRoots: hostRoots }))
     .toEqual({ skipped: [], unknown: ['ghost'] })
-  expect(partitionUnresolvedSkills([{ ...retired, root: '/home/skills' }], { roots, complete: true, hostSkillRoots: hostRoots }))
+  expect(await partitionUnresolvedSkills([{ ...retired, root: '/home/skills' }], { roots, complete: true, hostSkillRoots: hostRoots }))
     .toEqual({ skipped: [], unknown: ['cordis-plugin-development'] })
 
-  const rootKeys = workspaceProjectSkillRoots(roots)
+  const rootKeys = await workspaceProjectSkillRoots(roots)
   expect(rootKeys.size).toBe(2)
-  expect(isForeignProjectIdentity(foreign, rootKeys)).toBe(true)
-  expect(isForeignProjectIdentity(local, rootKeys)).toBe(false)
-  expect(isForeignProjectIdentity(unknownUser, rootKeys)).toBe(false)
+  expect(await isForeignProjectIdentity(foreign, rootKeys)).toBe(true)
+  expect(await isForeignProjectIdentity(local, rootKeys)).toBe(false)
+  expect(await isForeignProjectIdentity(unknownUser, rootKeys)).toBe(false)
   // A project identity without a root cannot be proven external.
-  expect(isForeignProjectIdentity({ scope: 'project', name: 'travel' }, rootKeys)).toBe(false)
+  expect(await isForeignProjectIdentity({ scope: 'project', name: 'travel' }, rootKeys)).toBe(false)
   // Root observations are accepted in both shapes (bare root or observation).
-  expect(workspaceProjectSkillRoots([roots[0].root]).size).toBe(2)
+  expect((await workspaceProjectSkillRoots([roots[0].root])).size).toBe(2)
   // Platform normalization compares canonically — never a string prefix — so a
   // win32 case variant of this very workspace is not another workspace.
-  expect(canonicalPathKey('/WS/Skills', 'win32')).toBe(canonicalPathKey('/ws/skills', 'win32'))
-  expect(canonicalPathKey('/ws-b/.dsh/skills', 'darwin')).toBe('/ws-b/.dsh/skills')
-  expect(canonicalPathKey('/ws-b/.dsh/skills/../skills', 'darwin')).toBe('/ws-b/.dsh/skills/../skills')
+  expect(await canonicalPathKey('/WS/Skills', 'win32')).toBe(await canonicalPathKey('/ws/skills', 'win32'))
+  expect(await canonicalPathKey('/ws-b/.dsh/skills', 'darwin')).toBe('/ws-b/.dsh/skills')
+  expect(await canonicalPathKey('/ws-b/.dsh/skills/../skills', 'darwin')).toBe('/ws-b/.dsh/skills/../skills')
 })
 
 // --- Capability gate follow-up (reviewer regression gates) -------------------
@@ -859,7 +861,7 @@ test('preset applicability partition: identity-shaped supplemental entries skip 
   const roots = [
     { key: 'project-dsh', root: { path: '/ws-b/.dsh/skills', source: 'project-dsh', scope: 'project', rank: 100, projectRoot: '/ws-b' }, complete: true, stale: false, candidates: [] },
   ]
-  const rootKeys = workspaceProjectSkillRoots(roots)
+  const rootKeys = await workspaceProjectSkillRoots(roots)
   const knownSupplemental = name => name === 'creative-only'
   const foreign = { scope: 'project', root: '/ws-a/.dsh/skills', name: 'travel', opaqueId: 'foreign-travel' }
   // The identity a workspace default saved from an APPLIED creative session
@@ -867,10 +869,10 @@ test('preset applicability partition: identity-shaped supplemental entries skip 
   const creativeIdentity = createSkillIdentity({ scope: 'custom', root: '/profile/creative/skills', name: 'creative-only', opaqueId: 'local-creative' })
 
   // (1) An identity-shaped entry is known by NAME, exactly like the string form.
-  expect(partitionUnresolvedSkills([creativeIdentity], { roots, complete: true, knownSupplemental }))
+  expect(await partitionUnresolvedSkills([creativeIdentity], { roots, complete: true, knownSupplemental }))
     .toEqual({ skipped: [{ name: 'creative-only', reason: NOT_APPLICABLE_IN_PRESET }], unknown: [] })
   // Both shapes in one draft: the skips follow draft order and duplicates.
-  expect(partitionUnresolvedSkills(['creative-only', creativeIdentity, foreign, 'nowhere'], { roots, complete: true, knownSupplemental }))
+  expect(await partitionUnresolvedSkills(['creative-only', creativeIdentity, foreign, 'nowhere'], { roots, complete: true, knownSupplemental }))
     .toEqual({
       skipped: [
         { name: 'creative-only', reason: NOT_APPLICABLE_IN_PRESET },
@@ -881,29 +883,29 @@ test('preset applicability partition: identity-shaped supplemental entries skip 
     })
   // Precedence is pinned: a name resolvable in a profile inventory is the
   // KNOWN-but-inapplicable class, so the preset reason wins over the path one.
-  expect(partitionUnresolvedSkills([{ ...foreign, name: 'creative-only' }], { roots, complete: true, knownSupplemental }))
+  expect(await partitionUnresolvedSkills([{ ...foreign, name: 'creative-only' }], { roots, complete: true, knownSupplemental }))
     .toEqual({ skipped: [{ name: 'creative-only', reason: NOT_APPLICABLE_IN_PRESET }], unknown: [] })
 
   // (2) A root that cannot be canonicalized proves NOTHING: its lexical key
   // necessarily differs from every absolute current root, so it must never read
   // as "another workspace" — the reference stays a hard failure.
-  const relativeKey = canonicalPathKey('relative-unresolved-root', 'darwin')
+  const relativeKey = await canonicalPathKey('relative-unresolved-root', 'darwin')
   expect(relativeKey).toBe('relative-unresolved-root')
   expect(rootKeys.has(relativeKey)).toBe(false)
   for (const [index, relativeRoot] of ['relative-unresolved-root', '.', '..', 'sibling/.dsh/skills', './checks/.dsh/skills'].entries()) {
     const malformed = createSkillIdentity({ scope: 'project', root: relativeRoot, name: `ghost-${index}`, opaqueId: `ghost-${index}` })
-    expect(isForeignProjectIdentity(malformed, rootKeys)).toBe(false)
-    expect(partitionUnresolvedSkills([malformed], { roots, complete: true }))
+    expect(await isForeignProjectIdentity(malformed, rootKeys)).toBe(false)
+    expect(await partitionUnresolvedSkills([malformed], { roots, complete: true }))
       .toEqual({ skipped: [], unknown: [`ghost-${index}`] })
   }
   // Absolute roots keep the established classification: a genuinely foreign
   // root skips, while a root that IS this workspace's project root stays a
   // missing LOCAL identity.
-  expect(isForeignProjectIdentity(foreign, rootKeys)).toBe(true)
-  expect(partitionUnresolvedSkills([foreign], { roots, complete: true }).skipped)
+  expect(await isForeignProjectIdentity(foreign, rootKeys)).toBe(true)
+  expect((await partitionUnresolvedSkills([foreign], { roots, complete: true })).skipped)
     .toEqual([{ name: 'travel', reason: NOT_APPLICABLE_IN_WORKSPACE }])
   const localMissing = { scope: 'project', root: '/ws-b/.dsh/skills', name: 'deleted', opaqueId: 'deleted' }
-  expect(partitionUnresolvedSkills([localMissing], { roots, complete: true }))
+  expect(await partitionUnresolvedSkills([localMissing], { roots, complete: true }))
     .toEqual({ skipped: [], unknown: ['deleted'] })
 })
 
@@ -925,7 +927,7 @@ test('preset applicability: identity-shaped Creative entries skip with the prese
       supplementalSkillDirs: [supplemental],
       agentsHome: host.agentsHome,
       sessionId: 'sess-creative',
-      config: { baselineScopes: ['weir-builtin', 'custom'] },
+      config: { readPresetId: 'weir-creative', baselineScopes: ['weir-builtin', 'custom'] },
     })
     const creativeIdentity = identityOf(await creative.call('list'), 'creative-only', 'custom')
     expect(creativeIdentity === null).toBe(false)
@@ -966,12 +968,13 @@ test('preset applicability: identity-shaped Creative entries skip with the prese
 
     // The unchanged reference resolves in the creative session it belongs to —
     // lossless because nothing was rewritten for applicability.
-    const inCreative = await creative.call(`apply ${JSON.stringify({ requestId: 'supp-4', expectedRevision: 0, skills: [creativeIdentity], mcpServers: [] })}`)
+    const inCreative = await creative.call(`apply ${JSON.stringify({ requestId: 'supp-4', expectedRevision: 0, skills: [creativeIdentity], mcpServers: [], presetId: 'weir' })}`)
     expect(inCreative.status).toBe('applied')
     expect(inCreative.skipped).toBeUndefined()
     // The apply RESPONSE reports identities (the engine's effective set); the
     // receipt reports names.
     expect(inCreative.effective.skills.map(skill => skill.name)).toEqual(['creative-only'])
+    expect(creative.selected).toEqual([['sess-creative', 'weir-creative']])
   } finally {
     host.restore()
   }
@@ -1030,15 +1033,15 @@ test('preset applicability: an OS-invalid absolute root has no canonical key and
   const roots = [
     { key: 'project-dsh', root: { path: '/ws-b/.dsh/skills', source: 'project-dsh', scope: 'project', rank: 100, projectRoot: '/ws-b' }, complete: true, stale: false, candidates: [] },
   ]
-  const rootKeys = workspaceProjectSkillRoots(roots, { platform: 'darwin' })
+  const rootKeys = await workspaceProjectSkillRoots(roots, { platform: 'darwin' })
 
   // The OS refuses these paths outright (NUL byte): no realpath and no lexical
   // stand-in key. An unprovable root stays a hard failure, never a skip.
   for (const [index, invalidRoot] of ['/bad\0root', '/bad\0root/.dsh/skills'].entries()) {
-    expect(canonicalPathKey(invalidRoot, 'darwin')).toBeNull()
+    expect(await canonicalPathKey(invalidRoot, 'darwin')).toBeNull()
     const identity = createSkillIdentity({ scope: 'project', root: invalidRoot, name: `ghost-${index}`, opaqueId: `ghost-${index}` })
-    expect(isForeignProjectIdentity(identity, rootKeys, { platform: 'darwin' })).toBe(false)
-    expect(partitionUnresolvedSkills([identity], { roots, complete: true, platform: 'darwin' }))
+    expect(await isForeignProjectIdentity(identity, rootKeys, { platform: 'darwin' })).toBe(false)
+    expect(await partitionUnresolvedSkills([identity], { roots, complete: true, platform: 'darwin' }))
       .toEqual({ skipped: [], unknown: [`ghost-${index}`] })
   }
 
@@ -1046,11 +1049,11 @@ test('preset applicability: an OS-invalid absolute root has no canonical key and
   // EXISTING ancestor (including the macOS /var → /private/var alias), so the
   // narrow rejection above did not break the legitimate reconstruction.
   const absent = join(tmpdir(), `weir-absent-root-${process.pid}`, '.dsh', 'skills')
-  expect(canonicalPathKey(absent, 'darwin'))
-    .toBe(`${canonicalPathKey(tmpdir(), 'darwin')}/weir-absent-root-${process.pid}/.dsh/skills`)
+  expect(await canonicalPathKey(absent, 'darwin'))
+    .toBe(`${await canonicalPathKey(tmpdir(), 'darwin')}/weir-absent-root-${process.pid}/.dsh/skills`)
   // … and an absent absolute root OUTSIDE this workspace is still proven
   // foreign: only the unprovable case is refused, never the legitimate skip.
-  expect(partitionUnresolvedSkills([createSkillIdentity({ scope: 'project', root: absent, name: 'travel', opaqueId: 'absent-foreign' })],
+  expect(await partitionUnresolvedSkills([createSkillIdentity({ scope: 'project', root: absent, name: 'travel', opaqueId: 'absent-foreign' })],
     { roots, complete: true, platform: 'darwin' }))
     .toEqual({ skipped: [{ name: 'travel', reason: NOT_APPLICABLE_IN_WORKSPACE }], unknown: [] })
 })
@@ -1150,7 +1153,9 @@ test('resume incarnation: a depth-0 fork blocked by a failed capture never falls
     // every listener must return undefined.
     const dispatch = payload => { for (const listener of listeners.get('agent/created') ?? []) expect(listener(payload)).toBeUndefined() }
 
-    dispatch({ agent: { session: forkAgent.session } })
+    dispatch({ agent: forkAgent })
+    expect(face.lifecycle.snapshotFor(forkId, forkAgent)).toBeNull()
+    await face.lifecycle.ready(forkId)
     expect(face.lifecycle.peek(forkId)?.state).toBe('blocked')
     // Creation wrote nothing: no empty inheritance, no initialized baseline.
     expect((await store.read({ kind: 'selection', sessionId: forkId })).kind).toBe('absent')
@@ -1176,8 +1181,8 @@ test('resume incarnation: a depth-0 fork blocked by a failed capture never falls
 
     // An explicit accepted Apply (the manager's recovery gesture) heals it: the
     // accepted snapshot replaces the blocked marker and the view resolves again.
-    const seedAgent = { id: 'sess-seed', session: { id: 'sess-seed', header: { cwd: root } } }
-    const alphaIdentity = JSON.parse((await command.handler({ agent: seedAgent, rawInput: 'list' })).text).skills.find(row => row.name === 'alpha').identity
+    expect(blockedPayload.selectionError.hint).toContain('Apply')
+    const alphaIdentity = blockedPayload.skills.find(row => row.name === 'alpha').identity
     const healed = JSON.parse((await command.handler({
       agent: forkAgent,
       rawInput: `apply ${JSON.stringify({ requestId: 'fork-heal', expectedRevision: 0, skills: [alphaIdentity], mcpServers: [] })}`,
@@ -1194,8 +1199,10 @@ test('resume incarnation: a depth-0 fork blocked by a failed capture never falls
     // still persists no empty inheritance.
     const cleanId = 'sess-fork-clean'
     const cleanAgent = { id: cleanId, session: { id: cleanId, header: { cwd: root, delegationDepth: 0, parentSession: 'sess-parent-clean' } } }
-    dispatch({ agent: { session: cleanAgent.session } })
+    dispatch({ agent: cleanAgent })
     expect(face.lifecycle.peek(cleanId)).toBeNull()
+    await face.lifecycle.ready(cleanId)
+    expect(face.lifecycle.snapshotFor(cleanId, cleanAgent)?.state).toBe('ready')
     const cleanPayload = JSON.parse((await command.handler({ agent: cleanAgent, rawInput: 'list' })).text)
     expect(cleanPayload.selectionError).toBeUndefined()
     expect(cleanPayload.skills.filter(row => row.selected === true).length > 0).toBe(true)

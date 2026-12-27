@@ -195,7 +195,8 @@ test('gate: a cold fork admits exactly the inherited managed set (no accepted re
   const root = mkdtempSync(join(tmpdir(), 'weir-gate-fork-'))
   const store = openCapabilityStore({ root, platform: 'darwin' })
   await store.commit({ kind: 'selection', sessionId: 'fork-source' }, 0, () => ({ skills: [], mcpServers: ['docs'] }))
-  createLifecycleSnapshots({ root, platform: 'darwin' }).agentCreated({
+  const writer = createLifecycleSnapshots({ root, platform: 'darwin' })
+  writer.agentCreated({
     agent: { session: { id: 'fork-cold', header: { delegationDepth: 0, parentSession: 'fork-source' } } },
   })
   const cold = createLifecycleSnapshots({ root, platform: 'darwin' })
@@ -203,6 +204,9 @@ test('gate: a cold fork admits exactly the inherited managed set (no accepted re
     registry: registryWith({ docs: { identity: 'docs', generation: 1 }, web: { identity: 'web', generation: 1 } }),
     lifecycle: cold,
   })
+  expect(gate.enabledFor(agentOf('fork-cold'), 'docs')).toBe(false)
+  await writer.prepare('fork-cold')
+  await cold.prepare('fork-cold')
   expect(gate.enabledFor(agentOf('fork-cold'), 'docs')).toBe(true)
   expect(await gate.admit(agentOf('fork-cold'), 'docs', 1)).toBe(true)
   // Nothing was inherited beyond the source's accepted set.
@@ -224,18 +228,14 @@ test('gate: a fork of an inherited source still admits the same set (consecutive
     registry: registryWith({ docs: { identity: 'docs', generation: 1 }, web: { identity: 'web', generation: 1 } }),
     lifecycle: cold,
   })
+  expect(gate.enabledFor(agentOf('fork-2'), 'docs')).toBe(false)
+  await writer.prepare('fork-2')
+  await cold.prepare('fork-2')
   expect(gate.enabledFor(agentOf('fork-2'), 'docs')).toBe(true)
   expect(gate.enabledFor(agentOf('fork-2'), 'web')).toBe(true)
 })
 
-// --- Capability gate re-review (d4ce98a follow-up) ---------------------------
-// A memory-BLOCKED depth-0 fork is a definitive fail-closed verdict, never the
-// creation race: it must not borrow the ready parent's managed-MCP visibility.
-// The creation-race fallback itself stays: an ABSENT own snapshot (the capture
-// listener has not run yet) may use the parent's accepted set for VISIBILITY,
-// while admission still refuses a session with no initialized snapshot.
-
-test('gate: a BLOCKED depth-0 fork never borrows the ready parent; an ABSENT own snapshot keeps the creation-race fallback', async () => {
+test('gate: neither a blocked nor a pending fork borrows a ready parent', async () => {
   const registry = registryWith({ docs: { identity: 'docs', generation: 1 } })
   const parent = { state: 'ready', mcpServers: ['docs'] }
   const blockedAgent = { session: { id: 'fork-blocked', header: { delegationDepth: 0, parentSession: 'parent' } } }
@@ -251,10 +251,7 @@ test('gate: a BLOCKED depth-0 fork never borrows the ready parent; an ABSENT own
   // set — neither visibility nor admission may leak through the fallback.
   expect(gate.enabledFor(blockedAgent, 'docs')).toBe(false)
   expect(await gate.admit(blockedAgent, 'docs', 1)).toBe(false)
-  // Control: the OWN snapshot is simply absent (the creation-time capture
-  // listener races creation), so the parent's set stands in for visibility —
-  // admission still refuses a session with no initialized snapshot.
-  expect(gate.enabledFor(racingAgent, 'docs')).toBe(true)
+  expect(gate.enabledFor(racingAgent, 'docs')).toBe(false)
   expect(await gate.admit(racingAgent, 'docs', 1)).toBe(false)
   // A BLOCKED parent grants nothing either.
   const blockedParent = createMcpGate({
@@ -264,7 +261,7 @@ test('gate: a BLOCKED depth-0 fork never borrows the ready parent; an ABSENT own
   expect(blockedParent.enabledFor(racingAgent, 'docs')).toBe(false)
 })
 
-test('gate + facade: a BLOCKED fork omits MCP instructions while a creation-race child still sees the parent set', async () => {
+test('gate + facade: a BLOCKED fork omits MCP instructions as does a pending fork', async () => {
   // Real lifecycle store (the blackboard re-review probe): the BLOCKED marker
   // and the ready parent coexist in memory, which is exactly the state the
   // review reproduced. The facade's per-prompt section is the instruction-facing
@@ -290,11 +287,10 @@ test('gate + facade: a BLOCKED fork omits MCP instructions while a creation-race
   expect(await gate.admit(blocked, 'docs', 1)).toBe(false)
   expect(await section.render(blocked)).toBe('')
 
-  // The creation race is the ONLY case the parent fallback serves.
   expect(lifecycle.snapshotFor('fork-racing')).toBeNull()
-  expect(gate.enabledFor(racing, 'docs')).toBe(true)
+  expect(gate.enabledFor(racing, 'docs')).toBe(false)
   expect(await gate.admit(racing, 'docs', 1)).toBe(false)
-  expect(await section.render(racing)).toBe('DOCS INSTRUCTIONS')
+  expect(await section.render(racing)).toBe('')
 })
 
 test('facade: live registration sync follows Host registration and Host removal precedes generation cleanup', () => {
@@ -401,4 +397,15 @@ test('facade: failed Host removal retains owner cleanup for a safe retry', () =>
   dispose()
   expect(hostAttempts).toBe(2)
   expect(ownerCleanups).toBe(1)
+})
+
+test('a Classic registry lookup in flight cannot authorize after revocation', async () => {
+  const lifecycle = createLifecycleSnapshots({ platform: 'darwin' })
+  lifecycle.publish('session', { revision: 1, mcpServers: ['docs'] })
+  const read = Promise.withResolvers()
+  const gate = createMcpGate({ registry: { read: () => read.promise }, lifecycle })
+  const pending = gate.admit(agentOf('session'), 'docs', 1)
+  lifecycle.publish('session', { revision: 2, mcpServers: [] })
+  read.resolve({ kind: 'ok', servers: { docs: { generation: 1 } } })
+  expect(await pending).toBe(false)
 })

@@ -24,8 +24,8 @@
 // checkout, win32 case folding) is NOT misread as another workspace. A local
 // identity whose root IS one of this workspace's project roots but which the
 // inventory did not resolve stays a hard failure: it is missing, not external.
-import { realpathSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, sep } from 'node:path'
+import { skillSource } from './skill-source-probe.js'
+import { isAbsolute, join, sep } from 'node:path'
 
 /** Reason reported for a project identity proven to belong to another workspace. */
 export const NOT_APPLICABLE_IN_WORKSPACE = 'not applicable in this workspace'
@@ -47,31 +47,14 @@ const PROJECT_SKILL_SUFFIXES = Object.freeze(['.dsh/skills', '.agents/skills'])
  * modules never depend on the worktree feature's internals.)
  * @param {unknown} path
  * @param {string} [platform]
- * @returns {string | null} canonical key, or null when the path cannot be resolved safely
+ * @returns {Promise<string | null>} canonical key, or null when the path cannot be resolved safely
  */
-export function canonicalPathKey(path, platform = process.platform) {
-  const lexical = String(path)
-  let real = lexical
-  const missing = error => error?.code === 'ENOENT' || error?.code === 'ENOTDIR'
-  try {
-    real = realpathSync.native(lexical)
-  } catch (error) {
-    // Only a genuinely absent path may be reconstructed through its deepest
-    // existing ancestor. EINVAL/EACCES/ELOOP/etc. prove nothing and must not
-    // become a lexical key that could authorize a cross-workspace skip.
-    if (!missing(error)) return null
-    let parent = dirname(lexical)
-    const tail = [basename(lexical)]
-    while (parent !== dirname(parent)) {
-      try {
-        real = join(realpathSync.native(parent), ...tail.reverse())
-        break
-      } catch (ancestorError) {
-        if (!missing(ancestorError)) return null
-        tail.push(basename(parent))
-        parent = dirname(parent)
-      }
-    }
+export async function canonicalPathKey(path, platform = process.platform, options = {}) {
+  if (typeof path !== 'string' || !path || path.includes('\0')) return null
+  let real = path
+  if (isAbsolute(path)) {
+    try { real = await skillSource({ op: 'alias', root: path }, options) }
+    catch { return null }
   }
   const slashed = real.split(sep).join('/').replace(/\/+$/, '')
   return platform === 'win32' ? slashed.toLowerCase() : slashed
@@ -82,10 +65,10 @@ export function canonicalPathKey(path, platform = process.platform) {
  * Empty means "this inventory proves nothing about the current workspace";
  * callers must treat that as NO skip authorization, never as a foreign verdict.
  * @param {unknown} roots inventory root observations (`inventoryResult.roots`)
- * @param {{ platform?: string }} [options]
- * @returns {Set<string>}
+ * @param {{ until?: number, signal?: AbortSignal, platform?: string }} [options]
+ * @returns {Promise<Set<string>>}
  */
-export function workspaceProjectSkillRoots(roots, options = {}) {
+export async function workspaceProjectSkillRoots(roots, options = {}) {
   const platform = options.platform ?? process.platform
   const keys = new Set()
   for (const observation of Array.isArray(roots) ? roots : []) {
@@ -93,11 +76,13 @@ export function workspaceProjectSkillRoots(roots, options = {}) {
       observation && typeof observation === 'object' ? (/** @type {any} */ (observation).root ?? observation) : undefined)
     if (!root || root.scope !== 'project') continue
     if (typeof root.projectRoot === 'string' && root.projectRoot.length > 0) {
-      const projectRoot = canonicalPathKey(root.projectRoot, platform)
-      if (projectRoot !== null) {
+      const projectRoot = await canonicalPathKey(root.projectRoot, platform, options)
+      if (projectRoot === null) return new Set()
+      {
         for (const suffix of PROJECT_SKILL_SUFFIXES) {
-          const key = canonicalPathKey(join(projectRoot, suffix), platform)
-          if (key !== null) keys.add(key)
+          const key = await canonicalPathKey(join(projectRoot, suffix), platform, options)
+          if (key === null) return new Set()
+          keys.add(key)
         }
       }
     }
@@ -105,8 +90,9 @@ export function workspaceProjectSkillRoots(roots, options = {}) {
     // project Skill root keeps ITS OWN identity), so it names this workspace
     // too: a broken local Skill must fail as missing, never read as external.
     if (typeof root.path === 'string' && root.path.length > 0) {
-      const key = canonicalPathKey(root.path, platform)
-      if (key !== null) keys.add(key)
+      const key = await canonicalPathKey(root.path, platform, options)
+      if (key === null) return new Set()
+      keys.add(key)
     }
   }
   return keys
@@ -121,15 +107,15 @@ export function workspaceProjectSkillRoots(roots, options = {}) {
  * canonicalized through their deepest existing ancestor, so a directory the
  * upgrade itself removed still matches the stored identity root.
  * @param {unknown} dirs candidate host roots (non-strings are ignored)
- * @param {{ platform?: string }} [options]
- * @returns {Set<string>}
+ * @param {{ until?: number, signal?: AbortSignal, platform?: string }} [options]
+ * @returns {Promise<Set<string>>}
  */
-export function hostBundleSkillRoots(dirs, options = {}) {
+export async function hostBundleSkillRoots(dirs, options = {}) {
   const platform = options.platform ?? process.platform
   const keys = new Set()
   for (const dir of Array.isArray(dirs) ? dirs : []) {
     if (typeof dir !== 'string' || dir.length === 0 || !isAbsolute(dir)) continue
-    const key = canonicalPathKey(dir, platform)
+    const key = await canonicalPathKey(dir, platform, options)
     if (key !== null) keys.add(key)
   }
   return keys
@@ -141,14 +127,14 @@ export function hostBundleSkillRoots(dirs, options = {}) {
  * answers the path question.
  * @param {unknown} identity
  * @param {Set<string>} hostRoots
- * @param {{ platform?: string }} [options]
- * @returns {boolean}
+ * @param {{ until?: number, signal?: AbortSignal, platform?: string }} [options]
+ * @returns {Promise<boolean>}
  */
-export function isHostBundleIdentity(identity, hostRoots, options = {}) {
+export async function isHostBundleIdentity(identity, hostRoots, options = {}) {
   const value = /** @type {Record<string, unknown> | null} */ (
     identity && typeof identity === 'object' ? identity : null)
   if (!value || typeof value.root !== 'string' || value.root.length === 0 || !isAbsolute(value.root)) return false
-  const key = canonicalPathKey(value.root, options.platform ?? process.platform)
+  const key = await canonicalPathKey(value.root, options.platform ?? process.platform, options)
   return key !== null && hostRoots.has(key)
 }
 
@@ -158,15 +144,15 @@ export function isHostBundleIdentity(identity, hostRoots, options = {}) {
  * non-empty project root set) — this predicate only answers the path question.
  * @param {unknown} identity
  * @param {Set<string>} projectRoots
- * @param {{ platform?: string }} [options]
- * @returns {boolean}
+ * @param {{ until?: number, signal?: AbortSignal, platform?: string }} [options]
+ * @returns {Promise<boolean>}
  */
-export function isForeignProjectIdentity(identity, projectRoots, options = {}) {
+export async function isForeignProjectIdentity(identity, projectRoots, options = {}) {
   const value = /** @type {Record<string, unknown> | null} */ (
     identity && typeof identity === 'object' ? identity : null)
   if (!value || value.scope !== 'project') return false
   if (typeof value.root !== 'string' || value.root.length === 0 || !isAbsolute(value.root)) return false
-  const key = canonicalPathKey(value.root, options.platform ?? process.platform)
+  const key = await canonicalPathKey(value.root, options.platform ?? process.platform, options)
   return key !== null && !projectRoots.has(key)
 }
 
@@ -189,19 +175,20 @@ export function isForeignProjectIdentity(identity, projectRoots, options = {}) {
  * @param {{
  *   roots?: unknown,
  *   complete?: unknown,
- *   knownSupplemental?: (name: string) => boolean,
+ *   knownSupplemental?: (name: string) => boolean | Promise<boolean>,
  *   hostSkillRoots?: Set<string>,
- *   platform?: string,
+ *   until?: number, signal?: AbortSignal, platform?: string,
  * }} [options]
- * @returns {{ skipped: Array<{ name: string, reason: string }>, unknown: string[] }}
+ * @returns {Promise<{ skipped: Array<{ name: string, reason: string }>, unknown: string[] }>}
  */
-export function partitionUnresolvedSkills(entries, options = {}) {
+export async function partitionUnresolvedSkills(entries, options = {}) {
+  options = { until: performance.now() + 5000, ...options }
   const knownSupplemental = typeof options.knownSupplemental === 'function' ? options.knownSupplemental : () => false
   const hostRoots = options.hostSkillRoots instanceof Set ? options.hostSkillRoots : null
   // Evidence gate: an incomplete inventory, or a current workspace whose project
   // roots did not resolve, authorizes no cross-workspace skip at all.
   const projectRoots = options.complete === true
-    ? workspaceProjectSkillRoots(options.roots, options)
+    ? await workspaceProjectSkillRoots(options.roots, options)
     : new Set()
   const canProveForeign = projectRoots.size > 0
   // A retired host Skill is only provable against a COMPLETE inventory: an
@@ -212,7 +199,7 @@ export function partitionUnresolvedSkills(entries, options = {}) {
   const unknown = []
   for (const entry of Array.isArray(entries) ? entries : []) {
     if (typeof entry === 'string') {
-      if (knownSupplemental(entry)) skipped.push({ name: entry, reason: NOT_APPLICABLE_IN_PRESET })
+      if (await knownSupplemental(entry)) skipped.push({ name: entry, reason: NOT_APPLICABLE_IN_PRESET })
       else unknown.push(entry)
       continue
     }
@@ -223,15 +210,15 @@ export function partitionUnresolvedSkills(entries, options = {}) {
       continue
     }
     const name = typeof identity.name === 'string' && identity.name.length > 0 ? identity.name : String(entry)
-    if (knownSupplemental(name)) {
+    if (await knownSupplemental(name)) {
       skipped.push({ name, reason: NOT_APPLICABLE_IN_PRESET })
       continue
     }
-    if (canProveRetired && hostRoots !== null && isHostBundleIdentity(identity, hostRoots, options)) {
+    if (canProveRetired && hostRoots !== null && await isHostBundleIdentity(identity, hostRoots, options)) {
       skipped.push({ name, reason: NOT_PROVIDED_BY_HOST })
       continue
     }
-    if (canProveForeign && isForeignProjectIdentity(identity, projectRoots, options)) {
+    if (canProveForeign && await isForeignProjectIdentity(identity, projectRoots, options)) {
       skipped.push({ name, reason: NOT_APPLICABLE_IN_WORKSPACE })
       continue
     }

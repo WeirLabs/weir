@@ -14,6 +14,9 @@
 // agent incarnation, so a host restart loses them. Every spawn therefore also
 // mirrors a `delegate/spawn` fact to the workspace audit. Authorization and
 // composition replay use the host-owned receipt, not that editable mirror.
+import { replayAdmission } from './child-admission-replay.js'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { delegationSelectionFor } from '../capabilities/lifecycle-admission.js'
 import { AUDIT_TYPES, AUDIT_SUBTYPES } from '../shared/audit.js'
 import { childToolFilter } from '../shared/child-scope.js'
 import { invalidReference } from './timeline.js'
@@ -56,7 +59,9 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
 
 /**
  * @typedef {object} SpawnComposition
- * @property {string} [childId]
+ * @property {string} childId
+ * @property {{tree: string, tasks: string[]}} [timeline]
+ * @property {(agent: any) => void} [authorizeStart]
  * @property {string} [lane] - one of 'one-shot' | 'continuable' | 'supervised'
  * @property {string} [label]
  * @property {string} persona - full persona text applied as the child's prefix section
@@ -65,6 +70,7 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
  * @property {boolean} [readOnly]
  * @property {{ kind: 'agent' | 'category', name: string }} [target] - stable profile target, not a display label
  * @property {Parameters<typeof attachReadOnlyBashGuard>[1]} [shellGuard] - launch ceiling; only the platform lists go to the private receipt
+ * @property {import('../worktree/guard.js').LaneGuardSpec} [laneGuard] - live guard only; never serialized
  * @property {{ laneId: string, readOnly: boolean, lanePath: string, scope: string[] | null }} [worktree]
  */
 
@@ -78,82 +84,149 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
  * @param {(fact: { session?: object | null, childId: string, lane?: string }) => void} [deps.onSpawn] - live spawn-fact sink (supervision catalog cross-check)
  * @param {(childId: string) => string | Promise<string> | undefined} [deps.readTasteSlice] - device-local cold replay reader
  * @param {ReturnType<typeof import('./settings-overlay.js').createSettingsOverlay>['robashNow']} [deps.robash]
- * @param {() => Pick<ReturnType<typeof import('../worktree/lanes.js').createLaneService>, 'guardSpecOf' | 'claimChildBinding' | 'writerBindingOf'> | undefined} [deps.lanes]
- * @param {ReturnType<typeof import('./child-replay-store.js').createChildReplayStore>} [deps.replayStore]
+ * @param {() => (Pick<ReturnType<typeof import('../worktree/lanes.js').createLaneService>, 'guardSpecOf' | 'writerBindingOf'> & { claimChildBinding(session: any, guard: any, childId: string, ownerId: string, attempt: { parent: any, signal: AbortSignal, isCurrent(): boolean }): Promise<boolean> }) | undefined} [deps.lanes]
+ * @param {ReturnType<typeof import('./child-replay-io.js').createChildReplayIO>} deps.replayIO
  * @param {(agent: any) => string | undefined} [deps.presetOf] - host-recorded composition when the header is untagged
  * @param {Record<string, any>} [deps.agents] - configured agent registry
  * @param {Record<string, any>} [deps.categories] - configured category registry
  * @param {string} [deps.shellName] - supported platform shell
  * @param {(parentId: string, message: string) => void} [deps.notifyRefusal] - report to the parent when DSH masks the creation error
- * @returns {{ beginSpawn: (composition: SpawnComposition & { session?: { id?: string, header?: { cwd?: string } } | null }) => { outcome: () => { ok: boolean, error?: Error }, forget: () => void }, dispose: () => void }}
+ * @param {Function} deps.checkOwner
+ * @param {{agents: Record<string, any>, categories: Record<string, any>, shellName: string}} [deps.policy]
+ * @param {Function} [deps.authorizeReplay]
  */
-export function createChildComposition({ ctx, audit, logger, restrictableNames, onSpawn, readTasteSlice, robash, lanes, replayStore, presetOf, notifyRefusal, authorizeReplay, agents = CURATED_AGENTS, categories = DEFAULT_CATEGORIES, shellName = readOnlyShellName(process.platform) }) {
-  /** @type {Map<string, SpawnComposition & { session: object | null, applied: boolean, error?: Error }>} */
+export function createChildComposition({ ctx, audit, restrictableNames, onSpawn, readTasteSlice, robash, lanes, replayIO, checkOwner, presetOf, notifyRefusal, authorizeReplay, agents = CURATED_AGENTS, categories = DEFAULT_CATEGORIES, shellName = readOnlyShellName(process.platform), policy = { agents, categories, shellName } }) {
+  /** @type {Map<string, SpawnComposition & { parent: any, session: any, agent?: any, check: Function, publish: Function, role: string, applied: boolean, error?: Error }>} */
   const pending = new Map()
+  const launching = new AsyncLocalStorage()
+  // Only successfully admitted, returned handles can be an escalation source.
+  const launches = new WeakMap()
+  // A registered agent may still be in an earlier creation listener. Bind
+  // later live contacts to the restrictions actually installed on this object.
+  const applied = new WeakMap()
   let disposed = false
   const retired = new WeakSet()
   const attachShell = (agent, lists) => attachReadOnlyBashGuard(agent, lists, () => !disposed && !retired.has(agent))
 
   /**
-   * Reserve one composition and write its cold-safe spawn fact. Called
-   * synchronously BEFORE startActivation: the child's creation window runs
-   * inside that call, so the entry is always present when the listener fires.
-   * @param {SpawnComposition & { session?: { id?: string, header?: { cwd?: string } } | null }} composition
+   * Only a confirmed private record can enter the synchronous creation window.
+   * @param {SpawnComposition & { parent: any, signal?: AbortSignal, until?: number, check: Function, previousChildId?: string, previousRun?: object }} composition
    */
-  function beginSpawn(composition) {
+  async function beginSpawn(composition) {
+    const { parent, signal, childId } = composition
+    const session = parent.session, cwd = session.header.cwd, parentId = session.id
+    const until = composition.until ?? performance.now() + 5000
+    const owner = delegationSelectionFor(ctx, parent)
+    const previous = composition.previousChildId
+    const prior = launches.get(composition.previousRun)
+    const check = () => {
+      signal?.throwIfAborted()
+      composition.check()
+      checkOwner(parent)
+      if (previous && (!prior || prior.parent !== parent || prior.session !== session || prior.cwd !== cwd ||
+          prior.lifecycle !== owner.lifecycle || prior.provider !== owner.provider || prior.candidate.sessionId !== previous ||
+          !validReceipt(prior.receipt, previous, parentId, policy) || prior.role !== JSON.stringify(prior.receipt) ||
+          receipt.target?.kind !== 'category' || receipt.target.name !== 'deep-plus' || receipt.readOnly || receipt.lane !== 'one-shot')) {
+        throw new Error('delegate: invalid escalation source')
+      }
+      if (performance.now() >= until || disposed || retired.has(parent) || parent.session !== session || session.id !== parentId || session.header.cwd !== cwd) {
+        throw new Error('delegate: receipt owner unavailable')
+      }
+      if (!validReceipt(receipt, childId, parentId, policy)) throw new Error('delegate: invalid child receipt')
+      return true
+    }
     const shell = composition.toolFilter?.allow?.find(name => name === 'bash' || name === 'pwsh')
     if (composition.readOnly && shell && !composition.shellGuard?.[shell]) {
       throw new Error('delegate: missing read-only shell guard')
     }
     const entry = {
-      session: composition.session ?? null,
+      session, parent, check,
       childId: composition.childId,
       lane: composition.lane ?? 'one-shot',
       label: composition.label ?? '',
       persona: withTasteSlice(composition.persona ?? '', composition.tasteSlice),
       toolFilter: composition.toolFilter,
       shellGuard: composition.shellGuard,
+      laneGuard: composition.laneGuard,
       authorizeStart: composition.authorizeStart,
       applied: false,
       error: undefined,
     }
-    pending.set(entry.childId, entry)
     // Audit mirrors the fact to <cwd>/.weir/audit.jsonl (cold-safe replay) and
     // emits it in-process. Never throws.
     const fact = {
       childId: entry.childId,
       lane: entry.lane,
       label: entry.label,
-      persona: composition.persona ?? '',
       // The private snapshot is durable before this fact is written. Only its ID
       // is mirrored into the workspace audit channel, never its taste prose.
       ...(composition.tasteSlice ? { tasteSliceId: entry.childId } : {}),
-      ...(entry.toolFilter ? { toolFilter: entry.toolFilter } : {}),
       ...(composition.readOnly !== undefined ? { readOnly: composition.readOnly } : {}),
       ...(composition.worktree ? { worktree: { laneId: composition.worktree.laneId, readOnly: composition.worktree.readOnly } } : {}),
     }
-    try {
-      replayStore?.save(entry.childId, entry.session?.header?.cwd, {
-        // Never put commands in the workspace audit. Only the original
-        // platform's tables can bound a restored shell; no live references.
-        ...(composition.readOnly && shell ? { shellCeiling: entry.shellGuard[shell] } : {}),
-        ...(composition.timeline ? { timeline: composition.timeline } : {}),
-        ...fact, version: 1, parentId: entry.session?.id, target: composition.target, worktree: composition.worktree ?? null,
-      })
-    } catch (error) {
-      // The pending in-process composition still controls fresh startup. A
-      // child without a usable receipt will fail closed on cold resume.
-      logger?.warn?.('weir-delegate: could not persist child permissions')
+    const receipt = {
+      ...(composition.readOnly && shell ? { shellCeiling: entry.shellGuard[shell] } : {}),
+      ...(composition.timeline ? { timeline: composition.timeline } : {}),
+      ...fact, version: 1, parentId, target: composition.target, worktree: composition.worktree ?? null,
+      persona: composition.persona, toolFilter: entry.toolFilter,
     }
-    audit(entry.session, SPAWN_FACT_TYPE, fact)
-    // Live consumers (the supervision catalog cross-check) see the same fact
-    // without re-reading the file.
-    try {
-      onSpawn?.({ session: entry.session, childId: entry.childId, lane: entry.lane })
-    } catch {
-      // a live sink failure must never break the spawn
+    check()
+    const options = { signal, isCurrent: check, get timeoutMs() { return Math.max(1, Math.floor(until - performance.now())) } }
+    if (previous) {
+      const source = await replayIO.read(previous, cwd, options)
+      check()
+      const old = source.value
+      if (source.ok !== true || JSON.stringify(old) !== prior.role || !validReceipt(old, previous, parentId, policy) || old.lane !== 'one-shot' || old.readOnly ||
+          old.target.kind !== 'category' || old.target.name !== 'deep' ||
+          JSON.stringify(old.timeline) !== JSON.stringify(receipt.timeline) ||
+          JSON.stringify(old.worktree) !== JSON.stringify(receipt.worktree)) throw new Error('delegate: invalid escalation receipt')
     }
+    const attempt = await owner.prepareInherited(childId, { signal, until,
+      ...(previous ? { previousChildId: previous, expectedPrevious: prior.candidate } : {}) }, check)
+    check()
+    const saved = await replayIO.save(childId, cwd, receipt, options)
+    check()
+    if (saved.ok !== true || !validReceipt(saved.value, childId, parentId, policy) ||
+        JSON.stringify(saved.value) !== JSON.stringify(receipt) || pending.has(childId)) {
+      throw new Error('delegate: private child receipt not confirmed; delegate afresh')
+    }
+    if (previous) {
+      const original = await replayIO.read(previous, cwd, options)
+      check()
+      if (!original.ok || JSON.stringify(original.value) !== prior.role) throw new Error('delegate: changed escalation receipt')
+    }
+    // Independent units: the receipt write may have waited behind another
+    // launch. Re-read both inheritance bounds, never assume atomicity.
+    await attempt.confirm()
+    check()
+    entry.toolFilter = saved.value.toolFilter
+    entry.role = JSON.stringify(saved.value)
+    const confirmed = candidate => check() && pending.get(childId) === entry && candidate === attempt.candidate &&
+      candidate.sessionId === childId && candidate.parent.sessionId === parentId && candidate.parent.revision === owner.snapshot.revision &&
+      candidate.revision === 1 && Boolean(candidate.digest) && candidate.previous?.sessionId === previous &&
+      (!previous || candidate.previous.revision === prior.candidate.revision && candidate.previous.digest === prior.candidate.digest) &&
+      JSON.stringify(receipt) === entry.role && JSON.stringify(saved.value) === entry.role
+    let published = false
+    entry.publish = () => {
+      if (published || !entry.applied || pending.get(childId) !== entry) return
+      published = true
+      audit(entry.session, SPAWN_FACT_TYPE, fact)
+      try { onSpawn?.({ session: entry.session, childId, lane: entry.lane }) } catch { /* observational */ }
+    }
+    pending.set(childId, entry)
     return {
+      async activate(start) {
+        const window = { entry }
+        try {
+          const handle = await attempt.activate(attempt.candidate, confirmed, () => launching.run(window, start))
+          entry.publish()
+          if (handle && entry.applied && handle.id === childId && receipt.target?.name === 'deep') {
+            launches.set(handle, { parent, session, cwd, lifecycle: owner.lifecycle, provider: owner.provider,
+              receipt: saved.value, role: entry.role, candidate: attempt.candidate })
+          }
+          return handle
+        } finally { window.entry = undefined }
+      },
       outcome: () => (entry.applied
         ? { ok: true }
         : {
@@ -228,22 +301,35 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
     return undefined
   }
 
-  /** Restore before the serial creation announcement can admit input. */
-  function replay(agent, header) {
+  const admission = replayAdmission({ ctx, lanes, checkOwner, retired, readTasteSlice,
+    valid: (record, id, owner) => !disposed && validReceipt(record, id, owner, policy) })
+
+  // No creation-time cold fallback. The host has already touched history here.
+  function replay(agent, header, signal) {
     const preset = header.agentPreset ?? presetOf?.(agent)
     if (preset !== undefined && preset !== 'weir' && preset !== 'weir-creative') return
-    const knownWeir = preset === 'weir' || preset === 'weir-creative'
+    const parent = ctx.get('agents')?.get(header.parentSession)
+    const { cwd, parentSession } = header
+    const attempt = admission.attempt()
     try {
-      const receipt = replayStore?.read(agent.id, header.cwd)
-      if (!knownWeir && receipt === undefined) return
-      if (!validReceipt(receipt, agent.id, header.parentSession, { agents, categories, shellName })) {
-        throw new Error('trusted evidence does not establish the original role and lane restrictions')
+      const current = () => {
+        signal?.throwIfAborted()
+        checkOwner(parent)
+        if (disposed || retired.has(agent) || retired.has(parent) || ctx.get('agents').get(agent.id) !== agent ||
+            agent.session.header !== header || header.cwd !== cwd || header.parentSession !== parentSession) throw new Error('stale replay')
+        return true
       }
-      // A receipt limits a replay, but cannot establish a live execution epoch.
+      if (!attempt) throw new Error('No trusted evidence for this delivery')
+      attempt.accept(agent)
+      const receipt = attempt.receipt
       const authorize = () => {
-        if (!receipt.timeline) return
-        if (!authorizeReplay) throw new Error('Timeline execution cannot be confirmed')
-        authorizeReplay(agent, receipt)
+        current()
+        attempt.check()
+        if (!validReceipt(receipt, agent.id, parentSession, policy)) throw new Error('trusted evidence does not establish the original role and lane restrictions')
+        if (receipt.timeline) {
+          if (!authorizeReplay) throw new Error('Timeline execution cannot be confirmed')
+          authorizeReplay(agent, receipt)
+        }
       }
       authorize()
       const shellGranted = receipt.readOnly && receipt.toolFilter.allow.includes(shellName) &&
@@ -253,49 +339,10 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       const toolFilter = receipt.readOnly && !shellGranted
         ? { allow: receipt.toolFilter.allow.filter((name) => name !== 'bash' && name !== 'pwsh') }
         : receipt.toolFilter
-      // Keep the existing synchronous lane restriction window. Optional
-      // private text must never delay or substitute for this admission floor.
-      if (receipt.worktree || receipt.readOnly) apply(agent, { toolFilter })
-      const restoreComposition = () => {
-        if (!receipt.worktree && !receipt.readOnly) apply(agent, { toolFilter })
-        const persona = slice => {
-          authorize()
-          apply(agent, { persona: withTasteSlice(receipt.persona, slice) })
-        }
-        if (receipt.tasteSliceId !== agent.id) return persona('')
-        let slice
-        try { slice = readTasteSlice?.(agent.id) } catch { return persona('') }
-        return Promise.resolve(slice).then(persona, () => persona(''))
-      }
-      if (!receipt.worktree && !receipt.readOnly) {
-        // The receipt is not evidence of absence. In particular, supervised
-        // children can be either lane-bound or ordinary writers.
-        return Promise.resolve(lanes?.()?.writerBindingOf?.(agent.session, agent.id)).then((binding) => {
-          if (binding === 'bound') throw new Error('no-lane receipt conflicts with an authoritative lane binding')
-          if (binding !== 'unbound') throw new Error('could not verify the absence of an authoritative lane binding')
-          authorize()
-          return restoreComposition()
-        }).catch((error) => { throw refused(agent.id, header.parentSession, error) })
-      }
-      if (receipt.worktree) {
-        const { laneId, lanePath, readOnly, scope } = receipt.worktree
-        const service = lanes?.()
-        return Promise.resolve(service?.guardSpecOf(agent.session, laneId, {
-          readOnly, childId: agent.id, cwd: header.cwd,
-        })).then(async (spec) => {
-          if (!spec || spec.lanePath !== lanePath || spec.readOnly !== readOnly || JSON.stringify(spec.scope) !== JSON.stringify(scope)) {
-            throw new Error(`lane ${laneId}: no matching live guard spec for this child`)
-          }
-          authorize()
-          attachLaneGuard(agent, spec)
-          if (!readOnly && !await service.claimChildBinding(agent.session, spec, agent.id, header.parentSession)) {
-            throw new Error(`lane ${laneId}: the writer binding could not be claimed by this host`)
-          }
-          authorize()
-          return restoreComposition()
-        }).catch((error) => { throw refused(agent.id, header.parentSession, error) })
-      }
-      return restoreComposition()
+      if (attempt.spec) attachLaneGuard(agent, attempt.spec)
+      apply(agent, { toolFilter, persona: withTasteSlice(receipt.persona, attempt.slice) })
+      authorize()
+      applied.set(agent, { parent, session: agent.session, role: JSON.stringify(receipt) })
     } catch (error) {
       throw refused(agent.id, header.parentSession, error)
     }
@@ -323,31 +370,64 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
     const childId = agent.id
     const entry = pending.get(childId)
     if (entry) {
-      pending.delete(childId)
+      const window = launching.getStore()
+      if (window?.entry !== entry) throw new Error('delegate: stale child reservation')
+      window.entry = undefined
       try {
+        entry.check()
+        if (header.parentSession !== entry.session.id || header.delegationDepth !== 1 || payload.source === 'resume' || payload.source === 'compact') {
+          throw new Error('unexpected child owner or activation')
+        }
         if (entry.shellGuard) attachShell(agent, { ...entry.shellGuard, current: robash ?? entry.shellGuard.current })
+        if (entry.laneGuard) attachLaneGuard(agent, entry.laneGuard)
         apply(agent, entry)
         entry.authorizeStart?.(agent)
+        entry.check()
         entry.applied = true
+        applied.set(agent, { parent: entry.parent, session: agent.session, role: entry.role })
+        entry.agent = agent
       } catch (error) {
         entry.error = compositionError(childId, error)
         throw entry.error
       }
       return
     }
-    if (payload.source === 'resume' || payload.source === 'compact') return replay(agent, header)
+    if (payload.source === 'resume' || payload.source === 'compact') return replay(agent, header, payload.signal)
   }
 
+  // Inbox insertion is the first Host delivery fact, after all creation
+  // listeners but before turn/start. Some hosts only return a handle.
+  const offInput = ctx.on('agent/inbox/inserted', ({ agent }) => {
+    const entry = pending.get(agent?.id)
+    if (entry && entry.agent === agent) entry.publish()
+  })
   const offDisposed = ctx.on('agent/disposed', ({ agent }) => { if (agent) retired.add(agent) })
   const off = ctx.on('agent/created', onAgentCreated)
 
   return {
     beginSpawn,
+    async prepareResume(parent, receipt, signal, validate, options = {}) {
+      const live = ctx.get('agents').get(receipt.childId)
+      if (live) {
+        const original = applied.get(live)
+        if (original?.parent !== parent || original.session !== live.session || original.role !== JSON.stringify(receipt)) {
+          throw new ChildResumeError(receipt.childId, new Error('Live child role unverified'))
+        }
+      }
+      return admission.prepareResume(parent, receipt, signal, validate, { ...options, async confirm(cancelled, until) {
+        const read = await replayIO.read(receipt.childId, parent.session.header.cwd, {
+          signal: cancelled, timeoutMs: Math.max(1, Math.floor(until - performance.now())),
+        })
+        if (!read.ok || JSON.stringify(read.value) !== JSON.stringify(receipt)) throw new Error('Child receipt changed')
+        await options.confirm?.()
+      } })
+    },
     dispose: () => {
       disposed = true
       pending.clear()
       off?.()
       offDisposed?.()
+      offInput?.()
     },
   }
 }
@@ -365,7 +445,7 @@ export function validReceipt(receipt, childId, parentId, { agents, categories, s
   const registry = target?.kind === 'agent' ? agents : target?.kind === 'category' ? categories : null
   if (typeof target?.name !== 'string' || !registry || !Object.hasOwn(registry, target.name)) return false
   const role = registry[target.name]
-  if (!role || receipt.readOnly !== (target.kind === 'agent' || Boolean(role.readOnly))) return false
+  if (!role || role.disabled || receipt.readOnly !== (target.kind === 'agent' || Boolean(role.readOnly))) return false
   if (receipt.readOnly) {
     const allowed = target.kind === 'agent' ? supportedReadOnlyTools(role.tools) : READONLY_TOOLS
     if (!filter.allow.every(name => name === shellName || allowed.includes(name))) return false

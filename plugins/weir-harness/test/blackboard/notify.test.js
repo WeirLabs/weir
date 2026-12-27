@@ -54,12 +54,14 @@ function makeAgent({ status = 'idle', deliver } = {}) {
 }
 
 /** @param {{ agents?: Map<string, any>, parentOf?: (childId: string) => string | undefined, subagents?: any }} [options] */
-function makeNotifier({ agents = new Map(), parentOf, subagents } = {}) {
+function makeNotifier({ agents = new Map(), parentOf, subagents, signal, contact = (_parent, _id, _signal, deliver) => deliver() } = {}) {
   const clock = createClock()
   const warnings = []
   const notifier = createReleaseNotifier({
     agents: () => ({ get: (id) => agents.get(id) }),
     parentOf,
+    contact,
+    signal,
     subagents: () => subagents,
     logger: { warn: (message) => warnings.push(message) },
     setTimer: clock.setTimer,
@@ -112,6 +114,42 @@ describe('subscription delivery (D3: timer-deferred, steer/followup, bounded ret
     expect(clock.pending()).toBe(0)
   })
 
+  it('resolves the current live subscriber at actual delivery and again on retry', async () => {
+    const old = makeAgent()
+    const busy = makeAgent({ status: 'running', deliver: () => { throw new Error('unavailable') } })
+    const current = makeAgent()
+    const agents = new Map([['agent-a', old]])
+    const { notifier, clock } = makeNotifier({ agents })
+    notifier({ ...EVENT, subscriberIds: ['agent-a'] })
+    agents.set('agent-a', busy)
+    clock.advance(0)
+    await new Promise(resolve => setImmediate(resolve))
+    agents.set('agent-a', current)
+    clock.advance(200)
+    expect(old.messages).toHaveLength(0)
+    expect(busy.messages.map(row => row.channel)).toEqual(['steer'])
+    expect(current.messages.map(row => row.channel)).toEqual(['followup'])
+    expect(clock.pending()).toBe(0)
+  })
+  for (const change of ['became live', 'mount closed']) {
+    it(`checks ownership after awaiting the parent: ${change}`, async () => {
+      const lookup = Promise.withResolvers(), child = makeAgent(), sent = []
+      const agents = new Map([['parent', makeAgent()]])
+      const controller = new AbortController()
+      const { notifier, clock } = makeNotifier({ agents, signal: controller.signal,
+        parentOf: () => lookup.promise, subagents: { sendMessage: (...args) => sent.push(args) },
+      })
+      notifier({ ...EVENT, subscriberIds: ['child'] })
+      clock.advance(0)
+      if (change === 'became live') agents.set('child', child)
+      else controller.abort()
+      lookup.resolve('parent')
+      await new Promise(resolve => setImmediate(resolve))
+      expect(sent).toHaveLength(0)
+      expect(child.messages).toHaveLength(change === 'became live' ? 1 : 0)
+      expect(clock.pending()).toBe(0)
+    })
+  }
   it('skips unknown, empty, and gone subscribers without delivering anything', () => {
     const { notifier, clock } = makeNotifier({ agents: new Map() })
     notifier({ key: 'k', reason: 'expire', subscriberIds: ['ghost', '', 7] })
@@ -160,6 +198,27 @@ describe('subscription delivery (D3: timer-deferred, steer/followup, bounded ret
     expect(agent.messages).toHaveLength(0)
   })
 
+  it('does not reuse a delivery permit on retry after the subscriber becomes live', async () => {
+    const sent = [], agents = new Map([['parent', makeAgent()]])
+    const child = { ...makeAgent(), session: { header: { delegationDepth: 1, parentSession: 'parent' } } }
+    let allowed = true
+    const { notifier, clock, warnings } = makeNotifier({ agents, parentOf: () => 'parent',
+      contact: (parent, id, signal, send) => {
+        if (!allowed) throw new Error('assignment withdrawn')
+        return send()
+      },
+      subagents: { sendMessage() { sent.push('attempt'); allowed = false; throw new Error('unavailable') } },
+    })
+    notifier({ ...EVENT, subscriberIds: ['child'] })
+    for (const delay of [0, 200, 400]) {
+      clock.advance(delay)
+      await new Promise(resolve => setImmediate(resolve))
+      agents.set('child', child)
+    }
+    expect(sent).toEqual(['attempt'])
+    expect(child.messages).toEqual([])
+    expect(warnings[0]).toMatch(/assignment withdrawn/)
+  })
   it('a child between turns (no live agent) receives the notice through its live parent', async () => {
     const sent = []
     const parent = makeAgent({ status: 'running' })

@@ -126,8 +126,12 @@ test('blocked remote and command list share sanitized diagnostics without a seco
     })(harness.ctx, { readPresetId: 'weir', machineId: 'test' })
     const agent = { id: 'blocked', session: { id: 'blocked', header: { cwd: root } } }
     harness.fireCreated({ agent })
+    // Creation prepares its own inventory outside either list request.
+    await skillSelectionFor(harness.ctx).lifecycle.ready(agent.id)
     const service = createCapabilityReadService({ sessionQuery: () => harness.ctx.get('sessionQuery') })
+    const beforeRemote = scans
     const remote = JSON.parse(JSON.stringify(await service.list(agent.id)))
+    expect(scans - beforeRemote).toBe(1)
     expect(remote.skills).toEqual([
       { entryName: 'empty.md', reason: 'invalid-frontmatter', scope: 'project', status: 'unparsed', selected: false, identity: null },
       { entryName: 'debugging', reason: 'invalid-frontmatter', scope: 'user', status: 'unparsed', selected: false, identity: null },
@@ -249,13 +253,14 @@ test('unknown session and missing bridge are explicit typed errors', async () =>
 
   // A payload failure (here: a throwing provider face) chains its cause.
    const faces = capabilityReadBridge('weir')
+  const brokenFeed = {
+    ...faces,
+    sessionCwd: () => ({ found: true, cwd: '/tmp' }),
+    provider: { status: () => { throw new Error('provider down') } },
+  }
   const broken = createCapabilityReadService({
-    bridge: () => ({
-      ...faces,
-      sessionCwd: () => ({ found: true, cwd: '/tmp' }),
-       provider: { status: () => { throw new Error('provider down') } },
-    }),
-     sessionQuery: () => harness.ctx.get('sessionQuery'),
+    bridge: () => brokenFeed,
+    sessionQuery: () => harness.ctx.get('sessionQuery'),
   })
   const failed = await broken.receipt('sess-remote').then(() => null, cause => cause)
   expect(failed).toBeInstanceOf(CapabilityReadError)

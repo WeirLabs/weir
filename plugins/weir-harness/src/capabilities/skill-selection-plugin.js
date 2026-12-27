@@ -10,13 +10,12 @@ import { discoverSkillInventory, resolveSkillRoots } from './skill-inventory.js'
 import { createSkillScanPathRegistry } from './skill-scan-path-registry.js'
 import { createSkillSelectionProvider } from './skill-selection-provider.js'
 import { assertBuiltinSkillMigration } from './skill-builtin-migration.js'
-import { createOfficeAdapter, DOCUMENT_TOOL_NAMES, isOfficialOfficeSkillIdentity, officeDenials } from './skill-office-adapter.js'
+import { createOfficeAdapter, DOCUMENT_TOOL_NAMES, officeDelivery, officeDenials } from './skill-office-adapter.js'
 import { createPresetInvalidation, emitPresetSelected } from './preset-invalidation.js'
 import { createLifecycleSnapshots } from './lifecycle-snapshot.js'
-import { preloadLifecycleSnapshots } from './lifecycle-preload.js'
 import { lifecycleFeedRegistry } from './lifecycle-feed.js'
 import { classifySelectionFailure } from './selection-status.js'
-import { resolveInitialSelection, baselineSkillIdentities, bindDefaultSkillNames } from './initial-selection.js'
+import { usesBuiltinBaseline, resolveInitialSelection, baselineSkillIdentities, bindDefaultSkillNames } from './initial-selection.js'
 import { partitionUnresolvedSkills, hostBundleSkillRoots } from './skill-applicability.js'
 import { workspaceKeyOf, createPresetVerbs } from './preset-library.js'
 import { createDefaultsVerbs } from './defaults-transaction.js'
@@ -32,23 +31,25 @@ import { CONNECTOR_INCARNATION, collectOfficialMcpServers, isConnectorsModeActiv
 import { createConnectorsMcpGate } from './connectors-mcp-gate.js'
 import { mcpDiagnostic } from './mcp-diagnostics.js'
 import { buildReceiptPayload, buildListPayload, buildConditionsPayload } from './read-payloads.js'
-import { feedCapabilityReadBridge, capabilityReadFeed, capabilityOwnership, createCapabilityMutationService, sameMutationOwner } from './capability-remote.js'
+import { feedCapabilityReadBridge, captureCapabilityOwner, createCapabilityMutationService, sameMutationOwner } from './capability-remote.js'
 import { createMcpInstallTool } from './mcp-install-tool.js'
-import { parseFrontmatter } from './frontmatter.js'
+import { skillSource } from './skill-source-probe.js'
 import { createAudit } from '../shared/audit.js'
 import { mountToolUsageObservability } from './tool-usage-observability.js'
+import { limited } from '../process/deadline.js'
 
 const mounted = new WeakMap()
 /**
- * Process-local face slot: exactly one selection plugin mounts per
- * composition (per process), and every consumer row is the same bundle
- * module instance — the same pattern as the MCP facade realm bridge. This
- * deliberately avoids a realm-visible service: an agent-scoped ctx.get of a
+ * Legacy process-local slot for callers without a selection row context.
+ * Multiple mounted revisions can coexist. Never use this for delegation.
+ * This avoids a realm-visible service: an agent-scoped ctx.get of a
  * preset-provided service crosses realms and breaks agents.create (S11).
  */
 let processFace = null
 /** Manager/Badge access without providing a new preset service or realm. */
 export const skillSelectionFor = ctx => mounted.get(ctx) ?? processFace
+
+export { delegationSelectionFor } from './lifecycle-admission.js'
 
 /**
  * Read-only selection adapter. Selection payload: { skills: SkillIdentity[] }.
@@ -72,6 +73,13 @@ export function createSkillSelectionPlugin(dependencies = {}) {
     /** Task 6.5 initialization reports per session (manager surface). */
     let initialReports = new Map()
     let lifecycle = null
+    let preparation
+    const anchor = ctx.get?.('profileContext')?.installAnchor
+    // Only the installation-backed adapter can issue delivery evidence.
+    const delivery = anchor && !dependencies.office ? officeDelivery(ctx, agent => lifecycle?.snapshotFor?.(agent.session?.id, agent), agent => {
+      if (agent) syncDocumentTools(agent)
+      else for (const owner of docMasks.keys()) syncDocumentTools(owner)
+    }) : undefined
     const isConnectorsMode = () => isConnectorsModeActive(ctx)
     async function resolveMcpInventory() {
       if (!isConnectorsMode()) return createMcpRegistry({ store: storeFor() }).read()
@@ -95,49 +103,17 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           // Fail closed empty for the standing key — an expected cold
           // condition, not a policy failure (no error state is raised).
           if (!sessionId) return []
-          const store = openCapabilityStore({ profileContext: ctx.get('profileContext') })
-          let record
-          try {
-            record = await store.read({ kind: 'selection', sessionId })
-          } catch (cause) {
-            // 6.4 root rule: an unreadable record (permissions/fs error) is a
-            // distinct classified failure, never silently treated as absent.
-            throw new Error('Skill selection policy is unreadable', { cause })
-          }
-          if (record.kind === 'absent') {
-            // Subagent inheritance (6.2/6.3): a captured inherited snapshot is
-            // the child's accepted selection. A snapshot-LESS subagent (crash
-            // between the host's session publication and our capture, or a
-            // hand-built session) is REFUSED — never granted the root
-            // baseline (6.4 subagent rule; explicit resume recaptures).
-            //
-            // Only a TRUE delegated child (depth > 0) is refused: a depth-0
-            // fork also carries a parentSession header, and when its source
-            // never established any effective snapshot the creation-time
-            // capture is skipped on purpose so that this read performs the
-            // ordinary root initialization for the fork itself.
-            const header = options.scope?.session?.header ?? {}
-            const isDelegatedChild = (header.delegationDepth ?? 0) > 0
-            let inherited
-            try {
-              inherited = await store.read({ kind: 'inherited', sessionId })
-            } catch (cause) {
-              throw new Error('Skill selection policy is unreadable', { cause })
-            }
-            if (inherited.kind === 'ok') return inherited.payload?.skills
-            if (inherited.kind !== 'absent') throw new Error(`Inherited skill snapshot is ${inherited.kind}`)
-            if (isDelegatedChild) throw new Error('Inherited skill snapshot is absent')
-            // Root initialization is only for a PROVEN absent source. A depth-0
-            // fork whose capture or existing policy already became BLOCKED must
-            // keep the inherited-snapshot failure, never bypass it with a fresh
-            // baseline; an explicit accepted Apply remains the recovery path.
-            if (lifecycle?.snapshotFor?.(sessionId)?.state === 'blocked') throw new Error('Inherited skill snapshot is absent')
-            return initialSelection(options)
-          }
-          if (record.kind !== 'ok') throw new Error(`Skill selection policy is ${record.kind}`)
-          return record.payload?.skills
+          const header = options.scope.session.header ?? {}
+          // A delegated child must pass the creation window. An old inherited
+          // file alone never authorizes a call before that window.
+          const child = header.delegationDepth > 0
+          const snapshot = child ? lifecycle.snapshotFor(sessionId, options.scope) : await lifecycle.prepare(sessionId, preparation(options))
+          if (snapshot?.state === 'ready') return snapshot.skills
+          if (child || snapshot?.inherited) throw new Error('Inherited skill snapshot is unavailable')
+          if (snapshot?.reason === 'defaults') throw new Error('Workspace default selection is unreadable')
+          throw new Error(`Skill selection policy is ${snapshot?.reason ?? 'unreadable'}`)
         })
-        const filesystem = dependencies.inventory ?? (async (options, previous) => {
+        const filesystem = dependencies.inventory ?? (async (options, previous, context) => {
           const profile = ctx.get('profileContext')
           const roots = await resolveSkillRoots({
             cwd: options.cwd,
@@ -147,17 +123,49 @@ export function createSkillSelectionPlugin(dependencies = {}) {
             bundledSkillDir: config.bundledSkillDir ?? process.env.DSH_BUNDLED_SKILL_DIR,
             weirBuiltinDir: config.weirBuiltinDir ?? fileURLToPath(new URL('../../skills/', import.meta.url)),
             skillScanPathRegistry: scanPathRegistry,
-          })
-          const snapshot = await discoverSkillInventory({ roots, machineId, previous })
+          }, context)
+          const snapshot = await discoverSkillInventory({ roots, machineId, previous }, context)
+          for (const observation of snapshot.roots) {
+            if (!observation.stale) continue
+            const { root } = observation
+            snapshot.candidates.push({ status: 'unparsed', root, entryName: root.source, reason: 'unreadable' })
+          }
           // First-run migration check (D-H 6): a non-equivalent builtin
           // discovery fails the enumeration closed with a visible reason.
+          // A failed read is not evidence of a different builtin catalog.
+          // Keep other rows visible but the whole snapshot non-authoritative.
+          if (snapshot.roots.some(row => row.root.scope === 'weir-builtin' && !row.complete)) return snapshot
           return assertBuiltinSkillMigration(snapshot)
         })
-        const office = dependencies.office ?? createOfficeAdapter(ctx.skills, machineId)
-        inventory = async (options, previous) => {
-          const local = await filesystem(options, previous)
-          const bundled = await office(options)
-          return { ...local, complete: local.complete && bundled.complete, candidates: [...local.candidates, ...bundled.candidates] }
+        const office = dependencies.office ?? createOfficeAdapter(ctx.skills, machineId, anchor, delivery, control.signal)
+        const contexts = new Map()
+        inventory = async (options, previous, context = {}) => {
+          const key = JSON.stringify([options.scope?.session?.id, options.cwd])
+          const owner = context.owner ?? contexts.get(key) ?? { users: 0 }
+          if (!context.owner) {
+            if (!contexts.has(key) && contexts.size >= 32) throw new Error('Skill inventory busy')
+            owner.users++
+            contexts.set(key, owner)
+          }
+          const signals = [control.signal, context.signal].filter(Boolean)
+          const budget = { owner, signal: AbortSignal.any(signals), until: context.until ?? performance.now() + 5000 }
+          let local
+          try {
+            local = await filesystem(options, previous, budget)
+          } finally { if (!context.owner && !--owner.users) contexts.delete(key) }
+          control.signal?.throwIfAborted()
+          context.signal?.throwIfAborted()
+          // A management scan may be the first observer of a failed root.
+          // Drop cached grants before joining these rows to the effective view.
+          if (!previous && !context.providerRead && !local.complete) provider?.refreshSession(options.scope?.session?.id)
+          let bundled
+          try { bundled = await office(options, undefined, budget) }
+          catch { bundled = { complete: false, candidates: [] } }
+          if (!bundled.complete) {
+            bundled.candidates = [{ status: 'unparsed', entryName: 'office', reason: 'unreadable', root: { scope: 'custom', source: 'dsh-office' } }]
+            if (!context.providerRead) provider?.refreshSession(options.scope?.session?.id)
+          }
+          return { ...local, localComplete: local.complete, complete: local.complete && bundled.complete, candidates: [...local.candidates, ...bundled.candidates] }
         }
         initialReports = new Map()
         /**
@@ -167,9 +175,10 @@ export function createSkillSelectionPlugin(dependencies = {}) {
          * baseline plus the managed MCP identities the composition enables.
          * Nothing is inferred from historical content, nothing is persisted.
          */
-        const initialSelection = dependencies.initialSelection ?? (async options => {
+        const initialSelection = async (options, check, context) => {
           const store = openCapabilityStore({ profileContext: ctx.get('profileContext') })
-          const workspaceKey = workspaceKeyOf(options)
+          const workspaceKey = await workspaceKeyOf(options, context)
+          check()
           let defaultsRecord = /** @type {any} */ ({ kind: 'absent', revision: 0 })
           if (typeof workspaceKey === 'string' && workspaceKey.length) {
             try {
@@ -180,16 +189,19 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           }
           let builtinIdentities = []
           let enabledMcpIdentities = []
+          check()
           const registry = await resolveMcpInventory()
+          check()
           if (registry.kind !== 'ok' && registry.kind !== 'absent') throw new Error(`MCP registry is ${registry.kind}`)
           const registryServers = registry.kind === 'ok' ? registry.servers : {}
           // Only a FULLY formed initial result may become a lifecycle snapshot:
           // a baseline or a name binding derived from an incomplete inventory is
           // a best-effort view, never an inheritable set (D2).
           let complete = true
-          if (defaultsRecord.kind === 'absent') {
-            const snapshot = await inventory(options)
-            complete = snapshot?.complete !== false
+          if (usesBuiltinBaseline(defaultsRecord)) {
+            const snapshot = await inventory(options, undefined, context)
+            // An optional Office failure cannot affect the builtin-only baseline.
+            complete = snapshot.complete || (snapshot.localComplete && !(config.baselineScopes ?? []).includes('custom'))
             // Baseline scopes are row-configurable (default builtin-only);
             // the weir-creative preset adds 'custom' for its fused skills.
             builtinIdentities = baselineSkillIdentities(snapshot?.candidates, config.baselineScopes)
@@ -210,39 +222,36 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           // reported missing, never failing the whole default; an incomplete
           // inventory proves nothing, so identity entries stay verbatim.
           if (resolved.source === 'workspace-default' && resolved.selection.skills.length > 0) {
-            const snapshot = await inventory(options)
+            const snapshot = await inventory(options, undefined, context)
             complete = complete && snapshot?.complete !== false
             const bound = bindDefaultSkillNames(resolved.selection.skills, snapshot?.candidates, { authoritative: snapshot?.complete === true })
             resolved.selection.skills = bound.skills
             resolved.missing = [...resolved.missing, ...bound.missing]
           }
-          const sessionId = options.scope?.session?.id
-          if (typeof sessionId === 'string' && sessionId.length) {
-            initialReports.set(sessionId, { source: resolved.source, missing: resolved.missing, mcpServers: resolved.selection.mcpServers })
-            // Effective-set publication for Fork inheritance: a depth-0 fork of a
-            // session whose initial set was already resolved must inherit THAT
-            // set, not an empty one. The result is published as the session's
-            // revision-0 lifecycle snapshot — never persisted, never an accepted
-            // record. A snapshot that appeared while this async resolution was
-            // in flight (an accepted Apply, a captured inheritance) wins, and a
-            // partially resolved/incomplete result is not published at all.
-            if (complete && lifecycle && typeof lifecycle.peek === 'function' && typeof lifecycle.publish === 'function'
-              && lifecycle.peek(sessionId) === null) {
-              lifecycle.publish(sessionId, {
-                revision: 0,
-                skills: resolved.selection.skills,
-                mcpServers: resolved.selection.mcpServers,
-                mcpIncarnations: resolved.selection.mcpIncarnations,
-                captured: null,
-              })
-              if (docMasks.has(options.scope)) syncDocumentTools(options.scope)
-              syncMcpSession(ctx, sessionId, connectorsGate)
+          check()
+          if (!complete) return null
+          return { revision: 0, ...resolved.selection, report: { source: resolved.source, missing: resolved.missing, mcpServers: resolved.selection.mcpServers } }
+        }
+        preparation = options => ({
+          header: options.scope.session.header,
+          initial: async (check, context) => {
+            try { return await initialSelection(options, check, context) }
+            catch (cause) {
+              return { reason: cause.message?.includes('Workspace default') ? 'defaults' : 'unreadable' }
             }
-          }
-          return resolved.selection.skills
+          },
+          settled(snapshot, result) {
+            const id = snapshot.sessionId
+            if (result.report) initialReports.set(id, result.report)
+            if (docMasks.has(options.scope)) syncDocumentTools(options.scope)
+            syncMcpSession(ctx, id, connectorsGate)
+            provider.refreshSession(id)
+          },
         })
-        provider = createSkillSelectionProvider({ control, readSelection, inventory, denials: officeDenials })
-        return provider
+        provider = createSkillSelectionProvider({ control, readSelection, inventory, denials: officeDenials,
+          active: scope => lifecycle?.active?.(scope) !== false,
+        })
+        return { ...provider, list: provider.catalog }
       })
       ctx.on('skills/change', () => provider.sourceChanged())
       // Task 5.2: re-emit the invalidation broadcast for root weir-preset
@@ -262,31 +271,28 @@ export function createSkillSelectionPlugin(dependencies = {}) {
       // the root preset sessions this change re-emits for (found by the
       // cold-session integration scenario, task 5.5).
       ctx.on('agent/created', payload => { invalidation.agentCreated(payload) })
-      // Tasks 6.1/6.2 (design D6): lifecycle readiness listener — a SEPARATE
-      // agent/created row with a single responsibility (the 5.2 re-emission
-      // row above stays untouched). It synchronously readies the session's
-      // in-memory snapshot and, for subagents, durably captures the inherited
-      // snapshot with blocking synchronous I/O. It NEVER yields the event
-      // loop (G4b EXECUTED: yielding, not slowness, is the failure shape) and
-      // returns undefined on every success path; on the subagent fail-closed
-      // paths it THROWS — an intentional bail that rejects that subagent's
-      // creation while the parent session continues (6.4 rule), never a
-      // silent unrestricted pass.
-      lifecycle = dependencies.lifecycle ?? createLifecycleSnapshots({
+      const supplied = dependencies.lifecycle
+      lifecycle = (supplied?.snapshotFor || dependencies.readSelection && supplied) ? supplied : createLifecycleSnapshots({
         profileContext: ctx.get?.('profileContext'),
         warn: text => ctx.logger?.warn?.(text),
       })
-      const readiness = lifecycle
-      ctx.on('agent/created', payload => { readiness.agentCreated(payload) })
-      // Task 6.1: preload known sessions' accepted selections into memory at
-      // plugin apply. Fire-and-forget: a memory miss is served by the
-      // listener's blocking synchronous disk read, so a slow or failed
-      // preload only costs one disk read per agent creation.
-      void Promise.resolve(preloadLifecycleSnapshots({
-        lifecycle,
-        profileContext: ctx.get?.('profileContext'),
-        warn: text => ctx.logger?.warn?.(text),
-      })).catch(cause => ctx.logger?.warn?.(`lifecycle snapshot preload failed: ${cause instanceof Error ? cause.message : String(cause)}`))
+      ctx.on('agent/created', ({ agent }) => {
+        if (!agent?.session?.id || agent.session.header?.delegationDepth > 0) {
+          // The lifecycle consumes child admission before touching any cache.
+          lifecycle.agentCreated({ agent })
+          return
+        }
+        const id = agent.session.id
+        initialReports.delete(id)
+        provider.resetSession(id)
+        lifecycle.agentCreated({ agent }, preparation({ scope: agent, cwd: agent.session.header?.cwd }))
+      })
+      ctx.on('agent/disposed', ({ agent }) => {
+        if (!lifecycle.forget?.(agent)) return
+        initialReports.delete(agent.session.id)
+        provider.resetSession(agent.session.id)
+      })
+      ctx.effect?.(() => () => lifecycle.close?.(), 'weir-selection-preparation')
     } catch (cause) {
       // Registration errors must not break the preset either (e.g. duplicate row).
       error = cause instanceof Error ? cause.message : String(cause)
@@ -299,14 +305,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
     // skills/change is global; only reconcile agents created in THIS preset.
     // A null mask tracks an authorized agent so revocation can re-mask it.
     const docMasks = new Map()
-    const hasOfficialOffice = agent => {
-      if (!agent?.session?.id) return false
-      const snap = lifecycle?.snapshotFor?.(agent.session.id)
-      if (snap?.state === 'blocked') return false
-      const skills = provider?.acceptedSelection({ scope: agent, cwd: agent.session.header?.cwd })
-        ?? (snap?.state === 'ready' ? snap.skills : null)
-      return Array.isArray(skills) && skills.some(skill => isOfficialOfficeSkillIdentity(skill, machineId))
-    }
+    const hasOfficialOffice = agent => docMasks.has(agent) && delivery?.allowed(agent)
     const syncDocumentTools = (agent) => {
       if (!agent?.session?.id || typeof agent.ctx?.tools?.restrict !== 'function') return
       const current = docMasks.get(agent)
@@ -317,7 +316,12 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         docMasks.set(agent, agent.ctx.tools.restrict({ deny: [...DOCUMENT_TOOL_NAMES] }))
       }
     }
-    ctx.on?.('agent/created', ({ agent }) => { syncDocumentTools(agent) })
+    ctx.on?.('agent/created', ({ agent }) => {
+      for (const owner of docMasks.keys()) {
+        if (owner !== agent && owner.session.id === agent?.session?.id) syncDocumentTools(owner)
+      }
+      syncDocumentTools(agent)
+    })
     ctx.on?.('agent/disposed', ({ agent }) => { docMasks.get(agent)?.(); docMasks.delete(agent) })
     ctx.on?.('skills/change', () => {
       for (const agent of docMasks.keys()) syncDocumentTools(agent)
@@ -328,7 +332,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
     }, 'weir-document-masks')
     ctx.get?.('tools')?.guard?.((exec) => {
       if (!DOCUMENT_TOOL_NAMES.includes(exec?.name)) return
-      if (!hasOfficialOffice(exec.agent)) return `Tool "${exec.name}" requires the official bundled "office" skill to be selected for this session.`
+      if (!hasOfficialOffice(exec.agent)) return `Tool "${exec.name}" requires the official bundled "office" skill to be selected and loaded for this session.`
     })
     // Task 12.4: the shared apply engine and the model-facing removal
     // notifier. The engine's accepted deltas queue into the notifier; the
@@ -357,6 +361,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
     }
     const notifier = createSelectionNotifier({ store: storeFor(), audit })
     const noticeAgents = new WeakMap()
+    const stepReaders = { active: 0, max: 32 }
     function lifetime(agent) {
       if (!noticeAgents.has(agent)) noticeAgents.set(agent, new AbortController())
       return noticeAgents.get(agent)
@@ -469,7 +474,21 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         }
 
         /** apply: the manager editor's commit (12.3). */
-        const applyVerb = async (draft, { agent, options }) => {
+        const applyVerb = async (draft, { agent, options, signal }) => {
+          const session = agent.session
+          const id = agent.id
+          const owner = lifetime(agent)
+          const controller = agent.controller
+          let registryRequired = false
+          const owns = () => {
+            try {
+              const agents = ctx.get?.('agents')
+              return !owner.signal.aborted && lifecycle?.active?.(agent) !== false && agent.controller === controller && !controller?.signal?.aborted &&
+                agent.id === id && agent.session === session && session?.id === id && (agents?.get ? agents.get(id) === agent : !registryRequired)
+            } catch { return false }
+          }
+          const current = () => !signal?.aborted && owns()
+          const stale = { kind: 'error', text: JSON.stringify({ status: 'rejected', reason: 'owner-changed' }) }
           // The client sends {requestId, expectedRevision, skills:
           // [identities or names], mcpServers: [names]} as JSON text after
           // the verb; identities match exactly and names must match one
@@ -477,7 +496,11 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           try {
             // The full inventory (not the effective selection): an Apply may
             // name any discovered candidate, selected or not.
-            const inventoryResult = await inventory(options)
+            registryRequired = Boolean(ctx.get?.('agents')?.get)
+            if (!current()) return stale
+            const until = performance.now() + 5000
+            const inventoryResult = await inventory(options, undefined, { until, signal, owner })
+            if (!current()) return stale
             const candidates = Array.isArray(inventoryResult?.candidates) ? inventoryResult.candidates : []
             const byKey = new Map()
             const parsedByName = new Map()
@@ -533,28 +556,36 @@ export function createSkillSelectionPlugin(dependencies = {}) {
             //   an unresolvable current-workspace root set authorizes no skip).
             // Records are never rewritten for applicability, so a preset
             // round-trip stays lossless.
-            const { skipped, unknown } = partitionUnresolvedSkills(missing, {
+            if (inventoryResult?.complete !== true) {
+              const unresolved = missing.map(item => typeof item === 'string' ? item : item.name)
+              return { kind: 'error', text: JSON.stringify(unresolved.length ? { status: 'missing', missing: unresolved }
+                : { status: 'rejected', reason: 'inventory-incomplete' }) }
+            }
+            const { skipped, unknown } = missing.length ? await partitionUnresolvedSkills(missing, {
+              until, signal,
               roots: inventoryResult?.roots,
               complete: inventoryResult?.complete,
-              knownSupplemental: name => supplementalSkillKnown(config.supplementalSkillDirs, name),
-              hostSkillRoots: hostBundleSkillRoots([
+              knownSupplemental: name => supplementalSkillKnown(config.supplementalSkillDirs, name, { until, signal }),
+              hostSkillRoots: await hostBundleSkillRoots([
                 config.bundledSkillDir ?? process.env.DSH_BUNDLED_SKILL_DIR,
                 ...(Array.isArray(config.supplementalSkillDirs) ? config.supplementalSkillDirs : []),
-              ]),
-            })
+              ], { until, signal }),
+            }) : { skipped: [], unknown: [] }
+            if (!current() || performance.now() >= until) return stale
             if (unknown.length > 0) return { kind: 'error', text: JSON.stringify({ status: 'missing', missing: unknown, ...(skipped.length > 0 ? { skipped } : {}) }) }
             const response = await face.applySelection(
-              { sessionId: agent.id, cwd: agent.session?.header?.cwd, presetId: 'weir' },
+              { sessionId: agent.id, cwd: agent.session?.header?.cwd, presetId: config.readPresetId ?? 'weir' },
               { requestId: draft.requestId, expectedRevision: draft.expectedRevision, selection: { skills: identities, mcpServers: draft.mcpServers ?? [] }, unresolved: [] },
-              options,
+              { current, owns },
             )
             return { kind: 'success', text: JSON.stringify(skipped.length > 0 ? { ...response, skipped } : response) }
           } catch (cause) {
+            if (signal?.aborted || owner.signal.aborted || controller?.signal?.aborted) return stale
             return { kind: 'error', text: `capabilities apply failed: ${cause instanceof Error ? cause.message : String(cause)}` }
           }
         }
 
-        const mcpVerb = (action) => async (spec = {}, { agent }) => {
+        const mcpVerb = (action) => async (spec = {}, { agent, signal }) => {
           try {
             if (action === 'mcp-add' && (typeof spec.identity !== 'string' || typeof spec.label !== 'string' || typeof spec.command !== 'string' || spec.command.length === 0)) {
               return { kind: 'error', text: 'mcp-add needs identity, label and command strings' }
@@ -574,7 +605,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
               if (operation === 'batch' || fields.mcpServers) request.document = fields
               else request.config = fields
             }
-            const operations = face.mcpOperations(agent.session)
+            const operations = face.mcpOperations(agent.session, { signal: AbortSignal.any([signal, lifetime(agent).signal].filter(Boolean)) })
             const result = operation === 'preview'
               ? await operations.preview(request)
               : operation === 'batch'
@@ -648,7 +679,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
               try { spec = JSON.parse(rawInput.slice(head.length + 1)) }
               catch { return { kind: 'error', text: entry.usage } }
             }
-            return entry.run(spec, { agent, options })
+            return entry.run(spec, { agent, options, signal: invocation.signal })
           },
         }), 'weir-capabilities-command')
       }
@@ -670,23 +701,51 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           const agents = ctx.get?.('agents')
           return agent.session === session && (!agents?.get || agents.get(agent.id) === agent)
         }
+        if (session?.id && !session.header?.delegationDepth && !owner.aborted && !signal?.aborted) {
+          const cancelled = signal ? AbortSignal.any([signal, owner]) : owner
+          // A preset selected during the serial creation announcement misses
+          // its own listener. Adopt only an unowned, registered root in this
+          // exact retained revision; never use a discovery key as an Agent.
+          if (lifecycle?.owns && !lifecycle.owns(agent) && current() && ctx.get('agents')?.get(agent.id) === agent) {
+            const manager = ctx.get('agentPresets')?.serviceFor?.(agent, 'weirMcpManager')
+            if (manager && lifecycleFeedRegistry.lifecycleFor(manager) === lifecycle) {
+              lifecycle.adoptRoot(agent, preparation({ scope: agent, cwd: session.header?.cwd }))
+            }
+          }
+          // Give healthy MCP admission a head start; the independent durable
+          // notification obligation must not be inside this deadline.
+          try { await limited(stepReaders, performance.now() + 160, cancelled, () => lifecycle?.ready?.(session.id)) }
+          catch { /* admission remains closed until verified */ }
+          provider?.beginStep({ scope: agent, cwd: session.header?.cwd })
+        }
         const outcome = await notifier.deliver(agent.id, messages, signal ? AbortSignal.any([signal, owner]) : owner, current)
         if (outcome === 'injection-failed' || outcome === 'clear-failed') {
           ctx.logger?.warn?.(`selection notification delivery: ${outcome}`)
         }
-        return next()
-      })
+        return delivery ? delivery.preStep({ agent, messages, signal }, next) : next()
+      }, { prepend: true })
     } catch (cause) {
       ctx.logger?.warn?.(`selection notification pre-step registration failed: ${cause instanceof Error ? cause.message : String(cause)}`)
     }
     function mcpOperations(session, options = {}) {
-      const registry = createMcpRegistry({ store: storeFor() })
+      const profileContext = ctx.get?.('profileContext')
+      const home = profileContext?.home, name = profileContext?.name
+      const registry = createMcpRegistry({ store: openCapabilityStore({ profileContext }) })
       const manager = ctx.get?.('weirMcpManager')
       const credentials = ctx.get?.('credentials')
       const connectors = isConnectorsMode()
+      const check = () => {
+        const current = ctx.get?.('profileContext')
+        if (current?.home !== home || current?.name !== name || connectors !== isConnectorsMode()) {
+          throw Object.assign(new Error('MCP mode or Profile changed'), { code: 'owner-changed' })
+        }
+        options.signal?.throwIfAborted()
+        options.check?.()
+      }
+      check.report = options.check?.report
       const assertOwner = async phase => {
         await options.assertOwner?.(phase)
-        if (connectors !== isConnectorsMode()) throw Object.assign(new Error('MCP mode changed'), { code: 'owner-changed' })
+        check()
       }
       // The mutation bridge resolves the preset again after awaiting the session
       // lease. Never send an approved install to a different backend.
@@ -696,7 +755,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         }
       }
       if (!connectors) {
-        const classic = createMcpOperations({ registry, manager, credentials, audit, session, assertOwner })
+        const classic = createMcpOperations({ registry, manager, credentials, audit, session, assertOwner, check })
         return { ...classic, execute(request) {
           if (request?.action === 'installFromAgent') checkMode(request)
           return classic.execute(request)
@@ -755,9 +814,22 @@ export function createSkillSelectionPlugin(dependencies = {}) {
     // Admission ownership is per mounted revision, not the process-local face.
     // Resolve the manager lazily so either row may mount first; the effect owns
     // exactly this token and its idempotent release cannot remove a replacement.
+    const { home, name } = ctx.get?.('profileContext') ?? {}
     ctx.effect?.(() => lifecycleFeedRegistry.register({
-      lifecycle,
+      lifecycle, provider,
       manager: () => ctx.get?.('weirMcpManager'),
+      sameProfile(profile) {
+        const current = ctx.get('profileContext')
+        return Boolean(home && name && current?.home === home && current.name === name &&
+          profile?.home === home && profile.name === name)
+      },
+      refresh(agent) {
+        const id = agent.session.id
+        provider.resetSession(id)
+        if (docMasks.has(agent)) syncDocumentTools(agent)
+        syncMcpSession(ctx, id, connectorsGate)
+        provider.refreshSession(id)
+      },
     }), 'weir-capability-lifecycle-feed')
     // The Host remote can see only this explicitly labeled preset's faces.
     // Its sessionQuery observation, not any creation-time cwd cache, owns routing.
@@ -784,23 +856,15 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         const sessionQuery = () => ctx.get?.('sessionQuery')
         // Two retained revisions of this preset may feed the bridge at once;
         // the owner is resolved per session through the agent's own revision.
-        const runtime = { agents: () => ctx.get?.('agents'), agentPresets: () => ctx.get?.('agentPresets') }
-        const mutations = createCapabilityMutationService({ sessionQuery, ...runtime })
-        const captureOwnership = async sessionId => {
-          const lease = await sessionQuery()?.observeSession?.(sessionId)
-          if (!lease || typeof lease[Symbol.dispose] !== 'function') throw Object.assign(new Error('MCP install session observation is unavailable'), { code: 'owner-unavailable' })
-          try {
-            const owner = capabilityOwnership(lease, sessionId)
-            const feed = capabilityReadFeed(owner.presetId, sessionId, runtime)
-            const faces = feed.faces ?? feed
-            return { owner, feed, profile: faces.profileContext?.() }
-          } finally { lease[Symbol.dispose]() }
-        }
+        const lifetime = new AbortController()
+        ctx.effect?.(() => () => lifetime.abort())
+        const runtime = { sessionQuery, signal: lifetime.signal, agents: () => ctx.get?.('agents'), agentPresets: () => ctx.get?.('agentPresets') }
+        const captureOwnership = captureCapabilityOwner(runtime)
         const visible = agent => agent?.session && (agent.session.header?.delegationDepth ?? 0) < 1
         const tool = createMcpInstallTool({
           isConnectorsMode,
           operationsFor: session => face.mcpOperations(session),
-          mutate: (sessionId, request) => mutations.mutate(sessionId, request),
+          mutate: (sessionId, request, signal, expectedOwner) => createCapabilityMutationService({ ...runtime, expectedOwner }).mutate(sessionId, request, signal),
           captureOwnership,
           sameOwnership: sameMutationOwner,
           describeExecution: entry => ctx.get?.('weirMcpManager')?.describeExecution?.(entry),
@@ -925,18 +989,17 @@ export function resolveSessionCwd(cache, agentsService, sessionId, deps = {}) {
  * guessed skip).
  * @param {unknown} dirs row config value (expected string[])
  * @param {string} name
- * @returns {boolean}
+ * @param {{until?: number, signal?: AbortSignal}} [options]
+ * @returns {Promise<boolean>}
  */
-export function supplementalSkillKnown(dirs, name) {
-  if (!Array.isArray(dirs) || typeof name !== 'string' || name.length === 0) return false
-  for (const dir of dirs) {
-    if (typeof dir !== 'string' || dir.length === 0) continue
+export async function supplementalSkillKnown(dirs, name, options = {}) {
+  if (!Array.isArray(dirs) || dirs.length > 128) return false
+  const until = options.until ?? performance.now() + 5000
+  for (const root of dirs) {
+    if (options.signal?.aborted || performance.now() >= until) return false
     try {
-      const file = join(dir, name, 'SKILL.md')
-      if (!existsSync(file)) continue
-      const parsed = parseFrontmatter(readFileSync(file, 'utf8'))
-      if (parsed?.data?.name === name) return true
-    } catch { /* unreadable dir/entry — not evidence of knowledge */ }
+      if (await skillSource({ op: 'supplemental', root, name }, { until, signal: options.signal })) return true
+    } catch { /* unavailable is not evidence */ }
   }
   return false
 }

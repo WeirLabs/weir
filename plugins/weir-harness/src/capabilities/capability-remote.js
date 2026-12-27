@@ -22,7 +22,8 @@ import { buildReceiptPayload, buildListPayload, buildConditionsPayload, buildPre
 import { PRESET_SELECTED_EVENT } from './preset-invalidation.js'
 import { createAudit } from '../shared/audit.js'
 import { mcpDiagnostic, sanitizeMcpPayload } from './mcp-diagnostics.js'
-import { createSkillScanPathRegistry } from './skill-scan-path-registry.js'
+import { createSkillScanPathRegistry, SKILL_SCAN_PATH_UNIT } from './skill-scan-path-registry.js'
+import { invalidatePathObservations, observationRounds } from './capability-observation.js'
 
 // The released root-fiber keys cannot be reclaimed. These internal keys stay
 // stable across subsequent revisions; the namespaces below stay on the wire.
@@ -45,6 +46,8 @@ export class CapabilityReadError extends Error {
     this.code = code
   }
 }
+
+const unavailable = () => new CapabilityReadError('channel-unavailable', 'Capability request unavailable or expired')
 
 /** Explicit per-preset feeds. Overlapping generations are ambiguous, never last-writer-wins. */
 const bridgeFeeds = new Map()
@@ -155,6 +158,64 @@ export function capabilityOwnership(observation, sessionId) {
   return { presetId, headerPreset: observation.header.agentPreset ?? null, cwd: observation.header.cwd, selectionSeq }
 }
 
+const pendingPath = () => ({ status: 'indeterminate', saved: false, paths: null, revision: null,
+  error: { code: 'indeterminate', message: 'Verify the registry before retrying' } })
+function profileSnapshot(faces) {
+  const context = faces.profileContext?.()
+  return typeof context === 'object' && context ? { home: context.home, name: context.name } : context
+}
+function observeOwner(dependencies, bridgeFor) {
+  const query = dependencies.observeSession ?? ((id, options) => dependencies.sessionQuery?.()?.observeSession(id, options))
+  return async (id, round) => {
+    round.check()
+    const agent = dependencies.agents?.()?.get?.(id)
+    const mounts = new Set([...bridgeFeeds.values()].flatMap(feeds => [...feeds]))
+    let lease
+    try {
+      lease = await query(id, { signal: round.signal })
+      round.check()
+      if (typeof lease?.[Symbol.dispose] !== 'function') throw new CapabilityReadError('owner-unavailable', 'Session observation unavailable')
+      const owner = capabilityOwnership(lease, id)
+      const feed = bridgeFor(owner.presetId, id)
+      if (agent !== dependencies.agents?.()?.get?.(id) || (!dependencies.bridge && !mounts.has(feed))) {
+        throw new CapabilityReadError('owner-changed', 'Agent or mount changed during observation')
+      }
+      if (!feed) throw new CapabilityReadError('bridge-absent', 'No capability feed for current preset')
+      const faces = feed.faces ?? feed
+      const profile = profileSnapshot(faces)
+      return { agent, owner, feed, faces, profile, header: { ...lease.header }, source: lease.source }
+    } catch (cause) {
+      if (cause instanceof CapabilityReadError) throw cause
+      throw new CapabilityReadError('unknown-session', `Cannot observe session ${JSON.stringify(id)}`, { cause })
+    } finally { lease?.[Symbol.dispose]?.() }
+  }
+}
+function ownerRounds(dependencies, bridgeFor) {
+  return observationRounds(dependencies, unavailable, id => {
+    const agent = dependencies.agents?.()?.get?.(id)
+    const candidates = new Map()
+    // Snapshot eligible revisions, not an owner decision. Only the two
+    // independent projected observations resolve the retained manager.
+    for (const preset of READ_PRESETS) {
+      const feeds = dependencies.bridge ? [bridgeFor(preset, id)] : bridgeFeeds.get(preset) ?? []
+      for (const feed of feeds) {
+        try {
+          if (feed) candidates.set(feed, profileSnapshot(feed.faces ?? feed))
+        } catch { /* An unconfirmed revision cannot later become eligible. */ }
+      }
+    }
+    const matches = other => agent === other.agent && candidates.size === other.candidates.size
+      && [...candidates].every(([feed, profile]) => other.candidates.has(feed) && sameProfile(profile, other.candidates.get(feed)))
+    const validate = first => {
+      const { feed, owner } = first
+      if (!candidates.has(feed) || !sameMutationOwner(first, { agent, feed, owner, profile: candidates.get(feed) })) {
+        throw new CapabilityReadError('owner-changed', 'Capability owner changed since admission')
+      }
+    }
+    return { agent, candidates, matches, validate }
+  })
+}
+
 /** Create the host read service. Observations are caller-owned leases, always disposed. */
 export function createCapabilityReadService(dependencies = {}) {
   const bridgeFor = feedResolver(dependencies)
@@ -162,31 +223,20 @@ export function createCapabilityReadService(dependencies = {}) {
   const skillPathRegistryFor = dependencies.skillPathRegistry ?? (profileContext => createSkillScanPathRegistry({ store: storeFor(profileContext) }))
   const ensure = dependencies.ensureRegistered ?? (() => true)
   const onDegraded = dependencies.onDegraded ?? (() => {})
-  const observeSession = dependencies.observeSession ?? (sessionId => dependencies.sessionQuery?.()?.observeSession(sessionId))
-  const observe = async sessionId => {
-    let lease
-    try {
-      lease = await observeSession(sessionId)
-      if (!lease || typeof lease[Symbol.dispose] !== 'function') throw new CapabilityReadError('owner-unavailable', 'capability read: session observation is unavailable')
-      return { lease, owner: capabilityOwnership(lease, sessionId) }
-    } catch (cause) {
-      lease?.[Symbol.dispose]?.()
-      if (cause instanceof CapabilityReadError) throw cause
-      throw new CapabilityReadError('unknown-session', `capability read: cannot observe session ${JSON.stringify(sessionId)}`, { cause })
-    }
-  }
-  const read = async (sessionId, method, build) => {
+  const observe = observeOwner(dependencies, bridgeFor)
+  const run = ownerRounds(dependencies, bridgeFor)
+  const read = (sessionId, method, build, signal) => run(sessionId, method, signal, async round => {
     if (!ensure()) throw new CapabilityReadError('channel-unavailable', 'capability read channel is not registered with the gateway')
-    const first = await observe(sessionId)
-    try {
+    const first = await observe(sessionId, round)
+    round.authorize(first)
+    {
       const { presetId, cwd, selectionSeq } = first.owner
-      const feed = bridgeFor(presetId, sessionId)
-      if (!feed) throw new CapabilityReadError('bridge-absent', `capability read: no feed for preset ${presetId}`)
-      const faces = feed.faces ?? feed
-      const options = { cwd, scope: { session: { id: sessionId } } }
+      const { faces } = first
+      const options = { cwd, ...round, scope: { session: { id: sessionId, header: first.header } } }
       let payload
       try {
         payload = await build(faces, options)
+        round.check()
       } catch (cause) {
         if (cause instanceof CapabilityReadError) throw cause
         throw new CapabilityReadError('payload-failed', `capability read failed: ${cause instanceof Error ? cause.message : String(cause)}`, { cause })
@@ -202,7 +252,7 @@ export function createCapabilityReadService(dependencies = {}) {
           const status = faces.provider?.status?.(options)
           onDegraded({
             method, sessionId, presetId, headerPreset: first.owner.headerPreset,
-            source: first.lease?.source ?? null, selectionSeq, cwd,
+            source: first.source ?? null, selectionSeq, cwd,
             warnings: [...payload.warnings],
             providerError: typeof status?.error === 'string' ? status.error : null,
             providerReason: typeof status?.reason === 'string' ? status.reason : null,
@@ -210,42 +260,41 @@ export function createCapabilityReadService(dependencies = {}) {
           })
         } catch { /* diagnostics never break a read */ }
       }
-      const second = await observe(sessionId)
-      try {
-        if (second.owner.presetId !== presetId || second.owner.cwd !== cwd || second.owner.selectionSeq !== selectionSeq || bridgeFor(presetId, sessionId) !== feed) {
-          throw new CapabilityReadError('owner-changed', 'capability read: owner or feed changed during read')
-        }
-        return payload
-      } finally {
-        second.lease[Symbol.dispose]()
+      if (method === 'skillPaths') round.finalizing(first.profile)
+      const second = await observe(sessionId, round)
+      if (!sameMutationOwner(first, second) || second.owner.selectionSeq !== selectionSeq) {
+        throw new CapabilityReadError('owner-changed', 'capability read: owner or feed changed during read')
       }
-    } finally {
-      first.lease[Symbol.dispose]()
+      if (method === 'skillPaths' && storeFor(first.profile).isPublishing?.(SKILL_SCAN_PATH_UNIT)) {
+        return { ...pendingPath(), status: 'unavailable' }
+      }
+      return payload
     }
-  }
+  })
+  const endpoint = (method, build) => (id, signal = undefined) => read(id, method, build, signal)
   return {
-    receipt: sessionId => read(sessionId, 'receipt', (faces, options) => buildReceiptPayload({
+    receipt: endpoint('receipt', (faces, options) => buildReceiptPayload({
       provider: faces.provider,
       lifecycle: faces.lifecycle,
       store: storeFor(faces.profileContext?.()),
     }, options)),
-    list: sessionId => read(sessionId, 'list', (faces, options) => buildListPayload({
+    list: endpoint('list', (faces, options) => buildListPayload({
       inventory: faces.inventory,
       provider: faces.provider,
       mcpManager: faces.mcpManager?.(),
     }, options)),
-    conditions: sessionId => read(sessionId, 'conditions', () => buildConditionsPayload()),
+    conditions: endpoint('conditions', () => buildConditionsPayload()),
     // Presets view reads (silent-preset-reads): the preset listing and the
     // workspace-default inspection. Domain statuses ({status:'no-workspace'},
     // a store-level listing failure) are VALUES the panel categorizes — only
     // infrastructure failures become CapabilityReadError.
-    presets: sessionId => read(sessionId, 'presets', (faces, options) => buildPresetsPayload({
+    presets: endpoint('presets', (faces, options) => buildPresetsPayload({
       store: storeFor(faces.profileContext?.()),
     }, options)),
-    defaultGet: sessionId => read(sessionId, 'defaultGet', (faces, options) => buildDefaultGetPayload({
+    defaultGet: endpoint('defaultGet', (faces, options) => buildDefaultGetPayload({
       store: storeFor(faces.profileContext?.()),
     }, options)),
-    skillPaths: sessionId => read(sessionId, 'skillPaths', faces => skillPathRegistryFor(faces.profileContext?.()).read()),
+    skillPaths: endpoint('skillPaths', faces => skillPathRegistryFor(faces.profileContext?.()).read()),
   }
 }
 
@@ -253,12 +302,15 @@ export const CAPABILITY_MUTATION_SERVICE_KEY = 'weirCapabilityMutationReceiver'
 export const CAPABILITY_MUTATION_NAMESPACE = 'weirCapabilityMutations'
 export const CAPABILITY_MUTATION_METHODS = ['mutate', 'batch', 'skillPathAdd', 'skillPathRemove']
 
+function sameProfile(a, b) {
+  return a === b || Boolean(a && b && typeof a === 'object' && typeof b === 'object' && a.home === b.home && a.name === b.name)
+}
 export function sameMutationOwner(first, second) {
-  const profile = value => value ? `${value.home ?? ''}\0${value.name ?? ''}` : ''
   return first.owner.presetId === second.owner.presetId
     && first.owner.cwd === second.owner.cwd
     && first.feed === second.feed
-    && profile(first.profile) === profile(second.profile)
+    && first.agent === second.agent
+    && sameProfile(first.profile, second.profile)
 }
 
 /** Call every accepting-process provider for exactly one changed Profile. */
@@ -267,6 +319,7 @@ export function invalidateSkillScanPathProviders(profile) {
   if (typeof profile?.home !== 'string' || typeof profile?.name !== 'string') {
     return [new Error('changed Profile identity is unavailable')]
   }
+  invalidatePathObservations(profile)
   for (const feeds of bridgeFeeds.values()) {
     for (const token of feeds) {
       const faces = token.faces ?? token
@@ -288,43 +341,70 @@ const pathDiagnostic = (cause, code = cause?.code ?? 'validation-failed') => ({
   message: cause instanceof Error ? cause.message : String(cause),
 })
 
+// Typert has decoded JSON already. Bound traversal before cloning, validating
+// domain fields or involving any Host service. Never truncate decision input.
+function boundedRequest(request) {
+  let remaining = 2 * 1024 * 1024
+  let nodes = 8192
+  function visit(value, depth) {
+    if (--nodes < 0 || depth > 24) return false
+    if (typeof value === 'string') return value.length <= remaining && (remaining -= Buffer.byteLength(value)) >= 0
+    if (value === null || typeof value !== 'object') return ['number', 'boolean', 'undefined'].includes(typeof value) || value === null
+    if (Array.isArray(value) && value.length > nodes) return false
+    for (const key in value) {
+      if (!Object.hasOwn(value, key) || !visit(key, depth) || !visit(value[key], depth + 1)) return false
+    }
+    return true
+  }
+  return request && typeof request === 'object' && visit(request, 0)
+}
+export function captureCapabilityOwner(dependencies) {
+  const bridgeFor = feedResolver(dependencies)
+  const sample = observeOwner(dependencies, bridgeFor)
+  const run = ownerRounds(dependencies, bridgeFor)
+  return (id, signal) => run(id, null, signal, async round => {
+    const first = await sample(id, round)
+    round.authorize(first)
+    return first
+  })
+}
 /** Session-preset/profile/feed ownership for mutations; selectionSeq is not compared. */
 export function createCapabilityMutationService(dependencies = {}) {
   const bridgeFor = feedResolver(dependencies)
   const storeFor = dependencies.store ?? (profileContext => openCapabilityStore({ profileContext }))
   const skillPathRegistryFor = dependencies.skillPathRegistry ?? (profileContext => createSkillScanPathRegistry({ store: storeFor(profileContext) }))
   const ensure = dependencies.ensureRegistered ?? (() => true)
-  const observeSession = dependencies.observeSession ?? (sessionId => dependencies.sessionQuery?.()?.observeSession(sessionId))
-  const observe = async sessionId => {
-    let lease
-    try {
-      lease = await observeSession(sessionId)
-      if (!lease || typeof lease[Symbol.dispose] !== 'function') throw new CapabilityReadError('owner-unavailable', 'capability mutation: session observation unavailable')
-      const owner = capabilityOwnership(lease, sessionId)
-      const feed = bridgeFor(owner.presetId, sessionId)
-      if (!feed) throw new CapabilityReadError('bridge-absent', `capability mutation: no feed for preset ${owner.presetId}`)
-      const faces = feed.faces ?? feed
-      return { lease, owner, feed, faces, profile: faces.profileContext?.() }
-    } catch (cause) {
-      lease?.[Symbol.dispose]?.()
-      if (cause instanceof CapabilityReadError) throw cause
-      throw new CapabilityReadError('unknown-session', `capability mutation: cannot observe session ${JSON.stringify(sessionId)}`, { cause })
+  const deliveryCheck = (first, sessionId, round) => () => {
+    round.check()
+    const feed = bridgeFor(first.owner.presetId, sessionId)
+    const agent = dependencies.agents?.()?.get?.(sessionId)
+    if (!sameMutationOwner(first, { agent, owner: first.owner, feed, profile: first.faces.profileContext?.() })) throw new CapabilityReadError('owner-changed', 'Registry owner changed')
+    round.check()
+  }
+  const mutate = (sessionId, request, batch, signal) => run(sessionId, null, signal, async round => {
+    if (!ensure()) throw unavailable()
+    const first = await sample(sessionId, round)
+    round.authorize(first)
+    if (dependencies.expectedOwner && !sameMutationOwner(dependencies.expectedOwner, first)) throw new CapabilityReadError('owner-changed', 'Approved MCP owner changed')
+    const explicit = batch || !['setDefault', 'preview', 'migratePreview'].includes(request.action)
+    let observing = 0
+    const assertOwner = async phase => {
+      round.resume()
+      observing++
+      try {
+        const current = await round.wait(sample(sessionId, round))
+        if (!sameMutationOwner(first, current)) throw new CapabilityReadError('owner-changed', 'MCP owner changed')
+        round.check()
+      } finally {
+        if (!--observing && explicit && phase) round.suspend()
+      }
     }
-  }
-  // The same exact observation/feed/Profile recheck serves MCP and path writes.
-  const ownershipAssertion = (sessionId, first) => async () => {
-    const current = await observe(sessionId)
-    try {
-      if (!sameMutationOwner(first, current)) throw new CapabilityReadError('owner-changed', 'capability mutation: session preset/profile/feed owner changed')
-    } finally { current.lease[Symbol.dispose]() }
-  }
-  async function mutate(sessionId, request, batch = false) {
-    if (!ensure()) throw new CapabilityReadError('channel-unavailable', 'capability mutation channel is not registered')
-    const first = await observe(sessionId)
-    try {
-      const assertOwner = ownershipAssertion(sessionId, first)
+    {
       if (typeof first.faces.mcpOperations !== 'function') throw new CapabilityReadError('bridge-absent', 'capability mutation: owning preset has no MCP operations')
-      const operations = first.faces.mcpOperations({ id: sessionId, header: { cwd: first.owner.cwd } }, { assertOwner })
+      const check = deliveryCheck(first, sessionId, round)
+      check.report = facts => { round.interrupted = sanitizeMcpPayload(facts) }
+      const operations = first.faces.mcpOperations({ id: sessionId, header: { cwd: first.owner.cwd } }, { assertOwner, check, signal: round.signal })
+      if (explicit) round.suspend()
       let result
       try {
         if (batch) result = await operations.executeBatch(request)
@@ -335,11 +415,7 @@ export function createCapabilityMutationService(dependencies = {}) {
       }
       // A response may be stale by the time it is serialized. Never claim a
       // rollback; return the operation's actual saved facts with owner-changed.
-      try {
-        await assertOwner()
-      } catch (cause) {
-        if (result.status !== 'owner-changed') {
-          return sanitizeMcpPayload({
+      const stale = cause => sanitizeMcpPayload({
             ...result,
             status: 'owner-changed',
             ownerChanged: true,
@@ -352,25 +428,44 @@ export function createCapabilityMutationService(dependencies = {}) {
             },
             error: mcpDiagnostic(cause, { code: 'owner-changed' }),
           })
-        }
+      round.interrupted = stale(unavailable())
+      try { await assertOwner() } catch (cause) {
+        if (result.status !== 'owner-changed') return stale(cause)
       }
       return sanitizeMcpPayload(result)
-    } finally {
-      first.lease[Symbol.dispose]()
     }
-  }
+  })
 
-  async function mutatePath(sessionId, request, kind) {
-    if (!ensure()) throw new CapabilityReadError('channel-unavailable', 'capability mutation channel is not registered')
-    const first = await observe(sessionId)
-    try {
-      const assertOwner = ownershipAssertion(sessionId, first)
+  const run = ownerRounds(dependencies, bridgeFor)
+  const sample = observeOwner(dependencies, bridgeFor)
+  const mutatePath = (sessionId, request, kind, signal) => run(sessionId, null, signal, async round => {
+    if (!ensure()) throw unavailable()
+    const invalid = (code, message) => ({ status: 'validation-failed', saved: false, revision: null, paths: null, error: { code, message } })
+    if (!Number.isSafeInteger(request.expectedRevision) || request.expectedRevision < 0) return invalid('revision-invalid', 'expectedRevision must be a non-negative safe integer')
+    if (typeof request.path !== 'string' || request.path.length > 32768 || request.path.includes('\0')) return invalid('path-invalid', 'Invalid Skill scan path')
+    if (!request.path.trim()) return invalid('path-empty', 'Skill scan path cannot be empty')
+    const first = await sample(sessionId, round)
+    round.authorize(first)
+    if (storeFor(first.profile).isPublishing?.(SKILL_SCAN_PATH_UNIT)) return pendingPath()
+    {
+      const assertOwner = async () => {
+        const current = await round.wait(sample(sessionId, round))
+        if (!sameMutationOwner(first, current)) throw new CapabilityReadError('owner-changed', 'Registry owner changed')
+      }
+      const check = deliveryCheck(first, sessionId, round)
       let result
+      const pending = () => {
+        invalidateSkillScanPathProviders(first.profile)
+      }
       try {
+        check.handoff = () => {
+          round.interrupted = pendingPath()
+          round.signal.addEventListener('abort', pending, { once: true })
+        }
         const registry = skillPathRegistryFor(first.profile)
         result = kind === 'add'
-          ? await registry.add(request?.path, request?.expectedRevision, { assertOwner })
-          : await registry.remove(request?.path, request?.expectedRevision, { assertOwner })
+          ? await registry.add(request?.path, request?.expectedRevision, { assertOwner, check })
+          : await registry.remove(request?.path, request?.expectedRevision, { assertOwner, check })
       } catch (cause) {
         result = {
           status: cause?.code === 'owner-changed' ? 'owner-changed' : 'validation-failed',
@@ -382,7 +477,9 @@ export function createCapabilityMutationService(dependencies = {}) {
       // A known or possibly landed registry write may already have changed the
       // durable discovery scope. Invalidate every same-Profile mount before the
       // response, without converting an ambiguous outcome into a definite one.
+      round.signal.removeEventListener('abort', pending)
       const indeterminate = result.status === 'indeterminate'
+      round.interrupted = { ...result, status: indeterminate ? 'indeterminate' : 'owner-changed', ownerChanged: true, error: pathDiagnostic(unavailable(), 'owner-changed') }
       let invalidationFailure = null
       if (result.saved === true || indeterminate) {
         const failures = invalidateSkillScanPathProviders(first.profile)
@@ -405,16 +502,18 @@ export function createCapabilityMutationService(dependencies = {}) {
         }
       }
       return result
-    } finally {
-      first.lease[Symbol.dispose]()
     }
-  }
+  })
 
+  const endpoint = execute => async (id, request, signal = undefined) => {
+    if (!boundedRequest(request)) return { status: 'validation-failed', saved: false, error: { code: 'validation-failed', message: 'Invalid or oversized capability request' } }
+    return execute(id, structuredClone(request), signal)
+  }
   return {
-    mutate: (sessionId, request) => mutate(sessionId, request, false),
-    batch: (sessionId, request) => mutate(sessionId, request, true),
-    skillPathAdd: (sessionId, request) => mutatePath(sessionId, request, 'add'),
-    skillPathRemove: (sessionId, request) => mutatePath(sessionId, request, 'remove'),
+    mutate: endpoint((id, request, signal) => mutate(id, request, false, signal)),
+    batch: endpoint((id, request, signal) => mutate(id, request, true, signal)),
+    skillPathAdd: endpoint((id, request, signal) => mutatePath(id, request, 'add', signal)),
+    skillPathRemove: endpoint((id, request, signal) => mutatePath(id, request, 'remove', signal)),
   }
 }
 
@@ -456,6 +555,7 @@ export function capabilityContribution() {
         namespace: CAPABILITY_READ_NAMESPACE,
         method,
         invocation: { kind: 'direct' },
+        cancellation: { parameter: 'signal' },
         parameters: [{ name: 'sessionId', wire: 'sessionId', source: 'json', codec: { mode: 'src-json' } }],
         result: { mode: 'src-json' },
       })),
@@ -465,6 +565,7 @@ export function capabilityContribution() {
         namespace: CAPABILITY_MUTATION_NAMESPACE,
         method,
         invocation: { kind: 'direct' },
+        cancellation: { parameter: 'signal' },
         parameters: [
           { name: 'sessionId', wire: 'sessionId', source: 'json', codec: { mode: 'src-json' } },
           { name: 'request', wire: 'request', source: 'json', codec: { mode: 'src-json' } },
@@ -519,6 +620,7 @@ export function apply(ctx) {
   // Per-fiber lifecycle state. NEVER module-global: the previous incarnation's
   // listener and this one can both observe the same withdrawal.
   let disposed = false
+  const lifetime = new AbortController()
   let retryQueued = false
   let registrationWarned = false
   const contribution = capabilityContribution()
@@ -558,6 +660,7 @@ export function apply(ctx) {
         // A disposed fiber's rejection is terminal (the survivor owns the retry).
         if (cause?.code === 'INACTIVE_EFFECT') {
           disposed = true
+          lifetime.abort()
           return false
         }
         if (!registrationWarned) {
@@ -586,7 +689,7 @@ export function apply(ctx) {
   // against a fiber Cordis has already detached. A fiber that is already gone
   // needs no latch: its next register() is rejected with INACTIVE_EFFECT.
   try {
-    if (typeof ctx.effect === 'function') ctx.effect(() => () => { disposed = true })
+    if (typeof ctx.effect === 'function') ctx.effect(() => () => { disposed = true; lifetime.abort() })
   } catch { /* detached fiber: the effect rejection is the barrier */ }
   try {
     const audit = createAudit(ctx)
@@ -596,7 +699,7 @@ export function apply(ctx) {
     }
     // Per-session owner resolution reads the host agents registry and the
     // preset registry lazily (both host-root services; no mount-time inject).
-    const runtime = { agents: () => ctx.get?.('agents'), agentPresets: () => ctx.get?.('agentPresets') }
+    const runtime = { signal: lifetime.signal, agents: () => ctx.get?.('agents'), agentPresets: () => ctx.get?.('agentPresets') }
     readService = createCapabilityReadService({ ensureRegistered, sessionQuery: () => ctx.get?.('sessionQuery'), onDegraded, ...runtime })
     readService.typertRemote = Object.freeze({ service: readService, serviceKey: CAPABILITY_READ_SERVICE_KEY, namespace: CAPABILITY_READ_NAMESPACE })
     Object.freeze(readService)

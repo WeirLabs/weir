@@ -22,8 +22,9 @@
 // throws. Callers can never receive an uncomposed or unguarded child.
 import { assertCurrent } from './timeline.js'
 import { randomUUID } from 'node:crypto'
+import { limited } from '../process/deadline.js'
+const slices = { active: 0, max: 16 }
 import { SUPERVISION_CONTRACT } from './group-coordinator.js'
-import { attachLaneGuard } from '../worktree/guard.js'
 import { CONTINUABLE_CONTRACT, WORKER_CONTRACT, childToolFilter } from '../shared/child-scope.js'
 
 /**
@@ -45,9 +46,7 @@ import { CONTINUABLE_CONTRACT, WORKER_CONTRACT, childToolFilter } from '../share
  * @property {'parent' | 'caller'} delivery - runtime settlement policy: 'parent' notifies the model, 'caller' only returns the result
  * @property {(toolFilter: object | undefined) => object | undefined} toolFilterFor - toolFilter transform
  * @property {(target: object) => string} personaFor - persona decoration
- * @property {(started: object, target: object) => void} [beforeGuardAttach] - runs before any guard code (supervised: registerMember)
- * @property {(started: object, deps: object) => object} guardHandleFor - live agent handle for the guard
- * @property {(error: unknown, started: object) => never | Promise<never>} onGuardFailure - fail-closed teardown (lane-native mechanism)
+ * @property {(started: object, target: object) => void} [register] - register a published supervised member for rollback
  * @property {boolean} [cancelOnAbort] - tear the published child down when the spawn signal aborts (one-shot lanes)
  */
 
@@ -64,7 +63,18 @@ import { CONTINUABLE_CONTRACT, WORKER_CONTRACT, childToolFilter } from '../share
  */
 export async function spawnGuardedChild(assignment, lane, deps) {
   const { target } = assignment
-  const check = assignment.check ?? (() => assertCurrent(assignment.timeline, deps, assignment.parent))
+  const validate = assignment.check ?? (() => assertCurrent(assignment.timeline, deps, assignment.parent))
+  const session = assignment.parent.session, cwd = session?.header?.cwd
+  const until = performance.now() + 5000
+  const check = () => {
+    assignment.signal?.throwIfAborted()
+    validate()
+    if (performance.now() >= until) throw new Error('delegate: launch expired')
+    if (assignment.parent.session !== session || session?.header?.cwd !== cwd ||
+        target.robash?.lists?.revoked || assignment.laneGuard && assignment.laneGuard.current() !== true) {
+      throw new Error('delegate: launch policy changed')
+    }
+  }
   check()
   // Single activation-assembly point (D3): the four near-verbatim literals of
   // the pre-refactor lanes converge here; lane hooks absorb the per-lane
@@ -74,6 +84,7 @@ export async function spawnGuardedChild(assignment, lane, deps) {
   // every other filter gets CHILD_DENY_TOOLS merged in (intersected with the
   // composition's restrictable names — tools.restrict() rejects unknown deny
   // names), so no spawned child can see orchestrator-only tools.
+  if (!deps.composition) throw new Error('delegate: missing child receipt composition')
   if (target.readOnly && (!deps.composition || !target.robash || !Array.isArray(target.toolFilter?.allow))) {
     throw new Error('delegate: read-only spawn requires a resolved tool and shell policy')
   }
@@ -84,13 +95,16 @@ export async function spawnGuardedChild(assignment, lane, deps) {
   // composition registration is keyed by it, the continuable/supervised lanes
   // get their messageId back through it, and handle normalization is exact.
   const childId = deps.reserveChildId?.() ?? randomUUID()
-  const tasteSlice = deps.composition ? await prepareTasteSlice(assignment, deps, childId, check) : ''
+  const tasteSlice = await limited(slices, Math.min(until, performance.now() + 1000), assignment.signal,
+    signal => prepareTasteSlice(assignment, deps, childId, () => { signal.throwIfAborted(); check() })).catch(() => '')
   // Register the pending composition BEFORE the start call: the child's
   // creation window (agent/created) runs inside startActivation, so this entry
   // is always present when the listener fires (no race).
   check()
-  const registration = deps.composition?.beginSpawn({
-    session: assignment.parent?.session ?? null,
+  const registration = await deps.composition.beginSpawn({
+    until,
+    parent: assignment.parent, signal: assignment.signal, check, previousChildId: assignment.previousChildId,
+    previousRun: assignment.previousRun,
     childId,
     lane: lane.laneName,
     timeline: assignment.timeline?.ref,
@@ -105,6 +119,7 @@ export async function spawnGuardedChild(assignment, lane, deps) {
     readOnly: Boolean(target.readOnly),
     target: assignment.tasteTarget && { kind: assignment.tasteTarget.targetKind, name: assignment.tasteTarget.targetName },
     ...(target.robash?.enabled ? { shellGuard: { ...target.robash.lists, current: target.robash.lists?.current ?? (() => target.robash) } } : {}),
+    laneGuard: assignment.laneGuard,
     ...(assignment.laneGuard ? { worktree: {
       laneId: assignment.laneGuard.laneId, readOnly: assignment.laneGuard.readOnly,
       lanePath: assignment.laneGuard.lanePath, scope: assignment.laneGuard.scope,
@@ -124,48 +139,27 @@ export async function spawnGuardedChild(assignment, lane, deps) {
     ...(target.agentOptions ? { agentOptions: target.agentOptions } : {}),
     maxDepth: 1,
   }
-  let raw
+  let started
   try {
-    check()
-    raw = await deps.subagents.startActivation({
-      provider: 'spawn',
-      label,
-      ...(typeof assignment.name === 'string' && assignment.name.trim().length > 0 ? { name: assignment.name } : {}),
-      childId,
-      ...activationRequest,
-      // RC1 uses flat activation fields (prompt, parent, agentOptions, maxDepth)
-      signal: assignment.signal,
-      delivery: lane.delivery,
+    await registration.activate(async () => {
+      const raw = await deps.subagents.startActivation({
+        provider: 'spawn', label,
+        ...(typeof assignment.name === 'string' && assignment.name.trim().length > 0 ? { name: assignment.name } : {}),
+        childId, ...activationRequest, signal: assignment.signal, delivery: lane.delivery,
+      })
+      started = normalizeStarted(raw, childId, deps)
+      const outcome = registration.outcome()
+      if (!outcome.ok || started.id !== childId) throw outcome.error ?? new Error('delegate: child ID changed during activation')
+      return started
     })
   } catch (error) {
-    registration?.forget()
+    try { await started?.dispose() } catch { /* Preserve the admission failure. */ }
     throw error
-  }
-  const started = normalizeStarted(raw, childId, deps)
-  // Fail-closed composition gate: a child whose persona/deny list did not land
-  // inside its creation window is torn down instead of running uncomposed or
-  // with the orchestrator-tool deny list missing.
-  const outcome = registration?.outcome()
-  if (outcome && !outcome.ok) {
-    registration.forget()
-    try {
-      await started.dispose?.()
-    } catch {
-      // best-effort teardown of the uncomposed child
-    }
-    throw outcome.error
-  }
+  } finally { registration.forget() }
   // The coordinator can process turn/end during registration or while a
   // sibling is still starting. This identity is for holds, not delivery.
   if (lane.laneName === 'supervised' && assignment.timeline) assignment.timeline.pendingId = started.childId
-  lane.beforeGuardAttach?.(started, target)
-  if (assignment.laneGuard) {
-    try {
-      attachLaneGuard(lane.guardHandleFor(started, deps), assignment.laneGuard)
-    } catch (error) {
-      await lane.onGuardFailure(error, started)
-    }
-  }
+  lane.register?.(started, target)
   // 0.2.1's activation signal is PRE-PUBLICATION cancellation only ("callers
   // own later cancellation through dispose"); 0.2.0's in-process driver used
   // to cancel a published child when its request signal aborted. The one-shot
@@ -189,8 +183,7 @@ async function prepareTasteSlice({ parent, tasteTarget }, deps, childId, check) 
     const slice = await broker?.renderChildSlice({ session: parent?.session, targetKind, targetName })
     if (!slice) return ''
     check()
-    await broker.saveChildSlice(childId, slice)
-    return slice
+    return await broker.saveChildSlice(childId, slice) === true ? slice : ''
   } catch {
     // A taste store failure must not break delegation or apply an unrecorded slice.
     return ''
@@ -275,17 +268,6 @@ export function oneShotLane() {
     cancelOnAbort: true,
     toolFilterFor: (toolFilter) => toolFilter,
     personaFor: (target) => target.persona + WORKER_CONTRACT,
-    // The composition shim captures the live agent at spawn; no post-hoc lookup.
-    guardHandleFor: (started) => started.agent,
-    async onGuardFailure(error, started) {
-      // A read-only child must never run unguarded: tear it down and fail loud.
-      try {
-        await started.dispose?.()
-      } catch {
-        // best-effort teardown of the unguarded child
-      }
-      throw new Error(`delegate: failed to attach the lane guard — ${String(error?.message ?? error)}`)
-    },
   }
 }
 
@@ -294,10 +276,8 @@ export function oneShotLane() {
  * settlement notice is the supervising parent's report channel and the
  * ordering-gate input), the worker + status contracts appended to the persona
  * (SUPERVISION_CONTRACT stays last) and send_message denied, plus
- * register-before-guard ordering.
- * Teardown: a guard failure annotates the exact child id and rethrows, so the
- * lane-level rollback in tool.js terminates the member through the coordinator
- * (which keeps the registry bookkeeping in sync).
+ * register only after guarded creation. The coordinator owns rollback of
+ * published members; rejected creations never enter its registry.
  * @param {{ coordinator: object, groupName: string, members: Array<object> }} group
  * @returns {SpawnLane}
  */
@@ -307,21 +287,9 @@ export function supervisedLane({ coordinator, groupName, members }) {
     delivery: 'parent',
     toolFilterFor: supervisedToolFilter,
     personaFor: (target) => target.persona + WORKER_CONTRACT + SUPERVISION_CONTRACT,
-    beforeGuardAttach(started, target) {
-      // Register BEFORE the guard attach: a guard failure must leave the member
-      // in the rollback list so it is terminated, never left running unguarded.
+    register(started, target) {
       const member = coordinator.registerMember({ id: started.childId, name: target.label, group: groupName })
       members.push({ id: started.childId, name: target.label, member, started })
-    },
-    // The live agent captured at spawn is the guard handle (same guard, same
-    // fail-closed semantics as the one-shot lane).
-    guardHandleFor(started) {
-      const childAgent = started.agent
-      if (!childAgent) throw new Error(`delegate: read-only supervised member spawned but no live agent handle is available for "${started.childId}"`)
-      return childAgent
-    },
-    onGuardFailure(error) {
-      throw error
     },
   }
 }
@@ -337,11 +305,6 @@ export function supervisedLane({ coordinator, groupName, members }) {
  * channel stays closed the same way as every lane: send_message is already in
  * CHILD_DENY_TOOLS, which the single assembly point merges, so toolFilterFor is
  * the identity.
- *
- * Teardown: a guard failure rethrows the original error with the child id
- * attached; the catch side in tool.js then best-effort interrupts the residual
- * child before propagating (the error names the child id, so the parent can
- * dispose of it explicitly).
  * @returns {SpawnLane}
  */
 export function continuableLane() {
@@ -350,22 +313,6 @@ export function continuableLane() {
     delivery: 'parent',
     toolFilterFor: (toolFilter) => toolFilter,
     personaFor: (target) => target.persona + WORKER_CONTRACT + CONTINUABLE_CONTRACT,
-    // No beforeGuardAttach: nothing registers anywhere on this lane.
-    // The live agent captured at spawn is the guard handle (same guard, same
-    // fail-closed semantics as the other lanes).
-    guardHandleFor(started) {
-      const childAgent = started.agent
-      if (!childAgent) {
-        const error = new Error(`delegate: read-only continuable child spawned but no live agent handle is available for "${started.childId}"`)
-        error.childId = started.childId
-        throw error
-      }
-      return childAgent
-    },
-    onGuardFailure(error, started) {
-      if (error && typeof error === 'object') error.childId = started.childId
-      throw error
-    },
   }
 }
 

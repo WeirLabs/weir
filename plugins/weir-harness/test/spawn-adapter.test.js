@@ -27,7 +27,8 @@ function assignmentOf(target, overrides = {}) {
   return {
     target,
     prompt: [{ type: 'text', text: 'TASK: x' }],
-    parent: { id: 'parent-1', session: { id: 'parent-session', header: { cwd: undefined } } },
+    parent: { id: 'parent-session', session: { id: 'parent-session', header: { cwd: '/repo' } } },
+    tasteTarget: target.readOnly ? { targetKind: 'agent', targetName: 'finder' } : { targetKind: 'category', targetName: 'quick' },
     signal: new AbortController().signal,
     ...overrides,
   }
@@ -147,10 +148,38 @@ describe('spawn-adapter composition shim', () => {
     expect(rendered.session).toBe(assignment.parent.session)
   })
 
+  it('does not inject optional taste text when saving returned no confirmation', async () => {
+    const h = createSpawnHarness()
+    const assignment = assignmentOf(baseTarget(), { tasteTarget: { targetKind: 'category', targetName: 'visual' } })
+    const saved = []
+    const broker = {
+      renderChildSlice: async () => 'PRIVATE TASTE',
+      saveChildSlice: async (childId, text) => { saved.push([childId, text]); return false },
+    }
+    await spawnGuardedChild(assignment, oneShotLane(), { ...h.deps, tasteBroker: () => broker })
+    expect(saved).toEqual([['child-1', 'PRIVATE TASTE']])
+    expect(personaSectionOf(h.children[0]).text).toBe('PERSONA' + WORKER_CONTRACT)
+  })
+  it('denies a missing workdir during creation, before the host accepts the initial input', async () => {
+    const h = createSpawnHarness()
+    const created = h.handlers['agent/created']
+    const laneGuard = { laneId: 'writing', lanePath: '/repo/lane', scope: null, readOnly: false, current: () => true }
+    const observations = []
+    h.handlers['agent/created'] = event => {
+      expect(created(event)).toBeUndefined()
+      observations.push(...h.children[0].applied.guards.map(guard => guard({
+        agent: event.agent, name: 'bash', arguments: { command: 'ls' },
+      })))
+    }
+    await spawnGuardedChild(assignmentOf(baseTarget(), { laneGuard }), oneShotLane(), h.deps)
+    expect(observations).toHaveLength(1)
+    expect(observations[0]).toContain('workdir')
+    expect(h.children[0].applied.guards).toHaveLength(1)
+  })
   it('persists only the guard metadata required for cold composition', async () => {
     const h = createSpawnHarness()
     let composition
-    const laneGuard = { laneId: 'test-lane', lanePath: '/repo/lane', scope: ['src/**'], readOnly: true, resolve: (path) => path }
+    const laneGuard = { laneId: 'test-lane', lanePath: '/repo/lane', scope: ['src/**'], readOnly: true, resolve: (path) => path, current: () => true }
     await spawnGuardedChild(assignmentOf(readOnlyTarget(), { laneGuard }), oneShotLane(), {
       ...h.deps,
       composition: { beginSpawn(entry) { composition = entry; return h.composition.beginSpawn(entry) } },
@@ -167,7 +196,7 @@ describe('spawn-adapter composition shim', () => {
 
     const allow = { allow: ['read'] }
     const allowHarness = createSpawnHarness()
-    await spawnGuardedChild(assignmentOf(baseTarget({ toolFilter: allow })), oneShotLane(), allowHarness.deps)
+    await spawnGuardedChild(assignmentOf({ ...readOnlyTarget(false), toolFilter: allow }), oneShotLane(), allowHarness.deps)
     // Allow semantics stay untouched: no deny list is merged into an allow filter.
     expect(allowHarness.children[0].applied.restrictions[0]).toEqual(allow)
   })

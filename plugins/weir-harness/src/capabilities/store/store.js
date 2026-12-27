@@ -7,9 +7,9 @@
 // only component that can prove a write's "before" state without a race, so no
 // caller may re-derive it from an unlocked read.
 import { join } from 'node:path'
-import { createNodeFs, createNodeSyncFs } from './fs-adapter.js'
+import { createNodeFs } from './fs-adapter.js'
 import { createLiveness } from './liveness.js'
-import { createLockProtocol, createSyncLock } from './lock.js'
+import { createLockProtocol } from './lock.js'
 import { validPresetPayload } from './enumerate.js'
 import { isFileSegment, isSegment, resolveStoreRoot, unitLayout } from './paths.js'
 import { decodeRecord, digestOf, encodeRecord } from './record.js'
@@ -23,6 +23,51 @@ import { decodeRecord, digestOf, encodeRecord } from './record.js'
 export const SUPPORTED_PLATFORMS = Object.freeze(['darwin', 'win32'])
 
 const NOTICE_BYTES = 256 * 1024
+const AUTHORITY_BYTES = 2 * 1024 * 1024
+// Mounts and remote reads can open distinct store handles. A logical timeout
+// must not free physical capacity or turn a late rename into proven absence.
+const publishing = new Set()
+let active = 0
+function bounded(record, deadlineMs, task, requestCheck, writing = false) {
+  if (active >= 64) {
+    if (writing) return Promise.resolve({ status: 'locked', reason: 'busy' })
+    throw new Error('authority store busy')
+  }
+  const deadline = performance.now() + deadlineMs
+  let expired = false, handed = false, reason = 'locked'
+  const check = () => {
+    if (expired || performance.now() >= deadline) throw new Error('authority deadline')
+    requestCheck?.()
+  }
+  check.contended = value => { reason = value }
+  check.handoff = () => {
+    check()
+    requestCheck?.handoff?.()
+    handed = true
+    publishing.add(record)
+  }
+  active++
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      expired = true
+      if (handed) reject(new Error('publication unknown'))
+      else if (writing) resolve({ status: 'locked', reason })
+      else reject(new Error('authority deadline'))
+    }, deadlineMs)
+    const finish = () => {
+      clearTimeout(timer)
+      if (handed) publishing.delete(record)
+      active--
+    }
+    task(check).then(value => { finish(); resolve(value) }, error => {
+      finish()
+      if (writing && !handed && performance.now() >= deadline) resolve({ status: 'locked', reason })
+      else reject(error)
+    })
+  })
+}
+const authority = unit => ['selection', 'inherited', 'defaults', 'mcp-registry', 'skill-scan-paths'].includes(unit.kind)
+const limitFor = unit => unit.kind === 'notice' ? NOTICE_BYTES : authority(unit) ? AUTHORITY_BYTES : undefined
 
 /**
  * @typedef {import('./paths.js').Unit} Unit
@@ -67,11 +112,6 @@ export function openCapabilityStore(options) {
     ? { supported: false, reason: `platform-unsupported:${platform}` }
     : /** @type {any} */ (located)
   const lock = createLockProtocol({ fs, liveness, leaseMs: options.leaseMs, deadlineMs: options.deadlineMs, now, token: options.token })
-  // The synchronous path (capabilities-deepening D4): same root/layout/record
-  // schema, the sync fs counterpart and the nominal-lease sync lock — acquired,
-  // used and released in one blocking segment, contention fails closed.
-  const syncFs = options.syncFs ?? createNodeSyncFs()
-  const syncLock = createSyncLock({ fs: syncFs, now, token: options.token })
   /** @type {Map<string, Promise<unknown>>} */
   const queues = new Map()
 
@@ -113,7 +153,14 @@ export function openCapabilityStore(options) {
   async function read(unit) {
     const { record } = locate(unit)
     if (!support.supported) return { kind: 'unsupported', reason: support.reason }
-    return readRecord(record, unit.kind === 'notice' ? NOTICE_BYTES : undefined)
+    if (!authority(unit)) return readRecord(record, limitFor(unit))
+    return bounded(record, options.deadlineMs ?? 5000, async check => {
+      if (publishing.has(record)) throw new Error('publication unknown')
+      const result = await readRecord(record, AUTHORITY_BYTES)
+      check()
+      if (publishing.has(record)) throw new Error('publication unknown')
+      return result
+    })
   }
 
   /** Hold the accepted-selection unit lock during the preset CAS. Apply takes
@@ -131,7 +178,7 @@ export function openCapabilityStore(options) {
       try {
         await lock.cleanup(dir, layout.name, acquired.token)
         let current
-        try { current = await readRecord(record) }
+        try { current = await readRecord(record, AUTHORITY_BYTES) }
         catch (error) { return { status: 'unreadable', reason: String(error) } }
         if (current.kind !== 'ok' && current.kind !== 'absent') return { status: 'unreadable', kind: current.kind }
         return await task(current)
@@ -211,11 +258,11 @@ export function openCapabilityStore(options) {
   async function transact(unit, expectedRevision, mutate, request, prepare) {
     const { layout, dir, record } = locate(unit)
     if (!support.supported) return { status: 'unsupported', reason: support.reason }
-    const { requestId, requestDigest, check } = request
+    const { requestId, requestDigest, check: requestCheck } = request
     if (requestId !== undefined && (typeof requestId !== 'string' || requestId.length === 0 || typeof requestDigest !== 'string')) {
       throw new TypeError('requestId requires a non-empty id and a requestDigest')
     }
-    return serialize(layout.key, async () => {
+    const run = check => serialize(layout.key, async () => {
       check?.()
       await fs.mkdirp(dir)
       check?.()
@@ -225,7 +272,7 @@ export function openCapabilityStore(options) {
         check?.()
         await lock.cleanup(dir, layout.name, acquired.token, check)
         check?.()
-        const maxBytes = unit.kind === 'notice' ? NOTICE_BYTES : undefined
+        const maxBytes = limitFor(unit)
         const current = await readRecord(record, maxBytes)
         if (current.kind !== 'ok' && current.kind !== 'absent') return { status: 'unreadable', kind: current.kind }
         const receipts = current.kind === 'ok' ? current.receipts : []
@@ -256,6 +303,10 @@ export function openCapabilityStore(options) {
           await fs.createExclusive(temp, text)
           check?.()
           await fs.fsyncFile(temp)
+          if (authority(unit)) {
+            const latest = await readRecord(record, maxBytes)
+            if (latest.kind !== current.kind || (current.kind === 'ok' && latest.digest !== current.digest)) throw new Error('authority changed')
+          }
           if (check && !await lock.owns(dir, layout.name, acquired.token)) throw new Error('lock changed')
           check?.()
         } catch (error) {
@@ -280,6 +331,7 @@ export function openCapabilityStore(options) {
         await lock.release(dir, layout.name, acquired.token).catch(() => {})
       }
     })
+    return authority(unit) ? bounded(record, options.deadlineMs ?? 5000, run, requestCheck, true) : run(requestCheck)
   }
 
   /**
@@ -334,94 +386,6 @@ export function openCapabilityStore(options) {
     return serialize(layout.key, () => lock.clear(dir, layout.name, which, ownerToken))
   }
 
-  /** Synchronous record read — the same decode/fail-closed semantics as
-   * readRecord, blocking. @param {string} path @returns {RecordRead} */
-  function readRecordSync(path) {
-    let text
-    try {
-      text = syncFs.readTextSync(path)
-    } catch (error) {
-      if (hasCode(error, 'ENOENT')) return { kind: 'absent', revision: 0 }
-      throw error
-    }
-    return decodeRecord(text)
-  }
-
-  /**
-   * Synchronous read (capabilities-deepening D4): the listener path may not
-   * yield the event loop. Same unit layout, same record schema, same
-   * fail-closed kinds as the async read.
-   * @param {Unit} unit
-   * @returns {RecordRead | { kind: 'unsupported', reason: string }}
-   */
-  function readSync(unit) {
-    const { record } = locate(unit)
-    if (!support.supported) return { kind: 'unsupported', reason: support.reason }
-    return readRecordSync(record)
-  }
-
-  /**
-   * Synchronous CAS commit (capabilities-deepening D4), mirroring transact's
-   * step order: lock → dedup the request receipt → CAS the revision → mutate
-   * → temp+fsync → rename → directory fsync. The sync lock is the nominal-
-   * lease convention (acquired, used, released in one blocking segment):
-   * contention fails closed as 'locked' — never a backoff, never a second
-   * reclamation protocol. `mutate` must be synchronous.
-   * @param {Unit} unit
-   * @param {number} expectedRevision
-   * @param {(payload: unknown, info: { revision: number }) => unknown} mutate
-   * @param {RequestRef} [request]
-   * @returns {CommitResult}
-   */
-  function commitSync(unit, expectedRevision, mutate, request = {}) {
-    const { layout, dir, record } = locate(unit)
-    if (!support.supported) return { status: 'unsupported', reason: support.reason }
-    const { requestId, requestDigest } = request
-    if (requestId !== undefined && (typeof requestId !== 'string' || requestId.length === 0 || typeof requestDigest !== 'string')) {
-      throw new TypeError('requestId requires a non-empty id and a requestDigest')
-    }
-    syncFs.mkdirpSync(dir)
-    const acquired = syncLock.acquire(dir, layout.name)
-    if (!acquired.ok) return { status: 'locked', reason: acquired.reason }
-    try {
-      const current = readRecordSync(record)
-      if (current.kind !== 'ok' && current.kind !== 'absent') return { status: 'unreadable', kind: current.kind }
-      const receipts = current.kind === 'ok' ? current.receipts : []
-      if (requestId !== undefined) {
-        const prior = receipts.find(r => r.requestId === requestId)
-        if (prior) return prior.requestDigest === requestDigest ? { status: 'duplicate', revision: prior.revision, receipt: prior } : { status: 'request-conflict', receipt: prior }
-      }
-      if (current.revision !== expectedRevision) return { status: 'revision-conflict', revision: current.revision }
-      const revision = current.revision + 1
-      const payload = mutate(current.kind === 'ok' ? current.payload : undefined, { revision: current.revision })
-      /** @type {Receipt|null} */
-      const receipt = requestId === undefined ? null : { requestId, requestDigest: /** @type {string} */ (requestDigest), revision, acceptedAt: now() }
-      const next = encodeRecord(revision, payload, receipt ? [...receipts, receipt] : receipts)
-      const temp = join(dir, `${layout.name}.${acquired.token}.tmp`)
-      try {
-        syncFs.writeFullSync(temp, JSON.stringify(next))
-        syncFs.fsyncFileSync(temp)
-      } catch (error) {
-        try { syncFs.unlinkSync(temp) } catch { /* the temp may never have landed */ }
-        return { status: 'write-failed', error }
-      }
-      try {
-        syncFs.renameSync(temp, record)
-        syncFs.fsyncDirSync(dir)
-      } catch (error) {
-        try { syncFs.unlinkSync(temp) } catch { /* the temp may never have landed */ }
-        if (hasCode(error, 'EXDEV')) return { status: 'unsupported', reason: 'cross-device' }
-        // Same indeterminate settle-check as the async path: the rename may or
-        // may not have landed — only a digest match proves it did.
-        let settled
-        try { settled = readRecordSync(record) } catch { settled = null }
-        if (settled?.kind !== 'ok' || settled.digest !== next.digest) return { status: 'write-failed', error }
-      }
-      // Same committed-over authority as the async path (one typedef, both writes).
-      return { status: 'committed', revision, payload, receipt, committedOver: current.kind === 'ok' ? current.payload : undefined }
-    } finally {
-      try { syncLock.release(dir, layout.name, acquired.token) } catch { /* release is best-effort */ }
-    }
-  }
-  return { support, read, commit, commitSync, readSync, publishPointer, inspect, clear, withPresetNamespace, withSelectionSnapshot }
+  const isPublishing = unit => publishing.has(locate(unit).record)
+  return { support, read, commit, publishPointer, inspect, clear, withPresetNamespace, withSelectionSnapshot, isPublishing }
 }

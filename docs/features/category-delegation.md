@@ -47,6 +47,7 @@
 - **工具面扣除编排者专属工具**：spawn 的唯一装配点 `spawnGuardedChild` 在 lane 变换（如受监督道的 `send_message` deny）之后，把 `CHILD_DENY_TOOLS`（`delegate`/`subagent`/`subagent_fork`/`workflow`/监督与车道管控工具/`exit_plan_mode`/`ask_user_question`/`present`/`edit_lock_*`）并入待应用的 deny 列表并去重；带 `allow` 白名单的目标（精选只读 agent）原样返回、语义不动。DSH ≥ 0.2.1 起运行时不再接受 spawn 请求级 `toolFilter` 字段，该列表改由创建窗口垫片（`child-composition.js`）在子代 `agent/created` 时机对子代 scope 调 `tools.restrict()` 应用（严格先于子代初始消息投递，无竞态）。`tools.restrict()` 会拒绝子代 scope 中**不可 restrict** 的 deny 名（如 headless 组合没有 `ask_user_question`/`present`/`edit_lock_*`），故 deny 名单与子代 scope 现读的 `restrictableNames` 求交——组合里没有的工具本来就不出现在子代目录里。`tool.js` 的深度守卫（`delegationDepth >= 1` 拒派）保留为纵深防御第二道。
 - 上述原生工具的子代 deny 项仍保留：常规 headless 测试等组合可能从宿主继承这些工具，名单求交继续提供纵深防御；不能因正式预设删行而删除它们。
 - **子代品味切片（`<User_Taste_Slice>`）**：当 `tasteLearningEnabled` 开启时，spawn 期由 `src/taste/injection/slice.js` 按目标类别/代理过滤热品味条目并渲染有界 `<User_Taste_Slice>`（例如 `visual`/`artistry` 取 `ui`/`general`，`finder`/`scholar` 取 `communication`/`workflow` 且收紧条目与字符上限），持久化至 SQLite `child_taste_slices` 表；冷安全审计事件 `weir/delegate/spawn` 仅携带不透明的 `tasteSliceId`，应用重启冷恢复（cold-resume）时按该 ID 回填切片，既保证子代理持续遵守用户品味，又绝不把偏好正文写入 `.weir/audit.jsonl`。详见 [偏好与品味](preferences-and-taste.md)。
+  切片是可选内容。只有私有存储明确确认保存成功，才把原文加入本次角色并登记引用。没有确认时按无切片启动，恢复时也不以当下偏好补填。省略切片不会免除任何权限检查。
 
 ## 配置
 
@@ -91,7 +92,12 @@
 - `spawn-adapter.js` 的 `spawnGuardedChild` 统一调用 `ctx.subagents.startActivation`，在激活规格顶层传递 `prompt`、`parent`、`agentOptions` 与 `maxDepth: 1`。一次性结果走 `delivery: 'caller'`；续聊和监督走 `delivery: 'parent'`。创建时捕获子代句柄并挂守卫；派发、升级、回滚及封组由 `tool.js` 编排。
 - **普通前台调度与错误投影**：`tool.js` 在整批参数互斥、深度检查与 `load_skills` 预检之后，以 `items.map(...)` 启动逐项自包含的异步操作，再用 `Promise.all` 等待内部捕获过项目错误的 outcome；最终按原数组顺序分别投影 one-shot `results` 与 continuable `children`。单 prompt 在该映射之前走原直接路径，因此 start/settle 错误仍整次抛出。共享 caller `signal` 不变，普通业务错误不会转成兄弟取消；显式 group、background 与 `worktree + continuable` 均在此调度器之前提前返回。
 - **continuable 派遣道**（`continuableLane()`，非车道 `mode: 'continuable'` 专用——车道绑定的 continuable item 在 execute 分发层改走受监督道，见「车道绑定 continuable 子代理以受监督运行」）：与受监督道同形地走 `startActivation` + `delivery: 'parent'`（预留 `childId` 使返回携带 `messageId`，与旧 `startContinuable` 返回形状对齐）；`toolFilterFor` 恒等（`send_message` 已在公共 `CHILD_DENY_TOOLS` 里，由装配点统一并入，子→父通道对所有道保持关闭）；只读 shell 守卫在 `agent/created` 串行创建窗口内挂载，失败即拒绝启动；结果送达、追问、打断、cold-resume 全部落在 DSH 内建通道上，Weir 零新增通知基建。
-- **创建窗口垫片**（`child-composition.js`，DSH 0.2.1 移除请求级 `persona`/`toolFilter` 后的替代机制）：每次 spawn 先以 `crypto.randomUUID()` 预留 `childId` 并同步登记 pending 组合 `{persona, toolFilter, lane}`（同时写入冷安全审计通道的 `weir/delegate/spawn` 事实，S13 纪律不走会话日志）；`agent/created` 监听器在子代创建窗口内同步挂载已解析的只读 shell 守卫，再应用 persona（`deployment:persona-prefix` section）与 `tools.restrict`——时序上 factory 的 create 先完成 setup、串行 await announce（监听器在此运行）、返回后 subagent 运行时方才投递初始消息，故垫片严格先于子代首个回合，无竞态。应用失败即 fail-closed：创建被拒（运行时拆除未发布子代），spawn 侧再核对裁决兜底拆除。宿主重启后，监听器在 `agent/created` 内从宿主 profile 的私有回执恢复角色、工具限制和明确的有／无车道信息；`.weir/audit.jsonl` 只是诊断镜像，不能授权。只读子代只使用私有回执中的派发上限与现行规则的交集；旧回执没有命令上限、当前设置未就绪或守卫已关闭时，不提供 shell。绑定子代须匹配现行车道路径、写范围和权限后重挂守卫。写入者回执声明无车道时（包括受监督成员），也须经独立的仓库车道账本确认没有该子代的绑定；冲突或无法核验均拒绝。已知 Weir 子代的可信证据缺失、过旧、损坏，或角色、工具与车道互相矛盾时，在投递输入前拒绝并提示重新委派；不清理历史、绑定、worktree 或提交。非 Weir 预设不受影响。另：0.2.1 的 activation `signal` 只管发布前取消，一次性道的中断语义由 `cancelOnAbort`（abort → `dispose()`，同步取消子代、turn 以 `aborted{parent}` 收尾）显式承接 0.2.0 的驱动行为；continuable/受监督道刻意不接（子代寿命长于调用窗口）。
+- **私有回执与继承**：一次性、后台、可续聊、受监督和升级重派共用 `spawnGuardedChild`。整批在预检前固定实际父对象、所属挂载和已接受选择，即使不加载技能也要验证。预留新 ID 后，在同一 5 秒准备期限内（含排队）异步写入并核对继承记录、经挂载共用的[异步端口](../../plugins/weir-harness/src/delegate/child-replay-io.js)独占保存并读回 v1 原角色、工具限制及有／无车道信息。可选偏好切片只有确认保存才引用。交付前复核继承版本和摘要；两个文件和宿主启动不是同一事务。后台 job 编号仅证明登记。首次入箱或成功返回激活句柄后才镜像 `weir/delegate/spawn`，不把准备结果当成运行事实。
+- **自动升级**：从已准入且实际完成的 `deep` 句柄取得原角色及继承证据，核对私有回执和原子代记录，在同一父对象和挂载上为新 ID 固定新的已接受选择。按完整 Skill 身份及 MCP 注册化身取交集，不把先前载入的正文直接带入新提示词。原 `load_skills` 中仍获授权的相同身份重新预检、读取；撤回或同名换源的项不加载。Timeline、执行限制和写绑定移交仍按原约束裁决。
+- **创建窗口**：新派发在 `agent/created` 内同步挂只读 shell 和车道守卫，应用 `deployment:persona-prefix` 与 `tools.restrict`。宿主串行等待创建监听完成后才投递初始消息；应用失败拒绝创建，派发方复核结果并拆除未正确配置的子代。一次性道另以 `cancelOnAbort` 在发布后通过 `dispose()` 中断子代；可续聊和受监督道不随派发工具结束而销毁。
+- **既有子代的联系**：`send_message` 按宿主实际调用者解析地址，不能拿标签猜测子 ID。普通续聊和黑板释放不能代替监督；`blocked` 成员必须由主代理显式 `resume_agent`。监督催促和退避等原运行结束及组封口再发送。每次交付（含黑板重试）先核对直属目录的唯一性、真实父子与预设、原角色私有回执、所属能力生命周期中的原继承、当前通道、Timeline 和车道。活实例只接受与实际安装角色相符的消息，不重捕继承；冷联系用有界、只读的 `observeSession` 核实子代自身的已提交回合，不能仅凭准备文件或工作区审计唤醒。失效时不调用宿主发送，原回执和继承不重建。
+- **恢复限制**：接管前先核原始证据；绑定须匹配现行路径、写范围和权限。写入者须领取原绑定，声明无车道的写入者须经独立账本确认没有绑定。接管和发送是分别核准的操作；后来的撤销不回滚已提交的接管。冷创建只在这次交付内同步消费已验的组合，切片只读派发时保存并确认的原文。只读 shell 仅允许派发上限与现行规则的交集；旧回执无命令上限、当前设置未就绪或守卫关闭时不提供 shell。非 Weir 预设不受影响。
+- **同 ID 激活**：显式恢复（含原对象仍存活）及需要冷创建的联系在接管复核后，用刚核实的旧继承版本与摘要约束本次 CAS。取旧子代与现行父选择的交集，复核原运行、地址、回执及候选，再进入一次发送窗口；不改写原 v1 回执，也不从中推断继承摘要。同实例显式恢复在发送前直接同步消费；活实例普通消息及原生整理不重捕。先前已交付的接管或继承写入可能保留，即使后续发送失败也不声称回滚。
 - 链解析规则：provider 已注册且（其 catalog 为空或包含该 model）即可解析；`reasoningEffort` 支持度经模型信息校验；适配器更新事件触发重解析。
 - 精选 agent 与类别**共用同一条解析路径**：`resolveTargetRoute`（原 `resolveCategory`）对任何 `{ chain, gateModels, disabled }` 目标定义生效。agent 分支的基线注册表经 `overlay.agentsNow()` 取得（`CURATED_AGENTS` ∪ 行 config，再叠设置面的整链替换），与 `categoriesNow()` 同形；agent 整链不可解析时抛显式错误并点名 agent 与尝试过的档位，**不回退继承**。
 - 兑现两处既有契约：`delegate(agent=…, model=…)` 的 `model` 覆盖生效为「否则会使用的那条路由」的 model id 覆盖（provider 取该路由的 provider；provider catalog 未列出不拒绝——DSH 契约里 catalog 是 advisory）；精选 agent 的 `reasoningEffort` 提示仅在所选路由确实声明该档位时应用，否则静默丢弃。
@@ -117,6 +123,8 @@
 
 ## 边界与失败语义
 
+- 回执保存冲突、失败、取消、权限失效或结果不明均不启动新子代，不从工作区审计补证，不同步重试。已经交给辅助进程的写入可能留下文件，不能视作回滚或启动成功。恢复证据缺失、损坏或矛盾时保留原会话和车道，按提示重新委派。
+
 - **组结算事实不是送达回执**：事实在投递前记录。若写入后、送达前宿主中断，重启只要读到本批事实就不补发；看不到事实也不能证明之前从未送达（审计尾读有界、写入尽力而为）。因此不保证跨重启唤醒。组状态仍可用 `supervised_status` 查看；成员报告、终态和车道释放不以组信号是否被父会话接受为条件。
 - DIRECT/SINGLE/FAN-OUT/PIPELINE 与 `quick` 的上述判据是模型提示词指导，不是运行时委派硬门；普通前台并发、逐项部分失败和子代抑制等硬行为仍由原有实现与测试保证。mock 场景不能证明真实模型质量或成本已经改善。
 - `DELEGATE_INVALID_ARGUMENTS`：如 `tasks[1].agent` 与顶层 `category` 冲突，错误指出来源和修正动作。任何一项参数非法都在创建子代、Job、监督组与车道预约之前拒绝；只在这种情况下可安全地修正后重交整批。
@@ -140,7 +148,9 @@
   | `group` 名带保留前缀 `lane:`（无论是否带 `worktree`） | 拒绝（该前缀属于车道绑定 continuable 派发的隐式组名——换个名字） |
 
 - **continuable 容量耗尽**（`ACTIVATION_LIMIT_REACHED`，池默认 8）→ 显式工具错误：点名容量上限、建议改用 one-shot 或等待在位子代结算；**不排队、不静默降级**，失败启动不留任何已发布子代理。
-- **continuable 守卫失败残留边界**：0.2.1 的 activation 句柄已有 `dispose`，但受监督/continuable 道的守卫失败仍刻意走「原样上抛 + 错误附 `childId`」——`tool.js` catch 侧对已知 childId 尽力 `interrupt` 后传播，受监督成员随后由协调器 terminate 收尾（保持注册表簿记一致），而非绕开簿记直接 dispose；子代理可能残留但未被使用，父代理拿到响亮错误并可凭 childId 显式处置；发生概率低（attach 是同步监听器注册）。
+- **创建失败与已发布成员分开处理**：新派发的只读与车道守卫都在创建监听内同步安装，先于角色、工具限制和首条输入；安装失败由宿主拒绝创建，不把未发布子代登记为运行中的成员。已发布的同组成员仍走协调器的终止和回滚，车道提交若丢失预留则拆除已启动的一次性子代。
+- **显式恢复取消**：`resume_agent` 把工具调用的取消信号与本次成员运行的取消信号合并，贯穿恢复消息的投递。在接收前取消并被投递端拒绝时，该次尝试恢复原 `blocked` 报告；如果期间已有终止等新裁决，旧尝试不能覆盖它。已被宿主接收的消息不承诺撤回。
+- **黑板释放通知**：定时投递及每次重试都重新查找订阅者，不再向已替换的代理推送。等待父会话定位期间子代已经上线时，按实时忙闲状态送达，不再请求唤醒；本次挂载释放后，尚未发出的通知失效。
 
 ## 与编辑锁的关系
 
@@ -149,6 +159,8 @@
 共享归属不增加权限。子代理仍受原有工具限制和车道写范围约束，不能自行调用 `edit_lock_acquire`、`edit_lock_release` 或 `edit_lock_watch`。不同谱系通过受管 `write`、`hash_edit` 或 `lsp_rename` 写同一文件时会争用租约；shell 和外部编辑器不受保护。
 
 ## 测试
+
+- [私有回执准入](../../plugins/weir-harness/test/child-admission.test.js)经公开工具测试保存失败、原父不符、目录冲突、迟到观察释放、重定向、活角色变化、准备中换父或撤权、并发恢复与终止；[存储端口](../../plugins/weir-harness/test/child-replay-io.test.js)覆盖丢确认和关闭。安装版 `lane-resumable` 在原继承缺失、错父、损坏或普通消息试图唤醒 blocked 工人时，逐代比对完整子历史（包括 `session/end-seed`）、证据、绑定及 Git HEAD，再由原子代实际恢复和提交。另设 `WEIR_IT_LANE_NUDGE=1` 可验证真实催促后进入下一轮并给出阻塞报告。
 
 - `test/delegate-arguments.test.js` 用冻结输入检查占位、单批差异、字段继承、互斥、声明示例及绑定次数。`test/supervision-tools.test.js` 检查非法参数不会请求协调器，以及终止的两种默认报告。
 - [白名单守卫回归](../../plugins/weir-harness/test/whitelist-guards.test.js)通过真实设置服务和守卫验证接管、首次重载、并发更新、迟到回复、撤销、诊断及卸载。独立父进程限制无写者 FIFO 和读取挂起的测试时间；在真实辅助进程读取处暂停，核对其他设置仍可访问、超时回退与退出。子代冷恢复及同 ID 实例隔离见 `child-composition.test.js`。

@@ -3,15 +3,34 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { textOf } from './message-text.js'
 import { snapshotSidebarBatch } from '../../weir-harness/src/status/aggregator.js'
+import { capabilities, prepareRoot } from './cold-resume-preset-probe.js'
 
 export function installNotifyOrchestrationProbe(ctx, tap) {
   if (process.env.WEIR_IT_NOTIFY_ORCHESTRATION !== '1') return
   let root
   let rootTurnsEnded = 0
+  const started = Promise.withResolvers()
+  // A registered job can precede creation. Keep the headless parent around
+  // until it has a real subtree for its normal wait, without waking it.
+  ctx.on('tools/execute', async (exec, next) => {
+    const result = await next()
+    if (exec.agent.id === root && exec.name === 'delegate') {
+      await Promise.race([started.promise, delay(3000, undefined, { ref: false })])
+    }
+    return result
+  })
   ctx.on('agent/created', async ({ agent }) => {
     if (root || agent.session.header.origin === 'subagent') return
     root = agent.id
-    const preset = await ctx.get('agentPresets').select(agent, 'weir')
+    const registry = ctx.get('agentPresets')
+    const release = await registry.register({ id: 'weir', plugins: [...capabilities, {
+      id: 'editing', name: 'cordis:group', group: true,
+      isolate: { weirTaskExecution: true, weirSupervisionEvidence: true, weirWorktreeLanes: true },
+      config: ['worktree', 'delegate', 'todo-driver'].map(id => ({ id, name: `weir-harness/${id}` })),
+    }] })
+    ctx.on('dispose', release)
+    const preset = await registry.select(agent, 'weir')
+    await prepareRoot(registry, agent)
     tap({ kind: 'notify-orchestration-preset', session: root, preset, platform: process.platform })
   })
   ctx.on('session/event', (session, event) => {
@@ -24,6 +43,7 @@ export function installNotifyOrchestrationProbe(ctx, tap) {
         tap({ ...record, reason: data.reason.kind })
         break
       case 'turn/start':
+        if (session.header.parentSession === root) started.resolve()
         tap(record)
         break
       case 'tool/call':

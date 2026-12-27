@@ -7,16 +7,24 @@ export default ['OFF', 'LEAK', 'HOST', 'OFFICE', 'MIGRATION'].map(mode => ({
   id: `skill-composition-${mode.toLowerCase()}`,
   prompt: 'Probe preset skill composition.',
   env: { WEIR_IT_SKILL_COMPOSITION: mode },
-  decide(options) { return lastOfRole(options, 'tool') ? textChunks('composition verified') : toolCallChunks('skill_composition_probe', {}) },
+  decide(options) {
+    if (!options.tools?.some(tool => tool.name === 'skill_composition_probe') || lastOfRole(options, 'tool') ||
+        options.messages?.some(message => message.content?.some?.(block => block.text?.includes('Verify skill composition.')))) return textChunks('composition verified')
+    return toolCallChunks('skill_composition_probe', {})
+  },
   observe(obs) { return { compositionProbeServed: obs.toolNames.includes('skill_composition_probe') } },
   assert(run) {
     let report
     try { report = JSON.parse(readFileSync(join(run.ws, `skill-composition-${mode.toLowerCase()}.json`), 'utf8')) } catch {}
-    // Environment-capability skip (design D3): the probe observed the OPTIONAL
-    // Office candidates absent from this environment's inventory — emit exactly
-    // one SKIP carrying the evidence and skip the whole assertion matrix.
     if (mode === 'OFFICE' && report?.officeUnavailable) {
-      const { missing = [], providers = [] } = report.officeUnavailable
+      const { missing, providers, registered, complete, tools } = report.officeUnavailable
+      const verified = report.mode === mode && report.officeVersion === 4 && !report.error && run.code === 0 &&
+        report.created === 'weir-it-selection' && !report.roster?.broken && report.builtinMigration?.ok === true &&
+        registered === false && complete === true && JSON.stringify(missing) === '["office"]' &&
+        Array.isArray(providers) && !providers.includes('dsh-office') &&
+        Array.isArray(report.inventory) && !report.inventory.some(c => c?.provider === 'dsh-office') &&
+        ['host', 'preset', 'agent'].every(key => tools?.[key]?.listed === 0 && tools[key].missing === 3)
+      if (!verified) return run.check('independent Office absence evidence is complete', false)
       run.skip('optional Office capability unavailable in this environment', `missing=${JSON.stringify(missing)} providers=${JSON.stringify(providers)}`)
       return
     }
@@ -43,8 +51,11 @@ export default ['OFF', 'LEAK', 'HOST', 'OFFICE', 'MIGRATION'].map(mode => ({
       run.check(`${surface}: selected is visible`, report?.live?.[surface]?.includes(selected), JSON.stringify(report?.live))
       for (const state of ['empty', 'live', 'cold', 'revoked']) run.check(`${state} ${surface}: unselected ${leaks ? 'leaks in control' : 'is denied'}`, report?.[state]?.[surface]?.includes(unselected) === leaks, JSON.stringify(report?.[state]))
     }
-    run.check('selected loader succeeds', typeof report?.loads?.[selected]?.content === 'string', JSON.stringify(report?.loads))
-    run.check('unselected loader matches composition', leaks ? typeof report?.loads?.[unselected]?.content === 'string' : report?.loads?.[unselected]?.error?.includes(legacyOffice ? 'not available for model invocation' : 'unknown or no longer available'), JSON.stringify(report?.loads))
+    const liveOffice = mode === 'OFFICE' && report?.officeVersion === 4
+    const load = report?.loads?.[selected]
+    const loaded = liveOffice ? load?.loaded === true : typeof load?.content === 'string'
+    run.check('selected loader succeeds', loaded, JSON.stringify(report?.loads))
+    run.check('unselected loader matches composition', liveOffice ? report?.loads?.[unselected]?.denied === true : leaks ? typeof report?.loads?.[unselected]?.content === 'string' : report?.loads?.[unselected]?.error?.includes(legacyOffice ? 'not available for model invocation' : 'unknown or no longer available'), JSON.stringify(report?.loads))
     run.check('real pre-step slash consumer respects selection', report?.consumer?.includes(selected) && report?.consumer?.includes(unselected) === leaks, JSON.stringify(report?.consumer))
     run.check('host-only filesystem visibility matches control', report?.global?.model?.includes('unselected-fixture') === (mode === 'HOST'), JSON.stringify(report?.global))
     run.check('catalog excludes unselected in OFF composition', leaks || (report?.catalog?.includes(selected) && !report.catalog.includes(unselected)), JSON.stringify(report?.catalog))
@@ -56,10 +67,18 @@ export default ['OFF', 'LEAK', 'HOST', 'OFFICE', 'MIGRATION'].map(mode => ({
       run.check('unselected Office shadow denies both invocation paths', legacyOffice
         ? expected.slice(1).every(name => denied('live', name))
         : denied('empty', selected) && denied('revoked', selected))
-      run.check('selected Office definition loads its validated body', typeof report?.loads?.[selected]?.content === 'string' && report.loads[selected].content.length > 0, JSON.stringify(report?.loads?.[selected]))
-      if (report?.officeVersion === 3) {
+      run.check('selected Office definition loads its validated body', loaded && (liveOffice || load.content.length > 0), JSON.stringify(load))
+      if ([3, 4].includes(report?.officeVersion)) {
         const docs = report.documentTools
         const expectedTools = ['document_convert', 'document_recalculate', 'document_render']
+        if (report.officeVersion === 4) {
+          run.check('native slash delivery opens both gates', JSON.stringify(docs?.slash) === JSON.stringify(expectedTools) && docs.slashDenials.length === 0, JSON.stringify(docs))
+          run.check('selection and reselection without delivery deny both gates', docs?.reselected?.length === 0 &&
+            [docs.selectedDenials, docs.reselectedDenials].every(names => JSON.stringify(names) === JSON.stringify(expectedTools)), JSON.stringify(docs))
+          run.check('original Python environment survives the loader', load?.environment === true)
+          run.check('next requests follow slash, reselection and tool delivery', docs?.reselectedRequest?.length === 0 &&
+            [docs.slashRequest, docs.loadedRequest].every(names => JSON.stringify(names) === JSON.stringify(expectedTools)), JSON.stringify(docs))
+        }
         run.check('document tools are hidden before Office loads', docs?.empty?.length === 0 && docs?.selected?.length === 0, JSON.stringify(docs))
         run.check('successful bundled Office load activates all three document tools', JSON.stringify(docs?.loaded) === JSON.stringify(expectedTools), JSON.stringify(docs))
         run.check('revocation immediately hides activated document tools', docs?.revoked?.length === 0, JSON.stringify(docs))

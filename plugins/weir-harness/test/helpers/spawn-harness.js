@@ -16,6 +16,24 @@
 // Tests therefore assert on what the child actually received
 // (`children[i].applied.sections/restrictions`) instead of on request fields
 // that no longer exist.
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import assert from 'node:assert/strict'
+import { createChildReplayIO } from '../../src/delegate/child-replay-io.js'
+import { parentSelection } from './child-admission.js'
+
+export function captureAuthority(parent) {
+  const session = parent.session
+  return () => {
+    assert.equal(parent.session, session)
+    assert.equal(session.id, parent.id)
+  }
+}
+export function receiptFixture() {
+  const profile = { home: mkdtempSync(join(tmpdir(), 'child-')), name: 'test' }
+  return { profile, replayIO: createChildReplayIO(profile), checkOwner(parent) { assert.equal(parent.session.id, parent.id) } }
+}
 import { createChildComposition } from '../../src/delegate/child-composition.js'
 import { CHILD_DENY_TOOLS } from '../../src/shared/child-scope.js'
 
@@ -71,7 +89,7 @@ export function createFakeChildAgent(id, options = {}) {
   const applied = { sections: [], restrictions: [], guards: [] }
   const agent = {
     id,
-    session: { header: { delegationDepth: 1, parentSession: 'parent-session', cwd: undefined } },
+    session: { id, header: { id, origin: 'subagent', delegationDepth: 1, parentSession: 'parent-session', cwd: undefined } },
     ctx: {
       systemPrompt: {
         section: (section) => {
@@ -144,6 +162,7 @@ export function createSpawnSurface(options = {}) {
       if (spec.delivery === 'caller') spawned.push(record)
       else continued.push(record)
       const child = makeChild(spec.childId ?? childIdFor(++sequence))
+      Object.assign(child.agent.session.header, { parentSession: spec.parent.id, cwd: spec.parent.session.header.cwd })
       // The runtime announces agent/created inside the start call, before the
       // initial prompt is delivered — dispatch the real listener here.
       await handlers['agent/created']?.({ agent: child.agent, source: 'startup' })
@@ -186,16 +205,27 @@ export function createSpawnSurface(options = {}) {
  */
 export function createSpawnHarness(options = {}) {
   const recorder = createHandlerRecorder()
-  const ctx = { on: recorder.on }
+  const fixture = receiptFixture()
+  const selection = parentSelection(fixture.profile)
   const handlers = recorder.handlers
   const surface = createSpawnSurface({ ...options, handlers })
+  const ctx = { on: recorder.on, get: key => ({ profileContext: fixture.profile, agents: surface.agents, agentPresets: selection.agentPresets })[key] }
+  recorder.on('agent/created', payload => selection.lifecycle.agentCreated(payload))
   const composition = createChildComposition({
+    ...fixture,
     ctx,
     audit: () => {},
     logger: { warn: () => {} },
     restrictableNames: () => options.restrictableNames ?? FAKE_RESTRICTABLE,
   })
+  const begin = composition.beginSpawn
+  composition.beginSpawn = input => {
+    selection.register(input.parent)
+    surface.agentsById.set(input.parent.id, input.parent)
+    return begin(input)
+  }
   const deps = {
+    captureAuthority,
     resolveTarget: async (item) => ({ persona: 'persona', label: item.name ?? 'child' }),
     loadSkill: async () => 'skill-body',
     subagents: surface.subagents,
@@ -204,5 +234,5 @@ export function createSpawnHarness(options = {}) {
     composition,
     ...options.deps,
   }
-  return { ...surface, deps, composition, handlers }
+  return { ...surface, deps, composition, handlers, selection }
 }

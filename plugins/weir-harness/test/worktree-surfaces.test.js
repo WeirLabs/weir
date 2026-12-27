@@ -16,7 +16,8 @@ import { createGroupCoordinator } from '../src/delegate/group-coordinator.js'
 import { attachWorktreeModeGuard } from '../src/delegate/worktree-mode.js'
 import { DEFAULT_ROBASH, checkBashCommand } from '../src/delegate/robash-guard.js'
 import { DEFAULT_ROBASH_PWSH } from '../src/delegate/robash-guard-pwsh.js'
-import { createHandlerRecorder } from './helpers/spawn-harness.js'
+import { captureAuthority, createHandlerRecorder, createSpawnHarness, receiptFixture } from './helpers/spawn-harness.js'
+import { parentSelection } from './helpers/child-admission.js'
 import { createChildComposition } from '../src/delegate/child-composition.js'
 
 const LANE = '/r/.weir/worktrees/a-001'
@@ -25,6 +26,7 @@ const spec = (overrides = {}) => ({
   lanePath: LANE,
   scope: null,
   readOnly: false,
+  current: () => true,
   resolve: (path) => (path.startsWith('/') ? path : `/r/${path}`).replace(/\/+$/, ''),
   ...overrides,
 })
@@ -474,72 +476,38 @@ describe('worktree text and settings', () => {
 })
 
 describe('spawn adapter lane guard', () => {
-  /** One lane-guard spawn against a fake DSH 0.2.1 start surface. */
-  async function laneSpawn({ laneGuard = spec(), robash = () => ({ enabled: false, lists: {} }), mutateChild } = {}) {
-    const children = new Map()
-    const recorder = createHandlerRecorder()
-    const ctx = { on: recorder.on }
-    // A minimal deps surface: no composition here (the lane guard is the unit
-    // under test), one reserved child id, and the captured live agent.
-    const deps = {
-      subagents: {
-        async startActivation(activation) {
-          const applied = { guards: [] }
-          const agent = {
-            id: activation.childId,
-            session: { header: { delegationDepth: 1 } },
-            ctx: { tools: { guard: (fn) => { applied.guards.push(fn); return () => {} } } },
-          }
-          mutateChild?.(agent, applied)
-          children.set(activation.childId, { agent, applied })
-          return { childId: activation.childId, result: Promise.resolve({}), dispose: async () => { children.delete(activation.childId); (applied.disposed = (applied.disposed ?? 0) + 1) } }
-        },
-      },
-      agents: { get: (id) => children.get(id)?.agent },
-      reserveChildId: () => 'c1',
-      robash,
-    }
-    const started = await spawnGuardedChild({ target: { persona: 'p', label: 'l' }, prompt: [], parent: {}, signal: undefined, laneGuard }, oneShotLane(), deps)
-    return { started, children, ...deps }
+  const parent = { id: 'p', session: { id: 'p', header: { cwd: '/r' } } }
+  const tasteTarget = { targetKind: 'category', targetName: 'quick' }
+  async function laneSpawn({ laneGuard = spec(), mutateChild } = {}) {
+    const h = createSpawnHarness({ onChild: ({ agent, applied }) => mutateChild?.(agent, applied) })
+    await spawnGuardedChild({ target: { persona: 'p', label: 'l' }, prompt: [], parent, tasteTarget, laneGuard }, oneShotLane(), h.deps)
+    return h
   }
 
   it('attaches the lane guard to a writing one-shot child', async () => {
     const { children } = await laneSpawn()
-    const guards = children.get('c1').applied.guards
+    const guards = children[0].applied.guards
     expect(guards).toHaveLength(1)
     expect(guards[0]({ name: 'bash', arguments: { command: 'ls' } })).toContain('workdir')
   })
 
-  it('tears a one-shot child down when the lane guard cannot attach', async () => {
+  it('refuses a one-shot child before publication when the lane guard cannot attach', async () => {
     const spawned = await laneSpawn({ mutateChild: (agent) => { agent.ctx = {} } }).then(
       () => { throw new Error('expected a rejection') },
       (error) => error,
     )
-    // The supervise-style teardown wraps the guard failure for one-shot lanes.
-    expect(spawned.message).toContain('lane guard')
+    expect(spawned.message).toContain('no tool guard')
   })
 
-  it('rethrows for supervised members so the group rollback terminates them', async () => {
+  it('rejects unguarded supervised creation before registration or delivery', async () => {
     const members = []
-    const children = new Map()
-    const lane = supervisedLane({ coordinator: { registerMember: (record) => record }, groupName: 'g', members })
-    const deps = {
-      subagents: {
-        async startActivation(activation) {
-          // A live agent whose scope exposes no guard channel at all.
-          children.set(activation.childId, { agent: { id: activation.childId, ctx: {} } })
-          return { childId: activation.childId }
-        },
-      },
-      agents: { get: (id) => children.get(id)?.agent },
-      reserveChildId: () => 'm1',
-      robash: () => ({ enabled: false }),
-    }
-    await spawnGuardedChild({ target: { persona: 'p', label: 'l' }, prompt: [], parent: {}, laneGuard: spec() }, lane, deps).then(
-      () => expect(1).toBe(0),
-      (error) => expect(error.message).toContain('no tool guard'),
-    )
-    expect(members.map((member) => member.id)).toEqual(['m1'])
+    let delivered = false
+    const h = createSpawnHarness({ onChild: ({ agent }) => { agent.ctx.tools.guard = undefined }, result: () => { delivered = true } })
+    const lane = supervisedLane({ coordinator: { registerMember: record => record }, groupName: 'g', members })
+    await assert.rejects(spawnGuardedChild({ target: { persona: 'p', label: 'l' }, prompt: [], parent, tasteTarget, laneGuard: spec() }, lane, h.deps), /no tool guard/)
+    assert.equal(delivered, false)
+    assert.deepEqual(members, [])
+    assert.deepEqual(h.children[0].applied.sections, [])
   })
 })
 
@@ -552,8 +520,11 @@ describe('delegate lane binding', () => {
     const recorder = createHandlerRecorder()
     // A REAL child-composition shim: the implicit-supervision assertions read
     // the persona section and tool restriction the child actually received.
+    const fixture = receiptFixture(), selection = parentSelection(fixture.profile), registry = new Map()
+    recorder.on('agent/created', payload => selection.lifecycle.agentCreated(payload))
     const composition = createChildComposition({
-      ctx: { on: recorder.on },
+      ...fixture,
+      ctx: { on: recorder.on, get: key => ({ agents: registry, profileContext: fixture.profile, agentPresets: selection.agentPresets })[key] },
       audit: () => {},
       logger: { warn: () => {} },
     })
@@ -562,7 +533,7 @@ describe('delegate lane binding', () => {
       const applied = { sections: [], restrictions: [], guards: [] }
       const agent = {
         id,
-        session: { header: { delegationDepth: 1 } },
+        session: { id, header: { delegationDepth: 1, parentSession: 'p' } },
         ctx: {
           systemPrompt: { section: (section) => { applied.sections.push(section); return () => {} }, getSectionOrder: () => 0 },
           tools: {
@@ -573,6 +544,7 @@ describe('delegate lane binding', () => {
         },
       }
       children.set(id, { agent, applied })
+      registry.set(id, agent)
       recorder.handlers['agent/created']?.({ agent, source: 'startup' })
       return { agent, applied }
     }
@@ -580,6 +552,11 @@ describe('delegate lane binding', () => {
     // resume/terminate lookups, and group-name reuse through it.
     const coordinator = createGroupCoordinator({ sendTo: async () => {}, interruptChild: () => {}, schedule: () => {} })
     const tool = createDelegateTool({
+      captureAuthority(parent) {
+        registry.set(parent.id, parent)
+        selection.register(parent)
+        return captureAuthority(parent)
+      },
       resolveTarget: async () => target,
       loadSkill: async () => '',
       subagents: {
@@ -623,7 +600,7 @@ describe('delegate lane binding', () => {
         log.push(['bind', laneId, options.readOnly])
         return {
           lane: { id: laneId },
-          spec: { laneId, lanePath: LANE, scope: null, readOnly: options.readOnly },
+          spec: { laneId, lanePath: LANE, scope: null, readOnly: options.readOnly, current: () => true },
           contract: `<lane id="${laneId}">contract</lane>`,
           commit: async (childId) => log.push(['commit', childId]),
           rollback: async () => log.push(['rollback']),
@@ -661,7 +638,7 @@ describe('delegate lane binding', () => {
     await writer.tool.execute({ category: 'quick', prompt: 'TASK: x' }, exec).then(() => expect(1).toBe(0), (error) => expect(error.message).toContain('WORKTREE_REQUIRED'))
     expect(writer.spawned).toHaveLength(0)
     const reader = delegateWith({ lanes, target: { persona: 'p', label: 'finder', readOnly: true, robash: { enabled: false }, toolFilter: { allow: ['read'] } } })
-    await reader.tool.execute({ agent: 'finder', prompt: 'TASK: find' }, exec)
+    await reader.tool.execute({ agent: 'finder', prompt: 'TASK: find' }, { ...exec, agent: { ...exec.agent } })
     expect(reader.spawned).toHaveLength(1)
   })
 

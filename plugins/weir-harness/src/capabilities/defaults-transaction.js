@@ -126,7 +126,7 @@ export function createDefaultsVerbs(wiring) {
   async function defaultSave(spec, call) {
     try {
       if (spec?.from !== 'draft' && spec?.from !== 'applied') return { kind: 'error', text: 'capabilities default-save: from must be "draft" | "applied"' }
-      const workspaceKey = workspaceKeyOf(call.options)
+      const workspaceKey = await workspaceKeyOf(call.options)
       if (!isSegment(workspaceKey)) return noWorkspaceError()
       const transaction = createDefaultsTransaction({ store: wiring.openStore() })
       let expectedRevision = spec.expectedRevision
@@ -175,7 +175,7 @@ export function createDefaultsVerbs(wiring) {
    */
   async function defaultClear(spec = {}, call) {
     try {
-      const workspaceKey = workspaceKeyOf(call.options)
+      const workspaceKey = await workspaceKeyOf(call.options)
       if (!isSegment(workspaceKey)) return noWorkspaceError()
       const transaction = createDefaultsTransaction({ store: wiring.openStore() })
       let expectedRevision = spec.expectedRevision

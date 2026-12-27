@@ -286,6 +286,28 @@ export function apply(ctx) {
         }
         report.initialStartup = Object.fromEntries(NAMES.map(presetId => [presetId, clone(state.managers.get(presetId).startErrors)]))
 
+        // Revision zero is now resolved as soon as creation starts. Configure
+        // the real managed defaults before creating either measured agent.
+        const adopted = {}
+        for (const presetId of order) {
+          setPhase(orderId, `managed-adopt:${presetId}`)
+          const outcome = await state.managers.get(presetId).adopt(serverEntry(presetId, serverLog))
+          adopted[presetId] = clone(outcome)
+          if (outcome.status !== 'mounted') throw new Error(`managed adopt ${presetId} did not mount: ${JSON.stringify(outcome)}`)
+        }
+        const beforeDefaults = await registry.read()
+        const defaultOutcome = await registry.setDefaults(NAMES.map(identityFor), beforeDefaults.kind === 'ok' ? beforeDefaults.revision : 0)
+        if (defaultOutcome.status !== 'committed') throw new Error(`default enable failed: ${JSON.stringify(defaultOutcome)}`)
+        const registryAfter = await registry.read()
+        report.registry = {
+          kind: registryAfter.kind,
+          revision: registryAfter.revision ?? null,
+          enabled: clone(registryAfter.enabled),
+          servers: Object.fromEntries(Object.entries(registryAfter.servers ?? {}).map(([id, entry]) => [id, { generation: entry.generation, incarnation: entry.incarnation ?? null, serverName: entry.client?.serverName ?? null }])),
+          adopted,
+          defaultOutcome: clone(defaultOutcome),
+        }
+
         const agents = new Map()
         const sessionReports = new Map()
         for (const presetId of NAMES) {
@@ -314,26 +336,6 @@ export function apply(ctx) {
           lifecycleTags: Object.fromEntries(NAMES.map(id => [id, state.lifecycleTags.get(id)])),
         }
         if (!report.managerIdentity.distinct || !report.managerIdentity.lifecyclesDistinct) throw new Error('the two presets did not retain distinct real managers and lifecycles')
-
-        const adopted = {}
-        for (const presetId of order) {
-          setPhase(orderId, `managed-adopt:${presetId}`)
-          const outcome = await managers.get(presetId).adopt(serverEntry(presetId, serverLog))
-          adopted[presetId] = clone(outcome)
-          if (outcome.status !== 'mounted') throw new Error(`managed adopt ${presetId} did not mount: ${JSON.stringify(outcome)}`)
-        }
-        const beforeDefaults = await registry.read()
-        const defaultOutcome = await registry.setDefaults(NAMES.map(identityFor), beforeDefaults.kind === 'ok' ? beforeDefaults.revision : 0)
-        if (defaultOutcome.status !== 'committed') throw new Error(`default enable failed: ${JSON.stringify(defaultOutcome)}`)
-        const registryAfter = await registry.read()
-        report.registry = {
-          kind: registryAfter.kind,
-          revision: registryAfter.revision ?? null,
-          enabled: clone(registryAfter.enabled),
-          servers: Object.fromEntries(Object.entries(registryAfter.servers ?? {}).map(([id, entry]) => [id, { generation: entry.generation, incarnation: entry.incarnation ?? null, serverName: entry.client?.serverName ?? null }])),
-          adopted,
-          defaultOutcome: clone(defaultOutcome),
-        }
 
         const baselineManagers = {}
         for (const presetId of NAMES) {
@@ -391,7 +393,6 @@ export function apply(ctx) {
             skillCount: skills.length,
             report: clone(state.selections.get(presetId).initialReport(agent.id)),
           }
-          manager.syncSession(agent.id)
           session.steadyState = {
             memory: memoryFacts(state, presetId, agent.id),
             durable: await durableFacts(store, agent.id),

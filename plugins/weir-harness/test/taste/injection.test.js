@@ -11,7 +11,7 @@ import { apply } from '../../src/taste/index.js'
 import { parseRememberInput } from '../../src/taste/injection/tools.js'
 import { createAudit, flushAudit } from '../../src/shared/audit.js'
 import { createChildComposition } from '../../src/delegate/child-composition.js'
-import { createChildReplayStore } from '../../src/delegate/child-replay-store.js'
+import { createChildReplayIO } from '../../src/delegate/child-replay-io.js'
 import { createDelegateTool } from '../../src/delegate/tool.js'
 
 const tuple = { when: 'Making a choice', prefer: 'Show the shorter option', over: 'A long list', because: 'Less noise' }
@@ -382,11 +382,18 @@ test('child slice is target-specific and finder/scholar have the tighter hard bu
   assert.equal(rendered('category', 'visual', { maxChars: 50 }), '')
 })
 
+import { childHistory, parentSelection } from '../helpers/child-admission.js'
 test('delegate applies the private slice and cold replay uses the exact spawn snapshot without auditing taste prose', async t => {
   const { broker, cwd, options, makeBroker, profileContext } = createFixture(t)
   const entry = await broker.createEntry({ ...tuple, prefer: 'PRIVATE COLOR PALETTE', categories: ['ui'] })
   await broker.createEntry({ ...tuple, prefer: 'Server layering', categories: ['architecture'] })
   const root = context(cwd).agent
+  root.id = root.session.id
+  const agents = new Map([[root.id, root]])
+  const selection = parentSelection(profileContext)
+  t.after(selection.close)
+  selection.register(root)
+  const lanes = { writerBindingOf: async () => 'unbound' }
   const audit = createAudit({ emit() {} })
   const freshPersonas = new Map()
   const child = (id, output) => ({ id, session: { id, header: { cwd, delegationDepth: 1, parentSession: root.session.id } }, ctx: {
@@ -394,14 +401,26 @@ test('delegate applies the private slice and cold replay uses the exact spawn sn
   } })
   const listen = withBroker => {
     let created
-    const composition = createChildComposition({ ctx: { on: (_event, fn) => { created = fn } }, audit, replayStore: createChildReplayStore(profileContext), lanes: () => ({ writerBindingOf: async () => 'unbound' }), readTasteSlice: id => withBroker.loadChildSlice(id) })
-    return { composition, created }
+    const replayIO = createChildReplayIO(profileContext)
+    t.after(() => replayIO.close())
+    const ctx = { get: key => ({ agents, profileContext, agentPresets: selection.agentPresets })[key], on: (_event, fn) => { created = fn } }
+    const composition = createChildComposition({ ctx,
+      audit, replayIO, categories: { visual: {}, custom: {} }, checkOwner: parent => assert.equal(parent, root),
+      lanes: () => lanes, readTasteSlice: id => withBroker.loadChildSlice(id) })
+    return { composition, created, ctx, replayIO }
   }
   const { composition, created } = listen(broker)
   const tool = createDelegateTool({
+    captureAuthority: agent => () => assert.equal(agents.get(agent.id), root),
     resolveTarget: async () => ({ label: 'Arbitrary UI display label', persona: 'Base child persona' }),
     tasteBroker: () => broker, composition,
-    subagents: { startActivation: async spec => { created({ agent: child(spec.childId, freshPersonas), source: 'startup' }); return { childId: spec.childId } } },
+    subagents: { startActivation: async spec => {
+      const agent = child(spec.childId, freshPersonas)
+      agents.set(agent.id, agent)
+      selection.lifecycle.agentCreated({ agent })
+      created({ agent, source: 'startup' })
+      return { childId: spec.childId }
+    } },
   })
   const spawn = async category => (await tool.execute({ category, mode: 'continuable', prompt: 'TASK: test taste' }, { agent: root, signal: new AbortController().signal })).children[0].childId
   const first = await spawn('visual')
@@ -420,13 +439,26 @@ test('delegate applies the private slice and cold replay uses the exact spawn sn
   assert.equal(facts[0].data.tasteSliceId, first)
   assert.equal(facts[1].data.tasteSliceId, undefined)
   assert.equal(facts[2].data.tasteSliceId, undefined)
-  assert.doesNotMatch(auditBytes, /PRIVATE COLOR PALETTE|User_Taste_Slice/)
+  assert.doesNotMatch(auditBytes, /PRIVATE COLOR PALETTE|User_Taste_Slice|Base child persona/)
   await broker.deleteEntry({ entryId: entry.entryId, hard: true })
   await broker.close()
   const reopened = makeBroker()
   const replay = listen(reopened)
   const replayed = new Map()
-  await replay.created({ agent: child(first, replayed), source: 'resume' })
+  selection.lifecycle.forget(agents.get(first))
+  agents.delete(first)
+  const receipt = (await replay.replayIO.read(first, cwd)).value
+  const history = childHistory(root, first, 'Arbitrary UI display label')
+  replay.ctx.subagents = history.subagents
+  replay.ctx.get = key => ({ ...history, agents, profileContext, agentPresets: selection.agentPresets })[key]
+  const prepared = await replay.composition.prepareResume(root, receipt, undefined, () => true)
+  await prepared.deliver(() => {
+    const agent = child(first, replayed)
+    agent.session.header = history.header
+    agents.set(first, agent)
+    selection.lifecycle.agentCreated({ agent })
+    assert.equal(replay.created({ agent, source: 'resume' }), undefined)
+  })
   assert.equal(replayed.get(first), fresh)
   await reopened.close()
 })

@@ -13,7 +13,7 @@ const take = id => ({ id, status: 'active', note: 'requested' })
 const completed = { kind: 'completed' }
 
 function setup(t, config, uptake = [take('a')]) {
-  const d = harness(t, { config })
+  const d = harness(t, { config, header: { cwd: '/repo' } })
   const h = createSpawnHarness()
   h.deps.execution = () => d.api
   const events = {}, guards = [], contexts = []
@@ -71,7 +71,10 @@ for (const scenario of ['follow-up', 'top-level', 'sibling', 'later uptake', 'sh
     })
     assert.deepEqual(result.results.map(r => r.status), ['completed', 'completed'])
     assert.equal(h.spawned.length, 2)
-    for (const [i, id] of ['a', extra].entries()) assert.ok(h.spawned[i].prompt[1].text.includes(JSON.stringify(ref(id))))
+    for (const [i, id] of ['a', extra].entries()) {
+      const spec = h.spawned.find(s => s.childId === result.results[i].id)
+      assert.ok(spec.prompt[1].text.includes(JSON.stringify(ref(id))))
+    }
     assert.deepEqual(h.scope().eligible, expected)
     if (scenario === 'follow-up' || scenario === 'shell wake') {
       assert.equal(h.handoff().task, null)
@@ -299,15 +302,16 @@ test('dispatch-only continuable guard and replay survive automatic uptake but no
 test('cold receipts and shifted identities cannot restore a supervised assignment', async t => {
   const h = setup(t)
   const receipt = { parentId: h.agent.id, timeline: ref('a'), lane: 'supervised' }
-  const cold = createTimelineEvidence({ get: key => h.services[key], on() {} }, h.deps.execution, () => receipt)
+  const cold = createTimelineEvidence({ get: key => h.services[key], on() {} }, h.deps.execution, async () => receipt, assert.fail,
+    parent => () => assert.equal(parent, h.agent))
   t.after(cold.dispose)
   assert.throws(() => cold.authorizeReplay({ id: 'old' }, receipt), /No live/)
-  assert.throws(() => cold.prepareResume(h.agent, 'old', h.stepForCall()), /identity/)
+  await assert.rejects(cold.prepareResume(h.agent, 'old', h.stepForCall(), undefined, () => true), /identity/)
   await h.run({ ...bound('a'), mode: 'continuable' })
   const { id } = h.children[0]
   h.patch([active('peer')])
   h.view.trees[0].tasks[0].createdAt++; h.publish()
-  assert.throws(() => h.evidence.prepareResume(h.agent, id, h.stepForCall()), /IDENTITY_CHANGED/)
+  await assert.rejects(h.evidence.prepareResume(h.agent, id, h.stepForCall(), undefined, () => true), /IDENTITY_CHANGED/)
 })
 
 test('dispatch-only job requires a completed matching pull and a later successful update', async t => {
@@ -493,7 +497,7 @@ test('an older async writer check cannot replace a newer rejected revision', asy
   const probe = Promise.withResolvers()
   const ledger = { state: 'landable', verification: 'passed', tree: 'rev' }
   const lanes = { enabled: () => true,
-    prepareBind: async () => ({ lane: { id: 'lane' }, spec: { laneId: 'lane' }, commit(id) { ledger.child = id } }),
+    prepareBind: async () => ({ lane: { id: 'lane' }, spec: { laneId: 'lane', lanePath: '/lane', scope: null, readOnly: false, current: () => true }, commit(id) { ledger.child = id } }),
     childSettled: async () => null, deliveryFor: () => ledger, probeDelivery: () => probe.promise }
   h.deps.lanes = () => lanes
   h.services.weirWorktreeLanes = lanes
@@ -705,7 +709,7 @@ for (const race of ['quiet', 'error', 'report', 'backoff', 'rollback']) test(`su
   t.after(h.evidence.observe({ hold(parent, id, why) { coordinator.hold(id, why) }, statusFor() {} }))
   h.deps.coordinatorFor = () => coordinator
   h.deps.lanes = () => ({ enabled: () => true, prepareBind: async () => ({
-    lane: { id: 'lane' }, spec: { laneId: 'lane' }, rollback() { rollbacks.push(true) },
+    lane: { id: 'lane' }, spec: { laneId: 'lane', lanePath: '/lane', scope: null, readOnly: false, current: () => true }, rollback() { rollbacks.push(true) },
     commit(id) { started.resolve(id); return gate.promise },
   }) })
   const dispatch = h.run({ ...bound('a'), mode: 'continuable', worktree: 'lane' })

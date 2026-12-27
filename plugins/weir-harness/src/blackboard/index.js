@@ -297,9 +297,15 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
       } catch { /* an unreadable child log yields no parent */ }
       return undefined
     }
+    const notices = new AbortController()
     const notifyRelease = createReleaseNotifier({
+      signal: notices.signal,
       agents: () => ctx.get?.('agents'),
       parentOf,
+      contact(parent, id, signal, send) {
+        const evidence = ctx.get('weirSupervisionEvidence')
+        return evidence.notifyChild(parent, id, signal, send)
+      },
       subagents: () => ctx.get?.('subagents'),
       logger: ctx.logger,
     })
@@ -316,7 +322,8 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
         notifyRelease(event)
       } catch { /* delivery must never break arbitration */ }
     })
-    try { ctx.effect?.(() => offRelease, 'weir-blackboard-release') } catch { /* best-effort lifecycle tie */ }
+    const stopNotices = () => { notices.abort(); offRelease() }
+    try { ctx.effect?.(() => stopNotices, 'weir-blackboard-release') } catch { /* best-effort lifecycle tie */ }
 
     // Agent contracts (design D7): the orchestrator retrieval section renders
     // for main agents only; the child write contract renders as its own
@@ -547,7 +554,7 @@ export function createBlackboardPlugin({ kernel, resolveTtl = resolveWriteTokenT
       offStatusProbe()
       // Fence pending calls before removing the only disposal observer.
       const closed = lifecycle?.close()
-      offCreated?.(); offTerminate?.(); offDisposed?.(); offRelease(); offBridge(); disposeRetrievalSection?.(); disposeRetrievalVariable?.(); disposeWorkerSection?.(); disposeWorkerVariable?.(); disposeForkProvenance()
+      offCreated?.(); offTerminate?.(); offDisposed?.(); stopNotices(); offBridge(); disposeRetrievalSection?.(); disposeRetrievalVariable?.(); disposeWorkerSection?.(); disposeWorkerVariable?.(); disposeForkProvenance()
       return closed?.catch(error => ctx.logger?.warn?.(String(error)))
     }
   }

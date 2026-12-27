@@ -17,7 +17,7 @@ function harness({ forced = false, busy = false } = {}) {
     prepareBind: async (_, id) => {
       effects.push(`bind:${id}`)
       if (busy) throw new Error('LANE_BUSY')
-      return { lane: { id }, spec: { laneId: id, lanePath: '/lane', scope: null }, contract: `contract:${id}`, commit() {}, rollback() {} }
+      return { lane: { id }, spec: { laneId: id, lanePath: '/lane', scope: null, readOnly: false, current: () => true }, contract: `contract:${id}`, commit() {}, rollback() {} }
     },
   }
   const surface = createSpawnHarness({
@@ -30,12 +30,13 @@ function harness({ forced = false, busy = false } = {}) {
       resolveTarget: async task => {
         effects.push(task.category ?? task.agent)
         if (task.category === 'missing') throw new Error('unknown_target')
-        return { persona: 'worker', label: task.name ?? task.task_summary ?? 'default', agentOptions: { model: task.model } }
+        return { persona: 'worker', label: task.name ?? task.task_summary ?? 'default', agentOptions: { model: task.model },
+          ...(task.agent ? { readOnly: true, robash: { enabled: false }, toolFilter: { allow: ['read'] } } : {}) }
       },
     },
   })
   const tool = createDelegateTool(surface.deps)
-  const run = args => tool.execute(Object.freeze(args), { agent: { id: 'parent-session', session: { header: {} } } })
+  const run = args => tool.execute(Object.freeze(args), { agent: { id: 'parent-session', session: { id: 'parent-session', header: { cwd: '/repo' } } } })
   async function refuse(args, path) {
     await assert.rejects(run(args), error => {
       assert.match(error.message, /^DELEGATE_INVALID_ARGUMENTS: .*No child, job, supervised group or lane reservation/s)

@@ -1,8 +1,6 @@
-import { readFile, realpath } from 'node:fs/promises'
-import { createHash } from 'node:crypto'
 import { createSkillIdentity, skillIdentityKey } from './skill-identity.js'
-import { parseSkillText } from './frontmatter.js'
 import { classifySelectionFailure } from './selection-status.js'
+import { limited } from '../process/deadline.js'
 
 export const SELECTION_PROVIDER = 'weir-selected'
 const MAX_EPOCH_RETRIES = 4
@@ -43,13 +41,19 @@ export function validateSkillSelection(identities) {
  * Apply (acceptSelection), and status keeps showing the reason and hint even
  * when there is no collect error.
  */
-export function createSkillSelectionProvider({ control, readSelection, inventory, denials = () => [], fs = { readFile, realpath } }) {
+export function createSkillSelectionProvider({ control, readSelection, inventory, denials = () => [], active = () => true }) {
   const states = new Map()
+  const issued = new WeakMap()
+  const readers = { active: 0, max: 32 }
   let emitting = false
   let scheduled
   let disposed = false
   const keyOf = options => JSON.stringify([options.scope?.session?.id ?? null, options.cwd ?? null])
   const stateOf = options => {
+    if (!active(options.scope)) {
+      const error = options.scope?.session?.header?.delegationDepth > 0 ? 'Inherited skill snapshot is unavailable' : null
+      return { options, retired: true, conflicts: [], error }
+    }
     const key = keyOf(options)
     if (!states.has(key)) states.set(key, { options, selected: null, snapshot: null, result: null, pending: null, epoch: 0, error: null, failure: null, note: null, conflicts: [] })
     return states.get(key)
@@ -59,18 +63,29 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
     emitting = true
     try { control.invalidate() } finally { emitting = false }
   }
-  const clear = state => { state.epoch++; state.result = null }
-  async function collect(state) {
-    if (disposed) return { candidates: denials(), complete: false }
+  const clear = state => {
+    state.epoch++
+    state.result = state.grants = null
+    state.controller?.abort()
+    state.controller = null
+  }
+  const contextFor = (state, until) => {
+    const controller = state.controller ??= new AbortController()
+    return { until, signal: controller.signal, owner: controller }
+  }
+  function collect(state) {
+    if (disposed || state.retired) return { candidates: denials(), complete: false }
     // A pinned resume failure keeps the menu empty (task 5.3): never fall
     // back to a non-empty list while the note stands.
     if (state.note) return { candidates: denials(), complete: false }
+    if (state.result && state.officeCurrent?.() === false) clear(state)
     if (state.result) return state.result
     if (state.pending) return state.pending
     // Keep all readers on one promise across skills/change and Apply. Never
     // publish a stale snapshot (or its failure) into the replacement epoch.
     state.pending = (async () => {
-      for (let retry = 0; retry <= MAX_EPOCH_RETRIES && !disposed && !state.note; retry++) {
+      const until = performance.now() + 5000
+      for (let retry = 0; retry <= MAX_EPOCH_RETRIES && !disposed && !state.retired && !state.note; retry++) {
         const epoch = state.epoch
         try {
           const selection = validateSkillSelection(state.selected ?? await readSelection(state.options))
@@ -78,20 +93,28 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
           state.conflicts = selection.conflicts
           if (selection.conflicts.length) throw new Error('Selected skill names conflict; explicit resolution is required')
           const snapshot = selection.identities.length
-            ? await inventory(state.options, state.snapshot) : { complete: true, candidates: [] }
+            ? await inventory(state.options, state.snapshot, { ...contextFor(state, until), providerRead: true }) : { complete: true, candidates: [] }
           if (epoch !== state.epoch || disposed) continue
+          if (!active(state.options.scope)) break
           if (selection.identities.length) state.snapshot = snapshot
           const selected = new Set(selection.identities.map(skillIdentityKey))
           const matches = snapshot.candidates.filter(candidate => candidate.status === 'parsed' && selected.has(skillIdentityKey(candidate.identity)))
           // Missing, ambiguous or stale inventory cannot authorize a substitute.
-          if (!snapshot.complete || matches.length !== selected.size || new Set(matches.map(c => skillIdentityKey(c.identity))).size !== matches.length) {
+          const complete = snapshot.complete || (snapshot.localComplete && selection.identities.every(row => row.name !== 'office'))
+          if (!complete || matches.length !== selected.size || new Set(matches.map(c => skillIdentityKey(c.identity))).size !== matches.length) {
             throw new Error('Selected skill inventory is missing, ambiguous or incomplete')
           }
           // The candidates this provider returns ARE the session's effective
           // selection (denial placeholders aside) — stamp the flag explicitly so
           // the /capabilities receipt and manager rows can tell a selected match
           // from an office denial placeholder (which never carries it).
-          const candidates = [...matches.map(candidate => ({ ...candidate, provider: SELECTION_PROVIDER, selected: true })),
+          state.grants = new Map(matches.map(candidate => [skillIdentityKey(candidate.identity), candidate]))
+          state.officeCurrent = matches.find(row => row.current)?.current
+          const candidates = [...matches.map(({ load, current, reader, ...candidate }) => {
+            const view = { ...candidate, provider: SELECTION_PROVIDER, selected: true }
+            if (current) issued.set(view, { state, current, selection: state.selected })
+            return view
+          }),
             ...denials().filter(candidate => !matches.some(match => match.name === candidate.name))]
           state.error = null
           state.failure = null
@@ -110,7 +133,38 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
   }
   const provider = {
     name: SELECTION_PROVIDER,
-    list: (options = {}) => collect(stateOf(options)),
+    list: async (options = {}) => collect(stateOf(options)),
+    beginStep(options) {
+      const flight = states.get(keyOf(options))?.foreground
+      if (flight?.missed) flight.until = performance.now() + 300
+    },
+    // Only the host catalog may stop waiting. Management and loads still join
+    // the very same collection to completion. Retain one deadline per flight,
+    // even if the host enumerates repeatedly while preparing a single step.
+    async catalog(options = {}) {
+      if (!options.scope?.session?.id || options.scope.session.header?.delegationDepth > 0) return provider.list(options)
+      const state = stateOf(options)
+      const restricted = () => ({ candidates: denials(), complete: false })
+      if (options.signal?.aborted || disposed || state.retired) return restricted()
+      const result = collect(state)
+      if (!state.pending || result !== state.pending) return result
+      if (!state.foreground) {
+        const flight = state.foreground = { until: performance.now() + 300, missed: false }
+        const finish = value => {
+          if (state.foreground === flight) state.foreground = null
+          if (flight.missed && !state.retired && value?.complete && value === state.result) invalidate()
+        }
+        result.then(finish, () => finish(null))
+      }
+      const flight = state.foreground
+      try {
+        const value = await limited(readers, flight.until, options.signal, () => result)
+        return !disposed && !state.retired && value === state.result ? value : restricted()
+      } catch {
+        flight.missed = true
+        return restricted()
+      }
+    },
     // A receipt/confirmed source must observe the current inventory, not a
     // provider result cached before an external Skill directory changed.
     fresh(options = {}) {
@@ -127,23 +181,27 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
     async get(candidate, options = {}) {
       const state = stateOf(options)
       const epoch = state.epoch
+      const until = performance.now() + 5000
       try {
         if (!candidate.identity) return undefined
-        const current = (await collect(state)).candidates.find(item => item.identity && skillIdentityKey(item.identity) === skillIdentityKey(candidate.identity))
-        if (!current || epoch !== state.epoch || disposed) return undefined
-        if (current.load) {
-          const loaded = await current.load(options)
-          if (!loaded || loaded.name !== current.name || epoch !== state.epoch || disposed) return undefined
-          return { ...loaded, provider: SELECTION_PROVIDER }
+        const result = await collect(state)
+        if (!result.complete || epoch !== state.epoch || disposed || !active(options.scope)) return undefined
+        const current = state.grants?.get(skillIdentityKey(candidate.identity))
+        if (!current?.load || options.signal?.aborted) return undefined
+        if (current.current) {
+          const origin = issued.get(candidate)
+          if (origin?.state !== state || origin.selection !== state.selected || !origin.current() || !current.current()) return undefined
         }
-        if (await fs.realpath(current.locator.path) !== current.path) throw new Error('Selected skill path changed')
-        const raw = await fs.readFile(current.path, 'utf8')
-        if (createHash('sha256').update(raw).digest('hex') !== current.digest) throw new Error('Selected skill content changed; refresh required')
-        const parsed = parseSkillText(raw)
-        if (parsed.name !== current.identity.name || epoch !== state.epoch || disposed) return undefined
-        return { ...parsed, provider: SELECTION_PROVIDER, source: current.source, resourceBase: current.resourceBase }
+        const context = contextFor(state, until)
+        if (options.signal) context.signal = AbortSignal.any([context.signal, options.signal])
+        const authorized = current.reader?.(options.scope)
+        if (authorized && !authorized()) return undefined
+        const loaded = await current.load(options, context)
+        if (!loaded || loaded.name !== current.name || epoch !== state.epoch || disposed || context.signal.aborted || !active(options.scope)) return undefined
+        if (authorized && !authorized()) return undefined
+        return { ...loaded, provider: SELECTION_PROVIDER }
       } catch (error) {
-        if (epoch !== state.epoch || disposed) return undefined
+        if (epoch !== state.epoch || disposed || options.signal?.aborted || !active(options.scope)) return undefined
         state.error = message(error)
         state.failure = classifySelectionFailure(error)
         clear(state)
@@ -171,7 +229,17 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
       const selection = validateSkillSelection(identities)
       state.conflicts = selection.conflicts
       if (selection.conflicts.length) return { accepted: false, conflicts: structuredClone(selection.conflicts) }
-      state.selected = Object.freeze(selection.identities)
+      const selected = Object.freeze(selection.identities)
+      const id = options.scope?.session?.id
+      if (id) {
+        for (const other of states.values()) {
+          if (other === state || other.options.scope?.session?.id !== id) continue
+          other.selected = selected
+          other.note = null
+          clear(other)
+        }
+      }
+      state.selected = selected
       // An accepted Apply proves the session live and working: any pinned
       // resume-failure note is obsolete.
       state.note = null
@@ -211,7 +279,21 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
       // deferring the emission would let multiple mounted providers ping-pong.
       invalidate()
     },
-    dispose() { disposed = true; states.clear() },
+    resetSession(id) {
+      for (const [key, state] of states) {
+        if (state.options.scope?.session?.id !== id) continue
+        state.retired = true
+        clear(state)
+        states.delete(key)
+      }
+    },
+    refreshSession(id) {
+      for (const state of states.values()) {
+        if (state.options.scope?.session?.id === id && !state.pending) clear(state)
+      }
+      invalidate()
+    },
+    dispose() { disposed = true; for (const state of states.values()) clear(state); states.clear() },
   }
   control.signal?.addEventListener('abort', () => provider.dispose(), { once: true })
   return provider

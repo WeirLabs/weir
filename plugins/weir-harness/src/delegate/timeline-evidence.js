@@ -7,7 +7,7 @@ import { assertCurrent, holdReason, readExecution, resumeAssignment } from './ti
 const activeJob = job => ['running', 'stopping'].includes(job?.status)
 const unavailable = () => ({ unknown: true, waiting: [], review: [], evidence: [], independent: [], recheck: [] })
 
-export function createTimelineEvidence(ctx, execution, receiptFor) {
+export function createTimelineEvidence(ctx, execution, receiptFor, prepareReplay, captureAuthority) {
   const parents = new Map()
   const starting = new Map()
   const guards = new WeakMap()
@@ -63,6 +63,13 @@ export function createTimelineEvidence(ctx, execution, receiptFor) {
       }
     })
   }
+  function checkContact(parent, receipt) {
+    const row = parents.get(parent)?.get(receipt.childId)
+    if (!row && !receipt.timeline) return
+    if (!row || row.channel !== receipt.lane || JSON.stringify(row.assignment.ref) !== JSON.stringify(receipt.timeline) ||
+        row.channel === 'supervised' && row.status !== 'running') throw new Error('No live Timeline assignment')
+    assertCurrent(row.assignment, { execution }, parent)
+  }
   function authorizeReplay(agent, receipt) {
     const parent = ctx.get('agents')?.get(receipt.parentId)
     const row = parents.get(parent)?.get(agent.id)
@@ -73,36 +80,58 @@ export function createTimelineEvidence(ctx, execution, receiptFor) {
     assertCurrent(row.assignment, { execution }, parent)
     protect(agent, parent, row.assignment)
   }
-  function restore(parent, children) {
+  async function restore(parent, children, options) {
     for (const child of children) {
+      if (child.status !== 'running' || !current(parent) || ctx.get('agents').get(child.id)) continue
       let receipt
-      try { receipt = receiptFor(parent, child.id) } catch { continue }
-      if (!receipt?.timeline || receipt.lane !== 'supervised') continue
-      if (child.status === 'running' && !ctx.get('agents')?.get(child.id)) {
+      try { receipt = await receiptFor(parent, child.id, options()) } catch { /* No permission to continue. */ }
+      if (current(parent) && child.status === 'running' && !ctx.get('agents').get(child.id) && (!receipt || receipt.timeline)) {
         child.status = 'blocked'
-        child.report = 'Timeline execution not restored; confirm scope before explicit resume.'
+        child.report = receipt ? 'Timeline execution not restored; confirm scope before explicit resume.' : 'Original assignment unverified. Re-delegate through the normal supervision or worktree flow.'
       }
     }
   }
-  function prepareResume(parent, id, step) {
+  async function prepareResume(parent, id, step, signal, currentAttempt) {
+    const until = performance.now() + 5000
     const prior = parents.get(parent)?.get(id)
-    if (!prior) {
-      if (receiptFor(parent, id)?.timeline) throw new Error('Original Timeline task identity unavailable. Confirm the work and delegate afresh.')
-      return
+    const assignment = prior && resumeAssignment(prior.assignment, readExecution(execution, 'dispatchFor', parent, step))
+    const checkAuthority = captureAuthority(parent)
+    const original = ctx.get('agents').get(id)
+    const originalSession = original?.session
+    let delivering = false
+    let row
+    const check = () => {
+      checkAuthority()
+      if (!delivering && (ctx.get('agents').get(id) !== original || original?.session !== originalSession)) throw new Error('Resume child changed')
+      if (!current(parent) || !currentAttempt() || parents.get(parent)?.get(id) !== (row ?? prior)) throw new Error('Timeline parent or attempt unavailable')
+      if (assignment) assertCurrent(assignment, { execution }, parent)
+      return true
     }
-    const assignment = resumeAssignment(prior.assignment, readExecution(execution, 'dispatchFor', parent, step))
-    const check = () => assertCurrent(assignment, { execution }, parent)
     check()
-    const row = publish(parent, { assignment }, { id }, 'supervised')
-    if (!row) throw new Error('Timeline parent unavailable')
-    const agent = ctx.get('agents')?.get(id)
-    if (agent) protect(agent, parent, assignment)
-    row.run = prior.run + 1
-    row.mergeRequested = prior.mergeRequested
-    row.lane = prior.lane
-    return { check, rollback() {
+    const receipt = await receiptFor(parent, id, { signal, isCurrent: check })
+    check()
+    if (!receipt || receipt.lane !== 'supervised' || JSON.stringify(receipt.timeline) !== JSON.stringify(assignment?.ref)) {
+      throw new Error('Original Timeline task identity unavailable. Confirm the work and delegate afresh.')
+    }
+    const replay = await prepareReplay(parent, receipt, signal, check, { until })
+    // Publish only at the synchronous delivery boundary; preparation never
+    // lifts the previous run's hold, including on an already-live child.
+    return { check: replay.check, deliver(send) {
+      replay.check()
+      if (assignment) {
+        row = publish(parent, { assignment }, { id }, 'supervised')
+        if (!row) throw new Error('Timeline parent unavailable')
+        row.run = prior.run + 1
+        row.mergeRequested = prior.mergeRequested
+        row.lane = prior.lane
+        const agent = ctx.get('agents')?.get(id)
+        if (agent) protect(agent, parent, assignment)
+      }
+      delivering = true
+      return replay.deliver(send)
+    }, rollback() {
       const rows = parents.get(parent)
-      if (rows?.get(id) !== row) return
+      if (!row || rows?.get(id) !== row || row.status !== 'running') return
       assignment.held = 'Timeline resume was not accepted'
       rows.set(id, prior)
     } }
@@ -368,5 +397,6 @@ export function createTimelineEvidence(ctx, execution, receiptFor) {
   })
   const offDisposed = ctx.on('agent/disposed', ({ agent }) => { parents.delete(agent) })
   return { landRequested, track, protect, observe, authorizeReplay, restore, prepareResume, reason, publish, replace, settle, tasksFor, tasksUpdating,
+    checkContact,
     dispose() { disposed = true; offCheck?.(); offBoundary?.(); offContext?.(); offTurn?.(); offGuard?.(); offStep?.(); offResult?.(); offDisposed?.(); parents.clear(); starting.clear() } }
 }

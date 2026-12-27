@@ -55,10 +55,10 @@ export function createMcpManager(dependencies = {}) {
     let paused = false
     const classic = (round = epoch) => active && !paused && round === epoch && !isConnectorsMode()
     const lifecycle = dependencies.lifecycle ?? {
-      snapshotFor(sessionId) {
+      snapshotFor(sessionId, agent) {
         if (!active) return null
         const owningLifecycle = lifecycleFeedRegistry.lifecycleFor(face)
-        return owningLifecycle?.snapshotFor?.(sessionId) ?? null
+        return owningLifecycle?.snapshotFor?.(sessionId, agent) ?? null
       },
     }
     const runtime = dependencies.runtime ?? createMcpRuntime()
@@ -466,6 +466,7 @@ export function createMcpManager(dependencies = {}) {
           fiberOf, slot, clientReadiness: fiberOf === defaultFiberOf,
           beforeCreate: (context = {}) => {
             attempt = registerBridge(context.groupId ?? `${MCP_GROUP_PREFIX}${identity}`, identity, entry.generation, context.owner ?? null, entry.deferLoading === true)
+            attempt.serverName = entry.client?.serverName ?? identity
           },
           afterCleanup: (context = {}) => {
             if (attempt) releaseBridge(context.groupId ?? attempt.groupId, attempt)
@@ -908,24 +909,49 @@ export function createMcpManager(dependencies = {}) {
     }
     const migrationServices = () => ({ registry, mcpManager: ctx.get?.('mcpManager'), configEditor: ctx.get?.('configEditor'), credentials: credentialsFor() })
 
+    // Runtime permits identify a registration, not the session authorized to use it.
+    // Keep that binding private across the facade's final await.
+    const callers = new WeakMap()
+    const authority = () => dependencies.gate ?? dependencies.lifecycle ?? lifecycleFeedRegistry.lifecycleFor(face)
     const gateFace = {
       async admit(agent, identity, generation) {
-        const round = epoch
-        const { operationId } = runtime.snapshot(identity)
-        return classic(round) && await gate.admit(agent, identity, generation) && classic(round)
-          && runtime.snapshot(identity).operationId === operationId && gate.enabledFor(agent, identity)
+        return gateFace.assertPermit(await gateFace.permit(agent, identity, generation))
       },
       async permit(agent, identity, generation) {
         const round = epoch
+        if (!classic(round)) return null
+        const owner = authority()
         const { operationId } = runtime.snapshot(identity)
-        const permit = classic(round) ? await gate.permit(agent, identity, generation) : null
-        return permit && classic(round) && runtime.snapshot(identity).operationId === operationId
-          && gate.enabledFor(agent, identity) ? permit : null
+        const permit = owner ? await gate.permit(agent, identity, generation) : null
+        if (!permit || !classic(round) || runtime.snapshot(identity).operationId !== operationId
+          || owner !== authority() || !gate.enabledFor(agent, identity)) return null
+        callers.set(permit, { agent, identity, owner, round })
+        return Object.freeze(permit)
       },
-      assertPermit: value => classic() && gate.assertPermit(value),
+      assertPermit(value) {
+        const caller = callers.get(value)
+        return !!caller && classic(caller.round) && caller.owner === authority()
+          && gate.assertPermit(value) && gate.enabledFor(caller.agent, caller.identity)
+      },
       enabledFor: (agent, identity) => classic() && gate.enabledFor(agent, identity),
       drain,
     }
+    // Current clients publish literal instruction text, not just render
+    // callbacks. Filter the assembled sections against this mount's bridge;
+    // never infer ownership from the public server name alone.
+    ctx.on?.('system-prompt/assemble', async (_, context, next) => {
+      const result = await next()
+      if (!classic()) return result
+      const agent = context?.scope
+      for (const bridge of bridges.values()) {
+        if (!bridge.serverName || gateFace.enabledFor(agent, bridge.identity)) continue
+        const name = `mcp:${bridge.serverName}`
+        for (const section of result.sections) {
+          if (section.name === name || section.name === `${name}:tools`) section.text = ''
+        }
+      }
+      return result
+    })
     try { ctx.reflect?.provide?.('weirMcpGate', gateFace) } catch { /* older row */ }
     const face = {
       start, startErrors, adopt, gate: gateFace, drain, registry, runtime,

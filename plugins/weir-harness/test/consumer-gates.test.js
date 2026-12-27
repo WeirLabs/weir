@@ -19,26 +19,18 @@ const candidateOf = (name, flags = {}) => ({
   invocation: { modelInvocable: true, userInvocable: true, ...flags },
 })
 
+import { createSpawnHarness } from './helpers/spawn-harness.js'
 function delegateDeps(overrides = {}) {
-  const spawned = []
+  const h = createSpawnHarness()
   return {
-    spawned,
+    ...h.deps, spawned: h.spawned,
     resolveTarget: async () => ({ provider: 'category', label: 'quick', persona: 'persona', model: 'm', reasoningEffort: 'medium' }),
-    subagents: {
-      // DSH 0.2.1 single start entry; no composition dep here, so the spawn
-      // contract under test is the request itself.
-      async startActivation(spec) {
-        spawned.push(spec)
-        return { childId: spec.childId, result: Promise.resolve({ output: [{ type: 'text', text: 'done' }], stopReason: 'completed' }), dispose: async () => {} }
-      },
-      async listDescendants() { return [] },
-    },
     loadSkill: async name => `BODY_${name}`,
     ...overrides,
   }
 }
 
-const execOf = () => ({ agent: { id: 'parent-1', session: { header: { delegationDepth: 0, cwd: '/ws' } } } })
+const execOf = () => ({ agent: { id: 'parent-1', session: { id: 'parent-1', header: { delegationDepth: 0, cwd: '/ws' } } } })
 
 const preflightWith = candidates => {
   const provider = { async list() { return { candidates, complete: true } } }

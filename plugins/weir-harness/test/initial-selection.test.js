@@ -14,6 +14,7 @@ import { createSkillSelectionPlugin } from '../src/capabilities/skill-selection-
 import { openCapabilityStore } from '../src/capabilities/store/store.js'
 import { createSkillIdentity } from '../src/capabilities/skill-identity.js'
 import { createLifecycleSnapshots } from '../src/capabilities/lifecycle-snapshot.js'
+import { admit } from './helpers/child-admission-lifecycle.js'
 
 const home = () => mkdtempSync(join(tmpdir(), 'weir-init-'))
 const rootOf = home => join(home, 'weir', 'profiles', 'it', 'capabilities')
@@ -137,7 +138,7 @@ function mount(home, { inventoryCandidates, lifecycle, manager = null }) {
   createSkillSelectionPlugin({
     inventory: async () => ({ complete: true, candidates: inventoryCandidates }),
     office: async () => ({ complete: true, candidates: [] }),
-    lifecycle: lifecycle ?? { agentCreated: () => undefined },
+    lifecycle,
   })(ctx)
   return registered
 }
@@ -215,10 +216,12 @@ test('6.5 mounted: an unreadable default fails closed with a classified reason',
 
 test('6.5+6.2 mounted: a captured inherited snapshot drives a subagent without an accepted record', { skip: storePlatformSkip }, async () => {
   const dir = home()
-  const store = openCapabilityStore({ root: rootOf(dir), platform: 'darwin' })
-  await store.commit({ kind: 'inherited', sessionId: 'child-1' }, 0, () => ({ skills: [alpha], mcpServers: [], origin: 'inherited' }))
-  const provider = mount(dir, { inventoryCandidates: [candidateOf(alpha), candidateOf(builtinA)] })
+  const lifecycle = createLifecycleSnapshots({ root: rootOf(dir), platform: 'darwin' })
+  const provider = mount(dir, { inventoryCandidates: [candidateOf(alpha), candidateOf(builtinA)], lifecycle })
   const options = { cwd: '/ws', scope: { session: { id: 'child-1', header: { delegationDepth: 1, parentSession: 'p' } } } }
+  expect((await provider.list(options)).complete).toBe(false)
+  lifecycle.publish('p', { revision: 1, skills: [alpha, builtinA] })
+  await admit(lifecycle, options.scope, { allowSkills: [alpha] })
   const list = await provider.list(options)
   const enabled = list.candidates.filter(item => item.invocation.modelInvocable).map(item => item.name)
   expect(enabled).toEqual(['alpha'])
@@ -317,12 +320,25 @@ test('fork: an incomplete inventory is never published as an inheritable initial
     get(name) { return name === 'profileContext' ? { home: dir, name: 'it' } : undefined },
   }
   createSkillSelectionPlugin({
-    inventory: async () => ({ complete: false, candidates: [candidateOf(builtinA)] }),
+    inventory: async () => ({ complete, candidates: [candidateOf(alpha), candidateOf(builtinA)] }),
     office: async () => ({ complete: true, candidates: [] }),
     lifecycle,
   })(ctx)
-  await provider.list(options('sess-partial', null))
+  const store = openCapabilityStore({ root: rootOf(dir), platform: 'darwin' })
+  await store.commit({ kind: 'defaults', workspaceKey: 'ws-1' }, 0, () => ({ skills: [alpha], mcpServers: [] }))
+  let complete = false
+  const parent = options('sess-partial', 'ws-1')
+  lifecycle.agentCreated({ agent: parent.scope })
+  await lifecycle.ready('sess-partial')
+  await provider.list(parent)
   expect(lifecycle.snapshotFor('sess-partial')).toBeNull()
+  complete = true
+  const fork = options('fork-partial', 'ws-2')
+  fork.scope.session.header = { delegationDepth: 0, parentSession: 'sess-partial' }
+  const visible = async view => (await provider.list(view)).candidates.filter(c => c.invocation.modelInvocable).map(c => c.name)
+  expect(await visible(fork)).toEqual([])
+  expect(await visible(parent)).toEqual(['alpha'])
+  expect(await visible(fork)).toEqual([])
 })
 
 test('fork: a depth-0 fork with no effective snapshot resolves its own root initialization', { skip: storePlatformSkip }, async () => {
@@ -342,11 +358,6 @@ test('live visibility: initial selection syncs the current session immediately a
   const dir = home()
   const lifecycle = createLifecycleSnapshots({ root: rootOf(dir), platform: 'darwin' })
   const order = []
-  const publish = lifecycle.publish
-  lifecycle.publish = (sessionId, snapshot) => {
-    order.push(`publish:${sessionId}`)
-    return publish(sessionId, snapshot)
-  }
   const manager = {
     syncSession(sessionId) {
       expect(lifecycle.snapshotFor(sessionId)?.state).toBe('ready')
@@ -357,8 +368,63 @@ test('live visibility: initial selection syncs the current session immediately a
   await provider.list(options('sess-initial-visibility', null))
   order.push('response')
   expect(order).toEqual([
-    'publish:sess-initial-visibility',
     'sync:sess-initial-visibility',
     'response',
   ])
+})
+
+
+for (const readPresetId of ['weir', 'weir-creative']) {
+  test(`${readPresetId}: an Apply during cold initialization wins for the first catalog and for inheritance`, { skip: storePlatformSkip }, async () => {
+    const { skillSelectionFor } = await import('../src/capabilities/skill-selection-plugin.js')
+    const dir = home()
+    const started = Promise.withResolvers(), resume = Promise.withResolvers()
+    const byEvent = new Map()
+    const ctx = {
+      skills: { registerProvider(create) { create({ invalidate() {} }) } },
+      get: name => name === 'profileContext' ? { home: dir, name: 'it' } : undefined,
+      on(name, handler) { byEvent.set(name, [...byEvent.get(name) ?? [], handler]) },
+    }
+    let first = true
+    createSkillSelectionPlugin({
+      inventory: async () => {
+        if (first) { first = false; started.resolve(); await resume.promise }
+        return { complete: true, candidates: [candidateOf(builtinA)] }
+      },
+      office: async () => ({ complete: true, candidates: [] }),
+    })(ctx, { readPresetId })
+    const face = skillSelectionFor(ctx)
+    const agent = { id: 'root', session: { id: 'root', header: { cwd: dir, agentPreset: readPresetId } } }
+    for (const handler of byEvent.get('agent/created')) expect(handler({ agent })).toBeUndefined()
+    const view = { scope: agent, cwd: dir }
+    const early = face.provider.list(view)
+    await started.promise
+    expect(face.lifecycle.snapshotFor('root')).toBeNull()
+    const applied = await face.applySelection({ sessionId: 'root', cwd: dir, presetId: readPresetId }, {
+      requestId: 'remove', expectedRevision: 0, selection: { skills: [], mcpServers: [] },
+    })
+    resume.resolve()
+    expect(applied.status).toBe('applied')
+    expect((await early).candidates.some(candidate => candidate.selected)).toBe(false)
+    expect(face.lifecycle.snapshotFor('root').revision).toBe(1)
+    expect(face.initialReport('root')).toBeNull()
+    face.lifecycle.agentCreated({ agent: { session: { id: 'fork', header: { parentSession: 'root' } } } })
+    expect((await face.lifecycle.ready('fork')).skills).toEqual([])
+    for (const handler of byEvent.get('agent/disposed')) handler({ agent })
+    expect(face.lifecycle.snapshotFor('root')).toBeNull()
+    expect((await face.provider.list(view)).complete).toBe(false)
+  })
+}
+
+test('mounted: clearing a saved empty default restores the baseline only for new roots', { skip: storePlatformSkip }, async () => {
+  const dir = home()
+  const store = openCapabilityStore({ root: rootOf(dir), platform: 'darwin' })
+  const unit = { kind: 'defaults', workspaceKey: 'ws-1' }
+  const provider = mount(dir, { inventoryCandidates: [candidateOf(alpha), candidateOf(builtinA)] })
+  const visible = async id => (await provider.list(options(id, 'ws-1'))).candidates.filter(c => c.invocation.modelInvocable).map(c => c.name)
+  expect((await store.commit(unit, 0, () => ({ skills: [], mcpServers: [] }))).status).toBe('committed')
+  expect(await visible('empty')).toEqual([])
+  expect((await store.commit(unit, 1, () => ({ cleared: true }))).status).toBe('committed')
+  expect(await visible('cleared')).toEqual(['deep-work'])
+  expect(await visible('empty')).toEqual([])
 })

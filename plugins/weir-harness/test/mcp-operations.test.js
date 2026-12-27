@@ -9,13 +9,15 @@ import { createMcpRuntime } from '../src/capabilities/mcp-runtime.js'
 import { createMcpDrain } from '../src/capabilities/mcp-drain.js'
 import { createMcpOperationCoordinator } from '../src/capabilities/mcp-operation-coordinator.js'
 import { openCapabilityStore } from '../src/capabilities/store/store.js'
+import { createNodeFs, instrumentFs } from '../src/capabilities/store/fs-adapter.js'
+import { createCapabilityMutationService, feedCapabilityReadBridge } from '../src/capabilities/capability-remote.js'
 import { fingerprintMcpEntry } from '../src/capabilities/mcp-config.js'
 import { materializeMcpClientConfig } from '../src/capabilities/mcp-credentials.js'
 
 const secret = 'operation-canary-secret'
 function fixture(options = {}) {
   const root = mkdtempSync(join(tmpdir(), 'weir-mcp-ops-'))
-  const store = openCapabilityStore({ root, platform: 'darwin' })
+  const store = openCapabilityStore({ root, platform: 'darwin', fs: options.fs })
   const registry = createMcpRegistry({ store })
   const runtime = createMcpRuntime()
   const drain = createMcpDrain()
@@ -64,6 +66,96 @@ function fixture(options = {}) {
   return { root, store, registry, manager, runtime, drain, values, sets, unsets, calls, audit, support, credentials, operations }
 }
 const config = (identity, extras = {}) => ({ identity, label: identity, command: process.execPath, args: [], env: { TOKEN: secret }, ...extras })
+
+function remoteFixture(hook, observe = () => {}) {
+  const f = fixture({ fs: instrumentFs(createNodeFs(), hook) })
+  const profile = { home: f.root, name: 'initial' }
+  const release = feedCapabilityReadBridge({
+    readPresetId: 'weir', profileContext: () => profile,
+    mcpOperations: (session, options) => createMcpOperations({ ...f, session, ...options }),
+  })
+  const remote = createCapabilityMutationService({ async observeSession(id) {
+    await observe()
+    return { header: { id, cwd: f.root, agentPreset: 'weir' }, projections: { values: { agentPreset: 'weir' } }, events: [], [Symbol.dispose]() {} }
+  } })
+  return { ...f, release, remote, profile }
+}
+
+test('MCP default cannot follow a Profile switch during the first observation', async () => {
+  const gate = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  const f = remoteFixture(() => {}, () => { entered.resolve(); return gate.promise })
+  try {
+    await f.operations.add({ config: config('docs') })
+    const prior = await f.registry.read()
+    assert.equal(prior.revision, 1)
+    const attempt = f.remote.mutate('s', { action: 'setDefault', identity: 'docs', enabled: true, expectedRevision: 1 })
+    await entered.promise
+    f.profile.name = 'replacement'
+    gate.resolve()
+    const result = await attempt.catch(error => error)
+    assert.deepEqual(await f.registry.read(), prior)
+    assert.equal(result.code, 'owner-changed')
+  } finally { gate.resolve(); f.release() }
+})
+test('cancelling before mount retains the committed item and revision, including batches', async () => {
+  for (const action of ['add', 'remove', 'batch']) {
+    const controller = new AbortController()
+    let armed = false, published = false
+    const f = remoteFixture((op, args, phase) => {
+      if (armed && op === 'rename' && phase === 'after') published = true
+    }, () => { if (published) controller.abort() })
+    try {
+      if (action === 'remove') await f.operations.add({ config: config('docs') })
+      armed = true
+      const result = action === 'batch'
+        ? await f.remote.batch('s', { document: { mcpServers: { docs: config('docs'), later: config('later') } } }, controller.signal)
+        : await f.remote.mutate('s', { action, identity: 'docs', config: config('docs') }, controller.signal)
+      assert.equal(result.saved, true, action)
+      assert.equal(result.registryRevision, action === 'remove' ? 2 : 1)
+      if (action === 'batch') {
+        assert.equal(result.items[0].identity, 'docs')
+        assert.equal(result.items[0].saved, true)
+        assert.equal(result.items[1].status, 'not-attempted')
+      }
+      assert.equal(f.calls.mount, action === 'remove' ? 1 : 0)
+      assert.equal(f.calls.remove, 0)
+      assert.equal(f.unsets.length, 0)
+    } finally { f.release() }
+  }
+})
+test('unknown default publication is not validation or a revision conflict', async () => {
+  let landed = false, armed = false
+  const f = remoteFixture((op, args, phase) => {
+    if (armed && op === 'rename' && phase === 'after') { landed = true; throw new Error('lost reply') }
+    if (landed && op === 'readText' && phase === 'before' && args[0].endsWith('.json')) throw new Error('read unavailable')
+  })
+  try {
+    await f.operations.add({ config: config('docs') })
+    armed = true
+    const result = await f.remote.mutate('s', { action: 'setDefault', identity: 'docs', enabled: true, expectedRevision: 1 })
+    assert.equal(result.status, 'indeterminate')
+    landed = false
+    assert.deepEqual((await f.registry.read()).enabled, ['docs'])
+  } finally { f.release() }
+})
+test('managed registry changes reject a replaced Profile after temp sync', async () => {
+  for (const action of ['setDefault', 'add', 'remove']) {
+    let armed = false
+    const f = remoteFixture((op, args, phase) => {
+      if (armed && op === 'fsyncFile' && phase === 'after' && args[0].endsWith('.tmp')) f.profile.name = 'replacement'
+    })
+    try {
+      if (action !== 'add') await f.operations.add({ config: config('docs') })
+      const before = await f.registry.read()
+      armed = true
+      const result = await f.remote.mutate('s', { action, identity: 'docs', enabled: true, expectedRevision: before.revision ?? 0, config: config('docs') })
+      assert.equal(result.status, 'owner-changed')
+      assert.deepEqual(await f.registry.read(), before, action)
+      assert.equal(result.saved, false)
+    } finally { f.release() }
+  }
+})
 
 test('preview is inert, bounded and secret-free; oversized/invalid batches have zero side effects', async () => {
   const f = fixture()

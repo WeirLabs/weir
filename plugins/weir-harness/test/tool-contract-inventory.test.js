@@ -147,8 +147,9 @@ function supervision(factory, method, args) {
     const calls = []
     const subject = factory({ coordinatorFor: async () => ({ [method]: (...values) => { calls.push(values); return { id: 'worker' } } }) })
     await assert.rejects(tool.execute({ ...args, agent: ' ' }, { agent: root }), /agent must be/)
-    assert.equal((await subject.execute(args, { agent: root })).id, 'worker')
-    assert.deepEqual(calls, [['worker', 'done']])
+    const signal = new AbortController().signal, toolStep = {}
+    assert.equal((await subject.execute(args, { agent: root, signal, toolStep })).id, 'worker')
+    assert.deepEqual(calls, [method === 'resume' ? ['worker', 'done', toolStep, signal] : ['worker', 'done']])
   }
 }
 
@@ -159,6 +160,7 @@ const examples = {
     const args = { category: 'general-low', prompt: 'compute', tasks: [] }
     await assert.rejects(tool.execute({ ...args, agent: 'advisor' }, { agent: root }), /DELEGATE_INVALID_ARGUMENTS/)
     const harness = createSpawnHarness({ deps: { resolveTarget: async () => ({ persona: 'worker', label: 'worker', agentOptions: {} }) } })
+    root.session.header.cwd = '/repo'
     const result = await createDelegateTool(harness.deps).execute(args, { agent: root })
     assert.equal(result.results[0].id, 'child-1')
     assert.equal(harness.spawned.length, 1)

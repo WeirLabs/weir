@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { access, realpath, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { setImmediate as turn } from 'node:timers/promises'
 import {
   createCapabilityMutationService,
   createCapabilityReadService,
@@ -83,6 +84,143 @@ function pathRemoteFixture(t) {
   })
   return { root, profiles, presets, invalidations, appends, resumes, deps, openStore, read, mutations, mount, bind }
 }
+
+for (const change of ['Agent', 'Profile', 'Profile during observation', 'equivalent Profile']) {
+  test(`path admission binds the original owner before first sampling: ${change}`, { skip: storePlatformSkip }, async t => {
+    const f = pathRemoteFixture(t)
+    let profile = { ...f.profiles.one }
+    const feed = f.mount('owner', 'weir', () => profile)
+    f.bind('s', feed)
+    const gate = Promise.withResolvers()
+    const entered = Promise.withResolvers()
+    const writer = createCapabilityMutationService({ ...f.deps, async observeSession(id) {
+      entered.resolve()
+      await gate.promise
+      return f.deps.observeSession(id)
+    } })
+    const attempt = writer.skillPathAdd('s', { path: f.root, expectedRevision: 0 })
+    if (change === 'Profile during observation') await entered.promise
+    if (change === 'Agent') f.bind('s', feed)
+    else if (change === 'equivalent Profile') profile = { ...profile }
+    else profile.name = f.profiles.two.name
+    gate.resolve()
+    const result = await attempt.catch(error => error)
+    const equivalent = change === 'equivalent Profile'
+    for (profile of [f.profiles.two, f.profiles.one]) {
+      assert.equal((await f.read.skillPaths('s')).revision, equivalent && profile === f.profiles.one ? 1 : 0)
+    }
+    if (equivalent) assert.equal(result.saved, true)
+    else assert.equal(result.code, 'owner-changed')
+    assert.deepEqual(f.resumes, [])
+    assert.deepEqual(f.appends, [])
+  })
+}
+for (const phase of ['file', 'final', 'cancel', 'peer write']) {
+  test(`48 staggered path calls sample at most one latest refresh: ${phase}`, { skip: storePlatformSkip }, async t => {
+    const f = pathRemoteFixture(t)
+    const feed = f.mount('normal', 'weir', f.profiles.one)
+    f.bind('a', feed)
+    f.bind('peer', feed)
+    assert.equal((await f.mutations.skillPathAdd('peer', { path: f.root, expectedRevision: 0 })).saved, true)
+    const entered = Promise.withResolvers()
+    const gate = Promise.withResolvers()
+    const controller = new AbortController()
+    let samples = 0, observations = 0
+    const fs = instrumentFs(createNodeFs(), async (op, args, step) => {
+      if (op !== 'readText' || step !== 'after' || !args[0].endsWith('scan-paths.json')) return
+      samples++
+      if (phase !== 'final') { entered.resolve(); await gate.promise }
+    })
+    const service = createCapabilityReadService({ ...f.deps,
+      store: profileContext => openCapabilityStore({ profileContext, platform, fs, liveness: createStubLiveness() }),
+      async observeSession(id) {
+        if (++observations % 2 === 0 && phase === 'final') { entered.resolve(); await gate.promise }
+        return f.deps.observeSession(id)
+      },
+    })
+    const reads = [service.skillPaths('a', controller.signal).catch(error => error)]
+    await entered.promise
+    try {
+      if (phase === 'peer write') assert.equal((await f.mutations.skillPathRemove('peer', { path: f.root, expectedRevision: 1 })).revision, 2)
+      for (let i = 1; i < 48; i++) {
+        reads.push(service.skillPaths('a').catch(error => error))
+        await turn()
+      }
+      if (phase === 'cancel') controller.abort()
+    } finally { gate.resolve() }
+    const results = await Promise.all(reads)
+    assert.equal(results.at(-1).revision, phase === 'peer write' ? 2 : 1)
+    assert.ok(results.filter(r => r.status === 'ok').length >= 32)
+    if (phase === 'cancel') assert.equal(results[0].code, 'channel-unavailable')
+    assert.equal(samples, 2)
+    assert.equal(observations, phase === 'cancel' ? 3 : 4)
+  })
+}
+test('a published peer change can be read before a stalled final ownership check returns', { skip: storePlatformSkip }, async t => {
+  const f = pathRemoteFixture(t)
+  const feed = f.mount('normal', 'weir', f.profiles.one)
+  f.bind('a', feed)
+  f.bind('peer', feed)
+  const entered = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  let calls = 0
+  const reader = createCapabilityReadService({ ...f.deps, async observeSession(id) {
+    if (++calls === 2) { entered.resolve(); await gate.promise }
+    return f.deps.observeSession(id)
+  } })
+  const earlier = reader.skillPaths('a').catch(error => error)
+  await entered.promise
+  const guard = setTimeout(gate.resolve, 2000)
+  try {
+    assert.equal((await f.mutations.skillPathAdd('peer', { path: f.root, expectedRevision: 0 })).saved, true)
+    const winner = await Promise.race([reader.skillPaths('a'), gate.promise])
+    assert.equal(winner?.revision, 1)
+    assert.equal(calls, 4)
+  } finally { clearTimeout(guard); gate.resolve(); await earlier }
+  assert.equal((await earlier).revision, 0)
+})
+test('cross-turn path refreshes leave room for conditions and sample queued reads after a peer write', { skip: storePlatformSkip }, async t => {
+  const f = pathRemoteFixture(t)
+  const feed = f.mount('normal', 'weir', f.profiles.one)
+  f.bind('a', feed)
+  f.bind('peer', feed)
+  const gate = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  const firstLease = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  const seen = new Set()
+  let finals = 0
+  const service = createCapabilityReadService({ ...f.deps, async observeSession(id, options) {
+    // Admit the independent refresh before the first payload is sampled.
+    if (!seen.size) { entered.resolve(); await firstLease.promise }
+    if (seen.has(options.signal)) {
+      finals++
+      if (finals === 2) second.resolve()
+      if (finals <= 2) await gate.promise
+    }
+    seen.add(options.signal)
+    return f.deps.observeSession(id)
+  } })
+  const reads = [service.skillPaths('a').catch(error => error)]
+  await entered.promise
+  try {
+    for (let i = 0; i < 47; i++) {
+      if (i === 46) assert.equal((await f.mutations.skillPathAdd('peer', { path: f.root, expectedRevision: 0 })).saved, true)
+      reads.push(service.skillPaths('a').catch(error => error))
+      await turn()
+      if (!i) { firstLease.resolve(); await second.promise }
+    }
+    assert.ok(seen.size <= 2, `started ${seen.size} reads`)
+    assert.equal(finals, 2)
+    await service.conditions('a')
+  } finally {
+    firstLease.resolve()
+    gate.resolve()
+    await Promise.all(reads)
+  }
+  assert.equal((await reads.at(-1)).revision, 1)
+  assert.equal(finals, 4)
+})
 
 test('path remotes preserve exact owners, CAS, same-Profile multi-revision invalidation and transcript silence', { skip: storePlatformSkip }, async t => {
   const f = pathRemoteFixture(t)
@@ -240,6 +378,100 @@ test('ambiguous post-rename add and remove invalidate their Profile and stay ind
   assert.deepEqual(f.resumes, [])
 })
 
+test('a rename awaiting acknowledgement fences conflicting intentions until settlement', { skip: storePlatformSkip }, async t => {
+  const f = pathRemoteFixture(t)
+  const feed = f.mount('owner', 'weir', f.profiles.one)
+  f.bind('s', feed)
+  f.bind('peer', feed)
+  const final = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  let observations = 0
+  const reader = createCapabilityReadService({ ...f.deps, async observeSession(id) {
+    if (++observations === 2) { final.resolve(); await resume.promise }
+    return f.deps.observeSession(id)
+  } })
+  const earlier = reader.skillPaths('peer')
+  await final.promise
+  const controller = new AbortController()
+  const gate = Promise.withResolvers()
+  const fs = instrumentFs(createNodeFs(), async (op, args, phase) => {
+    if (op === 'rename' && phase === 'after' && args[1].endsWith('scan-paths.json')) {
+      controller.abort()
+      await gate.promise
+    }
+  })
+  const service = createCapabilityMutationService({ ...f.deps,
+    store: profileContext => openCapabilityStore({ profileContext, platform, fs, liveness: createStubLiveness() }),
+  })
+  const remove = () => f.mutations.skillPathRemove('s', { path: f.root, expectedRevision: 1 })
+  const timer = setTimeout(gate.resolve, 2000)
+  try {
+    const result = await service.skillPathAdd('s', { path: f.root, expectedRevision: 0 }, controller.signal)
+    assert.equal(result.status, 'indeterminate')
+    assert.equal((await remove()).status, 'indeterminate')
+    const pending = await f.read.skillPaths('peer')
+    assert.equal(pending.status, 'unavailable')
+    assert.equal(pending.paths, null)
+    resume.resolve()
+    assert.equal((await earlier).status, 'unavailable')
+  } finally { clearTimeout(timer); gate.resolve(); resume.resolve() }
+  for (let i = 0; i < 100 && f.invalidations.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal((await f.read.skillPaths('s')).revision, 1)
+  assert.equal((await remove()).saved, true)
+})
+test('cancellation during final observation preserves the durable path result', { skip: storePlatformSkip }, async t => {
+  const f = pathRemoteFixture(t)
+  f.bind('s', f.mount('owner', 'weir', f.profiles.one))
+  const controller = new AbortController()
+  let count = 0
+  const service = createCapabilityMutationService({ ...f.deps, async observeSession(id) {
+    if (++count === 3) controller.abort()
+    return f.deps.observeSession(id)
+  } })
+  const result = await service.skillPathAdd('s', { path: f.root, expectedRevision: 0 }, controller.signal)
+  assert.equal(result.saved, true)
+  assert.equal(result.ownerChanged, true)
+  assert.equal(result.revision, 1)
+  assert.deepEqual(result.paths, [realpathSync(f.root)])
+})
+test('cancelling an uncooperative locked observation releases the writer before the lease arrives', { skip: storePlatformSkip }, async t => {
+  const f = pathRemoteFixture(t)
+  f.bind('s', f.mount('owner', 'weir', f.profiles.one))
+  const controller = new AbortController()
+  const gate = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  let count = 0
+  const service = createCapabilityMutationService({ ...f.deps, async observeSession(id, options) {
+    if (++count === 2) { entered.resolve(options?.signal); await gate.promise }
+    return f.deps.observeSession(id)
+  } })
+  const request = { path: f.root, expectedRevision: 0 }
+  const attempt = service.skillPathAdd('s', request, controller.signal).catch(error => error)
+  const signal = await entered.promise
+  controller.abort()
+  try {
+    assert.equal(signal?.aborted, true)
+    assert.notEqual((await attempt).saved, true)
+    assert.equal((await f.mutations.skillPathAdd('s', request)).saved, true)
+  } finally { gate.resolve(); await attempt }
+  assert.equal((await f.read.skillPaths('s')).revision, 1)
+})
+test('Profile replacement after temporary file sync prevents delivery to the old registry', { skip: storePlatformSkip }, async t => {
+  const f = pathRemoteFixture(t)
+  let profile = f.profiles.one
+  f.bind('s', f.mount('owner', 'weir', () => profile))
+  const fs = instrumentFs(createNodeFs(), (op, args, phase) => {
+    if (op === 'fsyncFile' && phase === 'after' && args[0].includes('scan-paths.') && args[0].endsWith('.tmp')) profile = f.profiles.two
+  })
+  const service = createCapabilityMutationService({ ...f.deps,
+    store: profileContext => openCapabilityStore({ profileContext, platform, fs, liveness: createStubLiveness() }),
+  })
+  const result = await service.skillPathAdd('s', { path: f.root, expectedRevision: 0 })
+  assert.equal(result.status, 'owner-changed')
+  assert.equal(result.saved, false)
+  profile = f.profiles.one
+  assert.deepEqual(await f.read.skillPaths('s'), { status: 'ok', revision: 0, paths: [] })
+})
 test('an owner change before the CAS prevents the write and causes no invalidation', { skip: storePlatformSkip }, async t => {
   const f = pathRemoteFixture(t)
   const owner = f.mount('old-owner', 'weir', f.profiles.one)
@@ -250,9 +482,12 @@ test('an owner change before the CAS prevents the write and causes no invalidati
     ...f.deps,
     skillPathRegistry: profile => createSkillScanPathRegistry({
       store: f.openStore(profile), platform,
-      fs: {
-        realpath: async path => { f.presets.set('s', 'weir-creative'); return realpath(path) },
-        stat, access,
+      validateDirectory: async root => {
+        const { skillSource } = await import('../src/capabilities/skill-source-probe.js')
+        const result = await skillSource({ op: 'directory', root })
+        assert.equal(result.path, await realpath(root))
+        f.presets.set('s', 'weir-creative')
+        return result
       },
     }),
   })

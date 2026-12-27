@@ -34,6 +34,7 @@ import { createMcpGate } from '../../weir-harness/src/capabilities/mcp-gate.js'
 import { createMcpRegistry } from '../../weir-harness/src/capabilities/mcp-registry.js'
 import { randomUUID } from 'node:crypto'
 import { IT_ROOT } from './mock-kit.js'
+import { apply as mountPreset } from './cold-resume-preset-probe.js'
 
 const FIXTURES = ['fixture-a', 'fixture-b', 'unselected-skill']
 
@@ -47,6 +48,7 @@ const snapshotShape = snapshot => (snapshot === null || snapshot === undefined
     : { kind: 'blocked', reason: snapshot.reason ?? null })
 
 function apply(ctx, config = {}) {
+  if (process.env.WEIR_IT_SCENARIO === 'rehydrate') return mountPreset(ctx)
   if (config.enabled !== true) return
   if (process.env.WEIR_IT_LIFECYCLE_SABOTAGE === '1') {
     // Counter-example (G4b sleep100 shape): an async listener YIELDS the
@@ -63,8 +65,7 @@ function apply(ctx, config = {}) {
     includeDefaultRoots: false,
     customSkillDirs: [join(IT_ROOT, 'ws', 'skill-roots')],
   })
-  /** The latest recapture outcome, merged into the next report op. */
-  let lastRecapture = null
+  let corruptRoot
   /** Real-fork measurements for the capability-fork scenario (report surface). */
   const forkState = { mcpIdentity: null, mcpOtherIdentity: null, runs: [], handles: [], sessions: {} }
   ctx.tools.register({
@@ -73,7 +74,7 @@ function apply(ctx, config = {}) {
     parameters: {
       type: 'object',
       properties: {
-        op: { type: 'string', enum: ['apply', 'catalog', 'report', 'corruptSelf', 'repairSelf', 'recapture', 'registerMcp', 'createSession', 'resolveSession', 'fork', 'forkReport'] },
+        op: { type: 'string', enum: ['apply', 'catalog', 'report', 'corruptSelf', 'repairSelf', 'registerMcp', 'createSession', 'resolveSession', 'fork', 'forkReport'] },
         skills: { type: 'array', items: { type: 'string' } },
         mcpServers: { type: 'array', items: { type: 'string' } },
         identity: { type: 'string' },
@@ -139,13 +140,10 @@ function apply(ctx, config = {}) {
           return report
         }
         if (args.op === 'catalog') {
-          // Force a fresh collect (registry + provider caches drop a record
-          // corrupted after their first read only when invalidated).
-          selection.provider.sourceChanged()
-          await Promise.resolve()
-          selection.provider.sourceChanged()
-          report.catalog = (await ctx.skills.list(lookup)).map(skill => skill.name).filter(name => FIXTURES.includes(name))
-          report.statusReason = selection.provider.status(lookup).reason ?? selection.provider.status(lookup).note?.reason ?? null
+          const scope = corruptRoot.agent
+          const view = { cwd, scope }
+          report.catalog = (await ctx.skills.list(view)).map(skill => skill.name).filter(name => FIXTURES.includes(name))
+          report.statusReason = selection.provider.status(view).reason ?? null
           mkdirSync(join(IT_ROOT, 'ws'), { recursive: true })
           writeFileSync(join(IT_ROOT, 'ws', 'lifecycle-catalog.json'), JSON.stringify({ catalog: report.catalog, statusReason: report.statusReason }) + '\n')
           report.completed = true
@@ -156,7 +154,13 @@ function apply(ctx, config = {}) {
           // path: the store fails closed and never overwrites, so the record
           // is removed by hand before the next Apply).
           try {
-            rmSync(join(/** @type {string} */ (store.support.root), 'sessions', sessionId, 'selection.json'), { force: true })
+            const path = join(store.support.root, 'sessions', corruptRoot.agent.id, 'selection.json')
+            if (readFileSync(path, 'utf8') !== '{') throw new Error('unexpected repair target')
+            rmSync(path)
+            const repaired = await selection.applySelection({ sessionId: corruptRoot.agent.id, cwd }, {
+              requestId: randomUUID(), expectedRevision: 0, selection: { skills: [], mcpServers: [] },
+            })
+            if (repaired.status !== 'applied' || selection.lifecycle.peek(corruptRoot.agent.id)?.state !== 'ready') throw new Error('repair failed')
             report.completed = true
           } catch (cause) {
             report.error = cause instanceof Error ? cause.message : String(cause)
@@ -164,31 +168,13 @@ function apply(ctx, config = {}) {
           return report
         }
         if (args.op === 'corruptSelf') {
-          const located = store.support
-          mkdirSync(join(/** @type {string} */ (located.root), 'sessions', sessionId), { recursive: true })
-          writeFileSync(join(/** @type {string} */ (located.root), 'sessions', sessionId, 'selection.json'), '{')
-          report.completed = true
-          return report
-        }
-        if (args.op === 'recapture') {
-          // In-process explicit recapture through the production code path
-          // (the same captureInherited the agent/created listener invokes at
-          // an explicit resume): the newest inherited child is recaptured
-          // after the parent narrowed — child-previous ∩ current-parent.
-          const rootDir = join(/** @type {string} */ (store.support.root), 'sessions')
-          let newest = null
-          for (const id of readdirSync(rootDir)) {
-            try {
-              const decoded = decodeRecord(readFileSync(join(rootDir, id, 'inherited.json'), 'utf8'))
-              if (decoded.kind === 'ok' && (decoded.payload?.capturedAt ?? 0) >= (newest?.at ?? -1)) {
-                newest = { id, at: decoded.payload?.capturedAt ?? 0 }
-              }
-            } catch { /* not a captured child */ }
-          }
-          if (!newest) throw new Error('no captured child to recapture')
-          const snapshot = selection.lifecycle.captureInherited(newest.id, sessionId)
-          lastRecapture = { child: newest.id, revision: snapshot.revision, skillNames: snapshot.skills.map(identity => identity?.name ?? null) }
-          report.recapture = lastRecapture
+          // Corrupt before creation, not after a valid snapshot has been frozen.
+          const id = randomUUID()
+          const dir = join(store.support.root, 'sessions', id)
+          mkdirSync(dir, { recursive: true })
+          writeFileSync(join(dir, 'selection.json'), '{', { flag: 'wx' })
+          corruptRoot = await ctx.agents.create({ sessionId: id, meta: { cwd } })
+          forkState.handles.push(corruptRoot)
           report.completed = true
           return report
         }
@@ -220,7 +206,6 @@ function apply(ctx, config = {}) {
           // A corruption written by corruptSelf only surfaces after a fresh
           // collect — force one so the caller status/catalog reflect it.
           const status = selection.provider.status(lookup)
-          report.recapture = lastRecapture
           report.callerStatus = { reason: status.reason ?? status.note?.reason ?? null, error: status.error ?? null }
           report.callerCatalog = (await ctx.skills.list(lookup)).map(skill => skill.name).filter(name => FIXTURES.includes(name))
           mkdirSync(join(IT_ROOT, 'ws'), { recursive: true })
@@ -285,12 +270,15 @@ function apply(ctx, config = {}) {
           const parentSession = typeof args.parentSession === 'string' && args.parentSession.length
             ? args.parentSession
             : forkState.sessions[args.parentSessionLabel] ?? sessionId
-          const forkId = `session-${randomUUID()}`
-          // The REAL host fork path (the exact meta shape DSH's session
-          // controller produces): depth stays 0, parentSession lands in the
-          // header, and the product agent/created listener captures synchronously
-          // while this call is still in flight.
-          const handle = await ctx.agents.create({ sessionId: forkId, seed: [], inheritedEventCount: 0, meta: { cwd, parentSession, isSeeded: true } })
+          const peer = { principal: { kind: 'owner' }, interactions: 'none', signal: new AbortController().signal }
+          const response = await ctx.get('typertGateway').dispatchRpc('session/fork', {
+            args: { request: { sessionId: parentSession, atSeq: 0 } },
+          }, peer.signal, peer)
+          if (!response?.ok) throw new Error(`session/fork failed: ${response?.error?.message}`)
+          const forkId = response.value.sessionId
+          const fork = ctx.agents.get(forkId)
+          if (!fork?.session.header.isSeeded || fork.session.header.parentSession) throw new Error('unexpected controller fork header')
+          await selection.lifecycle.ready(forkId)
           const sourceSnapshot = snapshotShape(selection.lifecycle.snapshotFor(parentSession))
           const sourceRecord = (await store.read({ kind: 'selection', sessionId: parentSession })).kind
           const run = { label, forkId, parentSession, source: { snapshot: sourceSnapshot, record: sourceRecord } }
@@ -302,7 +290,7 @@ function apply(ctx, config = {}) {
           run.selectionRecord = (await store.read({ kind: 'selection', sessionId: forkId })).kind
           // Contract / specification: the effective set the fork's first
           // catalog read (and therefore its first prompt) sees.
-          const view = { cwd, scope: { session: { id: forkId, header: { cwd, delegationDepth: 0, parentSession } } } }
+          const view = { cwd, scope: fork }
           run.memory = snapshotShape(selection.lifecycle.snapshotFor(forkId))
           const listed = await ctx.skills.list(view)
           run.catalogAll = listed.map(skill => skill.name)
@@ -313,13 +301,13 @@ function apply(ctx, config = {}) {
           // is the fork's own revision-0 root initialization.
           run.afterRead = snapshotShape(selection.lifecycle.snapshotFor(forkId))
           const cold = createLifecycleSnapshots({ profileContext: ctx.get('profileContext') })
-          run.cold = snapshotShape(cold.snapshotFor(forkId))
+          run.cold = snapshotShape(await cold.prepare(forkId))
           const registry = createMcpRegistry({ store })
           const identity = forkState.mcpIdentity ?? 'fork-gate'
           const otherIdentity = forkState.mcpOtherIdentity ?? `${identity}-other`
           const gate = createMcpGate({ registry, lifecycle: selection.lifecycle })
           const coldGate = createMcpGate({ registry, lifecycle: cold })
-          const asAgent = { session: { id: forkId, header: { cwd, delegationDepth: 0, parentSession } } }
+          const asAgent = fork
           const current = await registry.read()
           const generationOf = name => (current.kind === 'ok' ? current.servers?.[name]?.generation ?? null : null)
           const generation = generationOf(identity)
@@ -340,7 +328,7 @@ function apply(ctx, config = {}) {
           forkState.runs.push(run)
           // The fork never takes a turn in this scenario: dispose it so no
           // system-reminder wake can make the mock answer for it.
-          forkState.handles.push(handle)
+          forkState.handles.push(fork)
           report.fork = run
           report.completed = true
           return report
@@ -373,5 +361,5 @@ function apply(ctx, config = {}) {
 }
 
 export const name = 'weir-it-lifecycle-probe'
-export const inject = ['tools', 'skills', 'agents']
+export const inject = ['tools', 'skills', 'agents', 'agentPresets']
 export { apply }

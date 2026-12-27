@@ -5,6 +5,8 @@
 // purity curation it stays out of include (same precedent as index.js and
 // group-coordinator.js).
 import { digestReport } from './status-tool.js'
+import { limited } from '../process/deadline.js'
+const drains = { active: 0, max: 32 }
 import { recoveryRead } from '../shared/audit-recovery.js'
 import { createGroupCoordinator } from './group-coordinator.js'
 import { rehydrateSupervision, applyChildLogRecovery, recomputeGroupSettle } from './rehydrate.js'
@@ -53,7 +55,7 @@ const isRoot = (agent) => agent?.session && (agent.session.header?.delegationDep
  * @param {(childId: string, parent: object, current: () => boolean) => unknown} [deps.onChildSettled] - live lane settlement
  * @returns {{ coordinatorFor: (parent: object) => Promise<object>, childStatusFor: (parent: any, childId: string) => string | undefined, statusFor: (target: import('../status/bridge.js').StatusTarget) => import('../status/bridge.js').DelegateStatus | null, noteSpawnFact: (fact: { session?: object | null, childId: string, lane?: string, jobId?: string }) => void, dispose: () => void }}
  */
-export function mountSupervision({ ctx, audit, settings, supervisionNow, onChildSettled, onColdTerminal, timeline }) {
+export function mountSupervision({ ctx, audit, settings, supervisionNow, onChildSettled, onColdTerminal, timeline, contact }) {
   // Supervised group coordinators, one per parent session.
   /** @type {Map<string, { coordinator: object, parent: object }>} */
   let closed = false
@@ -242,9 +244,22 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
         persistenceUncertain: () => build.uncertain === true,
         persistencePending: () => pendingFacts > 0,
         holdReason: childId => timeline?.reason(parent, childId),
-        prepareResume: (childId, step) => timeline?.prepareResume(parent, childId, step),
-        sendTo: async (childId, text, signal) => {
-          await ctx.subagents.sendMessage(parent, childId, [{ type: 'text', text }], { signal })
+        prepareResume: (childId, step, signal, current) => timeline.prepareResume(parent, childId, step, signal, () => currentParent() && current()),
+        sendTo: async (childId, text, signal, sealed) => {
+          // turn/end is still inside the old driver. Wait for its actual end
+          // and for all nonce commits, then resolve the target afresh.
+          const runtime = quiescence.get(childId)
+          if (!runtime) throw new Error('Unknown supervised run. Re-delegate through the normal supervision or worktree flow.')
+          await limited(drains, performance.now() + 5000, signal, () => Promise.all([runtime.promise, sealed]))
+          const check = () => {
+            if (!currentParent() || timeline.reason(parent, childId) || coordinator.memberOf(childId)?.status !== 'running') {
+              throw new Error('Supervised attempt changed')
+            }
+          }
+          check()
+          if (quiescence.get(childId) !== runtime || !runtime.finished) throw new Error('Previous run changed')
+          await contact(parent, childId, signal, () => ctx.subagents.sendMessage(parent, childId, [{ type: 'text', text }], { signal }),
+            { automatic: true, check })
         },
         resumeTo: (childId, text, signal) =>
           ctx.subagents.sendMessage(parent, childId, [{ type: 'text', text }], { signal }),
@@ -324,7 +339,8 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
       if (!facts.has(fact.childId)) facts.set(fact.childId, fact)
     }
     coordinator.setSupervision(supervisionNow())
-    timeline?.restore(parent, state.children)
+    if (timeline) await timeline.restore(parent, state.children, () => ({ signal: build.abort.signal, timeoutMs: build.until - performance.now(), isCurrent: currentParent }))
+    if (!currentParent() || build.overflow) throw new Error('supervision parent disposed during recovery')
     coordinator.hydrate(state)
     coordinators.set(parent.id, { coordinator, parent, reports: build.reports, disposeDelivery: delivery.dispose })
     for (const [session, event] of events) onSessionEvent(session, event)
@@ -366,11 +382,11 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
             state.persistedTerminalChildren.add(child.id)
             Object.assign(child, terminated, { recoveredParentAbort: true })
             return true
-          })
+          }, { signal: build.abort.signal, timeoutMs: build.until - performance.now() })
         } else {
           const proof = build.terminals.get(child.id)
           if (!await proof?.confirmed || !proof.current()) continue
-          if (stillCold()) await onColdTerminal(child, parent, stillCold)
+          if (stillCold()) await onColdTerminal(child, parent, stillCold, undefined, { signal: build.abort.signal, timeoutMs: build.until - performance.now() })
         }
       } catch (error) {
         ctx.logger?.warn?.(`weir-delegate: could not reconcile cold writer ${child.id}: ${error?.message ?? error}`)

@@ -94,7 +94,7 @@
 - **移除范围**：自动收尾、显式收尾和放弃只移除获准车道的工作树。即使其他工作树也位于车道根目录下，或因磁盘暂时离线而不可访问，Weir 仍保留它们的 Git 登记、分支和内容。
 - **并发边界**：锁约束遵守同一账本协议的写入者。路径和内容检查不是对任意外部写入者的系统级隔离；请勿在清理时另行改写车道、归档或仓库引用。卡片披露的是 Git 状态计数，并非未提交内容的快照。
 - **范围语言**：仓库相对 glob 与写路径守卫共用匹配语义。`*` 匹配段内零或多个字符，`?` 匹配段内一个字符，仅占据整段的 `**` 匹配零或更多段（例如 `src/**/test.js` 也匹配 `src/test.js`）。无通配符的路径覆盖自身和子树。输入裁剪首尾空白，统一分隔符，去除 `.` 与重复分隔符；拒绝绝对路径、`..` 和空范围条目。已声明的范围用段级/字符级记忆化交集判断，不扫描磁盘：`store*.test.js` 与 `client-taste*.test.js` 可在同一目录并行，共同匹配一个尚不存在的文件也报冲突。未声明范围的车道没有写范围预约，仍沿用原有策略。
-- **车道守卫**：`delegate(worktree)` 在 `spawn-adapter.js` 现有只读守卫的挂载点之后追加车道守卫（`tools.guard` 只能拒绝，拒绝文本给出正确的绝对路径）：shell 必须带车道内的 `workdir`；写类工具（`write`/`edit`/`hash_edit`/`str_replace_editor`）的 `file_path` 必须在车道内、且在 `scope` 内；`lsp_rename` 对写入者一律拒绝（会改写引用文件，无法事前界定）；命令位置上的 `git checkout`/`switch`/`worktree`/`push`/`update-ref`/`symbolic-ref`、带重命名/删除标志的 `branch`、指向非 HEAD 相对引用的 `reset`、以及 `-C`/`--git-dir`/`--work-tree` 被拒。允许在车道里合并或变基 base 以解决冲突。挂载失败沿用 `onGuardFailure`：一次性子代理被拆除，受监督成员进入组回滚——绑定车道的子代理绝不会无守卫运行。
+- **车道守卫**：`delegate(worktree)` 在子代理的同步创建窗口内紧随只读守卫安装车道守卫，不等首条消息入箱或激活返回。`tools.guard` 只能拒绝，拒绝文本给出正确的绝对路径：shell 必须带车道内的 `workdir`；写类工具（`write`/`edit`/`hash_edit`/`str_replace_editor`）的 `file_path` 必须在车道内、且在 `scope` 内；`lsp_rename` 对写入者一律拒绝（会改写引用文件，无法事前界定）；命令位置上的 `git checkout`/`switch`/`worktree`/`push`/`update-ref`/`symbolic-ref`、带重命名/删除标志的 `branch`、指向非 HEAD 相对引用的 `reset`、以及 `-C`/`--git-dir`/`--work-tree` 被拒。允许在车道里合并或变基 base 以解决冲突。守卫安装失败即拒绝创建，不登记未发布成员。已发布的同组成员仍由监督协调器回滚；车道绑定仍须在账本锁内提交预留。
 - **服务与 realm**：worktree 模块 provide 预设服务 `weirWorktreeLanes`（`prepareBind`、`childSettled`、`modeOf`、`resolveArgPath`），按 S24 在 `delegation` 组 `isolate` 中列出，消费者 `delegate` 同组；`userQuestions`、`commands`、`connection`、`subprocess`、`shell` 等均为 host 层服务（S26 S-A）。
 - **人机交互**：三类卡片都用 `ctx.userQuestions.ask` 的通用卡片 + Markdown `detail`，不声明 intent，也不挂工具调用 id（否则关闭卡片会把等待挂起）。卡片随发起它的工具调用而存在；重启或崩溃后，宿主在下一次对账时把仍处于 `awaiting-approval` 且发起进程已不在的车道转为 `declined`。
 - **自动授权路径**：`approveModeOf(session)` 单点解析生效档位（投影 `approve` ?? `worktreeAutoApprove` 设置 ?? 模块默认 `auto-clean`），合并、放弃、面板 `view()` 和运行时看板共用。自动模式只旁路卡片、复用既有执行体：`land()` 不进 `awaiting-approval`（与 `/worktree land` 用户直批同路径），全部前置检查与冲突预检不变；最终结论复核、固定提交的 git 合并和写回使用和派工相同的账本锁（不在锁内等待用户），防止合并抢跑返工。合并成功后直接调既有 `cleanup()`（`auto-keep → worktree`、`auto-clean → all`）；`abandon()` 跳过确认卡按同映射执行，删未合并分支时结果摘要写明丢弃提交数；force-reclaim 对账未放行时无条件回退手动卡。审计复用 `land`/`cleanup`/`abandon` kind 加 `{ auto, approveMode }` 载荷；自动路径不经 `createAsk`，`worktree/question` 不发。
@@ -138,6 +138,8 @@
 3. **强制回收（用户兜底）**：对账未放行时，abandon 确认卡展示对账结论（哪方被判存活、缺什么证据）并提供 force-reclaim 选项；用户显式确认后才结清绑定，审计记录 `forced: true`。check/再绑定不提供强制面——放弃车道是唯一逃生门。
 
 在线受监督交接需同一运行已结束且关键追加得到确认；写回账本前在锁内复查属主、唯一绑定、宿主 PID、当前运行和车道配置。冷恢复补记父中断时，锁内等待终止事实的明确回执，复核宿主退出、冷状态和当前配置再清绑定。恢复出的 completed 同样需先确认；已存在的终态不重复追加。丢回执不等于回滚，不盲目重写，也不凭审计授权子代执行。
+
+恢复写入者领取原绑定时，挂载的 `claimChildBinding` 除了核对账本，还把本次取消信号、父代理对象及委派方的同步复核带进同一操作。等锁期间父代理换成同 ID 的另一实例、操作取消或委派授权撤销，都不能更新 `boundHostPid`。最后复核在辅助进程获得写入许可前；已交付的写入不承诺撤回。`delegate-lane-commit.test.js` 用临时 Git 仓库、已退出的旧进程和真实账本锁对照正常接管与这三种拒绝。
 
 **绑定 commit 权威化（与上面三层正交）**：上述回收路径清掉预留时，`delegate` 侧可能正握着一个尚未 commit 的旧预留（子代理 spawn 途中）。绑定 commit 在账本锁内做 CAS——`boundChild` 仍等于预留 nonce **且**车道仍是 `working` 才把 nonce 换成真实 childId；任一不满足即以 `LANE_RESERVATION_LOST` 拒绝，绝不让旧预留静默空转。拒绝时 `delegate` 先拆除刚 spawn 的子代理（一次性 `dispose`、受监督成员走既有组回滚的 `terminate`）再上浮错误——未授权的子代理绝不运行。commit 的成功与拒绝都写 `worktree/bind` 审计（载荷含车道、nonce、childId 与 `outcome: committed/refused`）。预留的两个合法清除者（force-reclaim 卡、`/worktree reconcile --rebuild`）语义不变；对账 `missing` 把车道转 `abandoned` 时即使 nonce 未清，commit 也因状态非 `working` 而拒绝。
 

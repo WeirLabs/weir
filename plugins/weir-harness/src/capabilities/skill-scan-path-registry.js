@@ -2,8 +2,7 @@
 // locking, revisions and crash-safe writes; this module owns strict payload
 // validation and canonical directory semantics. No mutation executes a command,
 // appends to a session, or treats a failed write as a discovery change.
-import { constants } from 'node:fs'
-import { access, realpath, stat } from 'node:fs/promises'
+import { skillSource } from './skill-source-probe.js'
 import { homedir } from 'node:os'
 import * as nodePath from 'node:path'
 import { canonicalPathKey } from './skill-applicability.js'
@@ -11,9 +10,6 @@ import { canonicalPathKey } from './skill-applicability.js'
 export const SKILL_SCAN_PATH_UNIT = Object.freeze({ kind: 'skill-scan-paths' })
 
 const message = error => error instanceof Error ? error.message : String(error)
-const codeOf = error => error?.code
-const missing = error => ['ENOENT', 'ENOTDIR'].includes(codeOf(error))
-const denied = error => ['EACCES', 'EPERM'].includes(codeOf(error))
 const clone = paths => [...paths]
 
 class SkillPathFailure extends Error {
@@ -65,7 +61,7 @@ function payloadPaths(payload, pathApi, platform) {
 /**
  * @param {{
  *   store: ReturnType<typeof import('./store/store.js').openCapabilityStore>,
- *   fs?: { realpath(path: string): Promise<string>, stat(path: string): Promise<{ isDirectory(): boolean }>, access(path: string, mode?: number): Promise<void> },
+ *   validateDirectory?: (root: string) => Promise<{path?: string, code?: string}>,
  *   home?: string,
  *   platform?: string,
  *   pathApi?: typeof nodePath,
@@ -73,7 +69,7 @@ function payloadPaths(payload, pathApi, platform) {
  */
 export function createSkillScanPathRegistry(options) {
   const store = options.store
-  const fs = options.fs ?? { realpath, stat, access }
+  const validateDirectory = options.validateDirectory ?? (root => skillSource({ op: 'directory', root }))
   const platform = options.platform ?? process.platform
   const pathApi = options.pathApi ?? (platform === 'win32' ? nodePath.win32 : nodePath)
   const home = options.home ?? homedir()
@@ -97,38 +93,28 @@ export function createSkillScanPathRegistry(options) {
 
   async function canonicalForAdd(input) {
     const value = expanded(input)
-    let canonical
-    try { canonical = await fs.realpath(value) }
-    catch (error) {
-      if (missing(error)) throw new SkillPathFailure('path-missing', `Skill scan path does not exist: ${value}`)
-      if (denied(error)) throw new SkillPathFailure('path-unreadable', `Skill scan path is unreadable: ${value}`)
-      throw new SkillPathFailure('path-canonicalization-failed', `Cannot canonicalize Skill scan path: ${message(error)}`)
-    }
-    let info
-    try { info = await fs.stat(canonical) }
-    catch (error) {
-      throw new SkillPathFailure(denied(error) ? 'path-unreadable' : 'path-missing', `Cannot inspect Skill scan path: ${message(error)}`)
-    }
-    if (!info.isDirectory()) throw new SkillPathFailure('path-not-directory', `Skill scan path is not a directory: ${canonical}`)
-    try { await fs.access(canonical, constants.R_OK) }
-    catch (error) { throw new SkillPathFailure('path-unreadable', `Skill scan path is not readable: ${message(error)}`) }
-    return { path: canonical, key: pathKey(canonical) }
+    let result
+    try { result = await validateDirectory(value) }
+    catch { throw new SkillPathFailure('path-canonicalization-failed', `Cannot verify Skill scan path: ${value}`) }
+    if (result.code) throw new SkillPathFailure(result.code, `Invalid Skill scan directory (${result.code}): ${value}`)
+    if (!result.path || !pathApi.isAbsolute(result.path)) throw new SkillPathFailure('path-invalid', 'Invalid directory')
+    return { path: result.path, key: pathKey(result.path) }
   }
 
-  async function keyForRemove(input) {
-    const value = expanded(input)
-    try { return pathKey(await fs.realpath(value)) }
-    catch (error) {
-      if (!missing(error)) {
-        throw new SkillPathFailure(denied(error) ? 'path-unreadable' : 'path-canonicalization-failed', `Cannot canonicalize Skill scan path: ${message(error)}`)
-      }
-      // Removal must remain possible after a directory disappears. The shared
-      // platform key canonicalizes the deepest surviving ancestor without
-      // requiring the removed directory itself to exist.
-      const key = canonicalPathKey(value, platform)
-      if (key === null) throw new SkillPathFailure('path-canonicalization-failed', `Cannot canonicalize Skill scan path: ${value}`)
-      return key
+  async function keyForRemove(input, paths) {
+    // Check before home expansion: resolve/normalize collapse link/.. lexically.
+    const separators = platform === 'win32' ? /[\\/]/ : '/'
+    if (typeof input === 'string' && input.trim().split(separators).includes('..')) {
+      throw new SkillPathFailure('path-invalid', 'Remove using a path without parent segments')
     }
+    // A confirmed row names a registration, not whatever now occupies it.
+    if (paths.includes(input)) return pathKey(input)
+    const value = expanded(input)
+    const direct = pathKey(value)
+    if (paths.some(path => pathKey(path) === direct)) return direct
+    const key = await canonicalPathKey(value, platform)
+    if (key === null) throw new SkillPathFailure('path-canonicalization-failed', `Cannot canonicalize Skill scan path: ${value}`)
+    return key
   }
 
   async function read() {
@@ -158,14 +144,36 @@ export function createSkillScanPathRegistry(options) {
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
       return validation('revision-invalid', 'expectedRevision must be a non-negative safe integer')
     }
+    function conflict(current) {
+      return {
+        status: 'revision-conflict', saved: false, revision: current.revision, paths: current.paths,
+        error: current.error ?? { code: 'revision-conflict', message: `Skill scan path registry revision ${expectedRevision} is stale` },
+      }
+    }
     let candidate
-    try { candidate = kind === 'add' ? await canonicalForAdd(input) : { key: await keyForRemove(input) } }
-    catch (error) {
+    try {
+      if (kind === 'add') candidate = await canonicalForAdd(input)
+      else {
+        // Resolve aliases outside the lock. The CAS below checks the revision
+        // and looks up the chosen key again in the locked payload.
+        const current = await read()
+        if (current.status !== 'ok') return { ...current, saved: false }
+        if (current.revision !== expectedRevision) return conflict(current)
+        candidate = { key: await keyForRemove(input, current.paths) }
+      }
+    } catch (error) {
       if (error instanceof SkillPathFailure) return validation(error.code, error.message)
       return validation('path-validation-failed', message(error))
     }
 
     let result
+    let handed = false
+    const check = () => options.check?.()
+    check.handoff = () => {
+      check()
+      options.check?.handoff?.()
+      handed = true
+    }
     try {
       result = await store.commit(unit, expectedRevision, async payload => {
         let paths
@@ -190,8 +198,10 @@ export function createSkillScanPathRegistry(options) {
         // payload is handed to the store's atomic write phase.
         await options.assertOwner?.()
         return { paths: kind === 'add' ? [...paths, candidate.path] : paths.filter((_, i) => i !== index) }
-      })
+      }, { check })
+      if (result.error?.code === 'owner-changed') throw result.error
     } catch (error) {
+      if (handed) return { status: 'indeterminate', saved: false, revision: null, paths: null, error: { code: 'write-failed', message: 'Verify the registry before retrying' } }
       if (error?.code === 'owner-changed') throw error
       if (error instanceof SkillPathFailure && error.result) return error.result
       return {
@@ -207,14 +217,10 @@ export function createSkillScanPathRegistry(options) {
       }
     }
     if (result.status === 'revision-conflict') {
-      const current = await currentAfterConflict(result)
-      return {
-        status: 'revision-conflict', saved: false, revision: current.revision, paths: current.paths,
-        error: current.error ?? { code: 'revision-conflict', message: `Skill scan path registry revision ${expectedRevision} is stale` },
-      }
+      return conflict(await currentAfterConflict(result))
     }
     return {
-      status: result.status === 'write-failed' ? 'indeterminate' : result.status,
+      status: result.status === 'write-failed' && handed ? 'indeterminate' : result.status,
       saved: false, revision: result.revision ?? null, paths: null,
       error: { code: result.kind ?? result.status, message: result.reason ?? message(result.error ?? `Skill scan path registry write failed: ${result.status}`) },
     }

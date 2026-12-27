@@ -46,7 +46,6 @@ async function fixture(t, { available = [alpha, beta], engineOptions = {}, store
       return record.kind === 'ok' ? record.payload.skills : []
     },
     inventory: async () => ({ complete: true, candidates: available.map(candidateOf) }),
-    fs: { realpath: async path => path, readFile: async () => 'content' },
   })
   const fence = createAdmissionFence()
   // The production-shaped drain wiring (capabilities-deepening D3): the

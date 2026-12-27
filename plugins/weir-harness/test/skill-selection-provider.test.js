@@ -20,18 +20,56 @@ function candidate(scope) {
 }
 const user = candidate('user')
 const project = candidate('project')
-function setup({ selected = [user.identity], inventory, readSelection, readFile, invalidate = () => {} } = {}) {
+function setup({ selected = [user.identity], inventory, readSelection, invalidate = () => {} } = {}) {
   let scans = 0
   const provider = createSkillSelectionProvider({
     control: { invalidate }, readSelection: readSelection ?? (async () => selected),
     inventory: inventory ?? (async () => { scans++; return { complete: true, candidates: [project, user] } }),
-    fs: { realpath: async path => path, readFile: readFile ?? (async path => text(path.includes('/user/') ? 'user' : 'project')) },
   })
   return { provider, scans: () => scans }
 }
 
-test('loads only the selected user identity despite a higher-ranked unselected project name', async () => {
-  const { provider } = setup()
+async function files(t, invalidate = () => {}) {
+  const base = await fs.mkdtemp(join(tmpdir(), 'weir-provider-'))
+  t.after(() => fs.rm(base, { recursive: true, force: true }))
+  const roots = await resolveSkillRoots({ cwd: base, dshHome: base, agentsHome: join(base, 'other') })
+  for (const root of [roots[0], roots[2]]) {
+    await fs.mkdir(join(root.path, 'example'), { recursive: true })
+    await fs.writeFile(join(root.path, 'example/SKILL.md'), text(root.scope))
+  }
+  const snapshot = await discoverSkillInventory({ roots, machineId: 'test' })
+  const [project, user] = snapshot.candidates
+  const entered = Promise.withResolvers(), release = Promise.withResolvers()
+  let armed = false, reads = 0, scans = 0
+  const candidates = snapshot.candidates.map(row => ({ ...row, async load(...args) {
+    reads++
+    const pending = row.load(...args)
+    if (armed) {
+      entered.resolve()
+      const [body] = await Promise.all([pending, release.promise])
+      return body
+    }
+    return pending
+  } }))
+  const { provider } = setup({ selected: [user.identity], invalidate, inventory: async () => {
+    scans++
+    return { ...snapshot, candidates }
+  } })
+  return { provider, project, user, reads: () => reads, scans: () => scans,
+    arm() { armed = true }, release: release.resolve, reject: release.reject,
+    async entered() {
+      let timer
+      try {
+        await Promise.race([entered.promise, new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('No body handoff')), 3000)
+        })])
+      } finally { clearTimeout(timer) }
+    },
+  }
+}
+
+test('loads only the selected user identity despite a higher-ranked unselected project name', async t => {
+  const { provider, user, project } = await files(t)
   const listed = await provider.list()
   expect(listed.candidates.map(c => c.identity)).toEqual([user.identity])
   // The provider's candidates ARE the effective selection: selected matches
@@ -41,6 +79,29 @@ test('loads only the selected user identity despite a higher-ranked unselected p
   expect(await provider.get(project)).toBeUndefined()
 })
 
+test('a root alias switched to a different installation cannot serve even the same shared target', async t => {
+  const base = await fs.mkdtemp(join(tmpdir(), 'weir-root-'))
+  t.after(() => fs.rm(base, { recursive: true, force: true }))
+  const file = join(base, 'shared.md')
+  await fs.writeFile(file, text('shared'))
+  for (const dir of ['first', 'next']) {
+    await fs.mkdir(join(base, dir))
+    await fs.symlink(file, join(base, dir, 'alias.md'))
+  }
+  const alias = join(base, 'root')
+  await fs.symlink(join(base, 'first'), alias)
+  const roots = await resolveSkillRoots({ includeDefaultRoots: false, customSkillDirs: [alias] })
+  const snapshot = await discoverSkillInventory({ roots, machineId: 'test' })
+  const selected = snapshot.candidates[0]
+  const { provider } = setup({ selected: [selected.identity], inventory: async () => snapshot })
+  await provider.list()
+  await fs.rename(alias, join(base, 'old'))
+  await fs.symlink(join(base, 'next'), alias)
+  expect(await provider.get(selected)).toBeUndefined()
+  await fs.rename(alias, join(base, 'other'))
+  await fs.rename(join(base, 'old'), alias)
+  expect((await provider.get(selected)).content).toBe('shared')
+})
 test('nested user skills load only by selected identity with original credits, policy and digest', async t => {
   const base = await fs.mkdtemp(join(tmpdir(), 'weir-credits-'))
   t.after(() => fs.rm(base, { recursive: true, force: true }))
@@ -152,11 +213,11 @@ test('missing or incomplete selected inventory never substitutes by name', async
   }
 })
 
-test('invalid policy, disposal and content drift fail closed', async () => {
+test('invalid policy, disposal and content drift fail closed', async t => {
   expect((await setup({ selected: ['example'] }).provider.list()).candidates).toEqual([])
-  const { provider } = setup()
+  const { provider, user } = await files(t)
   const listed = await provider.list()
-  listed.candidates[0].digest = 'stale'
+  await fs.writeFile(user.path, text('changed'))
   expect(await provider.get(listed.candidates[0])).toBeUndefined()
   expect(provider.status().error).toContain('content changed')
   provider.dispose()
@@ -270,31 +331,24 @@ test('concurrent fresh reads share the in-flight collect instead of degrading ea
 //   old 'authority unavailable fails closed; explicit empty is distinct' -> 'an unreadable policy fails closed on reads; an explicit empty selection is a loaded empty state'
 //   old 'malformed sessions/identities fail closed'    -> the malformed arm of 'unselected or malformed identities never touch the fs'
 
-test('unselected or malformed identities read as undefined and never touch the fs', async () => {
-  let reads = 0
-  const fs = { realpath: async path => path, readFile: async path => { reads++; return text('user') } }
-  const provider = createSkillSelectionProvider({
-    control: { invalidate() {} },
-    readSelection: async () => [user.identity],
-    inventory: async () => ({ complete: true, candidates: [project, user] }),
-    fs,
-  })
+test('unselected or malformed identities read as undefined and never touch the fs', async t => {
+  const { provider, reads, user, project } = await files(t)
   const listed = await provider.list()
   expect(listed.candidates.map(c => c.identity)).toEqual([user.identity])
   // An unselected (higher-ranked) identity: get returns undefined and the
   // content file is never read — the loader never runs.
   expect(await provider.get(project)).toBeUndefined()
-  expect(reads).toBe(0)
+  expect(reads()).toBe(0)
   // A malformed identity fails closed the same way, without a read.
   expect(await provider.get({ name: 'example', identity: { scope: 'user', name: 'example' } })).toBeUndefined()
-  expect(reads).toBe(0)
+  expect(reads()).toBe(0)
   // The selected identity still loads.
   expect((await provider.get(listed.candidates[0])).content).toBe('user')
-  expect(reads).toBe(1)
+  expect(reads()).toBe(1)
 })
 
-test('the server-side read verdict flips with the accepted selection (never trusting client filtering)', async () => {
-  const { provider } = setup()
+test('the server-side read verdict flips with the accepted selection (never trusting client filtering)', async t => {
+  const { provider } = await files(t)
   const listed = await provider.list()
   const selected = listed.candidates[0]
   expect((await provider.get(selected)).content).toBe('user')
@@ -304,56 +358,37 @@ test('the server-side read verdict flips with the accepted selection (never trus
   expect((await provider.list()).candidates).toEqual([])
 })
 
-test('an in-flight read is revoked before publication when a removal lands mid-read', async () => {
-  let release
-  const gate = new Promise(resolve => { release = resolve })
-  let armed = false
-  let entered = false
-  const fs = {
-    realpath: async path => path,
-    readFile: async path => {
-      if (armed) { entered = true; await gate }
-      return text(path.includes('/user/') ? 'user' : 'project')
-    },
-  }
-  const provider = createSkillSelectionProvider({
-    control: { invalidate() {} },
-    readSelection: async () => [user.identity],
-    inventory: async () => ({ complete: true, candidates: [project, user] }),
-    fs,
-  })
+test('an in-flight read is revoked before publication when a removal lands mid-read', async t => {
+  const { provider, arm, entered, release, reads } = await files(t)
   const listed = await provider.list()
   const selected = listed.candidates[0]
   // Control arm: a read completing before any selection change is served.
   expect((await provider.get(selected)).content).toBe('user')
   // The handed-off read: the file read is mid-flight when the removal lands.
-  armed = true
+  arm()
   const pending = provider.get(selected)
-  while (!entered) await new Promise(resolve => setImmediate(resolve))
+  await entered()
   provider.acceptSelection([]) // the Apply commits: epoch superseded
   release()
   expect(await pending).toBeUndefined() // revoked: no content published
   // After the removal, not-handed-off reads never touch the fs either.
   expect(await provider.get(selected)).toBeUndefined()
+  expect(reads()).toBe(2)
 })
 
-test('a rejected stale skill read cannot invalidate the replacement selection', async () => {
-  const entered = Promise.withResolvers()
-  const read = Promise.withResolvers()
+test('a rejected stale skill read cannot invalidate the replacement selection', async t => {
   let invalidations = 0
-  const { provider, scans } = setup({
-    invalidate() { invalidations++ },
-    readFile() { entered.resolve(); return read.promise },
-  })
+  const { provider, project, scans, arm, entered, reject } = await files(t, () => invalidations++)
+  arm()
   const selected = (await provider.list()).candidates[0]
   const pending = provider.get(selected)
-  await entered.promise
+  await entered()
   provider.acceptSelection([project.identity])
   const replacement = await provider.list()
   expect(replacement.complete).toBe(true)
   expect(replacement.candidates.map(c => c.identity)).toEqual([project.identity])
 
-  read.reject(new Error('old skill unavailable'))
+  reject(new Error('old skill unavailable'))
   expect(await pending).toBeUndefined()
   expect(provider.status().error).toBe(null)
   expect(invalidations).toBe(1)
@@ -361,24 +396,13 @@ test('a rejected stale skill read cannot invalidate the replacement selection', 
   expect(scans()).toBe(2)
 })
 
-test('an in-flight read is revoked by a superseding Apply even when the skill stays selected', async () => {
-  let release
-  const gate = new Promise(resolve => { release = resolve })
-  let entered = false
-  const fs = {
-    realpath: async path => path,
-    readFile: async path => { entered = true; await gate; return text('user') },
-  }
-  const provider = createSkillSelectionProvider({
-    control: { invalidate() {} },
-    readSelection: async () => [user.identity],
-    inventory: async () => ({ complete: true, candidates: [project, user] }),
-    fs,
-  })
+test('an in-flight read is revoked by a superseding Apply even when the skill stays selected', async t => {
+  const { provider, user, arm, entered, release } = await files(t)
+  arm()
   const listed = await provider.list()
   const selected = listed.candidates[0]
   const pending = provider.get(selected)
-  while (!entered) await new Promise(resolve => setImmediate(resolve))
+  await entered()
   // An unrelated Apply (same selection, new revision) still supersedes the
   // epoch: the in-flight read is revoked conservatively and the caller retries.
   provider.acceptSelection([user.identity])
@@ -390,12 +414,10 @@ test('an in-flight read is revoked by a superseding Apply even when the skill st
 
 test('an unreadable policy fails closed on reads; an explicit empty selection is a loaded empty state', async () => {
   let reads = 0
-  const fs = { realpath: async path => path, readFile: async path => { reads++; return text('user') } }
   const unavailable = createSkillSelectionProvider({
     control: { invalidate() {} },
     readSelection: async () => { throw new Error('policy unreadable') },
-    inventory: async () => ({ complete: true, candidates: [project, user] }),
-    fs,
+    inventory: async () => { reads++; return { complete: true, candidates: [project, user] } },
   })
   // Fail closed: no loaded authority means nothing is served, ever.
   expect((await unavailable.list()).candidates).toEqual([])

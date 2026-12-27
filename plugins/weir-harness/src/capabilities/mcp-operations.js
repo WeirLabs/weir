@@ -47,7 +47,7 @@ function editSource(existing, raw) {
   return source
 }
 
-export function createMcpOperations({ registry, manager, credentials, audit, assertOwner = async () => {}, session = null }) {
+export function createMcpOperations({ registry, manager, credentials, audit, assertOwner = async () => {}, check, session = null }) {
   if (!registry || !manager) throw new TypeError('MCP operations require registry and manager')
   const serialize = mcpIdentityLockFor(manager)
   const emit = (action, result, identity) => {
@@ -83,6 +83,22 @@ export function createMcpOperations({ registry, manager, credentials, audit, ass
     return current
   }
   const revisionConflict = (current, extra = {}) => ({ status: 'revision-conflict', saved: false, registryRevision: current.revision ?? 0, next: { action: 'preview-again' }, ...extra })
+  const rejected = result => {
+    if (result.status === 'revision-conflict') return revisionConflict(result)
+    if (result.error?.code === 'owner-changed') return failure('owner-changed', 'owner-changed')
+    if (result.status === 'unsupported') return failure('unsupported', 'registry-unsupported')
+    return failure('indeterminate', 'registry-unavailable', undefined, { next: { action: 'reread-registry' } })
+  }
+  // Only this CAS's actual handoff makes cancellation ambiguous. Replace that
+  // snapshot as soon as the receipt arrives, before readback or mount awaits.
+  const publication = (identity, report = check?.report) => {
+    const guard = () => check?.()
+    guard.handoff = () => report?.({ identity, status: 'indeterminate', saved: false, next: { action: 'reread-registry' } })
+    guard.confirm = written => report?.({ identity, status: 'owner-changed', ownerChanged: true, saved: true,
+      registryRevision: written.revision, defaultRemoved: written.defaultRemoved, defaultEnabled: written.defaultEnabled,
+      generation: written.payload?.servers?.[identity]?.generation, incarnation: written.incarnation })
+    return guard
+  }
 
   async function preview(request = {}) {
     const surface = request.surface ?? (request.refsOnly ? 'refs' : 'ui')
@@ -145,6 +161,7 @@ export function createMcpOperations({ registry, manager, credentials, audit, ass
     let attempt = null
     let committedWrite = false
     let actualRevision = null
+    const guard = publication(identity, options.report)
     const secrets = []
     const finish = async (result, { beforeCommit = false, provenUncommitted = false } = {}) => {
       const projectedSecrets = () => [...secrets, ...(attempt?.secrets ?? [])]
@@ -215,12 +232,13 @@ export function createMcpOperations({ registry, manager, credentials, audit, ass
         if (!latest || fingerprintMcpEntry(latest) !== expectedFingerprint) return finish(revisionConflict(current), { beforeCommit: true, provenUncommitted: true })
         await owner('CAS')
         let written
-        try { written = await registry.remove(identity, current.revision ?? 0) } catch (cause) {
+        try { written = await registry.remove(identity, current.revision ?? 0, guard) } catch (cause) {
           return finish(await indeterminateAfterWrite(cause), { provenUncommitted: false })
         }
-        if (!committed(written)) return finish(revisionConflict(current), { beforeCommit: true, provenUncommitted: true })
+        if (!committed(written)) return finish(rejected(written), { beforeCommit: true, provenUncommitted: true })
         committedWrite = true
         actualRevision = written.revision
+        guard.confirm(written)
         await owner('mount')
         const removed = await manager.removeRuntime(identity, token)
         return finish({ ...removed, identity, saved: true, removed: removed.status === 'removed', defaultRemoved: Boolean(written.defaultRemoved), registryRevision: actualRevision }, { provenUncommitted: false })
@@ -235,13 +253,14 @@ export function createMcpOperations({ registry, manager, credentials, audit, ass
       await owner('CAS')
       let written
       try {
-        written = await registry.register(normalized.entry, current.revision ?? 0)
+        written = await registry.register(normalized.entry, current.revision ?? 0, guard)
       } catch (cause) {
           return finish(await indeterminateAfterWrite(cause), { provenUncommitted: false })
       }
-      if (!committed(written)) return finish(revisionConflict(current), { beforeCommit: true, provenUncommitted: true })
+      if (!committed(written)) return finish(rejected(written), { beforeCommit: true, provenUncommitted: true })
       committedWrite = true
       actualRevision = written.revision
+      guard.confirm(written)
       const afterCommit = await read()
       const registered = afterCommit.servers[identity]
       await owner('mount')
@@ -273,11 +292,16 @@ export function createMcpOperations({ registry, manager, credentials, audit, ass
         const current = await read()
         if (Number.isSafeInteger(request.expectedRevision) && (current.revision ?? 0) !== request.expectedRevision) return finalize(action, revisionConflict(current), request.identity)
         await owner('CAS')
-        const result = await registry.setDefault(request.identity, request.enabled === true, current.revision ?? 0)
-        if (!committed(result)) return finalize(action, revisionConflict(current), request.identity)
+        const guard = publication(request.identity)
+        const result = await registry.setDefault(request.identity, request.enabled === true, current.revision ?? 0, guard)
+        if (!committed(result)) return finalize(action, rejected(result), request.identity)
+        guard.confirm(result)
         return finalize(action, { status: 'saved', identity: request.identity, saved: true, defaultEnabled: request.enabled === true, registryRevision: result.revision }, request.identity)
       } catch (cause) {
-        return finalize(action, failure(cause?.code === 'owner-changed' ? 'owner-changed' : 'validation-failed', cause?.code ?? 'default-failed', cause), request.identity)
+        const status = cause?.code === 'owner-changed' ? 'owner-changed'
+          : cause?.code === 'identity-unregistered' || cause instanceof TypeError ? 'validation-failed' : 'indeterminate'
+        return finalize(action, failure(status, cause?.code ?? 'default-failed', cause,
+          status === 'indeterminate' ? { next: { action: 'reread-registry' } } : {}), request.identity)
       }
     }
     if (action === 'recover') {
@@ -339,12 +363,21 @@ export function createMcpOperations({ registry, manager, credentials, audit, ass
       }
       const normalized = parsed.entries[index]
       const action = request.mode === 'edit' ? 'edit' : 'add'
-      const result = await mutateOne(action, { ...request, identity: normalized.entry.identity, expectedRevision: undefined }, normalized, { batch: true, requireProbe: true, targetFingerprint: planned.targets[index]?.fingerprint })
-      items.push(resultForBatch(result))
+      const report = item => {
+        const snapshot = [...items, resultForBatch(item), ...parsed.entries.slice(index + 1).map(({ entry }) =>
+          resultForBatch({ identity: entry.identity, status: 'not-attempted', saved: false }))]
+        check?.report?.({ batch: true, atomic: false, succeeded: false, status: 'partial', items: snapshot,
+          saved: snapshot.some(row => row.saved), registryRevision: snapshot.findLast(row => row.saved)?.registryRevision })
+      }
+      const result = await mutateOne(action, { ...request, identity: normalized.entry.identity, expectedRevision: undefined }, normalized, { batch: true, report, requireProbe: true, targetFingerprint: planned.targets[index]?.fingerprint })
+      const item = { ...result, identity: normalized.entry.identity }
+      report(item)
+      items.push(resultForBatch(item))
       if (['owner-changed', 'indeterminate'].includes(result.status) || result.error?.code === 'registry-unavailable') aborted = `batch aborted after ${normalized.entry.identity}: ${result.status}`
     }
     const succeeded = items.every(item => item.succeeded)
-    return finalize('batch', { status: succeeded ? 'mounted' : 'partial', batch: true, atomic: false, succeeded, items }, null)
+    return finalize('batch', { status: succeeded ? 'mounted' : 'partial', batch: true, atomic: false, succeeded, items,
+      saved: items.some(item => item.saved), registryRevision: items.findLast(item => item.saved)?.registryRevision }, null)
   }
 
   return {

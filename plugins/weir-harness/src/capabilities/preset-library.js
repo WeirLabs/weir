@@ -1,20 +1,21 @@
 // Preset namespace mutations are serialized before a per-ID CAS. Read listing
 // stays tolerant; the guarded writer scan fails closed on every unknown record.
 import { createHash } from 'node:crypto'
-import { realpathSync } from 'node:fs'
+import { skillSource } from './skill-source-probe.js'
 import { isSegment } from './store/paths.js'
 import { createSkillIdentity, skillIdentityKey } from './skill-identity.js'
 import { createMcpRegistry } from './mcp-registry.js'
 
 export const PRESET_SCHEMA_VERSION = 1
 
-export function workspaceKeyOf(options, deps = {}) {
+export async function workspaceKeyOf(options, context = { signal: options.signal }) {
   const explicit = options?.scope?.session?.workspaceKey
   if (typeof explicit === 'string' && isSegment(explicit)) return explicit
   const cwd = options?.scope?.session?.header?.cwd ?? options?.cwd
   if (typeof cwd !== 'string' || cwd.length === 0) return null
   let canonical
-  try { canonical = (deps.realpath ?? realpathSync)(cwd) } catch { canonical = cwd }
+  try { canonical = await skillSource({ op: 'workspace', root: cwd }, context) }
+  catch (cause) { throw new Error('Workspace identity is unavailable', { cause }) }
   return `ws-${createHash('sha256').update(canonical).digest('hex').slice(0, 24)}`
 }
 
@@ -301,7 +302,7 @@ export function createPresetVerbs(wiring) {
     try {
       const scopeError = presetScopeError(spec)
       if (scopeError) return scopeError
-      const workspaceKey = workspaceKeyOf(call.options)
+      const workspaceKey = spec.scope === 'workspace' ? await workspaceKeyOf(call.options) : undefined
       if (spec.scope === 'workspace' && !isSegment(workspaceKey)) return noWorkspaceError()
       if (action !== 'preset-rename' && spec.from === 'draft') {
         const missing = await missingConnectorBindings(wiring, spec.mcpServers)
@@ -357,7 +358,7 @@ export function createPresetVerbs(wiring) {
       const scopeError = presetScopeError(spec)
       if (scopeError) return scopeError
       if (!isSegment(spec.presetId)) return { kind: 'error', text: 'capabilities preset-load: presetId must be a valid store segment' }
-      const workspaceKey = workspaceKeyOf(call.options)
+      const workspaceKey = spec.scope === 'workspace' ? await workspaceKeyOf(call.options) : undefined
       if (spec.scope === 'workspace' && !isSegment(workspaceKey)) return noWorkspaceError()
       const library = createPresetLibrary({ store: wiring.openStore() })
       const loaded = await library.load(spec.scope, spec.presetId, workspaceKey)
@@ -386,7 +387,7 @@ export function createPresetVerbs(wiring) {
       if (!Number.isSafeInteger(spec.expectedRevision) || spec.expectedRevision < 0) {
         return { kind: 'error', text: 'capabilities preset-delete: expectedRevision must be a non-negative integer' }
       }
-      const workspaceKey = workspaceKeyOf(call.options)
+      const workspaceKey = spec.scope === 'workspace' ? await workspaceKeyOf(call.options) : undefined
       if (spec.scope === 'workspace' && !isSegment(workspaceKey)) return noWorkspaceError()
       const library = createPresetLibrary({ store: wiring.openStore() })
       const result = await library.remove({ scope: spec.scope, presetId: spec.presetId, workspaceKey, expectedRevision: spec.expectedRevision })
@@ -412,7 +413,7 @@ export function createPresetVerbs(wiring) {
       if (format !== 'package' && format !== 'document') {
         return { kind: 'error', text: 'capabilities preset-export: format must be "package" | "document"' }
       }
-      const workspaceKey = workspaceKeyOf(call.options)
+      const workspaceKey = spec.scope === 'workspace' ? await workspaceKeyOf(call.options) : undefined
       if (spec.scope === 'workspace' && !isSegment(workspaceKey)) return noWorkspaceError()
       const library = createPresetLibrary({ store: wiring.openStore() })
       if (format === 'document') {

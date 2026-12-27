@@ -74,12 +74,7 @@ test('forced interleaving: a reclaimer that observed the dead owner aborts on re
   assert.equal(await winner.release(dir, 'selection', won.token), true)
 })
 
-// ---- capabilities-deepening D4 (4.3): sync × async mutual exclusion ---------
-// The sync commit/read path (store.js commitSync/readSync over the shared
-// paths/record/lock modules) must interlock with the async path: one unit,
-// one lock, no torn records, no lost updates.
-
-test('an async commit holding the unit lock fails a sync commit closed (locked), then they chain cleanly', async t => {
+test('a stalled publication excludes another handle until release, then both chain cleanly', async t => {
   const root = await fixture(t)
   const dir = unitDir(root)
   // Pause the async commit at the record rename — it holds the unit lock then.
@@ -99,10 +94,8 @@ test('an async commit holding the unit lock fails a sync commit closed (locked),
   const pending = asyncStore.commit(unit, 0, () => ({ writers: ['async'] }))
   await reached
 
-  // While the async writer holds the lock, the sync commit fails closed —
-  // it cannot wait (the listener path may not yield) and never corrupts.
-  const syncStore = openCapabilityStore({ root, platform: 'darwin' })
-  const refused = syncStore.commitSync(unit, 0, () => ({ writers: ['sync'] }))
+  const peer = openCapabilityStore({ root, platform: 'darwin', deadlineMs: 200 })
+  const refused = await peer.commit(unit, 0, () => ({ writers: ['peer'] }))
   assert.equal(refused.status, 'locked')
 
   resume()
@@ -110,17 +103,16 @@ test('an async commit holding the unit lock fails a sync commit closed (locked),
   assert.equal(committed.status, 'committed')
   assert.equal((await asyncStore.read(unit)).revision, 1)
 
-  // After the release the sync path commits on top of the async record.
-  const chained = syncStore.commitSync(unit, 1, payload => ({ writers: [...(Array.isArray(payload?.writers) ? payload.writers : []), 'sync'] }))
+  const chained = await peer.commit(unit, 1, payload => ({ writers: [...payload.writers, 'peer'] }))
   assert.equal(chained.status, 'committed')
   assert.equal(chained.revision, 2)
   const record = await asyncStore.read(unit)
   assert.equal(record.revision, 2)
-  assert.deepEqual(record.payload, { writers: ['async', 'sync'] })
+  assert.deepEqual(record.payload, { writers: ['async', 'peer'] })
   assert.deepEqual(await readdir(dir), ['selection.json'])
 })
 
-test('cross-process: a sync-commit child and async-commit parent serialize on one unit without a lost update', async t => {
+test('cross-process: child and parent serialize on one unit without a lost update', async t => {
   const root = await fixture(t)
   const storeModule = fileURLToPath(new URL('../src/capabilities/store/store.js', import.meta.url))
   const childScript = `
@@ -129,10 +121,10 @@ test('cross-process: a sync-commit child and async-commit parent serialize on on
     const unit = { kind: 'selection', sessionId: ${JSON.stringify(SESSION)} }
     let done = 0
     for (let i = 0; i < 5; i++) {
-      for (;;) {
-        const current = store.readSync(unit)
+      for (let tries = 0; tries < 20; tries++) {
+        const current = await store.read(unit)
         const expected = current.kind === 'ok' ? current.revision : 0
-        const result = store.commitSync(unit, expected, payload => ({ writers: [...(Array.isArray(payload?.writers) ? payload.writers : []), 'sync'] }))
+        const result = await store.commit(unit, expected, payload => ({ writers: [...(payload?.writers ?? []), 'child'] }))
         if (result.status === 'committed') { done++; break }
       }
     }
@@ -150,7 +142,7 @@ test('cross-process: a sync-commit child and async-commit parent serialize on on
 
   const store = openCapabilityStore({ root, platform: 'darwin' })
   for (let i = 0; i < 5; i++) {
-    for (;;) {
+    for (let tries = 0; tries < 20; tries++) {
       const current = await store.read(unit)
       const expected = current.kind === 'ok' ? current.revision : 0
       const result = await store.commit(unit, expected, payload => ({ writers: [...(Array.isArray(payload?.writers) ? payload.writers : []), 'async'] }))
@@ -166,5 +158,6 @@ test('cross-process: a sync-commit child and async-commit parent serialize on on
   // shared file lock, never a lost update, never a torn record.
   assert.equal(record.revision, 10)
   assert.equal(record.payload.writers.length, 10)
+  assert.equal(record.payload.writers.filter(id => id === 'child').length, 5)
   assert.deepEqual(await readdir(unitDir(root)), ['selection.json'])
 })

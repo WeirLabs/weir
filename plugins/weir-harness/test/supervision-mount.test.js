@@ -5,13 +5,15 @@ import { join } from 'node:path'
 import { describe, expect, it } from './helpers.js'
 import { listDirectChildren, mountSupervision } from '../src/delegate/supervision-mount.js'
 import { createStatusTool } from '../src/delegate/status-tool.js'
+import { resumeEvidence } from './helpers/child-admission.js'
+const evidence = (parent, id) => resumeEvidence(parent, id, { writerBindingOf: async () => 'unbound' })
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const flush = async () => { for (let i = 0; i < 8; i += 1) await Promise.resolve() }
 
 // Duck ctx: only the four faces the mount consumes (on / subagents / get /
 // logger), plus the audit sink as a plain recorder.
-function makeMount({ receipt, settings, supervisionNow, subagents = {}, onChildSettled, onColdTerminal, sessionQuery, live = [] } = {}) {
+function makeMount({ timeline, receipt, settings, supervisionNow, subagents = {}, onChildSettled, onColdTerminal, sessionQuery, live = [] } = {}) {
   const handlers = new Map()
   const warnings = []
   const audits = []
@@ -33,7 +35,7 @@ function makeMount({ receipt, settings, supervisionNow, subagents = {}, onChildS
     logger: { warn: (message) => warnings.push(message) },
   }
   const audit = (session, type, payload) => { audits.push({ session, type, payload }); return receipt?.(type) ?? { ok: true } }
-  const mount = mountSupervision({ ctx, audit, settings, supervisionNow: supervisionNow ?? (() => ({})), onChildSettled, onColdTerminal })
+  const mount = mountSupervision({ ctx, timeline, audit, settings, supervisionNow: supervisionNow ?? (() => ({})), onChildSettled, onColdTerminal })
   const feed = (session, event) => handlers.get('session/event')(session, event)
   return { mount, handlers, warnings, audits, sent, interrupts, feed }
 }
@@ -81,8 +83,8 @@ describe('mountSupervision coordinator registry', () => {
   })
 
   it('maps effectors onto ctx.subagents and the audit sink', async () => {
-    const { mount, sent, interrupts, audits } = makeMount()
     const parent = fakeParent()
+    const { mount, sent, interrupts, audits } = makeMount({ timeline: await evidence(parent, 'c2'), live: [parent] })
     const coordinator = await mount.coordinatorFor(parent)
     coordinator.hydrate({
       children: [
@@ -108,14 +110,14 @@ describe('mountSupervision coordinator registry', () => {
   })
 
   it('routes onAudit notes to AUDIT_TYPES.supervision when delivery fails', async () => {
-    const { mount, audits } = makeMount({
+    const parent = fakeParent()
+    const { mount, audits } = makeMount({ timeline: await evidence(parent, 'c1'), live: [parent],
       subagents: {
         sendMessage: async () => {
           throw new Error('inbox closed')
         },
       },
     })
-    const parent = fakeParent()
     const coordinator = await mount.coordinatorFor(parent)
     coordinator.hydrate({ children: [{ id: 'c1', name: 'c1', group: 'g', status: 'blocked' }], groups: [], untracked: [], confidence: 'full' })
     await expect(async () => coordinator.resume('c1', 'go')).rejects.toThrow(/could not deliver resume context/)
@@ -623,7 +625,8 @@ describe('mountSupervision eager lifecycle', () => {
       const parent = durableParent(test)
       const catalog = Promise.withResolvers()
       let reads = 0
-      const { mount, audits, feed, handlers } = makeMount({ live: atMount ? [parent] : [], subagents: {
+      const live = atMount ? [parent] : []
+      const { mount, audits, feed, handlers } = makeMount({ live, subagents: {
         listDescendants: () => { reads++; return catalog.promise },
       } })
       // A created event may overlap the mount-time scan; both use one rebuild.
@@ -643,6 +646,7 @@ describe('mountSupervision eager lifecycle', () => {
       assert.equal(coordinator.memberOf('c1').status, 'completed')
       handlers.get('agent/disposed')({ agent: parent })
       const replacement = fakeParent()
+      live.splice(0, live.length, replacement)
       assert.notEqual(await mount.coordinatorFor(replacement), coordinator)
       assert.equal(reads, 2)
     })
@@ -949,11 +953,12 @@ describe('supervision without the retired Edit Lock lifecycle bridge', () => {
   // earlier incarnation, and a release that itself fails.
   it('ignores quiescence already observed by an earlier incarnation', async () => {
     const settled = []
-    const { mount, handlers } = makeMount({ onChildSettled: (childId) => settled.push(childId) })
+    const parent = fakeParent()
+    const { mount, handlers } = makeMount({ timeline: await evidence(parent, 'child'), live: [parent], onChildSettled: (childId) => settled.push(childId) })
     const first = { id: 'child' }
     const second = { id: 'child' }
     handlers.get('agent/created')({ agent: first })
-    const coordinator = await mount.coordinatorFor(fakeParent())
+    const coordinator = await mount.coordinatorFor(parent)
     coordinator.registerMember({ id: 'child', name: 'child', group: 'g' })
     coordinator.noteAssistantText('child', 'STATUS: blocked\nREPORT: wait')
     await coordinator.onTurnEnd('child', { kind: 'completed' })
@@ -984,13 +989,15 @@ describe('supervision without the retired Edit Lock lifecycle bridge', () => {
   })
 
   it('resume delivers the context directly and leaves the member blocked on failure', async () => {
-    const { mount } = makeMount()
-    const coordinator = await mount.coordinatorFor(fakeParent())
+    const parent = fakeParent()
+    const { mount } = makeMount({ timeline: await evidence(parent, 'c'), live: [parent] })
+    const coordinator = await mount.coordinatorFor(parent)
     coordinator.hydrate({ children: [{ id: 'c', name: 'c', group: 'g', status: 'blocked' }], groups: [], untracked: [], confidence: 'full' })
     expect((await coordinator.resume('c', 'continue')).status).toBe('running')
 
-    const failing = makeMount({ subagents: { sendMessage: async () => { throw new Error('delivery rejected') } } })
-    const strict = await failing.mount.coordinatorFor(fakeParent())
+    const next = fakeParent()
+    const failing = makeMount({ timeline: await evidence(next, 'c'), live: [next], subagents: { sendMessage: async () => { throw new Error('delivery rejected') } } })
+    const strict = await failing.mount.coordinatorFor(next)
     strict.hydrate({ children: [{ id: 'c', name: 'c', group: 'g', status: 'blocked' }], groups: [], untracked: [], confidence: 'full' })
     await expect(() => strict.resume('c', 'continue')).rejects.toThrow(/delivery rejected/)
     expect(strict.snapshot().children[0].status).toBe('blocked')

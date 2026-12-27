@@ -69,7 +69,7 @@ export function createConnectorsMcpGate({ ctx, lifecycle, isConnectorsMode = () 
     // headless composition can share the fallback host with another preset.
     const preset = agent.session.header?.agentPreset
     if (hostFallback && preset && !['weir', 'weir-creative'].includes(preset)) return null
-    const snapshot = lifecycle && acceptedSnapshot(lifecycle, agent, { parentFallback: true })
+    const snapshot = lifecycle && acceptedSnapshot(lifecycle, agent)
     const selected = new Set(Array.isArray(snapshot?.mcpServers) ? snapshot.mcpServers : [])
     const stamps = snapshot?.mcpIncarnations
     const official = officialServerNames()

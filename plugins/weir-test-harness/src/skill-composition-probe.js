@@ -8,6 +8,7 @@ import { createSkillIdentity } from '../../weir-harness/src/capabilities/skill-i
 import { checkBuiltinSkillMigration } from '../../weir-harness/src/capabilities/skill-builtin-migration.js'
 import { IT_ROOT } from './mock-kit.js'
 import { officeUnavailable } from './office-availability.js'
+import { userTextMessage } from '../../weir-harness/src/shared/user-message.js'
 
 const mounted = new Map()
 export const inject = ['tools', 'skills', 'agents']
@@ -50,7 +51,7 @@ export function apply(ctx, config = {}) {
       }
       const registry = ctx.get('agentPresets')
       const report = { mode }
-      if (office) report.officeVersion = 3
+      if (office) report.officeVersion = 4
       let handle, unregister, lease
       try {
         // MIGRATION: the builtin root is a corrupted copy (one skill dropped),
@@ -74,6 +75,7 @@ export function apply(ctx, config = {}) {
         unregister = await registry.register({ id: preset, plugins })
         report.roster = await registry.resolve(preset)
         handle = await ctx.agents.create({ sessionId: randomUUID(), meta: { cwd: join(IT_ROOT, 'ws'), agentPreset: preset },
+          agentOptions: { provider: 'mock', model: 'mock-1' },
           setup: agentCtx => registry.mount(agentCtx, preset).then(() => undefined) })
         const agent = handle.agent
         report.created = registry.composedPreset(agent.ctx)
@@ -94,13 +96,10 @@ export function apply(ctx, config = {}) {
         const inventory = await selection.inventory(lookup)
         report.inventory = inventory.candidates.map(c => ({ name: c.name, provider: c.provider, source: c.source, rank: c.rank, scope: c.identity?.scope ?? null }))
         report.builtinMigration = checkBuiltinSkillMigration(inventory)
-        // Office capability gate (design D2): the OFFICE mode probes an
-        // OPTIONAL environment capability. When the bundled Office candidates
-        // are not all present in the observed inventory, record the absence
-        // marker with evidence and finish normally (no throw) — the scenario
-        // reports SKIP, never FAIL. Every other mode is byte-identical.
-        const unavailable = office ? officeUnavailable({ candidates: inventory.candidates.filter(c => c.provider === 'dsh-office') }) : null
-        if (unavailable) report.officeUnavailable = unavailable
+        if (office && ctx.skills.layers.global.providers.get('dsh-office') === undefined) {
+          lease = await registry.acquireScope(preset)
+          report.officeUnavailable = await officeUnavailable(ctx, { cwd: lookup.cwd, signal: exec.signal, preset: lease.key, agent })
+        }
         const exercise = async () => {
         const chosen = office ? 'office' : 'selected-fixture'
         const rejected = 'unselected-fixture'
@@ -112,8 +111,24 @@ export function apply(ctx, config = {}) {
             model: skills.filter(s => s.invocation.modelInvocable).map(s => s.name),
             slash: skills.filter(s => s.invocation.userInvocable).map(s => s.name) }
         }
+        let revision = 0
+        const apply = async skills => {
+          const request = JSON.stringify({ requestId: randomUUID(), expectedRevision: revision, skills, mcpServers: [] })
+          const { result } = await ctx.get('commands').execute(agent, `/capabilities apply ${request}`, [], exec.signal)
+          if (result.kind !== 'success' || JSON.parse(result.text).status !== 'applied') throw new Error(result.text)
+          revision++
+        }
+        await apply([])
         report.empty = await observe(lookup)
-        const documentTools = () => ctx.tools.getAll(agent).map(tool => tool.name).filter(name => name.startsWith('document_')).sort()
+        const documentTools = () => ['document_convert', 'document_recalculate', 'document_render'].filter(name => ctx.tools.get(name, agent))
+        const requestTools = async () => {
+          const before = agent.session.snapshotEvents().length
+          agent.followup(userTextMessage('Verify skill composition.', 'user'))
+          await agent.whenIdle()
+          const events = agent.session.snapshotEvents().slice(before)
+          if (!events.some(event => event.type === 'turn/end' && event.data.reason.kind === 'completed')) throw new Error('Missing completed model turn')
+          return agent.session.requestHeader().tools.map(tool => tool.name).filter(name => name.startsWith('document_')).sort()
+        }
         const guardedDocuments = () => ['document_convert', 'document_recalculate', 'document_render'].filter(name =>
           ctx.tools.checkGuards({ ...exec, name, agent, arguments: {} })?.reason.includes('official bundled'))
         // Invoke the pipeline, not just the definition: tool-document observes tools/result.
@@ -126,28 +141,52 @@ export function apply(ctx, config = {}) {
           return result.value
         }
         if (office) report.documentTools = { empty: documentTools() }
-        selection.provider.acceptSelection([identity], lookup)
-        if (office) report.documentTools.selected = documentTools()
+        await apply([identity])
+        if (office) {
+          report.documentTools.selected = documentTools()
+          report.documentTools.selectedDenials = guardedDocuments()
+        }
         report.live = await observe(lookup)
-        const messages = [{ id: randomUUID(), role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: `/${chosen} /${rejected}` }] }]
-        const decision = await agent.ctx.waterfall('agent/pre-step', { agent, messages, signal: exec.signal }, async () => ({ kind: 'continue', messages }))
-        report.catalog = decision.messages.filter(m => m.source?.kind === 'skill-catalog').flatMap(m => m.source.entries.map(e => e.name))
-        report.consumer = decision.messages.filter(m => m.source?.kind === 'skill-invocation').map(m => m.source.name)
+        agent.followup(userTextMessage(`/${chosen} /${rejected} Verify skill composition.`, 'user'))
+        await agent.whenIdle()
+        const messages = agent.session.snapshotEvents().filter(e => e.type === 'user/message').map(e => e.data)
+        report.catalog = messages.filter(m => m.source?.kind === 'skill-catalog').flatMap(m => m.source.entries.map(e => e.name))
+        report.consumer = messages.filter(m => m.source?.kind === 'skill-invocation').map(m => m.source.name)
+        if (office) {
+          report.documentTools.slash = documentTools()
+          report.documentTools.slashDenials = guardedDocuments()
+          report.documentTools.slashRequest = await requestTools()
+          await apply([])
+          await apply([identity])
+          report.documentTools.reselected = documentTools()
+          report.documentTools.reselectedDenials = guardedDocuments()
+          report.documentTools.reselectedRequest = await requestTools()
+        }
         report.global = await observe({ cwd: lookup.cwd })
         const tool = ctx.tools.get('skill', agent)
         report.toolDescription = typeof tool.description === 'function' ? await tool.description({ agent }) : tool.description
         report.loads = {}
         for (const name of [chosen, rejected]) {
-          try { report.loads[name] = office && name === chosen ? await loadOffice() : await tool.execute({ name }, { ...exec, agent }) }
-          catch (error) { report.loads[name] = { error: error.message } }
+          try {
+            if (office && name === chosen) {
+              const { content } = await loadOffice()
+              report.loads[name] = { loaded: Boolean(content), environment: content.includes('## Python environment') }
+            } else {
+              const value = await tool.execute({ name }, { ...exec, agent })
+              report.loads[name] = office ? { loaded: true } : value
+            }
+          } catch (error) {
+            report.loads[name] = office ? { denied: error.message.includes('unknown or no longer available') } : { error: error.message }
+          }
         }
         if (office) {
           report.documentTools.loaded = documentTools()
           report.documentTools.loadedDenials = guardedDocuments()
+          report.documentTools.loadedRequest = await requestTools()
         }
         lease = await registry.acquireScope(preset)
         report.cold = await observe({ cwd: lookup.cwd, scope: lease.key })
-        selection.provider.acceptSelection([], lookup)
+        await apply([])
         if (office) {
           report.documentTools.revoked = documentTools()
           report.documentTools.revokedDenials = guardedDocuments()
@@ -155,16 +194,18 @@ export function apply(ctx, config = {}) {
         report.revoked = await observe(lookup)
         if (office) {
           const custom = inventory.candidates.find(c => c.name === chosen && c.provider === 'filesystem' && c.source === 'custom')
-          selection.provider.acceptSelection([custom.identity], lookup)
+          await apply([custom.identity])
           report.documentTools.customLoaded = (await loadOffice()).content.includes('CONTENT_office')
           report.documentTools.custom = documentTools()
           report.documentTools.customDenials = guardedDocuments()
-          selection.provider.acceptSelection([], lookup)
+          await apply([])
         }
         }
-        if (!unavailable) await exercise()
+        if (!report.officeUnavailable) await exercise()
         }
-      } catch (error) { report.error = error.stack ?? String(error) }
+      } catch (error) {
+        report.error = office ? (/^Office observation failed: [a-z-]+$/.test(error?.message) ? error.message : 'Office probe failed') : error.stack ?? String(error)
+      }
       finally {
         await lease?.[Symbol.asyncDispose]()
         await handle?.dispose()

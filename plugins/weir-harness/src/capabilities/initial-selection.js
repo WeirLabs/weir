@@ -171,11 +171,7 @@ export function resolveSkillNamesForSave(names, candidates, appliedSkills) {
 }
 
 export function resolveInitialSelection({ defaultsRecord, builtinIdentities = [], enabledMcpIdentities = [], mcpIncarnations }) {
-  // A cleared marker is an explicit removal (9.4): it behaves as ABSENT —
-  // clearing is never an explicit empty set, which stays a savable choice.
-  const cleared = defaultsRecord && defaultsRecord.kind === 'ok'
-    && /** @type {Record<string, unknown>} */ (defaultsRecord.payload ?? {}).cleared === true
-  if (defaultsRecord && defaultsRecord.kind !== 'absent' && !cleared) {
+  if (!usesBuiltinBaseline(defaultsRecord)) {
     // A saved default that cannot be read fails closed exactly like a
     // selection record — it is never silently treated as missing.
     if (defaultsRecord.kind !== 'ok') throw new Error(`Workspace default selection is ${defaultsRecord.kind}`)
@@ -195,4 +191,9 @@ export function resolveInitialSelection({ defaultsRecord, builtinIdentities = []
     selection: { skills: builtinIdentities.slice(), mcpServers: enabledMcpIdentities.slice(), ...(mcpIncarnations ? { mcpIncarnations: structuredClone(mcpIncarnations) } : {}) },
     missing: [],
   }
+}
+
+export function usesBuiltinBaseline(record) {
+  // A clear removes the default; a saved empty selection is still a choice.
+  return !record || record.kind === 'absent' || (record.kind === 'ok' && record.payload?.cleared === true)
 }

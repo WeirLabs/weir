@@ -1,73 +1,27 @@
-// Lifecycle readiness of the session capability manager (design D6, tasks
-// 6.1/6.2): the in-memory authority snapshot and the synchronous durable
-// capture of inherited subagent snapshots.
-//
-// G4b (EXECUTED, 266/266) proved the discriminating failure shape is YIELDING
-// the event loop, not slowness: a listener sleeping 100 ms broke agent
-// creation while a listener busy-waiting 100 ms passed. Every code path in
-// this module is therefore fully synchronous — the `agent/created` listener
-// never yields: no promise chains, no async helpers, only blocking
-// synchronous file I/O where durability is required.
-//
-// 6.1 — in-memory snapshot: the session's EFFECTIVE capability set is loaded
-// into memory at plugin apply (lifecycle-preload.js) and after every Apply
-// acceptance (the apply-engine publishSnapshot hook, invoked inside the same
-// non-async segment as the internal snapshot swap). The listener reads the
-// memory snapshot synchronously (measured ≈0.2 ms in G4b); on a memory miss it
-// falls back to blocking synchronous reads of the session records — the
-// accepted selection FIRST, then the durable inherited snapshot when no
-// accepted record exists (a fork of a fork, a resumed incarnation), never the
-// host storageDomain (a promise interface, unusable here, CITED).
-//
-// 6.2 — synchronous durable capture: a subagent's inherited snapshot is
-// written inside the listener through the capability store's SYNC commit path
-// (store/store.js commitSync — the group-2 unit layout, record schema, fsync
-// order and the nominal-lease sync lock of store/lock.js, all shared with the
-// async path; capabilities-deepening D4 retired this module's private
-// reimplementation of exactly those conventions). A lock conflict fails the
-// capture — the synchronous listener cannot run the async reclamation
-// protocol, so contention fails closed instead of blocking the event loop on
-// backoff sleeps.
-//
-// The capture is NOT ATOMIC with the host's session publication: the host
-// writing the child session header and this plugin writing the snapshot are
-// two separate durable acts, and a crash between them leaves a child
-// session without a snapshot. A later explicit resume of such a child hits
-// the subagent fail-closed rule below (the listener throws, that resume is
-// refused, the parent session is informed) — stated honestly, never hidden.
-//
-// Fail-closed rules (6.4; exactly one rule per case):
-// - root / existing session: a selection record that cannot be read or
-//   decoded does NOT throw — the session is created/resumed as usual and
-//   the memory snapshot becomes BLOCKED (empty Skill view, all managed MCP
-//   calls refused, recovery entry visible). Never a full-discovery
-//   fallback; the original file is never rewritten. An inherited record is
-//   consulted ONLY when no accepted record exists, and an existing record
-//   that cannot be decoded blocks just as hard — a corrupt higher-priority
-//   record is never skipped in favour of a lower-priority one or of the
-//   initial baseline.
-// - resume/fork incarnation (depth 0 yet a parentSession header): the named
-//   parent's EFFECTIVE snapshot (accepted, inherited, or the already-resolved
-//   initial one) is captured best-effort under the SAME root rule — a failed
-//   capture never throws and never rejects the session; the session runs
-//   BLOCKED like an unreadable root record, with the manager naming an
-//   explicit Apply as the recovery gesture. A parent with NO effective
-//   snapshot at all (proven absent on supported storage) is not an empty
-//   set: the capture is skipped and the fork resolves the ordinary root
-//   initialization policy for itself.
-// - subagent (one-shot / background / supervised member / escalation; a
-//   depth-0 fork child is handled by the incarnation rule above): a parent
-//   snapshot that cannot be read, or a capture that cannot be written, makes
-//   the listener THROW. The host dispatches agent/created serially and a
-//   listener failure rejects the creation, so throwing is the INTENTIONAL
-//   bail that refuses the subagent while the parent session continues and
-//   learns the reason through the delegation result. Never an unrestricted
-//   pass, and never the root-initialization fallback (that is a depth-0 fork
-//   affordance only).
+// Creation is synchronous and never bails on success. Roots start denied and
+// publish from one bounded preparation per incarnation. Delegated children
+// consume one fully prepared inheritance in the creation window. Storage
+// publication is not atomic with Host session creation.
+import { readEffective } from './lifecycle-preload.js'
+import { consumeInheritance } from './lifecycle-admission.js'
+import { digestOf } from './store/record.js'
 import { isSegment } from './store/paths.js'
 import { openCapabilityStore } from './store/store.js'
+import { mcpIncarnationMatches } from './mcp-gate.js'
 import { skillIdentityKey } from './skill-identity.js'
 import { peekForkSource } from '../shared/fork-provenance.js'
+import { limited } from '../process/deadline.js'
+
+const inheritancePool = { active: 0, max: 32 }
+
+// Operates only on private, verified JSON, never on the Host or caller objects.
+function freezeCandidate(value) {
+  if (value && typeof value === 'object') {
+    for (const child of Object.values(value)) freezeCandidate(child)
+    Object.freeze(value)
+  }
+  return value
+}
 
 /** origin marker of a captured inherited snapshot payload. */
 export const INHERITED_ORIGIN = 'inherited'
@@ -75,14 +29,11 @@ export const INHERITED_ORIGIN = 'inherited'
 /**
  * @typedef {{ state: 'ready', sessionId: string, revision: number, skills: unknown[], mcpServers: string[], mcpIncarnations?: Record<string, string|null>,
  *   captured: { parentSessionId: string, parentRevision: number | null, capturedAt: number } | null }} ReadySnapshot
- * @typedef {{ state: 'blocked', sessionId: string, reason: 'corrupt'|'unknown-schema'|'torn'|'unreadable' }} BlockedSnapshot
+ * @typedef {{ state: 'blocked', sessionId: string, reason: 'corrupt'|'unknown-schema'|'torn'|'unreadable'|'unsupported'|'defaults' }} BlockedSnapshot
  * @typedef {ReadySnapshot | BlockedSnapshot} LifecycleSnapshot
  * @typedef {{ revision: number, skills?: unknown[], mcpServers?: string[], mcpIncarnations?: Record<string, string|null>,
  *   captured?: { parentSessionId: string, parentRevision: number | null, capturedAt: number } | null }} SnapshotInput
  */
-
-/** @param {unknown} error */
-const message = error => (error instanceof Error ? error.message : String(error))
 
 export function normalizeMcpIncarnations(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
@@ -95,24 +46,10 @@ export function mcpIncarnationsFor(servers, mapping) {
   return Object.fromEntries(servers.filter(identity => Object.hasOwn(normalized, identity)).map(identity => [identity, normalized[identity]]))
 }
 
-/**
- * In-memory lifecycle snapshots plus the synchronous read/capture paths.
- * All durable I/O delegates to the capability store's sync path: the same
- * root resolution (from `profileContext` or an explicit test root), the same
- * platform gate, the same unit layout and record schema — never a parallel
- * layout.
- * @param {{
- *   profileContext?: unknown,
- *   root?: string,
- *   platform?: string,
- *   warn?: (text: string) => void,
- *   now?: () => number,
- * }} [options]
- */
 export function createLifecycleSnapshots(options = {}) {
-  const warn = options.warn ?? (() => {})
+  const warn = text => { try { options.warn?.(text) } catch { /* diagnostics are advisory */ } }
   const now = options.now ?? Date.now
-  const store = openCapabilityStore({
+  const store = options.store ?? openCapabilityStore({
     root: options.root,
     platform: options.platform,
     profileContext: options.profileContext,
@@ -121,11 +58,19 @@ export function createLifecycleSnapshots(options = {}) {
   const support = store.support
   /** @type {Map<string, LifecycleSnapshot>} */
   const snapshots = new Map()
+  const pending = new Map()
+  const owners = new Map()
+  const candidates = new WeakMap()
+  const admissions = new WeakMap()
+  // At most 32 outstanding launch windows per mount. Replacing a reservation
+  // invalidates the old candidate before any write, even if the new one fails.
+  const reservations = new Map()
+  const retired = new WeakSet()
+  const lifetime = new AbortController()
+  let disposed = false
 
   /**
-   * Publish an accepted selection into the memory snapshot. Called at
-   * plugin apply (preload), after every Apply acceptance (the engine's
-   * publishSnapshot hook) and by the synchronous disk-read miss path.
+   * Publish after verified preparation, child capture or accepted Apply.
    * The stored snapshot is frozen; readers never receive mutable state.
    * @param {string} sessionId @param {SnapshotInput} next
    * @returns {ReadySnapshot}
@@ -140,12 +85,13 @@ export function createLifecycleSnapshots(options = {}) {
       state: 'ready',
       sessionId,
       revision: next.revision,
-      skills: Object.freeze(structuredClone(Array.isArray(next.skills) ? next.skills : [])),
+      skills: freezeCandidate(structuredClone(Array.isArray(next.skills) ? next.skills : [])),
       mcpServers: Object.freeze((Array.isArray(next.mcpServers) ? next.mcpServers : []).slice()),
       ...(normalizeMcpIncarnations(next.mcpIncarnations) ? { mcpIncarnations: Object.freeze(normalizeMcpIncarnations(next.mcpIncarnations)) } : {}),
       captured: next.captured ? Object.freeze({ ...next.captured }) : null,
     })
-    snapshots.set(sessionId, snapshot)
+    if (!disposed) snapshots.set(sessionId, snapshot)
+    pending.get(sessionId)?.cancel()
     return snapshot
   }
 
@@ -156,11 +102,12 @@ export function createLifecycleSnapshots(options = {}) {
    * @param {string} sessionId @param {BlockedSnapshot['reason']} reason
    * @returns {BlockedSnapshot}
    */
-  function markBlocked(sessionId, reason) {
+  function markBlocked(sessionId, reason, inherited = false) {
     if (!isSegment(sessionId)) throw new TypeError(`invalid lifecycle snapshot session: ${JSON.stringify(sessionId)}`)
     /** @type {BlockedSnapshot} */
-    const snapshot = Object.freeze({ state: 'blocked', sessionId, reason })
-    snapshots.set(sessionId, snapshot)
+    const snapshot = Object.freeze({ state: 'blocked', sessionId, reason, ...(inherited ? { inherited } : {}) })
+    if (!disposed) snapshots.set(sessionId, snapshot)
+    pending.get(sessionId)?.cancel()
     return snapshot
   }
 
@@ -169,87 +116,92 @@ export function createLifecycleSnapshots(options = {}) {
     return snapshots.get(sessionId) ?? null
   }
 
-  /**
-   * THE synchronous read path (6.1): memory hit returns immediately; a
-   * miss performs blocking synchronous reads of the durable records — the
-   * store's sync read, never a promise, never a yield. The effective snapshot
-   * is the accepted selection when one exists, otherwise the durable inherited
-   * snapshot (a fork whose source only ever resolved an initial set, or a fork
-   * of a fork). An absent pair returns null (no effective snapshot; the fork's
-   * own root initialization is layered above this mechanism). Any record that
-   * exists and does not decode becomes BLOCKED — a corrupt higher-priority
-   * record never falls through to a lower-priority one.
-   * @param {string} sessionId
-   * @returns {LifecycleSnapshot | null}
-   */
-  function snapshotFor(sessionId) {
-    const memory = snapshots.get(sessionId)
-    if (memory) return memory
-    if (!support.supported) return null
-    let record
-    try {
-      record = store.readSync({ kind: 'selection', sessionId })
-    } catch {
-      // EACCES and friends: the record exists but cannot be read — fail
-      // closed BLOCKED (6.4), never a guessed full authorization.
-      return markBlocked(sessionId, 'unreadable')
+  // A source already running its own preparation supplies THAT promise (also
+  // for fork-of-fork), not a later lookup. Pin warm revision zero as well.
+  function prepare(sessionId, { header = {}, initial, settled } = {}) {
+    if (disposed || !isSegment(sessionId)) return Promise.resolve(null)
+    if (peek(sessionId)) return Promise.resolve(peek(sessionId))
+    if (pending.has(sessionId)) return pending.get(sessionId).promise
+    const parentId = header.parentSession ?? (header.isSeeded ? peekForkSource(sessionId) : undefined)
+    const fork = parentId !== sessionId && (parentId != null || header.isSeeded === true)
+    const source = fork && isSegment(parentId) ? peek(parentId) : null
+    const preparing = fork && !source ? pending.get(parentId) : null
+    // A live source whose initial inventory was incomplete can retry for
+    // itself. This fork cannot substitute its own workspace's baseline.
+    const unresolvedSource = fork && !source && !preparing && owners.has(parentId)
+    const deadline = performance.now() + 5000
+    if (pending.size >= 32) return Promise.resolve(markBlocked(sessionId, 'unreadable', fork))
+    const ticket = {}
+    const controller = new AbortController()
+    const current = () => !disposed && pending.get(sessionId) === ticket && !peek(sessionId)
+    const check = () => {
+      if (!current() || performance.now() >= deadline) throw new Error('selection preparation expired')
     }
-    if (record.kind === 'ok') {
-      const payload = /** @type {Record<string, unknown>} */ (record.payload ?? {})
-      return publish(sessionId, {
-        revision: record.revision,
-        skills: Array.isArray(payload.skills) ? payload.skills : [],
-        mcpServers: Array.isArray(payload.mcpServers) ? /** @type {string[]} */ (payload.mcpServers) : [],
-        mcpIncarnations: normalizeMcpIncarnations(payload.mcpIncarnations),
-      })
+    const restore = async () => {
+      const own = await readEffective(store, sessionId, check)
+      check()
+      if (own) return own
+      if (fork) {
+        if (!isSegment(parentId) || unresolvedSource) throw new Error('missing or unresolved source')
+        if (preparing) await preparing.promise
+        const parent = source ?? (preparing ? preparing.produced : await readEffective(store, parentId, check))
+        check()
+        // A changed cold source cannot prove the version at creation.
+        if ((!source && !preparing && (peek(parentId) || pending.has(parentId))) || parent?.reason || (preparing && !parent)) {
+          throw new Error('unverified source')
+        }
+        if (parent) {
+          return writeInheritance(sessionId, parentId, parent, {}, check)
+        }
+      }
+      return initial ? initial(check, { signal: controller.signal, owner: controller, until: deadline }) : null
     }
-    // corrupt / unknown-schema / torn / unsupported: fail closed BLOCKED
-    // (6.4 root rule). The original file is never rewritten from this path.
-    if (record.kind !== 'absent') return markBlocked(sessionId, /** @type {BlockedSnapshot['reason']} */ (record.kind))
-    // No accepted record — a legitimate cold state. The EFFECTIVE set may still
-    // be the durable inherited snapshot this session was created with.
-    return snapshotFromInherited(sessionId)
+    // Queue work after the listener returns. Logical cancellation seals this
+    // ticket; the store retains physical occupancy until each call settles.
+    ticket.promise = new Promise(resolve => {
+      const finish = next => {
+        if (ticket.done) return
+        ticket.done = true
+        clearTimeout(ticket.timer)
+        controller.abort()
+        if (current() && next) {
+          if (next.reason) {
+            markBlocked(sessionId, next.reason, next.inherited)
+            warn(`selection unavailable for session "${sessionId}": ${next.reason}`)
+          } else ticket.produced = publish(sessionId, next)
+          try { settled?.(peek(sessionId), next) } catch { warn('selection invalidation failed') }
+        }
+        const same = pending.get(sessionId) === ticket
+        if (same) pending.delete(sessionId)
+        resolve(same ? peek(sessionId) : null)
+      }
+      ticket.cancel = () => finish(null)
+      const failed = () => finish({ reason: 'unreadable', inherited: fork })
+      ticket.timer = setTimeout(failed, 5000)
+      pending.set(sessionId, ticket)
+      Promise.resolve().then(restore).then(finish, failed)
+    })
+    return ticket.promise
   }
 
-  /**
-   * The inherited fallback of {@link snapshotFor}: no accepted record exists,
-   * so the effective set is whatever durable inheritance the session was given
-   * at creation. The snapshot keeps the inherited revision and restores the
-   * parent/captured metadata — it is NEVER reported as an accepted revision
-   * (the receipt's CAS token stays accepted-only, 0 when absent). A record
-   * that exists but does not decode blocks exactly like a corrupt selection
-   * record: no fall-through to the initial baseline.
-   * @param {string} sessionId
-   * @returns {LifecycleSnapshot | null}
-   */
-  function snapshotFromInherited(sessionId) {
-    let inherited
-    try {
-      inherited = store.readSync({ kind: 'inherited', sessionId })
-    } catch {
-      return markBlocked(sessionId, 'unreadable')
-    }
-    if (inherited.kind !== 'ok') {
-      if (inherited.kind === 'absent') return null
-      return markBlocked(sessionId, /** @type {BlockedSnapshot['reason']} */ (inherited.kind))
-    }
-    const payload = /** @type {Record<string, unknown>} */ (inherited.payload ?? {})
-    const parent = /** @type {Record<string, unknown> | null} */ (
-      payload.parent && typeof payload.parent === 'object' ? payload.parent : null)
-    const capturedAt = typeof payload.capturedAt === 'number' && Number.isFinite(payload.capturedAt) ? payload.capturedAt : 0
-    return publish(sessionId, {
-      revision: inherited.revision,
-      skills: Array.isArray(payload.skills) ? payload.skills : [],
-      mcpServers: Array.isArray(payload.mcpServers) ? /** @type {string[]} */ (payload.mcpServers) : [],
-      mcpIncarnations: normalizeMcpIncarnations(payload.mcpIncarnations),
-      captured: parent && typeof parent.sessionId === 'string' && parent.sessionId.length > 0
-        ? {
-          parentSessionId: parent.sessionId,
-          parentRevision: Number.isSafeInteger(parent.revision) ? /** @type {number} */ (parent.revision) : null,
-          capturedAt,
-        }
-        : null,
-    })
+  function forget(agent) {
+    const id = agent?.session?.id
+    if (!id || owners.get(id) !== agent) return false
+    retired.add(agent)
+    owners.delete(id)
+    snapshots.delete(id)
+    reservations.delete(id)
+    pending.get(id)?.cancel()
+    return true
+  }
+
+  function close() {
+    disposed = true
+    lifetime.abort()
+    owners.clear()
+    snapshots.clear()
+    reservations.clear()
+    for (const ticket of pending.values()) ticket.cancel()
   }
 
   /**
@@ -289,155 +241,296 @@ export function createLifecycleSnapshots(options = {}) {
     return (Array.isArray(values) ? values : []).filter(value => typeof value === 'string' && keep.has(value))
   }
 
+  // The store validates the envelope and digest, not the inherited payload.
+  function verifyPrevious(record, parentId, source) {
+    const value = record?.payload
+    const stamps = value?.mcpIncarnations
+    if (record?.kind !== 'ok' || value?.origin !== INHERITED_ORIGIN || value.parent?.sessionId !== parentId ||
+        !Number.isSafeInteger(value.parent.revision) || value.parent.revision < 0 || !Number.isFinite(value.capturedAt) ||
+        !Array.isArray(value.skills) || !Array.isArray(value.mcpServers) ||
+        !value.mcpServers.every(id => typeof id === 'string' && id.length) ||
+        (stamps !== undefined && (!stamps || typeof stamps !== 'object' || Array.isArray(stamps) ||
+          !Object.values(stamps).every(v => v === null || (typeof v === 'string' && v.length))))) {
+      throw new Error('unverified previous inheritance')
+    }
+    value.skills.forEach(skillIdentityKey)
+    if (source && (source.revision !== record.revision || digestOf(value) !== digestOf({
+      origin: INHERITED_ORIGIN, parent: { sessionId: parentId, revision: source.captured.parentRevision },
+      capturedAt: source.captured.capturedAt, skills: source.skills,
+      mcpServers: source.mcpServers, mcpIncarnations: source.mcpIncarnations,
+    }))) throw new Error('live inheritance differs from storage')
+  }
+
+  // A read-only precondition, not an admission or a reservation. In particular,
+  // a failed lane claim must not advance the inherited revision.
+  async function previousInheritance(id, parent, { signal, until = Infinity }, current) {
+    const deadline = Math.min(performance.now() + 5000, until)
+    const cancelled = signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal
+    const owner = owners.get(id), source = peek(id)
+    const check = () => {
+      if (current() !== true || disposed || cancelled.aborted || !(performance.now() < deadline) ||
+          !isSegment(id) || id === parent.sessionId || parent.state !== 'ready' || peek(parent.sessionId) !== parent ||
+          pending.has(id) || reservations.has(id) && reservations.get(id).deadline > performance.now() ||
+          owners.get(id) !== owner || peek(id) !== source || Boolean(owner) !== Boolean(source) ||
+          source && source.captured?.parentSessionId !== parent.sessionId) throw new Error('unverified previous child')
+      return true
+    }
+    return limited(inheritancePool, deadline, cancelled, async () => {
+      check()
+      const record = await store.read({ kind: 'inherited', sessionId: id })
+      check()
+      verifyPrevious(record, parent.sessionId, source)
+      return Object.freeze({ sessionId: id, revision: record.revision, digest: record.digest, check })
+    })
+  }
+
   /**
-   * Durably capture a session's inherited snapshot (6.2), synchronously.
-   * The inherited sets follow creation-time inheritance (6.3): verbatim
-   * parent at creation, child-previous ∩ current-parent on an explicit
-   * resume/escalation, narrowed by delegation constraints — never widened.
-   * The parent's EFFECTIVE set is its accepted selection when one exists,
-   * otherwise its own inherited snapshot (a fork of a fork). A parent with NO
-   * effective snapshot at all is not an empty inheritance: the depth-0 fork
-   * caller skips this capture entirely (see `agentCreated`) and lets that fork
-   * run the ordinary root initialization instead.
+   * Storage only, never admission. Pass the exact accepted parent snapshot
+   * from this mount. Omit previousChildId for a new reservation (CAS 0);
+   * use childId for explicit resume (including a still-live incarnation), or
+   * the earlier ID for escalation to a new reservation. Never call on a live
+   * message. `until` is an absolute performance.now() deadline, capped at 5 s.
    *
-   * NOT ATOMIC with the host's session publication (see the module header):
-   * a crash between the two durable acts leaves a child session without a
-   * snapshot, which a later explicit resume settles through the subagent
-   * fail-closed rule.
-   * @param {string} childSessionId @param {string} parentSessionId
-   * @param {{ allowSkills?: unknown[], allowMcpServers?: string[] }} [constraints] delegation constraints (6.3): intersection only, never a widening
-   * @returns {ReadySnapshot}
+   * checkAttempt is a repeatable, synchronous memory guard: throw on lost
+   * attempt, owner, reservation or cancellation. Recheck after awaiting. Bind
+   * candidate.previous to the prior launch receipt, not just a file or ID.
+   * Only after private receipt confirmation may the caller arm a one-use
+   * admission tied to this mount, parent agent/snapshot, child incarnation,
+   * attempt and candidate revision/digest. Revalidate and consume synchronously
+   * before use. Rejection forbids admission, not proof of rollback: reconcile
+   * storage before retrying. No fallback to a fresh attempt or audit data.
+   * @param {string} childId
+   * @param {ReadySnapshot} parent
+   * @param {{previousChildId?: string, expectedPrevious?: {sessionId:string, revision:number, digest:string}, allowSkills?: unknown[], allowMcpServers?: string[],
+   *   signal?: AbortSignal, until?: number}} constraints
+   * @param {() => void | boolean} checkAttempt
    */
-  function captureInherited(childSessionId, parentSessionId, constraints = {}) {
-    if (!isSegment(childSessionId)) throw new TypeError(`invalid inherited snapshot session: ${JSON.stringify(childSessionId)}`)
-    if (childSessionId === parentSessionId) throw new Error(`inherited snapshot capture refused: session "${childSessionId}" cannot inherit from itself`)
-    const parent = snapshotFor(parentSessionId)
-    if (parent?.state === 'blocked') {
-      throw new Error(`parent snapshot of "${parentSessionId}" is unreadable (${parent.reason}); refusing to capture the inherited snapshot of subagent "${childSessionId}"`)
+  async function prepareInherited(childId, parent, constraints = {}, checkAttempt) {
+    const { signal, until = Infinity, allowSkills, allowMcpServers, previousChildId: sourceId } = constraints
+    const hasSource = 'previousChildId' in constraints
+    const expected = constraints.expectedPrevious
+    if (!isSegment(childId) || (hasSource && !isSegment(sourceId)) ||
+        (allowSkills !== undefined && !Array.isArray(allowSkills)) ||
+        (allowMcpServers !== undefined && !Array.isArray(allowMcpServers))) {
+      throw new Error('invalid inheritance constraints')
     }
-    if (!support.supported) {
-      throw new Error(`inherited snapshot capture unsupported for subagent "${childSessionId}": ${support.reason}`)
+    const deadline = Math.min(performance.now() + 5000, until)
+    const cancelled = signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal
+    const limits = structuredClone({ allowSkills, allowMcpServers, previousChildId: sourceId })
+    const source = peek(sourceId)
+    const sourceOwner = owners.get(sourceId)
+    const resume = sourceId === childId
+    const reservation = { deadline, sourceId }
+    const check = () => {
+      const valid = /** @type {unknown} */ (checkAttempt())
+      if (valid !== undefined && valid !== true) {
+        if (valid instanceof Promise) void valid.catch(() => {})
+        throw new Error('invalid inheritance attempt')
+      }
+      if (disposed || cancelled.aborted || performance.now() >= deadline || parent?.state !== 'ready' ||
+          reservations.get(childId) !== reservation ||
+          parent.sessionId === childId || peek(parent.sessionId) !== parent ||
+          pending.has(childId) || (!resume && (owners.has(childId) || peek(childId))) ||
+          pending.has(sourceId) || owners.get(sourceId) !== sourceOwner || peek(sourceId) !== source ||
+          ((source || sourceOwner) && source?.captured?.parentSessionId !== parent.sessionId)) {
+        throw new Error('invalid inheritance authority')
+      }
     }
-    // Same-unit CAS discipline, synchronously through the store's sync commit
-    // path: the record decodes under the store's sync lock and the next
-    // revision commits only over the exact expected one. A record that cannot
-    // be decoded fails closed — it is never overwritten from this path.
-    const unit = { kind: 'inherited', sessionId: childSessionId }
-    const current = store.readSync(unit)
-    if (current.kind !== 'absent' && current.kind !== 'ok') {
-      throw new Error(`existing inherited snapshot of "${childSessionId}" is ${current.kind}; refusing to overwrite it`)
+    const candidate = await limited(inheritancePool, deadline, cancelled, async () => {
+      for (const [id, prior] of reservations) {
+        if (prior.deadline <= performance.now() || prior.sourceId === childId) reservations.delete(id)
+      }
+      if (!reservations.has(childId) && reservations.size >= 32) throw new Error('Too many inheritance reservations')
+      reservations.set(childId, reservation)
+      check()
+      if (!resume) {
+        const own = await store.read({ kind: 'selection', sessionId: childId })
+        check()
+        if (own.kind !== 'absent') throw new Error('unavailable child ID')
+      }
+      let previous = null
+      if (hasSource) {
+        if (sourceId === parent.sessionId) throw new Error('invalid previous child')
+        previous = await store.read({ kind: 'inherited', sessionId: sourceId })
+        check()
+        verifyPrevious(previous, parent.sessionId, source)
+        if (expected && (sourceId !== expected.sessionId || previous.revision !== expected.revision || previous.digest !== expected.digest)) {
+          throw new Error('previous inheritance changed before reservation')
+        }
+      }
+      return freezeCandidate(await writeInheritance(childId, parent.sessionId, parent, limits, check, previous))
+    })
+    check()
+    candidates.set(candidate, { check, checkAttempt, deadline, cancelled })
+    return candidate
+  }
+
+  async function writeInheritance(sessionId, parentId, parent, constraints, check, previous = null) {
+    check()
+    const payload = inheritedPayload(parentId, parent, previous, constraints)
+    if (previous) {
+      // An absent mapping is legacy; a present mapping with no key denies.
+      // Keep explicit null stamps even when the current parent is unmapped.
+      const stamps = parent.mcpIncarnations
+      payload.mcpServers = payload.mcpServers.filter(id => (!stamps || Object.hasOwn(stamps, id)) &&
+        mcpIncarnationMatches(previous.payload, id, { incarnation: stamps?.[id] }))
+      payload.mcpIncarnations = mcpIncarnationsFor(payload.mcpServers, stamps ?? previous.payload.mcpIncarnations)
     }
+    const unit = { kind: 'inherited', sessionId }
+    const revision = constraints.previousChildId === sessionId ? previous.revision : 0
+    // Different units have different locks. Check the escalation source under
+    // target CAS and again after publication; this is not a two-unit transaction.
+    const verifySource = async () => {
+      check()
+      const latest = await store.read({ kind: 'inherited', sessionId: constraints.previousChildId })
+      check()
+      if (latest.kind !== 'ok' || latest.revision !== previous.revision || latest.digest !== previous.digest) throw new Error('previous inheritance changed')
+    }
+    const result = await store.commit(unit, revision, async current => {
+      if (previous && !revision) await verifySource()
+      if (revision && digestOf(current) !== digestOf(previous.payload)) throw new Error('previous inheritance changed')
+      return payload
+    }, { check })
+    check()
+    if (result.status !== 'committed') throw new Error('capture failed')
+    if (previous && !revision) await verifySource()
+    const verified = await store.read(unit)
+    check()
+    if (verified.kind !== 'ok' || verified.revision !== result.revision || digestOf(verified.payload) !== digestOf(payload)) {
+      throw new Error('unverified inheritance')
+    }
+    return {
+      ...capturedSnapshot(verified.payload, verified.revision), sessionId, digest: verified.digest,
+      previous: previous ? { sessionId: constraints.previousChildId, revision: previous.revision, digest: previous.digest } : null,
+    }
+  }
+
+  function inheritedPayload(parentSessionId, parent, current, constraints) {
     const capturedAt = now()
     // 6.3: an existing record means an explicit resume/escalation — the
     // child's previous snapshot intersected with the CURRENT parent set
     // (removed capabilities never return, added ones never arrive). A fresh
     // capture starts from the parent verbatim. Constraints narrow further.
-    const previousSkills = current.kind === 'ok'
+    const previousSkills = current?.kind === 'ok'
       ? (Array.isArray(/** @type {Record<string, unknown>} */ (current.payload)?.skills) ? /** @type {unknown[]} */ (/** @type {Record<string, unknown>} */ (current.payload).skills) : [])
       : null
-    const parentSkills = parent ? parent.skills : []
+    const parentSkills = parent.skills
     const skills = deriveInheritedSkills(parentSkills, previousSkills, constraints)
-    const parentMcp = parent ? parent.mcpServers : []
-    const previousMcp = current.kind === 'ok' && Array.isArray(/** @type {Record<string, unknown>} */ (current.payload)?.mcpServers)
+    const parentMcp = parent.mcpServers
+    const previousMcp = current?.kind === 'ok' && Array.isArray(/** @type {Record<string, unknown>} */ (current.payload)?.mcpServers)
       ? /** @type {string[]} */ (/** @type {Record<string, unknown>} */ (current.payload).mcpServers)
       : null
     let mcpServers = previousMcp == null ? parentMcp.slice() : intersectStrings(previousMcp, parentMcp)
     if (Array.isArray(constraints.allowMcpServers)) mcpServers = intersectStrings(mcpServers, constraints.allowMcpServers)
     const mcpIncarnations = mcpIncarnationsFor(mcpServers, parent?.mcpIncarnations)
-    const payload = {
+    return {
       skills: structuredClone(skills),
       mcpServers,
       ...(mcpIncarnations ? { mcpIncarnations } : {}),
       origin: INHERITED_ORIGIN,
-      parent: { sessionId: parentSessionId, revision: parent ? parent.revision : null },
+      parent: { sessionId: parentSessionId, revision: parent.revision },
       capturedAt,
     }
-    // The store's sync commit performs the temp+fsync+rename+directory-fsync
-    // sequence under the sync lock. A non-committed outcome (lock contention,
-    // a CAS race, a failed write) fails the capture and refuses the subagent
-    // creation; a later explicit resume recaptures.
-    const result = store.commitSync(unit, current.kind === 'ok' ? current.revision : 0, () => payload)
-    if (result.status !== 'committed') {
-      const reason = /** @type {{ reason?: unknown }} */ (result).reason ?? result.status
-      throw new Error(`inherited snapshot capture failed for subagent "${childSessionId}": ${reason}`)
-    }
-    return publish(childSessionId, {
-      revision: result.revision,
-      skills: payload.skills,
-      mcpServers: payload.mcpServers,
-      mcpIncarnations: normalizeMcpIncarnations(payload.mcpIncarnations),
-      captured: { parentSessionId, parentRevision: payload.parent.revision, capturedAt },
-    })
   }
 
-  return {
-    support,
-    publish,
-    markBlocked,
-    peek,
-    snapshotFor,
-    captureInherited,
-    /**
-     * The `agent/created` listener entry (6.1/6.2). Fully synchronous —
-     * the host dispatches serially with bail-on-value semantics, so every
-     * success path returns undefined (a truthy value would cut off every
-     * listener row registered after this one, lesson e3182af) and only the
-     * subagent fail-closed paths throw — an INTENTIONAL bail that rejects
-     * that subagent's creation (6.4 rule), never a silent unrestricted pass.
-     * @param {{ agent?: any }} payload
-     * @returns {undefined}
-     */
-    agentCreated(payload) {
-      const session = payload?.agent?.session
-      const sessionId = session?.id
-      if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined
-      if ((session.header?.delegationDepth ?? 0) === 0) {
-        // Root / existing session: synchronous read only. An undecodable
-        // record becomes BLOCKED inside snapshotFor — this path NEVER throws.
-        const own = snapshotFor(sessionId)
-        // Resume/fork incarnation (D1): depth zero yet a parentSession
-        // header. The read side demands an effective snapshot for such a
-        // session exactly when it carries NO accepted record of its own, so
-        // the capture side aligns with that gate: an incarnation WITH its
-        // own accepted record keeps it verbatim (an explicit user Apply is
-        // never narrowed by the parent lineage). The capture follows the
-        // ROOT failure rule, never the subagent rule below: a failed capture
-        // does NOT throw — the session is created and runs BLOCKED like an
-        // unreadable root record (6.4), never a full-discovery fallback. A
-        // parentSession equal to the session id is no parent (defensive).
-        const parentSessionId = session.header?.parentSession ?? (session.header?.isSeeded === true ? peekForkSource(sessionId) : undefined)
-        if (own === null && typeof parentSessionId === 'string' && parentSessionId.length > 0 && parentSessionId !== sessionId) {
-          // The fork inherits the source's EFFECTIVE set: accepted, else
-          // inherited, else the already-resolved initial snapshot. Only a
-          // parent snapshot PROVEN absent (null on supported storage) is not a
-          // set to copy — an unsupported store proves nothing, so that case
-          // keeps the old attempt-and-block shape instead of silently
-          // initializing the fork.
-          const parent = snapshotFor(parentSessionId)
-          const provenAbsent = parent === null && support.supported
-          if (!provenAbsent) {
-            try {
-              captureInherited(sessionId, parentSessionId)
-            } catch (captureError) {
-              warn(`resume incarnation capture failed for session "${sessionId}": ${message(captureError)}`)
-              markBlocked(sessionId, 'unreadable')
-            }
+  function capturedSnapshot(payload, revision) {
+    return { ...payload, revision, captured: { parentSessionId: payload.parent.sessionId,
+      parentRevision: payload.parent.revision, capturedAt: payload.capturedAt } }
+  }
+
+  function authorized(agent) {
+    const proof = admissions.get(agent)
+    if (!proof) return true
+    try {
+      return proof.session === agent.session && proof.snapshot === peek(agent.session.id) && proof.current(agent)
+    } catch { return false }
+  }
+  const lifecycle = {
+    checkInherited(candidate, checkAttempt) {
+      const attempt = candidates.get(candidate)
+      if (!attempt || attempt.checkAttempt !== checkAttempt) throw new Error('Invalid inheritance attempt')
+      attempt.check()
+    },
+    async confirmInherited(candidate, checkAttempt) {
+      const check = () => lifecycle.checkInherited(candidate, checkAttempt)
+      check()
+      const { deadline, cancelled } = candidates.get(candidate)
+      await limited(inheritancePool, deadline, cancelled, async () => {
+        const previous = candidate.previous
+        const evidence = previous && previous.sessionId !== candidate.sessionId ? [previous, candidate] : [candidate]
+        for (const proof of evidence) {
+          check()
+          const current = await store.read({ kind: 'inherited', sessionId: proof.sessionId })
+          check()
+          if (current.kind !== 'ok' || current.revision !== proof.revision || current.digest !== proof.digest) {
+            throw new Error('Changed inheritance before handoff')
           }
-          // provenAbsent: no capture and no empty inherited record. The first
-          // readSelection then runs the ordinary root initialization for this
-          // depth-0 fork and publishes its own revision-0 snapshot.
         }
-        return undefined
+      })
+    },
+    admitInherited(agent) {
+      const { candidate, checkAttempt, childCurrent, admitted } = consumeInheritance(lifecycle)
+      const attempt = candidates.get(candidate)
+      candidates.delete(candidate)
+      if (!attempt || attempt.checkAttempt !== checkAttempt || retired.has(agent) ||
+          agent?.session?.id !== candidate.sessionId || agent.id !== candidate.sessionId ||
+          agent.session.header?.delegationDepth !== 1 || agent.session.header.parentSession !== candidate.parent.sessionId) {
+        throw new Error('Invalid inheritance owner')
       }
-      // Subagent: durably capture the inherited snapshot NOW with blocking
-      // synchronous I/O. A missing parent linkage is as unreadable as a
-      // missing parent snapshot — fail closed by throwing.
-      const parentSessionId = session.header?.parentSession
-      if (typeof parentSessionId !== 'string' || parentSessionId.length === 0) {
-        throw new Error(`inherited snapshot capture refused: subagent session "${sessionId}" carries no parent session id`)
+      attempt.check()
+      if (!childCurrent(agent)) throw new Error('Invalid inheritance target')
+      reservations.delete(candidate.sessionId)
+      owners.set(candidate.sessionId, agent)
+      const snapshot = publish(candidate.sessionId, candidate)
+      admissions.set(agent, { session: agent.session, snapshot, current: childCurrent })
+      admitted(agent)
+    },
+    support, publish, markBlocked, peek, prepareInherited, prepare, forget, close,
+    previousInheritance,
+    adoptRoot(agent, preparation) {
+      if (disposed || retired.has(agent) || owners.has(agent.id) || agent.session.id !== agent.id ||
+          !isSegment(agent.id) || (agent.session.header.delegationDepth ?? 0) !== 0) return
+      owners.set(agent.id, agent)
+      void prepare(agent.id, { ...preparation, header: agent.session.header })
+    },
+    owns: agent => Boolean(agent && !retired.has(agent) && owners.get(agent.session?.id) === agent),
+    snapshotFor(id, agent) {
+      const owner = owners.get(id)
+      if (agent?.session?.header?.delegationDepth > 0 && owner !== agent) return null
+      if (retired.has(agent) || (agent && owner && agent !== owner)) return null
+      if (agent && !authorized(agent)) return null
+      return peek(id)
+    },
+    active(agent) {
+      if (disposed || retired.has(agent)) return false
+      // Provider caches are keyed by session and cwd. Even a cache hit must
+      // belong to the admitted object; an ID-only management key is not it.
+      const owner = owners.get(agent?.session?.id)
+      if (owner?.session.header?.delegationDepth > 0) return owner === agent && authorized(agent)
+      return !(agent?.session?.header?.delegationDepth > 0)
+    },
+    ready: id => pending.get(id)?.promise ?? Promise.resolve(peek(id)),
+    agentCreated({ agent } = {}, preparation = {}) {
+      const sessionId = agent?.session?.id
+      const header = agent?.session?.header ?? {}
+      if (!isSegment(sessionId)) {
+        if (header.delegationDepth > 0) throw new Error('invalid subagent session id')
+        return
       }
-      captureInherited(sessionId, parentSessionId)
-      return undefined
+      if (header.delegationDepth > 0) {
+        lifecycle.admitInherited(agent)
+        return
+      }
+      const prior = owners.get(sessionId)
+      if (prior && prior !== agent) forget(prior)
+      if (disposed) return
+      if (!prior) {
+        pending.get(sessionId)?.cancel()
+        snapshots.delete(sessionId)
+      }
+      owners.set(sessionId, agent)
+      void prepare(sessionId, { ...preparation, header })
     },
   }
+  return lifecycle
 }

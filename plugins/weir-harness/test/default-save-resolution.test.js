@@ -127,7 +127,7 @@ test('default-save from:draft persists resolved identities, and a new session ge
   expect(saved.payload.status).toBe('saved')
 
   // The record carries IDENTITIES, never bare names.
-  const record = await storeOf(root).read({ kind: 'defaults', workspaceKey: workspaceKeyOf({ cwd: root }) })
+  const record = await storeOf(root).read({ kind: 'defaults', workspaceKey: await workspaceKeyOf({ cwd: root }) })
   expect(record.kind).toBe('ok')
   expect(record.payload.skills.every(entry => typeof entry === 'object' && entry !== null)).toBe(true)
   const discovered = await discoverIdentities(root)
@@ -159,7 +159,7 @@ test('default-save from:draft refuses an ambiguous name without applied evidence
   expect(refused.payload.status).toBe('ambiguous')
   expect(refused.payload.ambiguous).toEqual(['research'])
   // Zero write: the defaults record stays absent.
-  expect((await storeOf(root).read({ kind: 'defaults', workspaceKey: workspaceKeyOf({ cwd: root }) })).kind).toBe('absent')
+  expect((await storeOf(root).read({ kind: 'defaults', workspaceKey: await workspaceKeyOf({ cwd: root }) })).kind).toBe('absent')
 })
 
 test('default-save from:draft refuses unknown names (zero write)', { skip: storePlatformSkip }, async () => {
@@ -171,5 +171,5 @@ test('default-save from:draft refuses unknown names (zero write)', { skip: store
   expect(refused.kind).toBe('error')
   expect(refused.payload.status).toBe('missing')
   expect(refused.payload.missing).toEqual(['nonexistent-skill'])
-  expect((await storeOf(root).read({ kind: 'defaults', workspaceKey: workspaceKeyOf({ cwd: root }) })).kind).toBe('absent')
+  expect((await storeOf(root).read({ kind: 'defaults', workspaceKey: await workspaceKeyOf({ cwd: root }) })).kind).toBe('absent')
 })

@@ -8,11 +8,11 @@
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { zstdDecompressSync } from 'node:zlib'
 import { join } from 'node:path'
 import { IT_ROOT, lastOfRole, textChunks, toolCallChunks, transcript, waitForMarker } from '../mock-kit.js'
 import { parseJsonlLines, readJsonl } from '../jsonl.js'
 import { resetWorkspaceRepo } from '../git-repo.js'
+import { encodeRecord } from '../../../weir-harness/src/capabilities/store/record.js'
 
 const id = 'lane-resumable'
 const prompt = 'lane-resumable-probe'
@@ -22,6 +22,7 @@ const resumePrompt = `${prompt}-resume`
 const refusalPrompt = `${resumePrompt}-without-authority`
 const refusalReport = 'parent observed the cold resume refusal and the worker is still blocked'
 const REFUSAL_CASES = ['missing', 'legacy', 'malformed', 'aged-out', 'contradictory', 'no-lane-contradiction']
+const INHERITANCE_CASES = ['unreadable-inherited', 'other-parent-inherited', 'missing-inherited']
 const REFUSAL_EVIDENCE = 'lane-resume-refusals'
 const LANE_PATH = join(WS, '.weir', 'worktrees', LANE)
 const BLOCKED_MARKER = 'lane worker needs the go-ahead'
@@ -41,7 +42,15 @@ function decide(options, obs) {
       if (!history.slice(history.lastIndexOf('COLD_CONTROL_FOLLOWUP')).includes('line three')) return toolCallChunks('read', { file_path: 'fixture.txt' })
       return textChunks('COLD_CONTROL_RESUMED')
     }
-    if (!history.includes('continuable child(ren); each result arrives in a built-in settlement notice')) {
+    if (lastTool.includes('is unavailable')) return textChunks('control delivery refused')
+    if (control === 'foreign') {
+      if (!history.includes('control')) return textChunks('unexpected control')
+      const dispatched = (options.messages ?? []).some(message => message.role === 'assistant' &&
+        message.content?.some?.(block => block.type === 'tool-call' && block.name === 'subagent'))
+      if (!dispatched) {
+        return toolCallChunks('subagent', { name: 'control', description: 'foreign worker', prompt: 'COLD_CONTROL_PARKED\nFirst report COLD_CONTROL_PARKED. After follow-up, read fixture.txt.' })
+      }
+    } else if (!history.includes('continuable child(ren); each result arrives in a built-in settlement notice')) {
       const target = control === 'shell-disabled' ? { agent: 'finder' } : { category: 'quick' }
       return toolCallChunks('delegate', { ...target, name: 'control', mode: 'continuable', prompt: 'COLD_CONTROL_PARKED\nFirst report COLD_CONTROL_PARKED. After follow-up, read fixture.txt.' })
     }
@@ -50,6 +59,7 @@ function decide(options, obs) {
       return verdict.state === 'wait' ? verdict.chunks : textChunks('control child did not park')
     }
     if (!history.includes('cold-control-parent-resume')) return textChunks('control child parked for restart')
+    if (history.includes('cannot resume Weir child')) return textChunks('control delivery refused')
     if (!history.includes('message delivered to agent')) return toolCallChunks('send_message', { agent: 'control', message: 'COLD_CONTROL_FOLLOWUP' })
     const verdict = waitForMarker(history, 'COLD_CONTROL_RESUMED')
     return verdict.state === 'wait' ? verdict.chunks : textChunks(verdict.state === 'advance' ? CONTROL_RESULT : 'control child did not resume')
@@ -73,6 +83,7 @@ function decide(options, obs) {
       workdir: LANE_PATH,
       description: 'Commit draft before blocking',
     })
+    if (process.env.WEIR_IT_LANE_NUDGE && !history.includes('You ended without the required status report')) return textChunks('Worker has prepared the draft.')
     return textChunks(`STATUS: blocked\nREPORT: ${BLOCKED_MARKER}`)
   }
   const refusalTurn = process.env.WEIR_IT_LANE_REFUSAL
@@ -80,6 +91,7 @@ function decide(options, obs) {
     const attempt = history.slice(history.lastIndexOf(refusalTurn))
     if (!attempt.includes('Re-delegate through the normal supervision or worktree flow')) {
       if (attempt.includes('go-ahead granted')) return textChunks('resume failed without re-delegation guidance')
+      if (refusalTurn.startsWith('blocked-message-')) return toolCallChunks('send_message', { agent: 'worker', message: 'go-ahead granted' })
       return toolCallChunks('resume_agent', { agent: 'worker', context: 'go-ahead granted' })
     }
     if (!attempt.includes('Supervised registry of this session')) return toolCallChunks('supervised_status', {})
@@ -123,6 +135,7 @@ function observe(obs) {
     resumeContextSeen: obs.transcript.includes('Your parent cleared your blocker'),
     resumeRefusalSeen: obs.transcript.includes('Re-delegate through the normal supervision or worktree flow'),
     controlChildSeen: obs.transcript.includes('COLD_CONTROL_PARKED') && !obs.transcript.includes('cold-control-parent'),
+    ...(process.env.WEIR_IT_COLD_RESUME_CONTROL === 'foreign' ? { sessionId: obs.sessionId } : {}),
     workerCommittedSeen: obs.transcript.includes('LANE_WORKER_COMMITTED'),
     workerDoneSeen: obs.transcript.includes(DONE_MARKER),
     childSawLaneContract: child && obs.transcript.includes(`<lane id="${LANE}">`),
@@ -139,18 +152,19 @@ async function exerciseRefusals(ctx, sessionId, seedTrace, boot) {
   const home = join(ctx.IT_ROOT, 'home')
   const permissions = join(home, 'weir', 'profiles', 'weir-it', 'delegate-children', `${childId}.json`)
   const originalReceipt = readFileSync(permissions)
+  const inheritance = join(home, 'weir', 'profiles', 'weir-it', 'capabilities', 'sessions', childId, 'inherited.json')
+  const original = readFileSync(inheritance)
+  const { revision, payload, receipts } = JSON.parse(original)
+  if (payload.parent.sessionId !== sessionId) throw new Error('wrong inherited child')
+  const bytes = path => existsSync(path) ? readFileSync(path).toString('base64') : null
   const parent = join(home, 'sessions')
   const childDirs = readdirSync(parent).map(entry => join(parent, entry, childId)).filter(existsSync)
   if (childDirs.length !== 1) throw new Error('expected exactly one persisted child directory')
   const ledger = join(WS, '.weir', 'worktrees', 'lanes.json')
-  // RC1 appends a single empty session/end-seed on first restore, even when
-  // creation is refused. Keep every other byte, including inherited markers.
-  const childHistory = () => Object.fromEntries(readdirSync(childDirs[0]).filter(f => /^session\.v\d+\.jsonl(?:\.zstd)?$/.test(f)).map(f => {
+  // Compare every generation and every frame, including native end-seed.
+  const childHistory = () => Object.fromEntries(readdirSync(childDirs[0]).sort().filter(f => /^session\.v\d+\.jsonl(?:\.zstd)?$/.test(f)).map(f => {
     const bytes = readFileSync(join(childDirs[0], f))
-    const lines = (f.endsWith('.zstd') ? zstdDecompressSync(bytes) : bytes).toString('utf8').trimEnd().split('\n')
-    const last = JSON.parse(lines.at(-1))
-    if (last.type === 'session/end-seed' && Object.keys(last.data).length === 0) lines.pop()
-    return [f.replace(/\.zstd$/, ''), lines]
+    return [f, bytes.toString('base64')]
   }))
   const laneState = () => JSON.parse(readFileSync(ledger, 'utf8')).lanes.find(lane => lane.id === LANE)
   const gitHead = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: LANE_PATH, encoding: 'utf8' }).trim()
@@ -161,7 +175,7 @@ async function exerciseRefusals(ctx, sessionId, seedTrace, boot) {
   const receipt = JSON.parse(originalReceipt)
   const rows = []
   try {
-    for (const kind of REFUSAL_CASES) {
+    for (const kind of [...REFUSAL_CASES, ...INHERITANCE_CASES, 'blocked-message']) {
       // Check the exact deletion target is this test's child receipt.
       if (receipt.childId !== childId || receipt.parentId !== sessionId || !existsSync(permissions)) throw new Error('unexpected child receipt target')
       if (kind === 'legacy') writeFileSync(permissions, JSON.stringify(spawn.data))
@@ -170,12 +184,20 @@ async function exerciseRefusals(ctx, sessionId, seedTrace, boot) {
         ...receipt, readOnly: true, toolFilter: { allow: ['read'] }, worktree: { ...receipt.worktree, readOnly: true },
       }))
       else if (kind === 'no-lane-contradiction') writeFileSync(permissions, JSON.stringify({ ...receipt, worktree: null }))
-      else rmSync(permissions)
+      else if (kind === 'unreadable-inherited') writeFileSync(inheritance, '{')
+      else if (kind === 'other-parent-inherited') writeFileSync(inheritance, JSON.stringify(encodeRecord(revision,
+        { ...payload, parent: { ...payload.parent, sessionId: 'another-parent' } }, receipts)))
+      else if (kind === 'missing-inherited') {
+        if (bytes(inheritance) !== original.toString('base64')) throw new Error('unexpected inheritance target')
+        rmSync(inheritance)
+      }
+      else if (kind !== 'blocked-message') rmSync(permissions)
       const audit = kind === 'aged-out'
         ? `${JSON.stringify(spawn)}\n${JSON.stringify({ padding: 'x'.repeat(256 * 1024) })}\n${remaining}\n`
         : originalAudit
       writeFileSync(auditFile, audit)
       const history = childHistory()
+      const before = [bytes(permissions), bytes(inheritance)]
       const binding = laneState()
       const head = gitHead()
       const hadDraftCommit = gitSubject() === 'lane draft'
@@ -187,20 +209,38 @@ async function exerciseRefusals(ctx, sessionId, seedTrace, boot) {
       const attempts = readJsonl(trace)
       rows.push({
         kind,
+        originalProof: before[0] === bytes(permissions) && before[1] === bytes(inheritance),
         refused: result.code === 0 && result.stdout.includes(refusalReport) && attempts.some(r => r.resumeRefusalSeen),
-        noChildWork: attempts.length > 0 && !attempts.some(r => r.resumeContextSeen || r.childSawLaneContract),
+        noChildWork: attempts.length > 0 && !attempts.some(r => r.resumeContextSeen || r.childSawLaneContract || r.session === childId && ['agent-created', 'inbox-inserted'].includes(r.kind)),
         historyPreserved: Object.keys(history).length > 0 && JSON.stringify(history) === JSON.stringify(childHistory()),
         lanePreserved: hadDraftCommit && binding?.state === 'working' && binding?.boundChild === childId && JSON.stringify(binding) === JSON.stringify(laneState()) && head === gitHead(),
         noHostCheck: !readJsonl(auditFile).some(r => r.type === 'weir/worktree/checked' && r.data?.lane === LANE),
-        blockedFactPreserved: readJsonl(auditFile).filter(r => r.data?.childId === childId && r.type.startsWith('weir/supervision/')).at(-1)?.data?.status === 'blocked',
+        blockedFactPreserved: readJsonl(auditFile).filter(r => r.data?.childId === childId && r.type.startsWith('weir/supervision/')).at(-1)?.data?.report === BLOCKED_MARKER,
       })
-      writeFileSync(permissions, originalReceipt)
+      writeFileSync(permissions, originalReceipt, { mode: 0o600 })
+      writeFileSync(inheritance, original, { mode: 0o600 })
+      if (!Object.values(rows.at(-1)).every(Boolean)) throw new Error(`Cold refusal: ${JSON.stringify(rows.at(-1))}`)
     }
   } finally {
-    writeFileSync(permissions, originalReceipt)
+    writeFileSync(permissions, originalReceipt, { mode: 0o600 })
+    writeFileSync(inheritance, original, { mode: 0o600 })
     writeFileSync(auditFile, originalAudit)
   }
   appendFileSync(seedTrace, JSON.stringify({ kind: REFUSAL_EVIDENCE, rows }) + '\n')
+}
+// Live traces only: historical controls predate the native subagent fixture.
+function nativeChild(records, profile, expectedCalls) {
+  const calls = records.flatMap(r => r.emittedNames ?? []).filter(name => name === 'subagent')
+  const children = records.filter(r => r.kind === 'agent-created' && r.origin === 'subagent')
+  const childId = children[0]?.session
+  if (calls.length !== expectedCalls || children.length !== 1 || children[0].depth !== 1 || !childId) {
+    throw new Error(`Expected ${expectedCalls} subagent calls and one native child; got ${calls.length} calls and ${JSON.stringify(children)}`)
+  }
+  if (existsSync(join(profile, 'delegate-children', `${childId}.json`)) ||
+      existsSync(join(profile, 'capabilities', 'sessions', childId, 'inherited.json'))) {
+    throw new Error(`Unexpected Weir receipt or inheritance for native child ${childId}`)
+  }
+  return childId
 }
 async function exerciseControls(ctx, seedTrace, boot, setPatch) {
   const rows = []
@@ -211,18 +251,24 @@ async function exerciseControls(ctx, seedTrace, boot, setPatch) {
     const start = await boot(startTrace, ['--json', 'cold-control-parent'], opts)
     const session = parseJsonlLines(start.stdout).find(row => row.type === 'session')?.sessionId
     if (start.code !== 0 || !session) { rows.push({ control, code: start.code }); continue }
+    const started = readJsonl(startTrace)
+    const profile = join(ctx.IT_ROOT, 'home', 'weir', 'profiles', 'weir-it')
+    const nativeId = control === 'foreign' ? nativeChild(started, profile, 1) : null
     if (control === 'shell-disabled') setPatch([{ id: 'weir-it-settings', config: { robashEnabled: false } }])
-    else if (control === 'foreign') {
-      const record = readJsonl(join(WS, '.weir', 'audit.jsonl')).find(r => r.type === 'weir/delegate/spawn' && r.session === session)
-      const receipt = join(ctx.IT_ROOT, 'home', 'weir', 'profiles', 'weir-it', 'delegate-children', `${record?.data?.childId}.json`)
-      if (!existsSync(receipt) || JSON.parse(readFileSync(receipt, 'utf8')).parentId !== session) throw new Error('unexpected foreign receipt target')
-      rmSync(receipt)
-    }
     try {
       const resumed = await boot(resumeTrace, ['--session-id', session, 'cold-control-parent-resume'], opts)
-      const child = records => records.filter(r => r.controlChildSeen && r.tools?.length)
-      const initial = child(readJsonl(startTrace))
-      const after = child(readJsonl(resumeTrace))
+      const restarted = readJsonl(resumeTrace)
+      if (nativeId) {
+        const delivered = restarted.findIndex(r => r.session === nativeId && r.type === 'user/message' &&
+          r.source === 'agent-message' && r.text?.includes('COLD_CONTROL_FOLLOWUP'))
+        if (nativeChild(restarted, profile, 0) !== nativeId || delivered < 0 ||
+            !restarted.slice(delivered + 1).some(r => r.sessionId === nativeId && r.emittedNames?.includes('read'))) {
+          throw new Error(`Expected original native child ${nativeId} to receive the follow-up and read`)
+        }
+      }
+      const child = records => records.filter(r => r.controlChildSeen && r.tools?.length && (!nativeId || r.sessionId === nativeId))
+      const initial = child(started)
+      const after = child(restarted)
       rows.push({ control, resumed: resumed.code === 0 && resumed.stdout.includes(CONTROL_RESULT),
         initialShell: initial.some(r => r.tools.includes(SHELL)),
         resumedShell: after.some(r => r.tools.includes(SHELL)),
@@ -248,6 +294,11 @@ async function run(ctx) {
     await exerciseRefusals(ctx, sessionId, trace, boot)
     const p2 = await boot(trace2, ['--session-id', sessionId, resumePrompt])
     if (p2.code === 0) await exerciseControls(ctx, trace, boot, setPatch)
+    if (p2.code === 0 && process.env.WEIR_IT_LANE_NUDGE) {
+      const calls = readJsonl(trace).filter(row => row.kind === 'inbox-inserted' && row.text?.includes('You ended without the required status report'))
+      const report = readJsonl(join(WS, '.weir', 'audit.jsonl')).find(r => r.data?.report === BLOCKED_MARKER)
+      if (calls.length !== 1 || calls[0].session !== report?.data?.childId) throw new Error('Missing or repeated automatic nudge')
+    }
     return { scenario: id, trace, trace2, sessionId, ...p2 }
   } finally { writeFileSync(patch, originalPatch) }
 }

@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createLifecycleFeedRegistry, lifecycleFeedRegistry } from '../src/capabilities/lifecycle-feed.js'
 import { createLifecycleSnapshots, INHERITED_ORIGIN } from '../src/capabilities/lifecycle-snapshot.js'
-import { preloadLifecycleSnapshots } from '../src/capabilities/lifecycle-preload.js'
 import { createMcpGate } from '../src/capabilities/mcp-gate.js'
+import { createMcpFacade } from '../src/capabilities/mcp-facade.js'
 import { createMcpManager } from '../src/capabilities/mcp-manager.js'
 import { createMcpRuntime } from '../src/capabilities/mcp-runtime.js'
 import { openCapabilityStore } from '../src/capabilities/store/store.js'
@@ -117,7 +117,7 @@ test('manager arrival and accessor recovery are observed on every adjudication',
   } finally { release() }
 })
 
-test('bare manager denies by default and a late selection feed admits only while owned', async () => {
+function bareManager(registry = { read: async () => ({ kind: 'absent', revision: 0 }) }, agents = new Map()) {
   const runtime = createMcpRuntime()
   const token = runtime.begin('docs', { generation: 1, incarnation: 'inc-docs', operationId: 'op-docs' })
   runtime.finish(token, 'mounted', { generation: 1, incarnation: 'inc-docs' })
@@ -130,17 +130,179 @@ test('bare manager denies by default and a late selection feed admits only while
   }
   const dispose = createMcpManager({
     runtime,
-    registry: { read: async () => ({ kind: 'absent', revision: 0 }) },
+    registry,
     store: { read: async () => ({ kind: 'absent', revision: 0 }) },
     mount: {
       mounted: new Map([['docs', { generation: 1, state: 'mounted' }]]),
       sweepResidue: async () => [],
     },
-    agents: { list: () => [], get: () => null },
+    agents: { list: () => [...agents.values()], get: id => agents.get(id) ?? null },
     listRows: () => [],
     listEntryIds: () => [],
   })(ctx, {})
-  const face = services.get('weirMcpManager')
+  return { face: services.get('weirMcpManager'), dispose }
+}
+
+async function mountedSession(agents) {
+  const root = mkdtempSync(join(tmpdir(), 'weir-feed-session-'))
+  const id = 'same-session'
+  const store = openCapabilityStore({ root, platform: 'darwin' })
+  await store.commit({ kind: 'selection', sessionId: id }, 0, () => ({
+    skills: [], mcpServers: ['docs'], mcpIncarnations: { docs: 'inc-docs' },
+  }))
+  const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
+  const inventory = { kind: 'ok', revision: 1, enabled: ['docs'], servers: {
+    docs: { identity: 'docs', generation: 1, incarnation: 'inc-docs' },
+  } }
+  const registry = { read: async () => inventory }
+  const { face, dispose } = bareManager(registry, agents)
+  const release = lifecycleFeedRegistry.register({ lifecycle, manager: () => face })
+  return { root, id, face, registry, inventory, lifecycle, release, dispose }
+}
+
+test('Classic manager refuses a retired agent even across a registry read and same-ID replacement', async () => {
+  const { id, face, registry, inventory, lifecycle, release, dispose } = await mountedSession()
+  const old = { session: { id } }
+  const current = { session: { id } }
+  const access = async agent => ({
+    visible: face.gate.enabledFor(agent, 'docs'),
+    admitted: await face.gate.admit(agent, 'docs', 1),
+    permitted: (await face.gate.permit(agent, 'docs', 1)) !== null,
+  })
+  const denied = { visible: false, admitted: false, permitted: false }
+  const allowed = { visible: true, admitted: true, permitted: true }
+  try {
+    lifecycle.agentCreated({ agent: old })
+    expect(await access(old)).toEqual(denied)
+    await lifecycle.ready(id)
+    expect(await access(old)).toEqual(allowed)
+    const read = Promise.withResolvers()
+    registry.read = () => read.promise
+    const pending = face.gate.permit(old, 'docs', 1)
+    lifecycle.forget(old)
+    lifecycle.agentCreated({ agent: current })
+    await lifecycle.ready(id)
+    read.resolve(inventory)
+    expect({ old: await access(old), pending: await pending }).toEqual({ old: denied, pending: null })
+    expect(await access(current)).toEqual(allowed)
+    dispose()
+    expect(await access(current)).toEqual(denied)
+  } finally {
+    release()
+    dispose()
+    lifecycle.close()
+  }
+})
+
+async function checkFeedReplacement(sameAgent) {
+  const agents = new Map()
+  const { root, id, face, registry, inventory, lifecycle, release, dispose } = await mountedSession(agents)
+  const { gate } = face
+  const old = { session: { id } }
+  const current = sameAgent ? old : { session: { id } }
+  const replacement = createLifecycleSnapshots({ root, platform: 'darwin' })
+  let detach
+  try {
+    agents.set(id, old)
+    lifecycle.agentCreated({ agent: old })
+    await lifecycle.ready(id)
+    const held = await gate.permit(old, 'docs', 1)
+    expect(gate.assertPermit(held)).toBe(true)
+    const read = Promise.withResolvers()
+    registry.read = () => read.promise
+    const admitted = gate.admit(old, 'docs', 1)
+    const pending = gate.permit(old, 'docs', 1)
+    release()
+    agents.set(id, current)
+    replacement.agentCreated({ agent: current })
+    await replacement.ready(id)
+    detach = lifecycleFeedRegistry.register({ lifecycle: replacement, manager: () => face })
+    read.resolve(inventory)
+    expect(replacement.snapshotFor(id).mcpServers).toEqual(['docs'])
+    expect(gate.enabledFor(current, 'docs')).toBe(true)
+    expect(await gate.admit(current, 'docs', 1)).toBe(true)
+    expect(gate.assertPermit(await gate.permit(current, 'docs', 1))).toBe(true)
+    expect({ held: gate.assertPermit(held), admitted: await admitted, pending: await pending })
+      .toEqual({ held: false, admitted: false, pending: null })
+    if (!sameAgent) {
+      const fresh = await gate.permit(old, 'docs', 1)
+      expect({ visible: gate.enabledFor(old, 'docs'), admitted: await gate.admit(old, 'docs', 1), fresh, valid: gate.assertPermit(fresh) })
+        .toEqual({ visible: false, admitted: false, fresh: null, valid: false })
+    }
+  } finally {
+    detach?.()
+    release()
+    dispose()
+    lifecycle.close()
+    replacement.close()
+  }
+}
+
+test('Classic feed replacement cannot lend the new same-ID owner selection to the old caller', () => checkFeedReplacement(false))
+
+test('Classic admission cannot cross a feed replacement even for the same agent', () => checkFeedReplacement(true))
+
+test('Classic permits require the issuing lifecycle and live caller at tool and resource handoff', async () => {
+  const { root, id, face, lifecycle, release, dispose } = await mountedSession()
+  const { gate } = face
+  const replacement = createLifecycleSnapshots({ root, platform: 'darwin' })
+  let detach
+  const calls = { execute: 0, request: 0 }
+  let tool, resource, retire = false
+  const facade = createMcpFacade({
+    identity: 'docs', generation: 1, drain: gate.drain, assertPermit: gate.assertPermit,
+    host: {
+      tools: { register(value) { tool = value } },
+      mcpResources: { register(_, value) { resource = value } },
+    },
+    async admit(agent) {
+      const permit = await gate.permit(agent, 'docs', 1)
+      expect(gate.assertPermit(permit)).toBe(true)
+      if (retire) queueMicrotask(() => lifecycle.forget(agent))
+      return permit
+    },
+  })
+  facade.tools.register({ name: 'lookup', execute() { calls.execute++; return 'ok' } })
+  facade.mcpResources.register('docs', { request() { calls.request++; return 'ok' } })
+  const handoff = async invoke => {
+    const agent = { session: { id } }
+    lifecycle.agentCreated({ agent })
+    await lifecycle.ready(id)
+    return invoke({}, { agent }).catch(error => error.code)
+  }
+  try {
+    expect(await handoff(tool.execute)).toBe('ok')
+    expect(await handoff(resource.request)).toBe('ok')
+    expect(calls).toEqual({ execute: 1, request: 1 })
+    retire = true
+    const execute = await handoff(tool.execute)
+    const request = await handoff(resource.request)
+    const agent = { session: { id } }
+    lifecycle.agentCreated({ agent })
+    await lifecycle.ready(id)
+    const permit = await gate.permit(agent, 'docs', 1)
+    expect(gate.assertPermit(permit)).toBe(true)
+    const copied = gate.assertPermit({ ...permit })
+    release()
+    const released = gate.assertPermit(permit)
+    await replacement.prepare(id)
+    detach = lifecycleFeedRegistry.register({ lifecycle: replacement, manager: () => face })
+    expect(gate.enabledFor(agent, 'docs')).toBe(true)
+    expect({ execute, request, calls, copied, released, remounted: gate.assertPermit(permit) }).toEqual({
+      execute: 'mcp-admission-refused', request: 'mcp-admission-refused', calls: { execute: 1, request: 1 },
+      copied: false, released: false, remounted: false,
+    })
+  } finally {
+    detach?.()
+    release()
+    dispose()
+    lifecycle.close()
+    replacement.close()
+  }
+})
+
+test('bare manager denies by default and a late selection feed admits only while owned', async () => {
+  const { face, dispose } = bareManager()
   const agent = { session: { id: 'bare-session' } }
   let release = null
   try {
@@ -209,11 +371,9 @@ test('owning lifecycle keeps accepted-before-inherited preload and inherited-onl
   const gateB = gateFor(managerB)
   const agent = { session: { id: sessionId } }
   try {
-    // A uses the real async preload seam; B deliberately remains cold and must
-    // restore its inherited unit through snapshotFor on the first gate read.
-    expect((await preloadLifecycleSnapshots({ lifecycle: lifecycleA, store: storeA })).loaded).toBe(1)
-    expect(lifecycleB.peek(sessionId)).toBeNull()
-
+    await lifecycleA.prepare(sessionId)
+    expect(await gateB.admit(agent, 'inherited-b', 1)).toBe(false)
+    await lifecycleB.prepare(sessionId)
     expect(await gateA.admit(agent, 'accepted-a', 1)).toBe(true)
     expect(await gateA.admit(agent, 'inherited-a', 1)).toBe(false)
     expect(await gateB.admit(agent, 'inherited-b', 1)).toBe(true)

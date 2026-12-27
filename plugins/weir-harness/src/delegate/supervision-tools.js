@@ -54,7 +54,7 @@ export function createResumeTool({ coordinatorFor }) {
       const coordinator = await coordinatorFor(exec.agent)
       if (exec.signal?.aborted || coordinator.snapshot?.().meta?.unavailable) throw new Error('Supervision recovery unavailable or cancelled; no action taken.')
       try {
-        return await coordinator.resume(args.agent, args.context, ...exec.toolStep ? [exec.toolStep] : [])
+        return await coordinator.resume(args.agent, args.context, exec.toolStep, exec.signal)
       } catch (error) {
         throw withUntrackedHint(error, coordinator)
       }

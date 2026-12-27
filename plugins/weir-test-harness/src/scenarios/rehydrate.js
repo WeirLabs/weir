@@ -71,15 +71,16 @@ function decide(options, obs) {
     if (verdict.state === 'wait') return verdict.chunks
     return textChunks('unhandled rehydrate tool turn')
   }
+  // Native control runs before the first Weir mount, in the same directory.
+  if (!history.includes('catalog-observer') && !history.includes(`Supervised group "${settled}"`)) {
+    return toolCallChunks('subagent', { name: 'catalog-observer', description: 'Catalog only observer', prompt: 'REHYDRATE_CATALOG' })
+  }
   if (history.includes(prompt) && !history.includes(`Supervised group "${settled}"`)) {
     return toolCallChunks('delegate', { group: settled, tasks: [{ category: 'quick', prompt: 'REHYDRATE_PRIOR' }] })
   }
   if (!history.includes(signal(settled))) {
     const verdict = waitForMarker(history, signal(settled))
     return verdict.state === 'wait' ? verdict.chunks : textChunks('prior wave did not settle')
-  }
-  if (!history.includes('catalog-observer') && !history.includes(`Supervised group "${active}"`)) {
-    return toolCallChunks('subagent', { name: 'catalog-observer', description: 'Catalog only observer', prompt: 'REHYDRATE_CATALOG' })
   }
   if (history.includes(prompt)) {
     return toolCallChunks('delegate', {
@@ -115,14 +116,15 @@ function observe(obs) {
 async function run(ctx) {
   const trace1 = join(ctx.IT_ROOT, 'trace-rehydrate.jsonl')
   const trace2 = join(ctx.IT_ROOT, 'trace-rehydrate-phase2.jsonl')
-  const p1 = await ctx.spawnHeadless(['weir-it', '--json', prompt], ctx.scenarioEnv(id, trace1))
+  const env = trace => ctx.scenarioEnv(id, trace, { WEIR_IT_COLD_RESUME_PRESET: 'weir' })
+  const p1 = await ctx.spawnHeadless(['weir-it', '--json', prompt], env(trace1))
   const sessionLine = parseJsonlLines(p1.stdout).find((entry) => entry?.type === 'session')
   const sessionId = sessionLine?.sessionId
   if (!sessionId) {
     return { scenario: id, trace: trace1, trace2, sessionId: null, code: p1.code, stdout: p1.stdout, stderr: p1.stderr, phase1: p1, phase2: null }
   }
   const phase1 = supervisionRecords(join(ctx.IT_ROOT, 'ws'), sessionId)
-  const p2 = await ctx.spawnHeadless(['weir-it', '--session-id', sessionId, 'rehydrate-resume-probe'], ctx.scenarioEnv(id, trace2))
+  const p2 = await ctx.spawnHeadless(['weir-it', '--session-id', sessionId, 'rehydrate-resume-probe'], env(trace2))
   appendFileSync(trace1, JSON.stringify({ kind: 'rehydrate-audit-cut', records: phase1 }) + '\n')
   return { scenario: id, trace: trace1, trace2, sessionId, code: p2.code, stdout: p2.stdout, stderr: p2.stderr, phase1: p1, phase2: p2 }
 }

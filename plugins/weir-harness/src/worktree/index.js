@@ -251,7 +251,19 @@ const apply = (ctx, config = {}) => {
     guardSpecOf: (session, ...args) => run(session, null, () => service.guardSpecOf(session, ...args)),
     writerBindingOf: (session, id) => run(session, null, () => service.writerBindingOf(session, id)),
     childSettled: (id, session, options) => run(session, null, () => service.childSettled(id, session, options)),
-    claimChildBinding: (session, ...args) => run(session, null, () => service.claimChildBinding(session, ...args)),
+    claimChildBinding(session, guard, childId, ownerId, { parent, signal, isCurrent } = {}) {
+      // Keep the originating attempt in the transaction context through the
+      // helper's final publish handshake, not just either side of the await.
+      const agents = ctx.get('agents'), owner = parent?.session, cwd = owner?.header?.cwd
+      return run(session, signal, () => service.claimChildBinding(session, guard, childId, ownerId), () => {
+        try {
+          return !!ownerId && parent?.id === ownerId && owner?.id === ownerId && parent.session === owner &&
+            owner.header?.cwd === cwd && !retired.has(owner) && identity(ctx.get('agents')) === identity(agents) &&
+            agents.get(ownerId) === parent && identity(ctx.get('weirSettings')) === identity(settings) &&
+            settingsNow().enabled && isCurrent() === true
+        } catch { return false }
+      })
+    },
     recoverChildBinding: (id, session, ...args) => run(session, null, () => service.recoverChildBinding(id, session, ...args)),
     resolveArgPath: service.resolveArgPath,
     handoffEvidence: (session, signal) => run(session, signal, () => service.handoffEvidence(session, signal)),

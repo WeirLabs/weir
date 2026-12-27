@@ -237,6 +237,7 @@ export function createMcpInstallTool(dependencies) {
       let mutationStarted = false
       try {
         const activeMode = dependencies.isConnectorsMode?.() === true
+        exec.signal?.throwIfAborted()
         const operations = dependencies.operationsFor(session)
         let parsed
         try {
@@ -273,8 +274,11 @@ export function createMcpInstallTool(dependencies) {
           return failure('unsupported', 'ownership-unavailable', 'Exact MCP mutation ownership cannot be verified; installation was not attempted.')
         }
 
-        const ownership = await dependencies.captureOwnership(session.id)
+        exec.signal?.throwIfAborted()
+        const ownership = await dependencies.captureOwnership(session.id, exec.signal)
+        exec.signal?.throwIfAborted()
         const execution = activeMode ? null : await dependencies.describeExecution?.(normalized.entry) ?? null
+        exec.signal?.throwIfAborted()
         const entry = structuredClone(normalized.entry)
         if (activeMode && normalized.toolLoading !== undefined) entry.toolLoading = normalized.toolLoading
         const stored = {
@@ -302,7 +306,9 @@ export function createMcpInstallTool(dependencies) {
         if (dependencies.isLiveRoot?.(agent) !== true) return confirmationFailure({ code: 'CALLER_NOT_LIVE' })
         assertMcpInstallStoredPlan(retained)
         const approved = structuredClone(retained.entry)
-        const currentOwner = await dependencies.captureOwnership(session.id)
+        exec.signal?.throwIfAborted()
+        const currentOwner = await dependencies.captureOwnership(session.id, exec.signal)
+        exec.signal?.throwIfAborted()
         if (!dependencies.sameOwnership(ownership, currentOwner) || activeMode !== (dependencies.isConnectorsMode?.() === true)) {
           return failure('owner-changed', 'owner-changed', 'MCP mutation ownership changed while confirmation was open; no probe or write occurred.', {
             next: { action: 'preview-again' },
@@ -323,12 +329,14 @@ export function createMcpInstallTool(dependencies) {
         }
 
         if (activeMode !== (dependencies.isConnectorsMode?.() === true)) return failure('owner-changed', 'owner-changed', 'MCP mode changed; preview again.')
+        exec.signal?.throwIfAborted()
         mutationStarted = true
         const outcome = await dependencies.mutate(session.id, {
           action: 'installFromAgent', expectedMode: retained.mcpMode, identity, config: approved, refsOnly: true, surface: 'refs', targetFingerprint: null,
-        })
+        }, exec.signal, ownership)
         return sanitizeMcpPayload(outcome)
       } catch (cause) {
+        if (!mutationStarted && exec.signal?.aborted) return failure('cancelled', 'cancelled', 'MCP installation was cancelled before execution.')
         const code = cause?.code ?? (mutationStarted ? 'indeterminate' : 'validation-failed')
         if (code === 'CALLER_NOT_LIVE' || code === 'NO_PROVIDER' || code === 'DELEGATED_CALLER') return confirmationFailure(cause)
         if (code === 'owner-changed') return failure('owner-changed', code, 'MCP mutation ownership changed; inspect actual state before retrying.', { next: { action: 'inspect-actual-state' } })

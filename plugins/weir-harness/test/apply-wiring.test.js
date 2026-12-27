@@ -411,3 +411,152 @@ test('disposed agents and unmounted selection rows cannot inject into a late req
   assert.deepEqual(messages, [])
   assert.equal((await store.read(notice)).revision, 1)
 })
+
+test('ordinary root step delivers removals before slow discovery finishes; next catalog recovers', { skip }, async t => {
+  const home = mkdtempSync(join(tmpdir(), 'weir-step-'))
+  const profileContext = { home, name: 'it' }
+  const store = openCapabilityStore({ profileContext, liveness: createStubLiveness() })
+  const notice = { kind: 'notice', sessionId: SESSION }
+  assert.equal((await store.commit(notice, 0, () => ({ added: [], removed: ['alpha'] }))).status, 'committed')
+  const events = new Map(), disposers = [], messages = []
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers()
+  let provider
+  const ctx = {
+    skills: { registerProvider(create) { provider = create({ invalidate() {} }) } },
+    on(key, fn) { events.set(key, [...events.get(key) ?? [], fn]) },
+    effect(fn) { disposers.push(fn()) }, emit() {},
+    get(key) { if (key === 'profileContext') return profileContext },
+  }
+  t.after(() => { resume.resolve(); for (const dispose of disposers.reverse()) dispose?.() })
+  createSkillSelectionPlugin({
+    inventory: async () => {
+      entered.resolve()
+      await resume.promise
+      return { complete: true, candidates: [candidateOf(beta)] }
+    },
+    office: async () => ({ complete: true, candidates: [] }),
+  })(ctx, { baselineScopes: ['project'] })
+  const agent = { id: SESSION, session: { id: SESSION, header: { cwd: home } } }
+  for (const fn of events.get('agent/created')) assert.equal(fn({ agent }), undefined)
+  await entered.promise
+  const request = () => events.get('agent/pre-step')[0]({ agent, messages }, () => provider.list({ scope: agent, cwd: home }))
+  const start = performance.now()
+  const guard = setTimeout(resume.resolve, 1500)
+  t.after(() => clearTimeout(guard))
+  const first = await request()
+  assert.ok(performance.now() - start < 650, 'ordinary step waited for discovery')
+  assert.equal(first.complete, false)
+  assert.deepEqual(first.candidates.filter(row => row.selected), [])
+  assert.match(messages[0].content[0].text, /Removed: alpha/)
+  resume.resolve()
+  assert.deepEqual((await request()).candidates.filter(row => row.selected).map(row => row.identity), [beta])
+  assert.equal(messages.length, 1)
+})
+for (const reason of ['dispose', 'replace', 'cancel', 'unmount', 'session-swap', 'registry-swap', 'engine-cancel', 'controller-abort']) {
+  test(`mounted Apply loses its authority during inventory: ${reason}`, { skip }, async () => {
+    const home = mkdtempSync(join(tmpdir(), 'weir-apply-owner-'))
+    const events = new Map(), agents = new Map(), disposers = []
+    const entered = Promise.withResolvers(), resume = Promise.withResolvers()
+    let command, pause = 0
+    const ctx = {
+      skills: { registerProvider(create) { create({ invalidate() {} }) } },
+      on(key, fn) { events.set(key, [...events.get(key) ?? [], fn]) },
+      effect(fn) { disposers.push(fn()) }, emit() {},
+      get(key) { return { agents, profileContext: { home, name: 'it' }, commands: { register(value) { command = value } } }[key] },
+    }
+    const emit = (key, agent) => { for (const fn of events.get(key)) assert.equal(fn({ agent }), undefined) }
+    const create = () => {
+      const agent = { id: SESSION, controller: new AbortController(), session: { id: SESSION, header: { cwd: home } } }
+      agents.set(SESSION, agent)
+      emit('agent/created', agent)
+      return agent
+    }
+    createSkillSelectionPlugin({
+      inventory: async () => {
+        if (--pause === 0) { entered.resolve(); await resume.promise }
+        return { complete: true, candidates: [candidateOf(beta)] }
+      },
+      office: async () => ({ complete: true, candidates: [] }),
+    })(ctx)
+    const face = skillSelectionFor(ctx), agent = create(), controller = new AbortController()
+    assert.equal((await face.lifecycle.ready(SESSION)).revision, 0)
+    const rawInput = 'apply ' + JSON.stringify({ requestId: 'owner', expectedRevision: 0, skills: ['beta'], mcpServers: [] })
+    pause = reason === 'engine-cancel' ? 2 : 1
+    const pending = command.handler({ agent, rawInput, signal: controller.signal })
+    await entered.promise
+    if (reason === 'dispose') { agents.delete(SESSION); emit('agent/disposed', agent) }
+    if (reason === 'replace') create()
+    if (reason === 'controller-abort') agent.controller.abort()
+    if (reason.endsWith('cancel')) controller.abort()
+    if (reason === 'unmount') for (const dispose of disposers.reverse()) dispose?.()
+    if (reason === 'session-swap') agent.session = { ...agent.session }
+    if (reason === 'registry-swap') agents.set(SESSION, { ...agent })
+    resume.resolve()
+    assert.equal(JSON.parse((await pending).text).status, 'rejected')
+    const store = openCapabilityStore({ profileContext: ctx.get('profileContext') })
+    assert.equal((await store.read({ kind: 'selection', sessionId: SESSION })).kind, 'absent')
+    if (reason !== 'unmount') {
+      const current = create()
+      assert.equal((await face.lifecycle.ready(SESSION)).revision, 0)
+      assert.equal(JSON.parse((await command.handler({ agent: current, rawInput })).text).status, 'applied')
+    }
+  })
+}
+
+for (const phase of ['before-handoff', 'after-commit', 'replace-after-commit']) {
+  test(`Apply guard at durable publication: ${phase}`, { skip }, async () => {
+    const store = openCapabilityStore({ root: mkdtempSync(join(tmpdir(), 'weir-guard-')), platform: 'darwin' })
+    let current = true, owns = true, published = 0, accepted = 0, notices = 0
+    const engine = createApplyEngine({
+      store: { ...store, async commit(...args) {
+        if (phase === 'before-handoff') current = false
+        const result = await store.commit(...args)
+        current = false
+        if (phase === 'replace-after-commit') owns = false
+        return result
+      } },
+      locateSession: () => ({ sessionId: SESSION }),
+      inventory: async () => ({ complete: true, candidates: [candidateOf(beta)] }),
+      provider: { acceptSelection() { accepted++; return { accepted: true } } },
+      publishSnapshot() { published++ }, onAccepted() { notices++ },
+    })
+    const result = await engine.apply(auth, { requestId: 'guard', expectedRevision: 0, selection: { skills: [beta], mcpServers: [] } },
+      { current: () => current, owns: () => owns })
+    const committed = phase !== 'before-handoff'
+    assert.equal(result.status, committed ? 'applied' : 'rejected')
+    assert.equal((await store.read({ kind: 'selection', sessionId: SESSION })).kind, committed ? 'ok' : 'absent')
+    assert.equal(notices, Number(committed))
+    assert.equal(published, Number(committed && owns))
+    assert.equal(accepted, Number(committed && owns))
+  })
+}
+
+test('cancellation after handoff is not proof of rollback; a queued stale edit cannot commit', async () => {
+  const entered = Promise.withResolvers(), resume = Promise.withResolvers()
+  let current = true, attempts = 0
+  const engine = createApplyEngine({
+    store: {
+      read: async () => ({ kind: 'absent' }),
+      async commit(_unit, _expected, _mutate, request) {
+        attempts++
+        request.check.handoff?.()
+        entered.resolve()
+        await resume.promise
+        request.check()
+        throw new Error('lost acknowledgement')
+      },
+    },
+    locateSession: () => ({ sessionId: SESSION }),
+    inventory: async () => ({ complete: true, candidates: [] }),
+    provider: { acceptSelection() { assert.fail('unexpected publication') } },
+  })
+  const edit = requestId => engine.apply(auth, { requestId, expectedRevision: 0, selection: { skills: [], mcpServers: [] } }, { current: () => current })
+  const first = edit('first')
+  await entered.promise
+  const next = edit('next')
+  current = false
+  resume.resolve()
+  const results = await Promise.all([first, next])
+  assert.deepEqual(results.map(r => r.status), ['indeterminate', 'rejected'])
+  assert.equal(attempts, 1)
+})
