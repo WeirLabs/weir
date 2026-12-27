@@ -8,7 +8,7 @@ import { apply as mountWorktree } from '../src/worktree/index.js'
 import { makeRepo, nodeGitRun, sh } from './helpers/worktree-fixtures.js'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { parentSelection } from './helpers/child-admission.js'
+import { parentSelection, childHistory } from './helpers/child-admission.js'
 import { flushAudit } from '../src/shared/audit.js'
 import { PassThrough } from 'node:stream'
 import { join } from 'node:path'
@@ -129,6 +129,7 @@ function mounted(t, options = {}) {
   const { handlers, on } = createHandlerRecorder()
   const surface = createSpawnSurface({ handlers, onChild: child => {
     child.agent.session.id = child.id
+    Object.assign(child.agent.session.header, { id: child.id, origin: 'subagent' })
     child.agent.status = 'running'
   }, ...options })
   const sent = [], registered = {}, services = {}, jobs = [], pending = [], listeners = new Set()
@@ -141,6 +142,7 @@ function mounted(t, options = {}) {
   const selection = parentSelection(services.profileContext)
   services.agentPresets = selection.agentPresets
   selection.register(parent)
+  on('agent/created', payload => selection.lifecycle.agentCreated(payload))
   t.after(selection.close)
   surface.agentsById.set(parent.id, parent)
   services.agents = { ...surface.agents, list: () => [...surface.agentsById.values()] }
@@ -159,7 +161,9 @@ function mounted(t, options = {}) {
     inject: ([key], install) => { if (services[key]) { const off = install(services); if (key === 'weirTaskExecution') withdraw = off; return off } },
     tools: { guard: fn => { guards.push(fn) }, register: tool => { registered[tool.name] = tool } },
     llm: { listProviders: () => [], listModels: async () => [] }, systemPrompt: { section() {}, variable() {}, context(def) { contexts.push(def) } },
-    subagents: { ...surface.subagents, listDescendants: async () => [], sendMessage: async (_, id, text) => sent.push({ id, text }) },
+    subagents: { ...surface.subagents,
+      listDescendants: async () => surface.continued.map(s => childHistory(parent, s.childId, s.label).row),
+      sendMessage: async (_, id, text) => sent.push({ id, text }) },
     skills: {}, emit() {} }
   const dispose = apply(ctx)
   t.after(dispose)
@@ -291,7 +295,10 @@ test('running mixed assignment yields on the next step; unrelated and unbound me
   assert.equal((await step(other))[0].messages.length, 0)
   for (const child of [first, other, ordinary]) end(h, child, 'completed')
   assert.equal(h.evidence.childStatusFor(parent, first.id), 'blocked')
-  assert.deepEqual(h.sent.map(entry => entry.id), [other.id, ordinary.id])
+  assert.deepEqual(h.sent, [])
+  for (const child of [first, other, ordinary]) h.handlers['subagent/end']({ id: child.id })
+  await t.waitFor(() => assert.equal(h.sent.length, 2))
+  assert.deepEqual(h.sent.map(entry => entry.id).sort(), [other.id, ordinary.id].sort())
   assert.deepEqual(h.facts().waiting, ['b'])
 })
 

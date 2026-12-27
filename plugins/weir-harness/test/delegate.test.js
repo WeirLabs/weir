@@ -1251,6 +1251,7 @@ describe('supervised groups (mount layer)', () => {
     const parents = new Map(), profileContext = profile(), settings = settingsService ?? liveSettings().service
     const selection = parentSelection(profileContext)
     const lanes = { writerBindingOf: async () => 'unbound' }
+    const services = { weirTaskExecution: {} }
     let catalogEntries = []
     let sequence = 0
     const ctx = {
@@ -1299,10 +1300,12 @@ describe('supervised groups (mount layer)', () => {
         if (name === 'profileContext') return profileContext
         if (name === 'agentPresets') return selection.agentPresets
         if (name === 'weirWorktreeLanes') return lanes
+        if (services[name]) return services[name]
         if (name === 'weirSettings') return settings
         return undefined
       },
       on: recorder.on,
+      reflect: { provide(key, value) { services[key] = value } },
       emit: (type, record) => emitted.push({ type, record }),
     }
     apply(ctx, config)

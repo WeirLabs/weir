@@ -127,6 +127,7 @@ export function createReleaseNotifier({ agents, parentOf, subagents, contact, lo
     // A subscriber with no live agent and no subagent channel is gone: the
     // one-shot subscription is consumed either way, so skip without a timer.
     if (!safeGet(agents, subscriberId) && !subagentsService()?.sendMessage) return
+    let recipient
     retry(attempt, async () => {
       let agent = safeGet(agents, subscriberId)
       let parentId
@@ -143,6 +144,7 @@ export function createReleaseNotifier({ agents, parentOf, subagents, contact, lo
       }
       const parent = typeof parentId === 'string' && parentId.length > 0 ? safeGet(agents, parentId) : undefined
       if (!parent) throw new Error(`subscriber "${subscriberId}" is between turns and its parent agent is unavailable`)
+      recipient = parent
       const attemptSignal = signal ?? new AbortController().signal
       return contact(parent, subscriberId, attemptSignal, () => {
         attemptSignal.throwIfAborted()
@@ -153,6 +155,11 @@ export function createReleaseNotifier({ agents, parentOf, subagents, contact, lo
         return channel.sendMessage(parent, subscriberId, [{ type: 'text', text: message.content[0].text }], { signal: attemptSignal })
       })
     }, (error) => {
+      if (error?.code === 'WEIR_CHILD_RESUME_REFUSED' && recipient && safeGet(agents, recipient.id) === recipient) {
+        try {
+          Promise.resolve(recipient.inject?.(userTextMessage(error.message, 'weir-supervision'))).catch(() => {})
+        } catch { /* No further retry. */ }
+      }
       logger?.warn?.(`blackboard: release notice delivery to "${subscriberId}" failed after ${MAX_DELIVERY_ATTEMPTS} attempts: ${error?.message ?? error}`)
     })
   }

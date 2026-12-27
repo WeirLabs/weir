@@ -114,7 +114,24 @@ const apply = (ctx, config = {}) => {
     }
     return result.value
   }
-  const timeline = createTimelineEvidence(ctx, execution, receiptFor, (...args) => composition.prepareResume(...args), captureAuthority)
+  function captureContactAuthority(parent) {
+    const current = captureAuthority(parent)
+    const identity = value => value?.[Symbol.for('cordis.original')] ?? value
+    const keys = ['weirWorktreeLanes', 'weirTaskExecution', 'weirSupervisionEvidence']
+    const preset = presetFor(ctx, parent)
+    const pinned = keys.map(key => identity(ctx.get(key)))
+    const retained = keys.map(key => identity(ctx.get('agentPresets').serviceFor(parent, key)))
+    // A host-mounted delegation group owns its services locally. A retained
+    // preset group must also resolve all three through the same parent.
+    const scoped = retained.some(Boolean)
+    return () => {
+      current()
+      if (presetFor(ctx, parent) !== preset || pinned[2] !== evidence || keys.some((key, i) => !pinned[i] ||
+          identity(ctx.get(key)) !== pinned[i] || scoped && pinned[i] !== retained[i] ||
+          identity(ctx.get('agentPresets').serviceFor(parent, key)) !== retained[i])) throw new Error('Child contact mount changed')
+    }
+  }
+  const timeline = createTimelineEvidence(ctx, execution, receiptFor, (...args) => composition.prepareResume(...args), captureContactAuthority)
   const mount = mountSupervision({
     contact,
     timeline,
@@ -136,7 +153,7 @@ const apply = (ctx, config = {}) => {
   const offScope = timeline.observe(mount)
   // Delivery companion in the existing delegation realm. The mount checks
   // the exact live parent, not just a reusable session id.
-  ctx.reflect?.provide?.('weirSupervisionEvidence', {
+  const evidence = {
     notifyChild(parent, id, signal, send) {
       const preset = presetFor(ctx, parent)
       if (preset && preset !== 'weir' && preset !== 'weir-creative') return send()
@@ -146,7 +163,8 @@ const apply = (ctx, config = {}) => {
     tasksFor: timeline.tasksFor,
     tasksUpdating: timeline.tasksUpdating,
     landRequested: timeline.landRequested,
-  })
+  }
+  ctx.reflect?.provide?.('weirSupervisionEvidence', evidence)
 
   // Standing delegation-target guidance: the tool's usage contract plus the
   // live list of ENABLED targets, so the model knows how to call `delegate`
@@ -214,11 +232,27 @@ const apply = (ctx, config = {}) => {
     readTasteSlice: (childId) => tasteBroker()?.loadChildSlice(childId),
   })
 
-  async function contact(parent, id, signal, send, options = {}) {
+  // Reject concurrent cold wakeups rather than queueing an old intent for a
+  // different incarnation. A live message never opens a creation window.
+  const waking = new Set()
+  async function contact(parent, id, signal, send, options) {
+    if (waking.has(id) || waking.size >= 32) throw new ChildResumeError(id, new Error('Child delivery pending'))
+    const cold = !ctx.get('agents').get(id)
+    if (cold) waking.add(id)
+    try { return await deliverContact(parent, id, signal, send, options) }
+    catch (error) {
+      if (options?.automatic && error instanceof ChildResumeError && !signal?.aborted && !closed && ctx.get('agents').get(parent.id) === parent) {
+        try { await parent.inject?.(userTextMessage(error.message, 'weir-supervision')) } catch { /* Preserve refusal. */ }
+      }
+      throw error
+    }
+    finally { if (cold) waking.delete(id) }
+  }
+  async function deliverContact(parent, id, signal, send, options = {}) {
     const lane = options.automatic ? 'supervised' : 'continuable'
     let prepared
     try {
-      const current = captureAuthority(parent)
+      const current = captureContactAuthority(parent)
       const original = ctx.get('agents').get(id)
       const preset = presetFor(ctx, parent)
       let receipt, delivering = false

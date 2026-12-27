@@ -94,8 +94,11 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
  * @param {Function} [deps.authorizeReplay]
  */
 export function createChildComposition({ ctx, audit, restrictableNames, onSpawn, readTasteSlice, robash, lanes, replayIO, checkOwner, presetOf, notifyRefusal, authorizeReplay, agents = CURATED_AGENTS, categories = DEFAULT_CATEGORIES, shellName = readOnlyShellName(process.platform), policy = { agents, categories, shellName } }) {
-  /** @type {Map<string, SpawnComposition & { session: any, check: Function, applied: boolean, error?: Error }>} */
+  /** @type {Map<string, SpawnComposition & { parent: any, session: any, check: Function, role: string, applied: boolean, error?: Error }>} */
   const pending = new Map()
+  // A registered agent may still be in an earlier creation listener. Bind
+  // later live contacts to the restrictions actually installed on this object.
+  const applied = new WeakMap()
   let disposed = false
   const retired = new WeakSet()
   const attachShell = (agent, lists) => attachReadOnlyBashGuard(agent, lists, () => !disposed && !retired.has(agent))
@@ -122,7 +125,7 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
       throw new Error('delegate: missing read-only shell guard')
     }
     const entry = {
-      session, check,
+      session, parent, check,
       childId: composition.childId,
       lane: composition.lane ?? 'one-shot',
       label: composition.label ?? '',
@@ -171,6 +174,7 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
       throw new Error('delegate: private child receipt not confirmed; delegate afresh')
     }
     entry.toolFilter = saved.value.toolFilter
+    entry.role = JSON.stringify(saved.value)
     pending.set(childId, entry)
     audit(entry.session, SPAWN_FACT_TYPE, fact)
     // Live consumers (the supervision catalog cross-check) see the same fact
@@ -300,6 +304,7 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
       if (attempt.spec) attachLaneGuard(agent, attempt.spec)
       apply(agent, { toolFilter, persona: withTasteSlice(receipt.persona, attempt.slice) })
       authorize()
+      applied.set(agent, { parent, session: agent.session, role: JSON.stringify(receipt) })
     } catch (error) {
       throw refused(agent.id, header.parentSession, error)
     }
@@ -339,6 +344,7 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
         entry.authorizeStart?.(agent)
         entry.check()
         entry.applied = true
+        applied.set(agent, { parent: entry.parent, session: agent.session, role: entry.role })
       } catch (error) {
         entry.error = compositionError(childId, error)
         throw entry.error
@@ -354,6 +360,13 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
   return {
     beginSpawn,
     async prepareResume(parent, receipt, signal, validate, options = {}) {
+      const live = ctx.get('agents').get(receipt.childId)
+      if (live) {
+        const original = applied.get(live)
+        if (original?.parent !== parent || original.session !== live.session || original.role !== JSON.stringify(receipt)) {
+          throw new ChildResumeError(receipt.childId, new Error('Live child role unverified'))
+        }
+      }
       return admission.prepareResume(parent, receipt, signal, validate, { ...options, async confirm() {
         const read = await replayIO.read(receipt.childId, parent.session.header.cwd, { signal })
         if (!read.ok || JSON.stringify(read.value) !== JSON.stringify(receipt)) throw new Error('Child receipt changed')

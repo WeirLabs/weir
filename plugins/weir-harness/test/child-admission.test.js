@@ -29,9 +29,11 @@ function mount(t) {
   })
   t.after(selection.close)
   const services = { profileContext, agents: surface.agents, agentPresets: selection.agentPresets,
+    weirTaskExecution: {},
     weirWorktreeLanes: { modeOf: () => false, writerBindingOf: async () => 'unbound' } }
   const ctx = {
     on, get: key => services[key],
+    reflect: { provide(key, value) { services[key] = value } },
     emit: (type, ...args) => { if (type === 'weir/delegate/spawn') facts.push(args) },
     llm: { listProviders: () => [] }, subagents: surface.subagents,
     logger: { warn() {} },
@@ -44,6 +46,135 @@ function mount(t) {
   return { ...surface, tools, agent, profileContext, cwd, execute, facts, controller, services, selection, dir: join(home, 'weir', 'profiles', 'test') }
 }
 
+async function messageFixture(t) {
+  const h = mount(t)
+  await h.execute({ mode: 'continuable', name: 'reader' })
+  const [{ childId: id, label }] = h.continued
+  const history = childHistory(h.agent, id, label)
+  h.services.sessionQuery = history.sessionQuery
+  h.subagents.listDescendants = history.subagents.listDescendants
+  h.subagents.resolveName = async (sender, ref) => sender === h.agent && ref === 'reader' ? id : undefined
+  const live = h.agentsById.get(id)
+  const message = send => h.handlers['tools/execute']({ agent: h.agent, name: 'send_message', arguments: { agent: 'reader' }, signal: h.controller.signal }, send)
+  function park() {
+    h.selection.lifecycle.forget(live)
+    h.agentsById.delete(id)
+    h.handlers['agent/disposed']({ agent: live })
+  }
+  return { ...h, id, message, park, history, live }
+}
+
+test('a live message must match the role that actually entered the creation window', async t => {
+  const h = await messageFixture(t)
+  const path = join(h.dir, 'delegate-children', `${h.id}.json`)
+  const inheritance = join(h.dir, 'capabilities', 'sessions', h.id, 'inherited.json')
+  const before = readFileSync(inheritance)
+  const receipt = JSON.parse(readFileSync(path))
+  h.selection.lifecycle.publish(h.agent.id, { revision: 2, skills: [], mcpServers: [] })
+  let sends = 0
+  await h.message(() => ++sends)
+  assert.equal(sends, 1)
+  assert.deepEqual(readFileSync(inheritance), before)
+  writeFileSync(path, JSON.stringify({ ...receipt, target: { kind: 'category', name: 'deep' } }))
+  await assert.rejects(h.message(() => ++sends), /Re-delegate/)
+  assert.equal(sends, 1)
+  assert.deepEqual(readFileSync(inheritance), before)
+})
+
+test('a retained service replacement during a live message cannot authorize delivery', async t => {
+  const h = await messageFixture(t)
+  const tasks = {}, mount = h.services.weirSupervisionEvidence
+  const service = h.services.agentPresets.serviceFor
+  h.services.agentPresets.serviceFor = (agent, key) => ({ weirTaskExecution: tasks,
+    weirSupervisionEvidence: mount, weirWorktreeLanes: h.services.weirWorktreeLanes })[key] ?? service(agent, key)
+  h.services.weirTaskExecution = tasks
+  h.services.weirSupervisionEvidence = mount
+  const sent = []
+  let changed = false
+  h.services.weirWorktreeLanes.writerBindingOf = async () => { changed = true; h.services.weirTaskExecution = {}; return 'unbound' }
+  await assert.rejects(h.message(() => sent.push('delivered')), /Re-delegate/)
+  assert.equal(changed, true)
+  assert.deepEqual(sent, [])
+})
+
+test('a new committed run during a cold check invalidates even the same address and files', async t => {
+  const h = await messageFixture(t)
+  h.park()
+  const observation = await h.history.sessionQuery.observeSession(h.id)
+  h.services.sessionQuery = { observeSession: async () => structuredView() }
+  function structuredView() { return { ...observation, events: structuredClone(observation.events) } }
+  h.services.weirWorktreeLanes.writerBindingOf = async () => {
+    observation.events.push({ seq: ++observation.cursor, type: 'turn/start', data: { turn: 2 } })
+    return 'unbound'
+  }
+  let sends = 0
+  await assert.rejects(h.message(() => ++sends), /Re-delegate/)
+  assert.equal(sends, 0)
+})
+
+test('concurrent sends cannot both start the same cold child', async t => {
+  const h = await messageFixture(t)
+  h.park()
+  const started = Promise.withResolvers(), finish = Promise.withResolvers()
+  let sends = 0
+  const first = h.message(() => { sends++; started.resolve(); return finish.promise })
+  await started.promise
+  try { await assert.rejects(h.message(() => ++sends), /Re-delegate/) }
+  finally { finish.resolve(); await first }
+  assert.equal(sends, 1)
+})
+
+for (const cut of ['duplicate', 'no-turn', 'late', 'retarget', 'cancel', 'wrong-parent', 'invalid-preset']) {
+  test(`send_message needs the same verified cold run, never just prepared records: ${cut}`, async t => {
+    const h = await messageFixture(t)
+    h.park()
+    const snapshot = await h.history.sessionQuery.observeSession(h.id)
+    const entered = Promise.withResolvers(), gate = Promise.withResolvers()
+    let releases = 0, sends = 0
+    h.services.sessionQuery = { async observeSession(id, options) {
+      assert.equal(id, h.id)
+      assert.equal(options.projectionMode, 'none')
+      entered.resolve()
+      if (cut === 'cancel' || cut === 'late') await gate.promise
+      return { ...snapshot, [Symbol.dispose]() { releases++ } }
+    } }
+    if (cut === 'duplicate') h.subagents.listDescendants = async () => [h.history.row, { kind: 'diagnostic', id: h.id }]
+    if (cut === 'wrong-parent') snapshot.header.parentSession = 'another-owner'
+    if (cut === 'invalid-preset') snapshot.header.agentPreset = 'weir-creative'
+    if (cut === 'no-turn') { snapshot.events.length = 1; snapshot.cursor = 0 }
+    if (cut === 'retarget') h.services.weirWorktreeLanes.writerBindingOf = async () => {
+      h.subagents.resolveName = async () => 'other-worker'
+      return 'unbound'
+    }
+    const delivery = h.message(() => ++sends)
+    if (cut === 'cancel') { await entered.promise; h.controller.abort() }
+    await assert.rejects(delivery, /Re-delegate/)
+    gate.resolve()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(sends, 0)
+    assert.equal(releases, cut === 'duplicate' ? 0 : cut === 'retarget' ? 2 : 1)
+  })
+}
+
+test('a supervised nudge denied before sending must tell the live parent how to re-delegate', async t => {
+  const h = mount(t)
+  const advice = [], sent = []
+  h.agent.inject = message => advice.push(message.content[0].text)
+  h.subagents.listDescendants = async () => h.continued.map(s => childHistory(h.agent, s.childId, s.label).row)
+  h.subagents.sendMessage = (...args) => sent.push(args)
+  const { members: [{ id }] } = await h.execute({ group: 'crew', name: 'alpha' })
+  const child = h.agentsById.get(id)
+  const path = join(h.dir, 'capabilities', 'sessions', id, 'inherited.json')
+  writeFileSync(path, '{')
+  h.handlers['session/event'](child.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  assert.deepEqual(sent, [])
+  h.handlers['subagent/end']({ id })
+  await t.waitFor(() => assert.equal(h.services.weirSupervisionEvidence.childStatusFor(h.agent, id), 'blocked'))
+  assert.equal(readFileSync(path, 'utf8'), '{')
+  assert.deepEqual(sent, [])
+  assert.equal(advice.length, 1)
+  assert.match(advice[0], /Re-delegate/)
+})
 test('delegate refuses an unwritable receipt before activation and publishes no spawn', async t => {
   const h = mount(t)
   mkdirSync(h.dir, { recursive: true })

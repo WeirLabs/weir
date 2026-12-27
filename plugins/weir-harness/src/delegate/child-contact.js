@@ -50,8 +50,7 @@ export async function verifyRun(ctx, parent, receipt, live, signal, purpose) {
     }
   }
   check(live)
-  if (!live) {
-    await read(signal, async cancelled => {
+  const observe = () => read(signal, async cancelled => {
       const lease = await ctx.get('sessionQuery').observeSession(id, { projectionMode: 'none', signal: cancelled })
       try {
         cancelled.throwIfAborted()
@@ -64,11 +63,13 @@ export async function verifyRun(ctx, parent, receipt, live, signal, purpose) {
             (descriptor.data.label ?? '') !== label || !turn?.reason?.kind || turn.laterInput ||
             receipt.lane === 'supervised' && (turn.terminal?.status === 'completed' ||
               purpose !== 'resume' && (turn.terminal || turn.reason.kind === 'aborted'))) throw new Error('Unverified child run')
+        return JSON.stringify([lease.header.createdAt, offset, lease.cursor, events.at(-1).time])
       } finally { lease[Symbol.dispose]() }
     })
-  }
+  const observed = live ? null : await observe()
   return { check, async confirm() {
     if (await directory() !== name) throw new Error('Child address changed')
+    if (!live && observed !== await observe()) throw new Error('Child history changed')
   } }
 }
 
