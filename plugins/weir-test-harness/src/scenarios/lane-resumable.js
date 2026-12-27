@@ -45,7 +45,9 @@ function decide(options, obs) {
     if (lastTool.includes('is unavailable')) return textChunks('control delivery refused')
     if (control === 'foreign') {
       if (!history.includes('control')) return textChunks('unexpected control')
-      if (!history.includes('foreign worker') && !history.includes('COLD_CONTROL_PARKED')) {
+      const dispatched = (options.messages ?? []).some(message => message.role === 'assistant' &&
+        message.content?.some?.(block => block.type === 'tool-call' && block.name === 'subagent'))
+      if (!dispatched) {
         return toolCallChunks('subagent', { name: 'control', description: 'foreign worker', prompt: 'COLD_CONTROL_PARKED\nFirst report COLD_CONTROL_PARKED. After follow-up, read fixture.txt.' })
       }
     } else if (!history.includes('continuable child(ren); each result arrives in a built-in settlement notice')) {
@@ -133,6 +135,7 @@ function observe(obs) {
     resumeContextSeen: obs.transcript.includes('Your parent cleared your blocker'),
     resumeRefusalSeen: obs.transcript.includes('Re-delegate through the normal supervision or worktree flow'),
     controlChildSeen: obs.transcript.includes('COLD_CONTROL_PARKED') && !obs.transcript.includes('cold-control-parent'),
+    ...(process.env.WEIR_IT_COLD_RESUME_CONTROL === 'foreign' ? { sessionId: obs.sessionId } : {}),
     workerCommittedSeen: obs.transcript.includes('LANE_WORKER_COMMITTED'),
     workerDoneSeen: obs.transcript.includes(DONE_MARKER),
     childSawLaneContract: child && obs.transcript.includes(`<lane id="${LANE}">`),
@@ -225,6 +228,20 @@ async function exerciseRefusals(ctx, sessionId, seedTrace, boot) {
   }
   appendFileSync(seedTrace, JSON.stringify({ kind: REFUSAL_EVIDENCE, rows }) + '\n')
 }
+// Live traces only: historical controls predate the native subagent fixture.
+function nativeChild(records, profile, expectedCalls) {
+  const calls = records.flatMap(r => r.emittedNames ?? []).filter(name => name === 'subagent')
+  const children = records.filter(r => r.kind === 'agent-created' && r.origin === 'subagent')
+  const childId = children[0]?.session
+  if (calls.length !== expectedCalls || children.length !== 1 || children[0].depth !== 1 || !childId) {
+    throw new Error(`Expected ${expectedCalls} subagent calls and one native child; got ${calls.length} calls and ${JSON.stringify(children)}`)
+  }
+  if (existsSync(join(profile, 'delegate-children', `${childId}.json`)) ||
+      existsSync(join(profile, 'capabilities', 'sessions', childId, 'inherited.json'))) {
+    throw new Error(`Unexpected Weir receipt or inheritance for native child ${childId}`)
+  }
+  return childId
+}
 async function exerciseControls(ctx, seedTrace, boot, setPatch) {
   const rows = []
   for (const control of ['shell-disabled', 'foreign', 'non-lane-writer']) {
@@ -234,17 +251,24 @@ async function exerciseControls(ctx, seedTrace, boot, setPatch) {
     const start = await boot(startTrace, ['--json', 'cold-control-parent'], opts)
     const session = parseJsonlLines(start.stdout).find(row => row.type === 'session')?.sessionId
     if (start.code !== 0 || !session) { rows.push({ control, code: start.code }); continue }
+    const started = readJsonl(startTrace)
+    const profile = join(ctx.IT_ROOT, 'home', 'weir', 'profiles', 'weir-it')
+    const nativeId = control === 'foreign' ? nativeChild(started, profile, 1) : null
     if (control === 'shell-disabled') setPatch([{ id: 'weir-it-settings', config: { robashEnabled: false } }])
-    else if (control === 'foreign') {
-      const children = readJsonl(startTrace).filter(row => row.kind === 'agent-created' && row.origin === 'subagent')
-      const receipt = join(ctx.IT_ROOT, 'home', 'weir', 'profiles', 'weir-it', 'delegate-children', `${children[0]?.session}.json`)
-      if (children.length !== 1 || existsSync(receipt)) throw new Error('Expected a single native child with no Weir receipt')
-    }
     try {
       const resumed = await boot(resumeTrace, ['--session-id', session, 'cold-control-parent-resume'], opts)
-      const child = records => records.filter(r => r.controlChildSeen && r.tools?.length)
-      const initial = child(readJsonl(startTrace))
-      const after = child(readJsonl(resumeTrace))
+      const restarted = readJsonl(resumeTrace)
+      if (nativeId) {
+        const delivered = restarted.findIndex(r => r.session === nativeId && r.type === 'user/message' &&
+          r.source === 'agent-message' && r.text?.includes('COLD_CONTROL_FOLLOWUP'))
+        if (nativeChild(restarted, profile, 0) !== nativeId || delivered < 0 ||
+            !restarted.slice(delivered + 1).some(r => r.sessionId === nativeId && r.emittedNames?.includes('read'))) {
+          throw new Error(`Expected original native child ${nativeId} to receive the follow-up and read`)
+        }
+      }
+      const child = records => records.filter(r => r.controlChildSeen && r.tools?.length && (!nativeId || r.sessionId === nativeId))
+      const initial = child(started)
+      const after = child(restarted)
       rows.push({ control, resumed: resumed.code === 0 && resumed.stdout.includes(CONTROL_RESULT),
         initialShell: initial.some(r => r.tools.includes(SHELL)),
         resumedShell: after.some(r => r.tools.includes(SHELL)),
