@@ -466,6 +466,7 @@ export function createMcpManager(dependencies = {}) {
           fiberOf, slot, clientReadiness: fiberOf === defaultFiberOf,
           beforeCreate: (context = {}) => {
             attempt = registerBridge(context.groupId ?? `${MCP_GROUP_PREFIX}${identity}`, identity, entry.generation, context.owner ?? null, entry.deferLoading === true)
+            attempt.serverName = entry.client?.serverName ?? identity
           },
           afterCleanup: (context = {}) => {
             if (attempt) releaseBridge(context.groupId ?? attempt.groupId, attempt)
@@ -935,6 +936,22 @@ export function createMcpManager(dependencies = {}) {
       enabledFor: (agent, identity) => classic() && gate.enabledFor(agent, identity),
       drain,
     }
+    // Current clients publish literal instruction text, not just render
+    // callbacks. Filter the assembled sections against this mount's bridge;
+    // never infer ownership from the public server name alone.
+    ctx.on?.('system-prompt/assemble', async (_, context, next) => {
+      const result = await next()
+      if (!classic()) return result
+      const agent = context?.scope
+      for (const bridge of bridges.values()) {
+        if (!bridge.serverName || gateFace.enabledFor(agent, bridge.identity)) continue
+        const name = `mcp:${bridge.serverName}`
+        for (const section of result.sections) {
+          if (section.name === name || section.name === `${name}:tools`) section.text = ''
+        }
+      }
+      return result
+    })
     try { ctx.reflect?.provide?.('weirMcpGate', gateFace) } catch { /* older row */ }
     const face = {
       start, startErrors, adopt, gate: gateFace, drain, registry, runtime,

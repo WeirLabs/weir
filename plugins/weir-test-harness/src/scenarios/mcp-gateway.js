@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { lastOfRole, shellCall, textChunks, toolCallChunks, transcript } from '../mock-kit.js'
 import { createMcpRegistry } from '../../../weir-harness/src/capabilities/mcp-registry.js'
 import { openCapabilityStore } from '../../../weir-harness/src/capabilities/store/store.js'
+import { observeWorker, requestsFor } from '../capability-lifecycle-requests.js'
 
 const id = 'mcp-gateway'
 const prompt = 'mcp-gateway-probe'
@@ -18,6 +19,7 @@ const readJson = path => { try { return JSON.parse(readFileSync(path, 'utf8')) }
 const readJsonl = path => { try { return readFileSync(path, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) } catch { return [] } }
 
 function decide(options, obs) {
+  observeWorker(obs)
   const history = obs?.transcript ?? transcript(options)
   const lastTool = lastOfRole(options, 'tool')
   const lastUser = obs?.lastUser ?? ''
@@ -56,7 +58,7 @@ function decide(options, obs) {
   // 4. a child created WHILE accepted: its creation-time view includes the
   // schema and its call is admitted too.
   if (!history.includes('RESULT_ONE')) {
-    return toolCallChunks('subagent', { description: 'accepted-call child', prompt: 'CHILD_ONE\nTASK: call the managed tool mcp__docs__echo with text CALL_ONE and report the outcome\nDELIVERABLE: the outcome\nSCOPE: nothing else\nVERIFY: done\nSTOP WHEN: done', run_in_background: false })
+    return toolCallChunks('delegate', { category: 'quick', prompt: 'CHILD_ONE\nTASK: call the managed tool mcp__docs__echo with text CALL_ONE and report the outcome\nDELIVERABLE: the outcome\nSCOPE: nothing else\nVERIFY: done\nSTOP WHEN: done' })
   }
   // 5. remove docs — children are already settled, no invalidation reaches them.
   if (!history.includes('done apply:narrow')) {
@@ -69,7 +71,7 @@ function decide(options, obs) {
   // 7. a child created AFTER the removal: the schema is hidden at creation
   // (8.4③) — the call surfaces as `unknown tool`.
   if (!history.includes('RESULT_TWO')) {
-    return toolCallChunks('subagent', { description: 'removed-call child', prompt: 'CHILD_TWO\nTASK: try the managed tool mcp__docs__echo with text CALL_DENIED and report what happens\nDELIVERABLE: the outcome\nSCOPE: nothing else\nVERIFY: done\nSTOP WHEN: done', run_in_background: false })
+    return toolCallChunks('delegate', { category: 'quick', prompt: 'CHILD_TWO\nTASK: try the managed tool mcp__docs__echo with text CALL_DENIED and report what happens\nDELIVERABLE: the outcome\nSCOPE: nothing else\nVERIFY: done\nSTOP WHEN: done' })
   }
   // 8. re-enable docs on the same root.
   if (!history.includes('done apply:reopen')) {
@@ -166,6 +168,26 @@ function assert(run) {
   run.check('the removed server refused the call with the admission wording', refused.some(entry => String(entry.error ?? '').includes('admission refused')), JSON.stringify(refused).slice(0, 300))
   run.check('a refused call sent ZERO RPC to the server (G3b shape)', refused.every(entry => entry.after === entry.before), JSON.stringify(refused).slice(0, 300))
 
+  if (lateImmediate.length || run.inboxInserted.some(r => r.text === prompt && r.messageId)) {
+    const root = run.inboxInserted.find(r => r.text === prompt)?.session
+    const children = run.created.filter(r => r.origin === 'subagent' && r.depth === 1)
+    run.check('only the two Weir workers were created', children.length === 2 && new Set(children.map(c => c.session)).size === 2)
+    for (const [index, marker] of ['CHILD_ONE', 'CHILD_TWO'].entries()) {
+      const id = children[index]?.session
+      const dir = join(run.ws, '..', 'home', 'weir', 'profiles', 'weir-it')
+      const receipt = readJson(join(dir, 'delegate-children', `${id}.json`))
+      const record = readJson(join(dir, 'capabilities', 'sessions', String(id), 'inherited.json'))
+      const requests = requestsFor(join(run.ws, '..', 'trace-mcp-gateway.jsonl'), id)
+      run.check(`${marker} has its own receipt, inheritance and first request`, Boolean(id && root && id !== root &&
+        receipt?.parentId === root && receipt.childId === id && receipt.lane === 'one-shot' && receipt.target.name === 'quick' &&
+        record?.revision === 1 && record.payload.parent.sessionId === root &&
+        JSON.stringify(record.payload.mcpServers) === JSON.stringify(index ? [] : ['docs']) &&
+        run.inboxInserted.some(r => r.session === id && r.text.includes(marker)) && requests[0]?.assignment === marker &&
+        requests[0].tools.includes(docsTool) === !index && requests[0].managedInstructions === !index &&
+        requests.some(r => index ? r.denied : r.managedResult)), id)
+    }
+    run.check('only the root and enabled child reached the managed server', docsRpc.length === 2)
+  }
   const childOne = run.requests.filter(r => r.childOne)
   const childTwo = run.requests.filter(r => r.childTwo)
   // Creation-time visibility proven by OUTCOME: a child created after the
