@@ -5,7 +5,7 @@
 // `branch -D` exist only behind an explicit `force: true` that the lane flows
 // set after the user's informed choice (a disclosed card or a typed --force).
 import { isAbsolute } from 'node:path'
-import { checkCurrent, operation } from './io.js'
+import { checkCurrent, current, operation } from './io.js'
 import { WORKTREE_CODES, WorktreeError } from './errors.js'
 import { gitAtLeast, parseGitVersion, parseMergeTree, parseStatus, parseWorktreeList } from './rules.js'
 
@@ -72,10 +72,14 @@ export function createGit(run) {
       result = { code: 127, stdout: '', stderr: '', exited: false }
     }
     const mutation = args[0] === 'merge' || args[0] === 'branch' || args[0] === 'worktree' && args[1] === 'remove'
+    const stage = args[0] === 'worktree' ? 'worktree remove' : args[0]
+    if (mutation && result?.dispatched === false && !current()) {
+      throw new WorktreeError('CANCELLED', `git ${stage}: cancelled before dispatch`)
+    }
     if (mutation && result?.dispatched !== false && (!Number.isInteger(result?.code) || result.code < 0 ||
         [124, 125, 127].includes(result.code) || result.timedOut || result.exited === false || result.truncated ||
         result.signal || result.aborted || result.complete === false || typeof result.stdout !== 'string' || typeof result.stderr !== 'string')) {
-      throw unknown(args[0] === 'worktree' ? 'worktree remove' : args[0])
+      throw unknown(stage)
     }
     if (result?.timedOut || result?.code === 124) throw probeFailure(args[0], { code: 124, stderr: '' })
     if (result?.code === 125 || result?.exited === false && result.code !== 127) throw probeFailure(args[0], { code: 125, stderr: '' })

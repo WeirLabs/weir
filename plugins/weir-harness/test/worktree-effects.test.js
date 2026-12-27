@@ -210,8 +210,9 @@ test('land keeps its merge receipt but never reuses revoked approval for cleanup
 })
 
 test('mounted tool and command reject expired authority during final Git preparation', async t => {
-  for (const fault of ['projection', 'agent', 'settings', 'stopped', 'source changed', 'archive changed', 'lock replaced', 'normal']) await t.test(fault, async t => {
+  for (const fault of ['cancel cleanup', 'projection', 'agent', 'settings', 'stopped', 'source changed', 'archive changed', 'lock replaced', 'normal']) await t.test(fault, async t => {
     const h = await fixture(t), actions = []
+    const controller = new AbortController()
     const tools = {}, agent = { id: h.session.id, session: h.session }
     let command, active = agent, cut = false, stopped = false
     const services = {
@@ -225,6 +226,7 @@ test('mounted tool and command reject expired authority during final Git prepara
         async resolveExecutable() {
           if (existsSync(h.archive) && !cut) {
             cut = true
+            if (fault === 'cancel cleanup') controller.abort()
             if (fault === 'projection') services.sessionProjections = { ...services.sessionProjections }
             if (fault === 'settings') services.weirSettings = { ...services.weirSettings }
             if (fault === 'agent') active = { ...agent }
@@ -247,10 +249,33 @@ test('mounted tool and command reject expired authority during final Git prepara
         },
       } }
     t.after(apply(ctx))
+    if (fault === 'cancel cleanup') {
+      h.policy.approve = 'manual'
+      writeFileSync(join(h.path, 'a.txt'), 'reviewed')
+      sh(h.path, 'commit', '-qam', 'reviewed')
+      await h.lanes.check(h.session, h.lane)
+      await h.lanes.land(agent, h.lane, { userApproved: true })
+      await h.lanes.cleanup(h.session, h.lane, 'keep')
+      const error = await tools.worktree_cleanup.execute({ lane: h.lane, mode: 'all' }, { agent, signal: controller.signal }).catch(error => error)
+      assert.ok(cut)
+      assert.deepEqual(actions, [])
+      assert.equal(readFileSync(join(h.archive, 'note'), 'utf8'), 'preserve me')
+      assert.ok(existsSync(h.path))
+      assert.ok(sh(h.repo, 'branch', '--list', `weir/${h.lane}`))
+      assert.equal((await record(h)).state, 'kept')
+      assert.equal(error.code, 'CANCELLED', error.message)
+      assert.match(error.message, /worktree remove.*before dispatch/i)
+      assert.doesNotMatch(error.message, /configuration|could not launch/i)
+      return
+    }
     const result = ['projection', 'agent', 'normal'].includes(fault)
       ? await tools.worktree_abandon.execute({ lane: h.lane }, { agent }).catch(error => error)
       : await command.handler({ agent, rawInput: `abandon ${h.lane} all` }).catch(error => error)
     assert.ok(cut, String(result))
+    if (fault === 'projection' || fault === 'agent') {
+      assert.equal(result.code, 'CANCELLED', result.message)
+      assert.match(result.message, /worktree remove.*before dispatch/i)
+    }
     assert.deepEqual(actions, fault === 'normal' ? ['worktree', 'branch'] : [])
     assert.equal(existsSync(h.path), fault !== 'normal')
     assert.equal((await record(h)).state, fault === 'normal' ? 'abandoned' : 'ready')
