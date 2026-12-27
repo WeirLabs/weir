@@ -42,7 +42,13 @@ function decide(options, obs) {
       if (!history.slice(history.lastIndexOf('COLD_CONTROL_FOLLOWUP')).includes('line three')) return toolCallChunks('read', { file_path: 'fixture.txt' })
       return textChunks('COLD_CONTROL_RESUMED')
     }
-    if (!history.includes('continuable child(ren); each result arrives in a built-in settlement notice')) {
+    if (lastTool.includes('is unavailable')) return textChunks('control delivery refused')
+    if (control === 'foreign') {
+      if (!history.includes('control')) return textChunks('unexpected control')
+      if (!history.includes('foreign worker') && !history.includes('COLD_CONTROL_PARKED')) {
+        return toolCallChunks('subagent', { name: 'control', description: 'foreign worker', prompt: 'COLD_CONTROL_PARKED\nFirst report COLD_CONTROL_PARKED. After follow-up, read fixture.txt.' })
+      }
+    } else if (!history.includes('continuable child(ren); each result arrives in a built-in settlement notice')) {
       const target = control === 'shell-disabled' ? { agent: 'finder' } : { category: 'quick' }
       return toolCallChunks('delegate', { ...target, name: 'control', mode: 'continuable', prompt: 'COLD_CONTROL_PARKED\nFirst report COLD_CONTROL_PARKED. After follow-up, read fixture.txt.' })
     }
@@ -230,10 +236,9 @@ async function exerciseControls(ctx, seedTrace, boot, setPatch) {
     if (start.code !== 0 || !session) { rows.push({ control, code: start.code }); continue }
     if (control === 'shell-disabled') setPatch([{ id: 'weir-it-settings', config: { robashEnabled: false } }])
     else if (control === 'foreign') {
-      const record = readJsonl(join(WS, '.weir', 'audit.jsonl')).find(r => r.type === 'weir/delegate/spawn' && r.session === session)
-      const receipt = join(ctx.IT_ROOT, 'home', 'weir', 'profiles', 'weir-it', 'delegate-children', `${record?.data?.childId}.json`)
-      if (!existsSync(receipt) || JSON.parse(readFileSync(receipt, 'utf8')).parentId !== session) throw new Error('unexpected foreign receipt target')
-      rmSync(receipt)
+      const children = readJsonl(startTrace).filter(row => row.kind === 'agent-created' && row.origin === 'subagent')
+      const receipt = join(ctx.IT_ROOT, 'home', 'weir', 'profiles', 'weir-it', 'delegate-children', `${children[0]?.session}.json`)
+      if (children.length !== 1 || existsSync(receipt)) throw new Error('Expected a single native child with no Weir receipt')
     }
     try {
       const resumed = await boot(resumeTrace, ['--session-id', session, 'cold-control-parent-resume'], opts)

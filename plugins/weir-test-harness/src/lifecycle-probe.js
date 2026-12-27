@@ -34,6 +34,7 @@ import { createMcpGate } from '../../weir-harness/src/capabilities/mcp-gate.js'
 import { createMcpRegistry } from '../../weir-harness/src/capabilities/mcp-registry.js'
 import { randomUUID } from 'node:crypto'
 import { IT_ROOT } from './mock-kit.js'
+import { apply as mountPreset } from './cold-resume-preset-probe.js'
 
 const FIXTURES = ['fixture-a', 'fixture-b', 'unselected-skill']
 
@@ -47,6 +48,7 @@ const snapshotShape = snapshot => (snapshot === null || snapshot === undefined
     : { kind: 'blocked', reason: snapshot.reason ?? null })
 
 function apply(ctx, config = {}) {
+  if (process.env.WEIR_IT_SCENARIO === 'rehydrate') return mountPreset(ctx)
   if (config.enabled !== true) return
   if (process.env.WEIR_IT_LIFECYCLE_SABOTAGE === '1') {
     // Counter-example (G4b sleep100 shape): an async listener YIELDS the
@@ -63,8 +65,6 @@ function apply(ctx, config = {}) {
     includeDefaultRoots: false,
     customSkillDirs: [join(IT_ROOT, 'ws', 'skill-roots')],
   })
-  /** The latest recapture outcome, merged into the next report op. */
-  let lastRecapture = null
   let corruptRoot
   /** Real-fork measurements for the capability-fork scenario (report surface). */
   const forkState = { mcpIdentity: null, mcpOtherIdentity: null, runs: [], handles: [], sessions: {} }
@@ -74,7 +74,7 @@ function apply(ctx, config = {}) {
     parameters: {
       type: 'object',
       properties: {
-        op: { type: 'string', enum: ['apply', 'catalog', 'report', 'corruptSelf', 'repairSelf', 'recapture', 'registerMcp', 'createSession', 'resolveSession', 'fork', 'forkReport'] },
+        op: { type: 'string', enum: ['apply', 'catalog', 'report', 'corruptSelf', 'repairSelf', 'registerMcp', 'createSession', 'resolveSession', 'fork', 'forkReport'] },
         skills: { type: 'array', items: { type: 'string' } },
         mcpServers: { type: 'array', items: { type: 'string' } },
         identity: { type: 'string' },
@@ -178,28 +178,6 @@ function apply(ctx, config = {}) {
           report.completed = true
           return report
         }
-        if (args.op === 'recapture') {
-          // In-process explicit recapture through the production code path
-          // (the same captureInherited the agent/created listener invokes at
-          // an explicit resume): the newest inherited child is recaptured
-          // after the parent narrowed — child-previous ∩ current-parent.
-          const rootDir = join(/** @type {string} */ (store.support.root), 'sessions')
-          let newest = null
-          for (const id of readdirSync(rootDir)) {
-            try {
-              const decoded = decodeRecord(readFileSync(join(rootDir, id, 'inherited.json'), 'utf8'))
-              if (decoded.kind === 'ok' && (decoded.payload?.capturedAt ?? 0) >= (newest?.at ?? -1)) {
-                newest = { id, at: decoded.payload?.capturedAt ?? 0 }
-              }
-            } catch { /* not a captured child */ }
-          }
-          if (!newest) throw new Error('no captured child to recapture')
-          const snapshot = selection.lifecycle.captureInherited(newest.id, sessionId)
-          lastRecapture = { child: newest.id, revision: snapshot.revision, skillNames: snapshot.skills.map(identity => identity?.name ?? null) }
-          report.recapture = lastRecapture
-          report.completed = true
-          return report
-        }
         if (args.op === 'report') {
           const rootDir = join(/** @type {string} */ (store.support.root), 'sessions')
           const sessions = {}
@@ -228,7 +206,6 @@ function apply(ctx, config = {}) {
           // A corruption written by corruptSelf only surfaces after a fresh
           // collect — force one so the caller status/catalog reflect it.
           const status = selection.provider.status(lookup)
-          report.recapture = lastRecapture
           report.callerStatus = { reason: status.reason ?? status.note?.reason ?? null, error: status.error ?? null }
           report.callerCatalog = (await ctx.skills.list(lookup)).map(skill => skill.name).filter(name => FIXTURES.includes(name))
           mkdirSync(join(IT_ROOT, 'ws'), { recursive: true })
@@ -384,5 +361,5 @@ function apply(ctx, config = {}) {
 }
 
 export const name = 'weir-it-lifecycle-probe'
-export const inject = ['tools', 'skills', 'agents']
+export const inject = ['tools', 'skills', 'agents', 'agentPresets']
 export { apply }

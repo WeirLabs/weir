@@ -26,12 +26,13 @@ export const inject = ['agentPresets']
 export async function apply(ctx) {
   const preset = process.env.WEIR_IT_COLD_RESUME_PRESET
   if (!preset) return
-  const unregister = await ctx.agentPresets.register({ id: preset, plugins: capabilities })
+  const foreign = preset === 'it-foreign'
+  const unregister = await ctx.agentPresets.register({ id: preset, plugins: foreign ? [] : capabilities })
   ctx.on('dispose', unregister)
   ctx.on('tools/execute', async ({ name, agent }, next) => {
-    if (['delegate', 'resume_agent', 'send_message'].includes(name) && agent && (agent.session.header.delegationDepth ?? 0) === 0) {
+    if (['delegate', 'resume_agent', 'send_message', ...(foreign ? ['subagent'] : [])].includes(name) && agent && (agent.session.header.delegationDepth ?? 0) === 0) {
       if (!ctx.agentPresets.composedPreset(agent.ctx)) await ctx.agentPresets.mount(agent.ctx, preset)
-      await prepareRoot(ctx.agentPresets, agent)
+      if (!foreign) await prepareRoot(ctx.agentPresets, agent)
     }
     return next()
   }, { prepend: true })
