@@ -47,8 +47,9 @@ export function createGitRunner(subprocess) {
     return limited(subscribers, until, signal, async subscriber => {
       if (!current) {
         const controller = new AbortController()
-        const promise = resolveGit(subprocess, process.env, { until, signal: controller.signal })
-        current = { controller, promise, count: 0 }
+        const deadline = Math.min(until, performance.now() + 5000)
+        const promise = resolveGit(subprocess, process.env, { until: deadline, signal: controller.signal })
+        current = { controller, promise, count: 0, deadline }
       }
       const attempt = current
       attempt.count++
@@ -59,7 +60,11 @@ export function createGitRunner(subprocess) {
         }
       }
       subscriber.addEventListener('abort', abort, { once: true })
-      try { return await attempt.promise }
+      try {
+        const path = await attempt.promise
+        check(attempt.deadline, attempt.controller.signal)
+        return path
+      }
       finally {
         subscriber.removeEventListener('abort', abort)
         if (current === attempt) current = undefined

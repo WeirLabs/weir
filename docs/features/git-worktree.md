@@ -141,6 +141,7 @@
 - 前置条件不满足时 `worktree_open` 不创建任何东西：`NOT_A_REPO`、`GIT_TOO_OLD`（需要 git ≥ 2.38，`merge-tree --write-tree` 的门槛；低于它整个能力不可用而不是降级跳过预检）、`DETACHED_HEAD`、`MAX_ACTIVE`、`SCOPE_OVERLAP`、`BRANCH_EXISTS`、`ROOT_OUTSIDE_REPO`、`WORKTREE_DISABLED`。
 - **区分非仓库与探测失败**：有工作目录时，只有 Git 明确报告找不到仓库才返回 `NOT_A_REPO`。Git 无法启动、配置无效、拒绝访问、所有权检查失败、超时或关键路径不完整会返回 `GIT_FAILED`；无法取得工作树列表时不猜测主仓位置，不创建车道。`GIT_TOO_OLD` 仅表示已读到不支持的版本。解决对应问题后可以重试。
 - DSH 会过滤名称含 `KEY` 的环境变量，可能仅留下 `GIT_CONFIG_COUNT` 和 `GIT_CONFIG_VALUE_n`。Weir 仅在车道自己启动的 Git 子进程设置 `GIT_CONFIG_COUNT=0` 和 `LC_ALL=C`，忽略这组编号的临时覆盖并稳定解析诊断，不恢复被过滤的环境变量，不修改 Git 配置文件、宿主环境或用户终端。普通 Shell、setup 和验证命令不经过此 Git 执行器。
+- 并发查找 Git 共享首次请求的单调时钟截止（最多 5 秒），后来者不会延长它。定时器提前唤醒时按剩余时间继续等待；共享查找超时后，即使结果迟到也不启动命令。单独取消一名订阅者不影响仍在期限内的其他订阅者。
 - 查找 Git、解析 Windows 命令包装和准备 PATH 均计入命令总限时。读取 nvm 目录、常见安装位置和 DSH 捆绑工具的工作在独立只读进程完成，单次探测不超过 5 秒。工作树的 Git 命令仍由宿主进程服务启动，stdout 与 stderr 合计最多 2 MiB、4096 块。退出码、两路输出结束和可用的进程退出证明都要核对；输出超限、格式残缺或状态警告不证明文件干净、分支不存在或可以继续清理。合并超时后先核对仓库，不盲目执行 `merge --abort`。
 - 绑定 commit 拒绝（`LANE_RESERVATION_LOST`）：预留在子代理 spawn 期间被回收（force-reclaim / `reconcile --rebuild`），或车道在对账中离开 `working`（如外部 `git worktree remove` 后转 `abandoned`）时，`delegate` 的绑定 commit 以该码拒绝——结构化 `{ code, message, lane, next }`，`next` 指向恢复方向（车道仍在可派发状态时是重新 `delegate`，车道消失/放弃时提示用户开新车道）；已被 spawn 的子代理在错误上浮前拆除（一次性 `dispose` / 受监督 `terminate`），账本绝不写入该 childId；拒绝与成功均写 `worktree/bind` 审计。
 - `worktree_open` 与 `worktree_scope` 的输入与预约拒绝保留结构化错误 `{ code, message, lane?, next?, data? }`：
