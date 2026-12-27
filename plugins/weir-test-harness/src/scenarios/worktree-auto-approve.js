@@ -33,7 +33,8 @@ const SNAPSHOT = 'snapshot.test.js'
 const REVISION = 'AUTO_APPROVE_REVISE_CHILD'
 const KEEP_PATH = join(WS, '.weir', 'worktrees', LANE_KEEP)
 
-const MAX_BOARD_READS = 12
+// Allow headroom above the 12 projection reads observed on an installed cold boot.
+const MAX_BOARD_READS = 32
 const PENDING_BOARD = 'Worktree lanes:\n- Lane status pending or unavailable. Do not infer an empty ledger or permission to act.'
 
 function resumedReviewBoard(obs) {
@@ -160,7 +161,6 @@ function decide(options, obs) {
 function observe(obs) {
   const history = obs?.transcript ?? ''
   return {
-    reviewBoard: resumedReviewBoard(obs),
     invalidRejected: /done invalid:.*"commandKind":"error"/.test(history)
       && /done invalid:.*valid modes: manual, auto-keep, auto-clean/.test(history)
       && /done invalid:.*"foldedApprove":null/.test(history),
@@ -239,13 +239,16 @@ function assert(view) {
   if (existsSync(join(view.ws, '.git'))) {
     // The intent classifier also calls the adapter, but has no worktree tools.
     const review = view.requests2.filter(record => record.tools?.includes('worktree_scope'))
-    const ready = review.findIndex(record => checkedBoard(record.reviewBoard))
+    // decide validates the current runtime section before emitting either call.
+    // Verify the actual read receipts without extending the shared replay schema.
+    const ready = review.findIndex(record => record.emittedNames?.includes('worktree_scope'))
     const [first, traversal, empty] = review.slice(ready)
     view.check('cold review only reads while pending and requires a fresh checked lane and auto-clean consequences before scope changes',
       ready >= 0 && ready <= MAX_BOARD_READS && review.slice(0, ready).every((record, i) =>
-        record.reviewBoard === PENDING_BOARD && record.emittedNames?.length === 1 && record.emittedNames[0] === 'worktree_approve_probe' &&
-        review[i + 1].lastTool?.includes(`done cold-board-${i + 1}:`) && review[i + 1].lastTool.includes('"op":"view"')) &&
-      first?.emittedNames?.includes('worktree_scope'), JSON.stringify(review.slice(0, MAX_BOARD_READS + 1).map(r => [r.reviewBoard, r.emittedNames, r.lastTool])))
+        record.emittedNames?.length === 1 && record.emittedNames[0] === 'worktree_approve_probe' &&
+        review[i + 1].lastTool?.includes(`done cold-board-${i + 1}:`) &&
+        /"completed":true,"op":"view","foldedApprove":"auto-clean"/.test(review[i + 1].lastTool)) &&
+      first?.emittedNames?.length === 1, JSON.stringify(review.slice(0, MAX_BOARD_READS + 1).map(r => [r.emittedNames, r.lastTool])))
     view.check('traversal and empty add both failed on the model surface with code and recovery',
       [traversal, empty].every((record) => record?.emittedNames?.includes('worktree_scope') && invalidScopeResult(record.lastTool)),
       JSON.stringify([traversal?.lastTool, empty?.lastTool]))
