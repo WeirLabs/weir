@@ -74,3 +74,43 @@ test('reading the inherited record before activation cannot admit a child to MCP
   await lifecycle.prepare('child')
   assert.equal(gate.enabledFor(agent('child', 'parent'), 'docs'), false)
 })
+
+test('delegation resolves the retained selection row, not the newest same-preset mount', t => {
+  const first = mount(t)
+  const second = mount(t)
+  const { ctx, parent, lifecycle, snapshot, retained, agents } = first
+  const resolve = () => selectionPlugin.delegationSelectionFor(ctx, parent)
+  const owner = resolve()
+  assert.equal(owner.lifecycle, lifecycle)
+  assert.equal(owner.provider, selectionPlugin.skillSelectionFor(ctx).provider)
+  assert.equal(owner.snapshot, snapshot)
+  retained.set(parent, second.ctx.get('weirMcpManager'))
+  assert.throws(resolve)
+  retained.delete(parent)
+  assert.throws(resolve)
+  retained.set(parent, ctx.get('weirMcpManager'))
+  agents.set(parent.id, agent(parent.id))
+  assert.throws(resolve)
+  agents.set(parent.id, parent)
+  mount(t, new Map(), new Map(), ctx.get('weirMcpManager'))
+  assert.throws(resolve)
+})
+
+test('an unpreset composition requires a unique exact live owner, never a missing retained manager', t => {
+  const { ctx, parent, retained, lifecycle } = mount(t)
+  delete parent.session.header.agentPreset
+  retained.clear()
+  const resolve = () => selectionPlugin.delegationSelectionFor(ctx, parent)
+  assert.equal(resolve().lifecycle, lifecycle)
+  const presets = ctx.get('agentPresets')
+  presets.presetForSession = () => 'weir-creative'
+  assert.throws(resolve)
+  presets.presetForSession = () => undefined
+  const other = mount(t)
+  other.create(parent)
+  assert.throws(resolve)
+  other.lifecycle.forget(parent)
+  assert.equal(resolve().lifecycle, lifecycle)
+  lifecycle.close()
+  assert.throws(resolve)
+})

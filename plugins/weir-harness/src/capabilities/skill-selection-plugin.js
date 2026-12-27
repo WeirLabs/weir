@@ -40,15 +40,29 @@ import { limited } from '../process/deadline.js'
 
 const mounted = new WeakMap()
 /**
- * Process-local face slot: exactly one selection plugin mounts per
- * composition (per process), and every consumer row is the same bundle
- * module instance — the same pattern as the MCP facade realm bridge. This
- * deliberately avoids a realm-visible service: an agent-scoped ctx.get of a
+ * Legacy process-local slot for callers without a selection row context.
+ * Multiple mounted revisions can coexist. Never use this for delegation.
+ * This avoids a realm-visible service: an agent-scoped ctx.get of a
  * preset-provided service crosses realms and breaks agents.create (S11).
  */
 let processFace = null
 /** Manager/Badge access without providing a new preset service or realm. */
 export const skillSelectionFor = ctx => mounted.get(ctx) ?? processFace
+
+/** Resolve a real parent, not an ID-only read key or a preset label. */
+export function delegationSelectionFor(ctx, parent) {
+  const presets = ctx.get('agentPresets')
+  const manager = presets.serviceFor(parent, 'weirMcpManager')
+  if (manager == null && (parent.session.header?.agentPreset || presets.presetForSession?.(parent.session) ||
+      presets.composedPreset?.(parent.ctx))) throw new Error('Missing retained delegation manager')
+  const feed = lifecycleFeedRegistry.selectionFor(parent, manager)
+  const snapshot = feed?.lifecycle.snapshotFor(parent.id, parent)
+  if (!feed?.provider || snapshot?.state !== 'ready' || parent.session.id !== parent.id ||
+      (parent.session.header?.delegationDepth ?? 0) !== 0 || ctx.get('agents').get(parent.id) !== parent) {
+    throw new Error('Delegation selection owner unavailable')
+  }
+  return { lifecycle: feed.lifecycle, provider: feed.provider, snapshot }
+}
 
 /**
  * Read-only selection adapter. Selection payload: { skills: SkillIdentity[] }.
@@ -804,7 +818,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
     // Resolve the manager lazily so either row may mount first; the effect owns
     // exactly this token and its idempotent release cannot remove a replacement.
     ctx.effect?.(() => lifecycleFeedRegistry.register({
-      lifecycle,
+      lifecycle, provider,
       manager: () => ctx.get?.('weirMcpManager'),
     }), 'weir-capability-lifecycle-feed')
     // The Host remote can see only this explicitly labeled preset's faces.
