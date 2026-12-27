@@ -4,6 +4,7 @@
 // (expired-watch pruning and orphan-card declines still audit there). This
 // module itself adds no writes.
 import { WorktreeError } from './errors.js'
+import { checkCurrent } from './io.js'
 import { CHECKABLE, LANDABLE_FROM, TRANSIENT, isActive, nextFor } from './state.js'
 import { watchFacts } from './watches.js'
 import { hasExclude } from './exclude.js'
@@ -65,29 +66,21 @@ export function createLaneViews(core) {
         verification = { enabled: true, commands: [], error: String(/** @type {any} */ (error)?.message ?? error) }
       }
       const lanes = []
-      // Keep point probes bounded for tiny views; never fan out on history.
       const branches = ledger.lanes.length > 2 ? await git.localBranches(repo.mainRoot) : null
       for (const lane of [...ledger.lanes].reverse()) {
         const present = await exists(lane.path)
-        let counts = null
-        let stat = null
-        if (branches ? branches.has(lane.branch) : await git.branchExists(repo.mainRoot, lane.branch).catch(() => false)) {
-          counts = await git.aheadBehind(repo.mainRoot, lane.base.branch, lane.branch).catch(() => null)
-          stat = await git.diffStat(repo.mainRoot, lane.base.branch, lane.branch).catch(() => null)
-        }
         lanes.push({
           ...lane,
           history: (lane.history ?? []).slice(-12),
           exists: present,
-          ahead: counts?.ahead ?? null,
-          behind: counts?.behind ?? null,
-          stat,
+          ahead: null, behind: null, stat: null,
           next: nextFor(lane),
           transient: TRANSIENT.includes(lane.state),
           ...watchFacts(ledger.watches, lane.id),
           actions: actionsFor(lane),
         })
       }
+      await fillStats(repo.mainRoot, lanes, branches)
       return {
         available: true,
         mode: viewMode(),
@@ -104,6 +97,33 @@ export function createLaneViews(core) {
     }
   }
 
+  // Preserve display order. Budget only expensive comparisons, not rows,
+  // equal tips or reuse of evidence from this request.
+  /** @param {string} cwd @param {any[]} lanes @param {Map<string,string>|null} branches */
+  async function fillStats(cwd, lanes, branches) {
+    const priority = lane => isActive(lane) ? 0 : lane.state === 'kept' || lane.exists ? 1 : 2
+    const cache = new Map()
+    for (const row of [...lanes].sort((a, b) => priority(a) - priority(b))) {
+      checkCurrent()
+      const head = branches?.get(row.branch)
+      if (branches ? !head : !await git.branchExists(cwd, row.branch).catch(() => false)) continue
+      const base = branches?.get(row.base.branch)
+      if (base && base === head) {
+        Object.assign(row, { ahead: 0, behind: 0, stat: { files: 0, added: 0, removed: 0 } })
+        continue
+      }
+      const key = base && head ? `${base}:${head}` : row
+      if (!cache.has(key)) {
+        if (cache.size >= 32) continue
+        const from = base ?? row.base.branch
+        const to = head ?? row.branch
+        const counts = await git.aheadBehind(cwd, from, to).catch(() => null)
+        const stat = await git.diffStat(cwd, from, to).catch(() => null)
+        cache.set(key, { ahead: counts?.ahead ?? null, behind: counts?.behind ?? null, stat })
+      }
+      Object.assign(row, cache.get(key))
+    }
+  }
   /** @param {any} session */
   function safeMode(session) {
     try {

@@ -224,6 +224,69 @@ it('keeps retained branches, abandoned worktrees, actions, unmanaged paths and d
   } finally { panel.close() }
 })
 
+it('refreshes 301 retained branches and the oldest active lane without repeating identical comparisons', async () => {
+  const panel = historyPanel(539)
+  try {
+    const { repo, file, ledger } = panel
+    const active = ledger.lanes[0]
+    active.state = 'ready'
+    delete active.cleanup
+    sh(repo, 'worktree', 'add', '-q', '-b', active.branch, active.path)
+    writeFileSync(join(active.path, 'a.txt'), 'changed\n')
+    sh(active.path, 'commit', '-qam', 'change')
+    const retained = ledger.lanes.slice(1, 302)
+    for (const lane of retained) {
+      lane.cleanup.mode = 'worktree'
+      sh(repo, 'branch', lane.branch)
+    }
+    writeFileSync(file, legacyBytes(ledger))
+    for (const ahead of [0, 1]) {
+      if (ahead) {
+        sh(repo, 'branch', 'other\u00a0branch')
+        for (const lane of retained) sh(repo, 'branch', '-f', lane.branch, active.branch)
+      }
+      const before = panel.stats().commands
+      const { status, reply } = await call(panel.routes, '/api/weir-worktree/view', { sessionId: 's1' })
+      assert.equal(status, 200)
+      assert.equal(reply.value.available, true)
+      const rows = reply.value.lanes
+      assert.equal(rows.length, 539)
+      assert.equal(rows.at(-1).ahead, 1)
+      assert.equal(rows.at(-1).state, 'ready')
+      for (const row of rows.slice(-302, -1)) {
+        assert.equal(row.ahead, ahead)
+        assert.equal(row.behind, 0)
+        assert.deepEqual(row.stat, { files: ahead, added: ahead, removed: ahead })
+      }
+      assert.ok(panel.stats().commands - before < 25)
+    }
+  } finally { panel.close() }
+})
+
+it('prioritizes active and kept lanes over distinct retained tips without inventing zero stats', async () => {
+  const panel = historyPanel(48)
+  try {
+    const { repo, file, ledger } = panel
+    for (const lane of ledger.lanes) {
+      lane.cleanup.mode = 'worktree'
+      sh(repo, 'worktree', 'add', '-q', '-b', lane.branch, lane.path)
+      sh(lane.path, 'commit', '--allow-empty', '-qm', lane.id)
+      if (lane === ledger.lanes[0]) lane.state = 'ready'
+      else if (lane === ledger.lanes[1]) lane.state = 'kept'
+      else sh(repo, 'worktree', 'remove', lane.path)
+    }
+    ledger.lanes.at(-1).base.branch = 'unknown-base'
+    writeFileSync(file, JSON.stringify(ledger))
+    const { status, reply } = await call(panel.routes, '/api/weir-worktree/view', { sessionId: 's1' })
+    assert.equal(status, 200)
+    const rows = reply.value.lanes
+    assert.equal(rows.length, 48)
+    assert.equal(rows[0].ahead, null)
+    for (const row of [rows.at(-1), rows.at(-2), rows[1]]) assert.equal(row.ahead, 1)
+    assert.ok(rows.slice(1).some(row => row.ahead === null && row.stat === null))
+    assert.ok(rows.every(row => row.ahead === 1 || row.ahead === null))
+  } finally { panel.close() }
+})
 it('stops at branch enumeration if the owning Session changes', async () => {
   let replaced = false, stale = 0
   const panel = historyPanel(3, { onGit(argv, agent) {

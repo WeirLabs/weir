@@ -161,12 +161,22 @@ export function createGit(run) {
     },
     /** One display-only snapshot, never authority for a mutation. @param {string} cwd */
     async localBranches(cwd) {
-      const result = await probe(cwd, ['for-each-ref', '--format=%(refname)', 'refs/heads/'])
+      const result = await probe(cwd, ['for-each-ref', '--format=%(refname)%09%(objectname)%09%(objecttype)', 'refs/heads/'])
       checkCurrent()
       if (result.code !== 0 || result.stderr) throw probeFailure('for-each-ref', result)
-      const names = result.stdout.split(/\r?\n/)
-      requireRecord('for-each-ref', names.pop() === '' && names.every(name => /^refs\/heads\/[^\s\0]+$/.test(name)))
-      return new Set(names.map(name => name.slice('refs/heads/'.length)))
+      const lines = result.stdout.split(/\r?\n/)
+      requireRecord('for-each-ref', lines.pop() === '')
+      const branches = new Map()
+      for (const line of lines) {
+        const fields = line.split('\t')
+        const [ref, oid, type] = fields
+        const name = ref.slice('refs/heads/'.length)
+        // Git forbids ASCII spaces and control bytes, not Unicode whitespace.
+        requireRecord('for-each-ref', /^refs\/heads\/[^\x00-\x20\x7f]+$/.test(ref) &&
+          fields.length === 3 && objectId.test(oid) && type === 'commit' && !branches.has(name))
+        branches.set(name, oid)
+      }
+      return branches
     },
     /** @param {string} cwd @param {string} branch */
     async branchExists(cwd, branch) {
