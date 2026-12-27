@@ -5,6 +5,9 @@ import { linkSync, readFileSync, statSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createChildReplayIO } from '../src/delegate/child-replay-io.js'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
 
 function setup(t) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'private child ')))
@@ -135,4 +138,23 @@ test('abort, closure and total deadline still win inside the last authority chec
     assert.equal(io.close(), io.close())
     assert.deepEqual(await io.read('child', cwd), { ok: false, code: 'CLOSED' })
   }
+})
+
+async function external(t, mode) {
+  const { profile: { home } } = setup(t)
+  const fixture = fileURLToPath(new URL('./fixtures/child-replay-fault.js', import.meta.url))
+  return promisify(execFile)(process.execPath, ['--unhandled-rejections=strict', fixture, mode], {
+    cwd: home, timeout: 4500, killSignal: 'SIGKILL', maxBuffer: 16384,
+    env: { HOME: home, DSH_HOME: home, DSH_PROFILE_DIR: home, TMPDIR: home,
+      DSH_AGENTS_HOME: join(home, 'agents'), WEIR_EDITLOCKD_SOCKET: join(home, 'l.sock') },
+  })
+}
+
+test('lost acknowledgement freezes that child across mounts until authoritative readback', async t => {
+  await external(t, 'lost')
+})
+
+test('one unresponsive child read shares bounded subscriptions while another session progresses', async t => {
+  const { stdout, stderr } = await external(t, 'slow')
+  assert.equal(stdout + stderr, '')
 })

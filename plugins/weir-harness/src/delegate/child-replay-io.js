@@ -6,7 +6,10 @@ import { MAX_BYTES, validRecord, validRequest } from './child-replay-io-contract
 
 const entry = fileURLToPath(new URL('./child-replay-io-entry.js', import.meta.url))
 const fail = code => ({ ok: false, code })
-const { units, queue } = globalThis[Symbol.for('weir.childReplay.io.v1')] ??= { units: new Set(), queue: [] }
+// Capacity, per-child exclusion and lost acknowledgements survive remounts.
+// No registry or authorization data is shared between owners.
+const { units, queue, pending } = globalThis[Symbol.for('weir.childReplay.io.v1')] ??=
+  { units: new Set(), queue: [], pending: new Set() }
 
 function launch(owner) {
   const child = spawn(process.execPath, [entry], {
@@ -17,6 +20,7 @@ function launch(owner) {
   const unit = { owner, stop, stopped: stopped.promise, send(task) {
     clearTimeout(unit.idle)
     unit.task = task
+    unit.target = task.target
     task.unit = unit
     try { child.stdin.write(encode({ id: ++id, ...task.message })) } catch { stop() }
   } }
@@ -26,7 +30,9 @@ function launch(owner) {
     clearTimeout(unit.idle)
     for (const pipe of child.stdio) pipe?.destroy()
     try { child.kill('SIGKILL') } catch { /* Only exit releases capacity. */ }
-    if (unit.task) finish(unit.task, fail('UNAVAILABLE'))
+    const task = unit.task
+    unit.task = undefined
+    if (task) finish(task, fail('UNAVAILABLE'))
   }
   function ended() {
     stop()
@@ -47,14 +53,17 @@ function launch(owner) {
       child.stdin.write(encode({ id, commit: true }))
       return
     }
-    if (task.message.receipt && exact(result, ['id', 'conflict']) && result.conflict === true) return finish(task, fail('CONFLICT'))
+    if (!task.delivered && task.message.receipt && exact(result, ['id', 'conflict']) && result.conflict === true) {
+      return finish(task, fail('CONFLICT'))
+    }
     if (!exact(result, ['id', 'value'])) return stop()
     if (task.message.receipt && (!task.delivered || JSON.stringify(result.value) !== JSON.stringify(task.message.receipt))) return stop()
     if (result.value !== null && (!validRecord(result.value, task.message.childId) ||
       Buffer.byteLength(JSON.stringify(result.value)) > MAX_BYTES)) return stop()
-    const refusal = task.check()
+    const refusal = task.delivered ? task.check() : null
     if (refusal) return finish(task, fail(refusal))
     unit.task = undefined
+    unit.target = undefined
     unit.idle = setTimeout(stop, 500)
     unit.idle.unref()
     finish(task, { ok: true, value: result.value })
@@ -68,9 +77,12 @@ function finish(task, result) {
   if (index < 0) return
   queue.splice(index, 1)
   clearTimeout(task.timer)
-  task.signal?.removeEventListener('abort', task.cancel)
+  if (task.delivered && !result.ok) {
+    pending.add(task.target)
+    result = fail('UNKNOWN')
+  }
   if (task.unit?.task === task) task.unit.stop()
-  task.resolve(result)
+  for (const done of task.subscribers) done(result)
   pump()
 }
 
@@ -79,6 +91,8 @@ function pump() {
     if (task.unit) continue
     if (task.owner.closed) continue
     if (performance.now() >= task.deadline) return finish(task, fail('TIMEOUT'))
+    // A termination request does not prove that the system call stopped.
+    if ([...units].some(u => u.target === task.target)) continue
     let unit = [...units].find(u => !u.dead && !u.task && u.owner === task.owner)
     if (!unit) {
       if (units.size >= 2) {
@@ -106,7 +120,6 @@ export function createChildReplayIO(profile) {
         timeoutMs <= 0 || timeoutMs > 5000) return fail('INVALID')
       const deadline = started + timeoutMs
       if (!validRequest(message)) return fail('INVALID')
-      if (queue.length >= 24) return fail('BUSY')
       const copy = structuredClone(message)
       const invalid = () => closing ? 'CLOSED' : signal?.aborted ? 'CANCELLED' : performance.now() >= deadline ? 'TIMEOUT' : null
       const check = () => {
@@ -120,12 +133,43 @@ export function createChildReplayIO(profile) {
       }
       const refusal = check()
       if (refusal) return fail(refusal)
-      return new Promise(resolve => {
-        const task = { owner, launch, message: copy, resolve, check, signal, deadline }
-        task.cancel = () => finish(task, fail('CANCELLED'))
-        signal?.addEventListener('abort', task.cancel, { once: true })
+      const target = JSON.stringify([home, name, message.childId]).normalize('NFC').toLowerCase()
+      if (copy.receipt) {
+        if (pending.has(target)) return fail('PENDING')
+        if (pending.size + queue.filter(t => t.message.receipt).length >= 128) return fail('BUSY')
+      }
+      if (queue.some(t => t.target === target && (t.message.receipt || copy.receipt))) return fail('BUSY')
+      let task = queue.find(t => t.owner === owner && t.message.childId === copy.childId && t.message.cwd === copy.cwd)
+      if (!task) {
+        if (queue.length >= 24) return fail('BUSY')
+        task = { owner, launch, target, message: copy, check: copy.receipt ? check : null, deadline, subscribers: new Set() }
         task.timer = setTimeout(() => finish(task, fail('TIMEOUT')), Math.ceil(deadline - performance.now()))
         queue.push(task)
+      }
+      if (task.subscribers.size >= 32) return fail('BUSY')
+      return new Promise(resolve => {
+        // Never extend the original physical deadline or share a subscriber's
+        // authorization. One cancelled read cannot abort another caller's read.
+        const done = result => {
+          if (!task.subscribers.delete(done)) return
+          signal?.removeEventListener('abort', cancel)
+          clearTimeout(timer)
+          if (result.ok && !copy.receipt) {
+            const refusal = check()
+            if (refusal || performance.now() >= task.deadline) return resolve(fail(refusal ?? 'TIMEOUT'))
+            pending.delete(target)
+            return resolve(structuredClone(result))
+          }
+          resolve(result)
+        }
+        const leave = code => {
+          if (task.subscribers.size === 1) finish(task, fail(code))
+          else done(fail(code))
+        }
+        const cancel = () => leave('CANCELLED')
+        const timer = setTimeout(() => leave('TIMEOUT'), Math.ceil(deadline - performance.now()))
+        task.subscribers.add(done)
+        signal?.addEventListener('abort', cancel, { once: true })
         pump()
       })
     } catch { return fail('INVALID') }
