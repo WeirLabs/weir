@@ -80,7 +80,7 @@ export function createLifecycleSnapshots(options = {}) {
       state: 'ready',
       sessionId,
       revision: next.revision,
-      skills: Object.freeze(structuredClone(Array.isArray(next.skills) ? next.skills : [])),
+      skills: freezeCandidate(structuredClone(Array.isArray(next.skills) ? next.skills : [])),
       mcpServers: Object.freeze((Array.isArray(next.mcpServers) ? next.mcpServers : []).slice()),
       ...(normalizeMcpIncarnations(next.mcpIncarnations) ? { mcpIncarnations: Object.freeze(normalizeMcpIncarnations(next.mcpIncarnations)) } : {}),
       captured: next.captured ? Object.freeze({ ...next.captured }) : null,
@@ -452,10 +452,18 @@ export function createLifecycleSnapshots(options = {}) {
     support, publish, markBlocked, peek, captureInherited, prepareInherited, prepare, forget, close,
     snapshotFor(id, agent) {
       const owner = owners.get(id)
+      if (agent?.session?.header?.delegationDepth > 0 && owner !== agent) return null
       if (retired.has(agent) || (agent && owner && agent !== owner)) return null
       return peek(id)
     },
-    active: agent => !disposed && !retired.has(agent),
+    active(agent) {
+      if (disposed || retired.has(agent)) return false
+      // Provider caches are keyed by session and cwd. Even a cache hit must
+      // belong to the admitted object; an ID-only management key is not it.
+      const owner = owners.get(agent?.session?.id)
+      if (owner?.session.header?.delegationDepth > 0) return owner === agent
+      return !(agent?.session?.header?.delegationDepth > 0)
+    },
     ready: id => pending.get(id)?.promise ?? Promise.resolve(peek(id)),
     agentCreated({ agent } = {}, preparation = {}) {
       const sessionId = agent?.session?.id

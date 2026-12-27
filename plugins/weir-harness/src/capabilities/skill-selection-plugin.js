@@ -106,7 +106,7 @@ export function createSkillSelectionPlugin(dependencies = {}) {
           // A delegated child must pass the creation window. An old inherited
           // file alone never authorizes a call before that window.
           const child = header.delegationDepth > 0
-          const snapshot = child ? lifecycle.peek(sessionId) : await lifecycle.prepare(sessionId, preparation(options))
+          const snapshot = child ? lifecycle.snapshotFor(sessionId, options.scope) : await lifecycle.prepare(sessionId, preparation(options))
           if (snapshot?.state === 'ready') return snapshot.skills
           if (child || snapshot?.inherited) throw new Error('Inherited skill snapshot is unavailable')
           if (snapshot?.reason === 'defaults') throw new Error('Workspace default selection is unreadable')
