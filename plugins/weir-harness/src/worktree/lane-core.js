@@ -376,14 +376,14 @@ export function createLaneCore(deps) {
       event = typeof decision === 'function' ? await decision(current) : decision
       if (event.patchOnly) {
         Object.assign(current, event.patch)
-        return { ledger, result: current, receipt: event.receipt === true }
+        return { ledger, result: current, receipt: event.receipt === true, uncertain: event.uncertain }
       }
       const next = transition(current, { at: now(), ...event })
       ledger.lanes[index] = next
       // One-shot watches: a hit is removed in the SAME atomic write as the
       // state transition, so it can never be collected twice (design D3).
       hits = collectWatchHits(ledger, next)
-      return { ledger, result: next, receipt: event.receipt === true }
+      return { ledger, result: next, receipt: event.receipt === true, uncertain: event.uncertain }
     })
     if (!lane || event.patchOnly) return lane
     const kind = AUDIT_KIND[/** @type {keyof typeof AUDIT_KIND} */ (event.type)]

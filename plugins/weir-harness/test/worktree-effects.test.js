@@ -143,7 +143,7 @@ test('land keeps its merge receipt but never reuses revoked approval for cleanup
 })
 
 test('mounted tool and command reject expired authority during final Git preparation', async t => {
-  for (const fault of ['projection', 'agent', 'settings', 'stopped', 'normal']) await t.test(fault, async t => {
+  for (const fault of ['projection', 'agent', 'settings', 'stopped', 'source changed', 'archive changed', 'normal']) await t.test(fault, async t => {
     const h = await fixture(t), actions = []
     const tools = {}, agent = { id: h.session.id, session: h.session }
     let command, active = agent, cut = false, stopped = false
@@ -162,6 +162,8 @@ test('mounted tool and command reject expired authority during final Git prepara
             if (fault === 'settings') services.weirSettings = { ...services.weirSettings }
             if (fault === 'agent') active = { ...agent }
             if (fault === 'stopped') stopped = true
+            if (fault === 'source changed') writeFileSync(join(h.scratch, 'note'), 'changed')
+            if (fault === 'archive changed') writeFileSync(join(h.archive, 'note'), 'not the original')
           }
           return '/mock/git'
         },
@@ -184,5 +186,59 @@ test('mounted tool and command reject expired authority during final Git prepara
     assert.deepEqual(actions, fault === 'normal' ? ['worktree', 'branch'] : [])
     assert.equal(existsSync(h.path), fault !== 'normal')
     assert.equal((await record(h)).state, fault === 'normal' ? 'abandoned' : 'ready')
+  })
+})
+
+test('unverified removal or deletion keeps the repository fenced rather than replaying a destructive request', async t => {
+  for (const stage of ['remove', 'branch', 'merge']) await t.test(stage, async t => {
+    let attempts = 0
+    const h = await fixture(t, async (argv, opts) => {
+      if (stage === 'remove' ? argv[2] === 'remove' : argv[1] === stage) {
+        attempts++
+        return { code: 0, stdout: '', stderr: '', ...(stage === 'branch' ? { truncated: true } : { timedOut: true }) }
+      }
+      return nodeGitRun(argv, opts)
+    })
+    if (stage === 'merge') {
+      writeFileSync(join(h.path, 'a.txt'), 'feature')
+      sh(h.path, 'commit', '-qam', 'feature')
+      await h.lanes.check(h.session, h.lane)
+    }
+    const command = () => stage === 'merge' ? h.lanes.land(h.agent, h.lane) : h.lanes.abandon(h.agent, h.lane)
+    await assert.rejects(command(), /unknown|unconfirmed/i)
+    assert.equal(attempts, 1)
+    assert.ok(existsSync(join(h.repo, '.weir', 'worktrees', '.lock')))
+    assert.equal(sh(h.repo, 'rev-parse', `refs/heads/weir/${h.lane}`).length, 40)
+    if (stage === 'branch') assert.equal((await record(h)).cleanup.mode, 'worktree')
+  })
+})
+
+test('a destructive answer only covers the disclosed changes and the same branch tip', async t => {
+  for (const change of ['tip', 'dirty', 'ambiguous', 'branch moved after remove', 'status truncated']) await t.test(change, async t => {
+    const actions = []
+    const h = await fixture(t, async (argv, opts) => {
+      if (destructive(argv)) actions.push(argv[1])
+      const result = await nodeGitRun(argv, opts)
+      if (change === 'status truncated' && argv.includes('status')) result.truncated = true
+      if (change === 'branch moved after remove' && argv[2] === 'remove') {
+        writeFileSync(join(h.repo, 'a.txt'), 'replacement')
+        sh(h.repo, 'commit', '-qam', 'replacement')
+        sh(h.repo, 'branch', '-f', `weir/${h.lane}`, 'HEAD')
+      }
+      return result
+    })
+    if (change !== 'status truncated') h.policy.approve = 'manual'
+    if (change === 'dirty') writeFileSync(join(h.path, 'extra'), 'disclosed')
+    h.policy.ask = (_, [q]) => {
+      if (change === 'tip') {
+        writeFileSync(join(h.path, 'a.txt'), 'new work')
+        sh(h.path, 'commit', '-qam', 'new work')
+      }
+      if (change === 'dirty') writeFileSync(join(h.path, 'new'), 'undisclosed')
+      return { answers: [{ id: q.id, selected: [q.options[2].label], custom: change === 'ambiguous' ? 'wait' : '' }] }
+    }
+    await h.lanes.abandon(h.agent, h.lane).catch(() => {})
+    assert.deepEqual(actions, change === 'branch moved after remove' ? ['worktree'] : [])
+    assert.ok(sh(h.repo, 'branch', '--list', `weir/${h.lane}`))
   })
 })

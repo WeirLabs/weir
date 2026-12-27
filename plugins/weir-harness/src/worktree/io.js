@@ -29,7 +29,8 @@ const errors = new Set(['LOCK_FAILED', 'LOCK_TIMEOUT', 'LEDGER_CORRUPT', 'CONFLI
 const version = key => typeof key === 'string' && /^-?\d+(?::-?\d+){5}$/.test(key)
 const identity = key => typeof key === 'string' && /^-?\d+(?::-?\d+){2}$/.test(key)
 function validReply({ op, input, committed, write }, value) {
-  if (op === 'scratch') return committed && typeof value === 'boolean'
+  if (op === 'scratch') return committed && exact(value, ['copied', 'proof']) && typeof value.copied === 'boolean' && /^[a-f0-9]{64}$/.test(value.proof)
+  if (op === 'verifyScratch') return value === true
   if (write) return committed ? value === true : op === 'exclude' && value === false
   switch (op) {
     case 'read': return exact(value, ['value', 'version']) && (value.version === null || version(value.version)) &&

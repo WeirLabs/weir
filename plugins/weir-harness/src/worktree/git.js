@@ -59,12 +59,24 @@ export function createGit(run) {
   }
   const out = (/** @type {{ stdout: string }} */ result) => result.stdout.trim()
 
+  function unknown(stage) {
+    return new WorktreeError('GIT_FAILED', `git ${stage}: outcome unknown; inspect repository and ledger before any further action`, { data: { unknown: true } })
+  }
   /** @param {string} cwd @param {string[]} args @param {number} [timeoutMs] */
   async function probe(cwd, args, timeoutMs = undefined) {
     let result
     checkCurrent()
     try { result = await run(['git', ...args], { cwd, timeoutMs }) }
-    catch { throw probeFailure(args[0], { code: 127, stderr: '' }) }
+    catch (error) {
+      if (error instanceof WorktreeError) throw error
+      result = { code: 127, stdout: '', stderr: '', exited: false }
+    }
+    const mutation = args[0] === 'merge' || args[0] === 'branch' || args[0] === 'worktree' && args[1] === 'remove'
+    if (mutation && result?.dispatched !== false && (!Number.isInteger(result?.code) || result.code < 0 ||
+        [124, 125, 127].includes(result.code) || result.timedOut || result.exited === false || result.truncated ||
+        result.signal || result.aborted || result.complete === false || typeof result.stdout !== 'string' || typeof result.stderr !== 'string')) {
+      throw unknown(args[0] === 'worktree' ? 'worktree remove' : args[0])
+    }
     if (result?.timedOut || result?.code === 124) throw probeFailure(args[0], { code: 124, stderr: '' })
     if (result?.code === 125 || result?.exited === false && result.code !== 127) throw probeFailure(args[0], { code: 125, stderr: '' })
     if (result?.code === 127) throw probeFailure(args[0], result)
@@ -246,7 +258,7 @@ export function createGit(run) {
       }
       // Read back the already accepted merge even if authority to start
       // another action has since been lost. This scope cannot run cleanup.
-      const commit = await operation.run({}, () => this.revParse(cwd, 'HEAD'))
+      const commit = await operation.run({}, () => this.revParse(cwd, 'HEAD')).catch(() => { throw unknown('merge') })
       return { ok: true, commit }
     },
     /** @param {string} cwd @param {string} branch @param {{ force?: boolean }} [options] */

@@ -52,6 +52,7 @@ export function createLedger(directory, options = {}) {
       const { value, version } = await io('read', directory, { lock, rebuild })
       checkCurrent()
       const outcome = await mutate(value) ?? {}
+      uncertain = outcome.uncertain === true
       if (outcome.ledger) {
         if (validateLedger(outcome.ledger)) throw new Error('Invalid lane ledger')
         const next = structuredClone(outcome.ledger)
@@ -63,7 +64,7 @@ export function createLedger(directory, options = {}) {
       }
       return outcome.result
     } catch (error) {
-      uncertain = error.code === 'PUBLICATION_UNKNOWN'
+      uncertain ||= error.code === 'PUBLICATION_UNKNOWN' || error.data?.unknown === true
       if (uncertain || ['LOCK_FAILED', 'LEDGER_CORRUPT', 'CONFLICT'].includes(error.code)) publish(null)
       throw error
     } finally {

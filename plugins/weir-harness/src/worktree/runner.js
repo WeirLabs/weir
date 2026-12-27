@@ -13,6 +13,7 @@ import { pathProbe } from '../process/path-probe.js'
 import { homedir } from 'node:os'
 import { runBounded, resolveExecutable } from '../process/index.js'
 import { MANAGER_INSTALL, resolveDerivedSetup } from './pkgmgr.js'
+import { operation, checkCurrent } from './io.js'
 
 /** Vendor git install locations, probed when PATH resolution fails. */
 function wellKnownGit(platform = process.platform) {
@@ -72,24 +73,29 @@ export function createGitRunner(subprocess) {
     })
   }
   return async (argv, { cwd, timeoutMs = DEFAULT_GIT_TIMEOUT_MS, signal }) => {
-    const until = performance.now() + timeoutMs
+    const until = Math.min(performance.now() + timeoutMs, operation.getStore()?.until ?? Infinity)
     let executable
     try { executable = await lookup(until, signal) }
     catch (error) {
-      return { code: /** @type {any} */ (error)?.code === 'TIMEOUT' ? 124 : 127, stdout: '', stderr: 'Git lookup failed', exited: false }
+      return { code: /** @type {any} */ (error)?.code === 'TIMEOUT' ? 124 : 127, stdout: '', stderr: 'Git lookup failed', exited: false, dispatched: false }
     }
-    if (!executable) return { code: 127, stdout: '', stderr: 'git executable not found' }
+    if (!executable) return { code: 127, stdout: '', stderr: 'git executable not found', dispatched: false }
+    let dispatched = false
     const [, ...args] = argv
     try {
-      const { stdout, stderr, exitCode, timedOut } = await runBounded(subprocess, {
+      const { stdout, stderr, exitCode, timedOut } = await runBounded({
+        spawn(spec) { checkCurrent(); dispatched = true; return subprocess.spawn(spec) },
+      }, {
         kind: 'git', until, signal, unref: true, cwd,
+        beforeSpawn: operation.getStore()?.beforeSpawn,
         argv: [executable, '-c', 'core.quotepath=off', ...args],
         // DSH scrubs KEY names. Ignore the incomplete overlay only for our Git children.
         env: { GIT_CONFIG_COUNT: '0', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' },
       })
-      return { code: timedOut ? 124 : exitCode, stdout, stderr, timedOut, exited: !timedOut }
-    } catch {
-      return { code: 125, stdout: '', stderr: 'Git command interrupted', exited: false }
+      return { code: timedOut ? 124 : exitCode, stdout, stderr, timedOut, exited: !timedOut, dispatched }
+    } catch (error) {
+      if (!dispatched && error?.code === 'CONFLICT') throw error
+      return { code: 125, stdout: '', stderr: 'Git command interrupted', exited: false, dispatched }
     }
   }
 }

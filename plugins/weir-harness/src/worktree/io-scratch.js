@@ -62,7 +62,7 @@ function verify(source, archive) {
   }
 }
 
-export function scratch(main, { root, id, identity }) {
+export function scratch(main, { root, id, identity, proof }, verifyOnly) {
   requireSafe(typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id) && normalizeRoot(root) === root)
   const lane = join(main, root, id), from = join(lane, '.weir'), to = join(main, '.weir', 'lanes', id)
   requireSafe(!to.startsWith(lane + sep) && !lane.startsWith(to + sep) && lane !== to)
@@ -75,10 +75,17 @@ export function scratch(main, { root, id, identity }) {
   checkRoots()
   const source = scan(from), before = scan(to)
   const expected = digest(source), previous = digest(before)
+  const receipt = archive => createHash('sha256').update(JSON.stringify([base, keys, identity, expected, digest(archive)])).digest('hex')
+  if (verifyOnly) {
+    requireSafe(receipt(before) === proof)
+    verify(source, before)
+    checkRoots()
+    return true
+  }
   return () => {
     checkRoots()
     requireSafe(digest(scan(from)) === expected && digest(scan(to)) === previous)
-    if (!source.size) return false
+    if (!source.size) return { copied: false, proof: receipt(before) }
     parents.forEach((dir, i) => { keys[i] = directoryKey(dir, true) })
     const created = new Map()
     for (const [name, row] of source) {
@@ -104,6 +111,6 @@ export function scratch(main, { root, id, identity }) {
     for (const [path, key] of created) requireSafe(directoryKey(path) === key)
     requireSafe(digest(scan(from)) === expected)
     checkRoots()
-    return true
+    return { copied: true, proof: receipt(archive) }
   }
 }

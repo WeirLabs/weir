@@ -57,7 +57,7 @@ function exclude(common, root, write) {
 }
 export function metadata(op, dir, input) {
   switch (op) {
-    case 'scratch': return scratch(dir, input)
+    case 'scratch': case 'verifyScratch': return scratch(dir, input, op === 'verifyScratch')
     case 'path': return pathInfo(dir)
     case 'exclude': return exclude(dir, input.root, input.write === true)
     case 'config': {
