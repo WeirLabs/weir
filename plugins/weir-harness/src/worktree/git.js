@@ -159,6 +159,15 @@ export function createGit(run) {
     async tree(cwd) {
       return this.revParse(cwd, 'HEAD^{tree}')
     },
+    /** One display-only snapshot, never authority for a mutation. @param {string} cwd */
+    async localBranches(cwd) {
+      const result = await probe(cwd, ['for-each-ref', '--format=%(refname)', 'refs/heads/'])
+      checkCurrent()
+      if (result.code !== 0 || result.stderr) throw probeFailure('for-each-ref', result)
+      const names = result.stdout.split(/\r?\n/)
+      requireRecord('for-each-ref', names.pop() === '' && names.every(name => /^refs\/heads\/[^\s\0]+$/.test(name)))
+      return new Set(names.map(name => name.slice('refs/heads/'.length)))
+    },
     /** @param {string} cwd @param {string} branch */
     async branchExists(cwd, branch) {
       const result = await probe(cwd, ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`])

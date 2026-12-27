@@ -85,6 +85,15 @@ test('only a complete, bounded ledger with attributable lanes can establish zero
   assert.deepEqual(await read(), none)
 })
 
+test('a large ledger warms the live board even though the independent status count stays unknown', async t => {
+  const { mount, read, write, agent } = fixture(t)
+  write([{ ...lane, history: ['x'.repeat(1_126_187)] }])
+  const owner = mount()
+  await owner.warm()
+  assert.match(owner.board(agent), /one · dirty/)
+  assert.equal(await read(), null)
+  assert.match(owner.board(agent), /one · dirty/)
+})
 test('a writerless FIFO cannot pin the status reader', { skip: process.platform === 'win32' }, async t => {
   const { mount, read, file } = fixture(t)
   await mount().warm()

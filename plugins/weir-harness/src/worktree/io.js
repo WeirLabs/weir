@@ -21,11 +21,12 @@ export function checkCurrent() {
   if (!current()) throw failure('CANCELLED')
 }
 function failure(code) {
+  if (code === 'LEDGER_TOO_LARGE') return new WorktreeError(code, 'Ledger exceeds the size limit; preserve the original, do not rebuild')
   return new WorktreeError(code, code === 'LEDGER_CORRUPT'
     ? 'Invalid ledger; preserve the original and use /worktree reconcile --rebuild only after inspection'
     : `Worktree IO ${code}; verify repository and lock state before retrying`)
 }
-const errors = new Set(['LOCK_FAILED', 'LOCK_TIMEOUT', 'LEDGER_CORRUPT', 'CONFLICT', 'PUBLICATION_UNKNOWN', 'IO_FAILED'])
+const errors = new Set(['LOCK_FAILED', 'LOCK_TIMEOUT', 'LEDGER_CORRUPT', 'LEDGER_TOO_LARGE', 'CONFLICT', 'PUBLICATION_UNKNOWN', 'IO_FAILED'])
 const version = key => typeof key === 'string' && /^-?\d+(?::-?\d+){5}$/.test(key)
 const identity = key => typeof key === 'string' && /^-?\d+(?::-?\d+){2}$/.test(key)
 function validReply({ op, input, committed, write }, value) {
@@ -116,7 +117,9 @@ export async function io(op, directory, input = {}, options = {}) {
   if (!validRoot(directory)) throw failure('INVALID')
   const id = ++sequence, frame = encode({ id, op, directory, input })
   if (queue.size >= 32 || bytes + frame.length > 8 * 1024 * 1024) throw failure('BUSY')
-  const context = options.cleanup ? undefined : operation.getStore()
+  // A reused helper's reply callback runs in its creator's async context.
+  // Capture absence explicitly too: current(undefined) would inherit a retired view.
+  const context = options.cleanup ? undefined : operation.getStore() ?? {}
   const signal = context?.signal
   const until = Math.min(performance.now() + 5000, options.until ?? Infinity)
   bytes += frame.length

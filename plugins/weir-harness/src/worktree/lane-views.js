@@ -65,11 +65,13 @@ export function createLaneViews(core) {
         verification = { enabled: true, commands: [], error: String(/** @type {any} */ (error)?.message ?? error) }
       }
       const lanes = []
+      // Keep point probes bounded for tiny views; never fan out on history.
+      const branches = ledger.lanes.length > 2 ? await git.localBranches(repo.mainRoot) : null
       for (const lane of [...ledger.lanes].reverse()) {
         const present = await exists(lane.path)
         let counts = null
         let stat = null
-        if ((await git.branchExists(repo.mainRoot, lane.branch).catch(() => false))) {
+        if (branches ? branches.has(lane.branch) : await git.branchExists(repo.mainRoot, lane.branch).catch(() => false)) {
           counts = await git.aheadBehind(repo.mainRoot, lane.base.branch, lane.branch).catch(() => null)
           stat = await git.diffStat(repo.mainRoot, lane.base.branch, lane.branch).catch(() => null)
         }

@@ -3,10 +3,15 @@
 // /api/weir-worktree/view and /api/weir-worktree/diff must answer from the
 // persisted log (a sessionQuery observation driving a pseudo session) instead
 // of requiring a live session — while the live path stays byte-identical.
+import assert from 'node:assert/strict'
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { describe, expect, it } from './helpers.js'
 import { apply } from '../src/worktree/index.js'
-import { makeRepo, nodeGitRun } from './helpers/worktree-fixtures.js'
+import { createLaneService } from '../src/worktree/lanes.js'
+import { createGit } from '../src/worktree/git.js'
+import { makeRepo, nodeGitRun, sh } from './helpers/worktree-fixtures.js'
 import { WORKTREE_PROJECTION_KEY } from '../src/worktree/projection.js'
 
 // A git double behind the subprocess seam: `--version` reports a supported git
@@ -79,6 +84,173 @@ function coldObservation({ sessionId, cwd, mode, approve, onDispose }) {
   }
 }
 
+function historyPanel(count, { cold = false, onGit = () => {} } = {}) {
+  const { repo, cleanup } = makeRepo()
+  const root = join(repo, '.weir', 'worktrees')
+  mkdirSync(root, { recursive: true })
+  const file = join(root, 'lanes.json')
+  const lanes = Array.from({ length: count }, (_, i) => ({
+    id: `old-${i}`, path: join(root, `old-${i}`), branch: `weir/old-${i}`, ownerSession: 's1',
+    base: { branch: 'main' }, state: i < 500 ? 'cleaned' : 'abandoned', cleanup: { mode: 'all' },
+  }))
+  const ledger = { schemaVersion: 1, seq: count, lanes, watches: [] }
+  writeFileSync(file, JSON.stringify(ledger))
+  const agent = { session: { id: 's1', header: { cwd: repo } } }
+  let releases = 0, commands = 0
+  const { ctx, routes } = fakePluginCtx({ agentsValue: cold ? undefined : agent,
+    observeSession: async sessionId => coldObservation({ sessionId, cwd: repo, mode: true, onDispose() { releases++ } }) })
+  ctx.subprocess = { ...gitStub, spawn({ argv, cwd }) {
+    commands++
+    onGit(argv, agent)
+    const result = nodeGitRun(argv, { cwd })
+    const pipe = key => Readable.from((async function* () { yield (await result)[key] })())
+    return { stdout: pipe('stdout'), stderr: pipe('stderr'), done: result.then(({ code }) => ({ exitCode: code })) }
+  } }
+  const dispose = apply(ctx, {})
+  return { repo, file, ledger, routes, stats: () => ({ releases, commands }), close() { dispose(); cleanup() } }
+}
+
+function legacyBytes(ledger, compactSize = 1_126_187, fileSize = 1_668_542) {
+  ledger.extension = ''
+  ledger.extension = 'x'.repeat(compactSize - Buffer.byteLength(JSON.stringify(ledger)))
+  const formatted = JSON.stringify(ledger, null, 2)
+  return formatted + ' '.repeat(fileSize - Buffer.byteLength(formatted))
+}
+
+it('reads a single large v1 lane without conflict or rewriting the file', async () => {
+  const panel = historyPanel(1)
+  try {
+    const bytes = legacyBytes(panel.ledger)
+    writeFileSync(panel.file, bytes)
+    const { reply } = await call(panel.routes, '/api/weir-worktree/view', { sessionId: 's1' })
+    assert.equal(reply.value.available, true, reply.value.error?.code)
+    assert.equal(reply.value.lanes[0].id, 'old-0')
+    assert.ok(readFileSync(panel.file, 'utf8') === bytes)
+  } finally { panel.close() }
+})
+
+function writer(panel) {
+  const session = { id: 's1', header: { cwd: panel.repo } }
+  const service = createLaneService({ git: createGit(nodeGitRun), settings: () => ({ enabled: true, root: '.weir/worktrees', maxActive: 4 }),
+    audit() {}, notify() {}, modeOf: () => false })
+  return { open: () => service.open(session, { title: 'growth' }), close: service.close }
+}
+
+it('opens lane 540 on a formatted large ledger and reads back all rows and live subscriptions', async () => {
+  const panel = historyPanel(539, { cold: true })
+  const service = writer(panel)
+  try {
+    const { ledger, file } = panel
+    ledger.watches.push({ id: 'watch', sessionId: 'other', laneId: 'old-0', states: ['landable'], createdAt: Date.now(), expiresAt: Date.now() + 60000 })
+    writeFileSync(file, legacyBytes(ledger))
+    // Exercise a helper first used by a completed panel request, then by a writer.
+    const initial = await call(panel.routes, '/api/weir-worktree/view', { sessionId: 's1' })
+    assert.equal(initial.reply.value.lanes.length, 539)
+    const opened = await service.open()
+    const next = JSON.parse(readFileSync(file, 'utf8'))
+    assert.ok(readFileSync(file, 'utf8') === JSON.stringify(next) + '\n')
+    assert.equal(next.seq, 540)
+    assert.equal(next.schemaVersion, 1)
+    assert.deepEqual(next.watches, ledger.watches)
+    assert.ok(next.extension === ledger.extension)
+    const { reply } = await call(panel.routes, '/api/weir-worktree/view', { sessionId: 's1' })
+    assert.equal(reply.value.lanes.length, 540)
+    assert.equal(reply.value.lanes[0].id, opened.lane)
+    assert.equal(reply.value.lanes[0].ahead, 0)
+    assert.equal(reply.value.lanes[539].watchCount, 1)
+  } finally { service.close(); panel.close() }
+})
+
+for (const [kind, compact, raw] of [['raw', 1000, 2097153], ['compact', 1966081, 2097152]]) {
+  it(`reports a valid oversized ${kind} ledger without corruption or empty success`, async () => {
+    const panel = historyPanel(1)
+    try {
+      const bytes = legacyBytes(panel.ledger, compact, raw)
+      writeFileSync(panel.file, bytes)
+      const { reply } = await call(panel.routes, '/api/weir-worktree/view', { sessionId: 's1' })
+      assert.equal(reply.value.error?.code, 'LEDGER_TOO_LARGE')
+      assert.equal(reply.value.available, false)
+      assert.deepEqual(readdirSync(join(panel.file, '..')), ['lanes.json'])
+      assert.ok(readFileSync(panel.file, 'utf8') === bytes)
+    } finally { panel.close() }
+  })
+}
+
+it('rejects foreseeable ledger growth before creating a branch or worktree', async () => {
+  const panel = historyPanel(1)
+  const service = writer(panel)
+  try {
+    const bytes = legacyBytes(panel.ledger, 1920 * 1024, 2 * 1024 * 1024)
+    writeFileSync(panel.file, bytes)
+    const before = sh(panel.repo, 'worktree', 'list', '--porcelain')
+    await assert.rejects(service.open(), { code: 'LEDGER_TOO_LARGE' })
+    assert.equal(sh(panel.repo, 'worktree', 'list', '--porcelain'), before)
+    assert.equal(sh(panel.repo, 'for-each-ref', 'refs/heads/weir/'), '')
+    assert.ok(readFileSync(panel.file, 'utf8') === bytes)
+  } finally { service.close(); panel.close() }
+})
+
+it('keeps retained branches, abandoned worktrees, actions, unmanaged paths and diff in large views', async () => {
+  const panel = historyPanel(539)
+  try {
+    const { repo, file, ledger } = panel
+    const [retained, removed] = ledger.lanes
+    const kept = ledger.lanes.at(-1)
+    kept.cleanup.mode = 'keep'
+    retained.cleanup.mode = 'worktree'
+    sh(repo, 'worktree', 'add', '-q', '-b', kept.branch, kept.path)
+    writeFileSync(join(kept.path, 'a.txt'), 'changed\n')
+    sh(kept.path, 'commit', '-qam', 'change')
+    sh(repo, 'branch', retained.branch, kept.branch)
+    const unmanaged = join(file, '..', 'outside')
+    sh(repo, 'worktree', 'add', '-q', '--detach', unmanaged)
+    writeFileSync(file, legacyBytes(ledger))
+    const { reply } = await call(panel.routes, '/api/weir-worktree/view', { sessionId: 's1' })
+    const rows = reply.value.lanes
+    assert.equal(rows.length, 539)
+    assert.deepEqual(reply.value.unmanaged, [unmanaged.replaceAll('\\', '/')])
+    assert.equal(rows[0].exists, true)
+    assert.equal(rows[0].actions.clean.enabled, true)
+    assert.equal(rows.at(-1).exists, false)
+    assert.equal(rows.at(-2).id, removed.id)
+    assert.equal(rows.at(-2).ahead, null)
+    for (const row of [rows[0], rows.at(-1)]) {
+      assert.equal(row.ahead, 1)
+      assert.equal(row.behind, 0)
+      assert.deepEqual(row.stat, { files: 1, added: 1, removed: 1 })
+    }
+    const diff = await call(panel.routes, '/api/weir-worktree/diff', { sessionId: 's1', lane: retained.id })
+    assert.match(diff.reply.value.diff, /\+changed/)
+  } finally { panel.close() }
+})
+
+it('stops at branch enumeration if the owning Session changes', async () => {
+  let replaced = false, stale = 0
+  const panel = historyPanel(3, { onGit(argv, agent) {
+    if (replaced) stale++
+    if (argv.includes('for-each-ref')) { agent.session = { ...agent.session }; replaced = true }
+  } })
+  try {
+    sh(panel.repo, 'branch', panel.ledger.lanes[2].branch)
+    const result = await call(panel.routes, '/api/weir-worktree/view', { sessionId: 's1' })
+    assert.equal(result.status, 409)
+    assert.equal(replaced, true)
+    assert.equal(stale, 0)
+  } finally { panel.close() }
+})
+for (const cold of [false, true]) {
+  it(`returns all 539 small history rows within the panel deadline (${cold ? 'cold' : 'live'})`, async () => {
+    const panel = historyPanel(539, { cold })
+    try {
+      const { status, reply } = await call(panel.routes, '/api/weir-worktree/view', { sessionId: 's1' })
+      assert.equal(status, 200)
+      assert.equal(reply.value.available, true)
+      assert.deepEqual(reply.value.lanes.map(row => row.id), panel.ledger.lanes.map(row => row.id).reverse())
+      assert.equal(panel.stats().releases, cold ? 1 : 0)
+      assert.ok(panel.stats().commands < 25, `issued ${panel.stats().commands} Git commands`)
+    } finally { panel.close() }
+  })
+}
 describe('worktree panel endpoints (cold-safe)', () => {
   for (const path of ['/api/weir-worktree/view', '/api/weir-worktree/diff']) {
     it(`${path} rejects oversized, malformed and retired requests before observation`, async () => {

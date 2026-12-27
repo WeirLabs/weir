@@ -17,6 +17,7 @@ import { ensureExclude } from './exclude.js'
 import { renderChildContract, renderWatchHit } from './prompts.js'
 import { cardCopy, cardLocale, hasDirtyContent } from './cards.js'
 import { io, operation, current as isCurrent, checkCurrent } from './io.js'
+import { compactLedger } from './ledger-schema.js'
 import { CONFIG_FILE, approvalKey, pathKey, exists, saveLog } from './lane-core.js'
 
 const SETUP_TIMEOUT_MS = 600_000
@@ -125,8 +126,10 @@ export function createLaneWorkflows(core) {
       // Publish the worktree before the reservation can be observed. A
       // concurrent refresh must not mark a just-admitted scope as missing.
       if (await git.branchExists(repo.mainRoot, record.branch)) throw new WorktreeError(WORKTREE_CODES.BRANCH_EXISTS, `branch ${record.branch} already exists`)
+      const next = { ...ledger, seq, lanes: [...ledger.lanes, record] }
+      compactLedger(next) // check the locked reservation before creating any Git state
       await git.worktreeAdd(repo.mainRoot, record.path, record.branch, baseCommit)
-      return { ledger: { ...ledger, seq, lanes: [...ledger.lanes, record] }, result: record }
+      return { ledger: next, result: record }
     })
     deps.audit('open', { lane: lane.id, title: lane.title, branch: lane.branch, base: lane.base, scope }, repo.mainRoot, lane.ownerSession)
     let command = null

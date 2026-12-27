@@ -3,9 +3,10 @@
 import fs from 'node:fs'
 import { join, dirname, basename } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
-import { LEDGER_FILE, LOCK_FILE, emptyLedger, validateLedger } from './ledger-schema.js'
+import { LEDGER_FILE, LOCK_FILE, compactLedger, emptyLedger, validateLedger } from './ledger-schema.js'
 
 const LIMIT = 1024 * 1024, LOCK_LIMIT = 4096
+const LEDGER_LIMIT = 2 * 1024 * 1024
 const fail = (code = 'CONFLICT') => { throw Object.assign(new Error(code), { code }) }
 const token = s => `${s.dev}:${s.ino}:${s.birthtimeNs}`
 const identity = s => `${token(s)}:${s.ctimeNs}:${s.mtimeNs}:${s.size}`
@@ -31,10 +32,11 @@ export function directoryKey(path, create = false) {
   }
   return token(info)
 }
-export function readRegular(path, limit = LIMIT) {
+export function readRegular(path, limit = LIMIT, oversize = 'CONFLICT') {
   const info = stat(path)
   if (!info) return { version: null, bytes: null }
-  if (!info.isFile() || info.nlink !== 1n || info.size > limit) fail()
+  if (!info.isFile() || info.nlink !== 1n) fail()
+  if (info.size > limit) fail(oversize)
   const version = identity(info)
   const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW)
   try {
@@ -126,7 +128,7 @@ function backup(file, { bytes, version, timestamp }) {
   if (identity(stat(file)) !== version) fail()
   try { fs.writeFileSync(target, bytes, { flag: 'wx', mode: 0o600 }) }
   catch (error) { if (error.code !== 'EEXIST') throw error }
-  if (!readRegular(target).bytes.equals(bytes)) fail()
+  if (!readRegular(target, LEDGER_LIMIT).bytes.equals(bytes)) fail()
 }
 export function ledgerIO(op, directory, input) {
   const path = join(directory, LOCK_FILE), file = join(directory, LEDGER_FILE)
@@ -145,14 +147,13 @@ export function ledgerIO(op, directory, input) {
   }
   if (lock) verify(path, lock)
   const dir = directoryKey(directory)
-  const observed = dir ? readRegular(file) : { version: null, bytes: null }
+  const observed = dir ? readRegular(file, input.status ? LIMIT : LEDGER_LIMIT, 'LEDGER_TOO_LARGE') : { version: null, bytes: null }
   if (op === 'publish') {
     if (!lock || validateLedger(input.value) || observed.version !== input.version) fail()
-    const bytes = Buffer.from(JSON.stringify(input.value, null, 2) + '\n')
-    if (bytes.length > LIMIT) fail()
+    const bytes = Buffer.from(compactLedger(input.value) + '\n')
     return () => atomic(file, bytes, () => {
       verify(path, lock)
-      if (readRegular(file).version !== observed.version) fail()
+      if (readRegular(file, LEDGER_LIMIT).version !== observed.version) fail()
     })
   }
   if (op !== 'read') fail()
@@ -167,6 +168,8 @@ export function ledgerIO(op, directory, input) {
       if (!input.rebuild) fail('LEDGER_CORRUPT')
       value = null
     }
+    // Capacity is not corruption, including during an explicit rebuild.
+    if (value) compactLedger(value)
   }
   if (directoryKey(directory) !== dir) fail()
   if (lock) verify(path, lock)

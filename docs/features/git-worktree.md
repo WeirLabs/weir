@@ -106,6 +106,7 @@
 - **会话投影** `weirWorktree`：只折叠已有事件——`/worktree on|off` 与 `/worktree approve <档位>` 的 `command/run` 与配对的成功 `command/done`（失败的切换不翻转标记/档位）、`worktree_open` 成功结果的 `tool/result.meta`——冷读安全；投影形态 `{ mode, approve }`，`approve` 为会话自动授权覆盖（无覆盖为 `null`，解析时回退全局设置）。
 - **面板数据**：`POST /api/weir-worktree/view` 查看仓库，`POST /api/weir-worktree/diff` 查看指定车道的差异。先找活跃 agent，再找已挂接的 Session，否则用 `sessionQuery.observeSession` 冷读，不激活 agent。冷观察限 1 秒，同挂载同会话的并发观察共享读取，只取会话目录、模式与批准档位；即使迟到也释放租约。无法确认会话时，查看返回 `SESSION_NOT_LIVE` 降级视图，差异返回 `400`。查看仍按原流程对账并保留审计，端点不写会话日志；显式操作走 `/worktree` 命令。
 - **请求边界**：从进入插件起，正文最多 64 KiB、256 块，收包限 1 秒，含收包、冷观察和 Git 在内总计限 5 秒。每路最多 16 个在途处理；坏包、超量、超时、取消或卸载、繁忙分别返回 `400`、`413`、`408`、`409`、`503`。换会话实例或取消后不再发起后续 Git 命令，也不发布旧结果。不限制宿主预缓冲，不能抢占同步文件操作，也不会回滚或自动重做已提交的对账。与此不同，[会话状态](session-status.md)只在已有仓库证据时读取有界账本计数，不触发面板刷新。
+- **历史车道展示**：超过两条车道时，面板一次列出本地分支，不逐条探测已删除的分支。枚举失败或输出不完整时报告不可用，不据此认定分支已删除。保留全部车道行（新到旧），仍逐条核实路径；只对存在的分支查询领先、落后及变更统计，包括已清理工作树但保留分支的车道。展示结果不作为变更授权。大量仍保留分支的仓库或慢 Git 仍可能超过请求截止。
 
 ## 界面（Web GUI）
 
@@ -164,7 +165,8 @@
 - 对账：账本里有、git 里没有的车道转 `abandoned`（原因 `missing`）；车道根下 git 里有、账本里没有的 worktree 只报告，绝不删除。
 - **账本写锁**：申请 `.lock` 使用单调时钟，预算 10 秒、最多 400 次尝试。只有竞争、检查时锁已消失或成功清理陈旧锁才让出事件循环，等最多 25 ms 再试。重试预算耗尽返回 `LOCK_TIMEOUT`，不进入写操作；该预算不是持锁期间 Git 操作的截止时间。
 - 锁超过 30 秒不等于可删除。只有有效 PID 明确不存在（`ESRCH`）且文件身份和内容复验一致才清理。检查、删除遭拒，陈旧锁记录损坏、活性未知或身份变更时返回 `LOCK_FAILED`，不以超时推定授权。写回前和释放时复核本次锁；释放失败可能发生在写回之后，应核对仓库与账本现状及权限，不要直接删锁或重做操作。
-- 账本限 1 MiB，锁记录限 4 KiB。写入前复核锁和原文件版本，临时文件原子替换后读回核对。`CONFLICT` 表示版本不符；`PUBLICATION_UNKNOWN` 表示无法确认写入结果，保留锁阻止后续写入。先核对账本和 Git 现场，不要假定回滚或盲目重试。
+- **账本容量**：单份 v1 原件最多 2 MiB，补齐缺省订阅后的紧凑 JSON 最多 1920 KiB，为 2 MiB 管道帧预留空间。读取兼容格式化旧文件，不因格式改写；有变更才发布紧凑 JSON。超过任一限制报 `LEDGER_TOO_LARGE`，不视为版本冲突或损坏，不据此备份或重建，需保留原件。新车道记录在锁内、创建分支和 worktree 前检查容量。[会话状态](session-status.md)仍只读 1 MiB，超量时计数未知，不清除动态看板的权威快照。
+- 锁记录限 4 KiB。写入前复核锁和原文件版本，临时文件原子替换后读回核对。`CONFLICT` 表示版本不符；`PUBLICATION_UNKNOWN` 表示无法确认写入结果，保留锁阻止后续写入。先核对账本和 Git 现场，不要假定回滚或盲目重试。
 - 账本内容损坏时保留原件，备份名为 `lanes.json.corrupt-<时间戳>-<摘要>`，普通操作报 `LEDGER_CORRUPT`；只有 `/worktree reconcile --rebuild` 会重建。
 - 订阅的目标状态集合为空或含过渡态/未知态时报 `UNWATCHABLE_STATE`，不创建订阅（`data.watchable` 给出可订阅集合）；车道不存在报 `UNKNOWN_LANE`。
 - **订阅命中时订阅者会话不在线**：命中即摘除，不持久排队重投。重新打开后，等看板确认再核对车道当前状态；需要立即核实时可用 `/worktree`。
@@ -178,6 +180,7 @@
 - `worktree-runner.test.js`、`process-path-lifetime.test.js` 和 `worktree-core.test.js` 覆盖慢查找、路径探测进程断连、先退出后收完输出、跨块字符和不完整 Git 证据。编辑锁转交集成 `filelease-wake` 另从目标真实出现时计时；已运行的仲裁器完成握手不代表文件已写入。
 
 - [账本故障回归](../../plugins/weir-harness/test/worktree-ledger-faults.test.js)：[独立进程保护](../contributing/testing.md#宿主故障探针)下验证拒绝访问、反复消失、时钟停滞、竞争、锁身份变化、初始化失败释放句柄及损坏原件保护。
+- [历史面板回归](../../plugins/weir-harness/test/worktree-endpoints.test.js)用临时 Git 仓库区分 539 条小记录与少量大记录，验证活会话和冷打开、保留分支及未托管工作树、新增后读回、超量拒绝、枚举期间换会话；[状态详情回归](../../plugins/weir-harness/test/worktree-status-detail.test.js)核实大账本的看板不受轻量计数失败影响。
 - **同仓查询隔离**：`worktree-discovery-isolation.test.js` 在同一仓库给两个根会话分别分配车道，覆盖检查期间更换会话、取消、Git 失败、目录失去仓库身份、原位更换仓库，以及批准后禁用或卸载。只检查写入是否获准，不执行写入。
 - [Git 探测回归](../../plugins/weir-harness/test/worktree-git-probe.test.js)：在临时仓库中模拟 Git 环境变量缺失，执行 `worktree_open`，检查分支、关联工作树、主仓身份、配置和面板；通过错误注入核对失败分类、脱敏与重试。macOS 从仓库根另跑安装版子进程服务，使用独立的临时 HOME 和 DSH_HOME，不挂载用户的 profile：
 

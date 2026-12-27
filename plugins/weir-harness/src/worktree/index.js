@@ -455,7 +455,7 @@ const apply = (ctx, config = {}) => {
       return settings.enabled && normalizeRoot(settings.root) === repo.root
     }
     if (!current()) return null
-    const { lanes } = await run(session, signal, () => repo.ledger.read({ verify: true }), current)
+    const { lanes } = await run(session, signal, () => repo.ledger.read({ status: true }), current)
     if (!lanes || !current()) return null
     const counts = { enabled: true, activeCount: 0, landableCount: 0, dirtyCount: 0 }
     for (const lane of lanes) {
