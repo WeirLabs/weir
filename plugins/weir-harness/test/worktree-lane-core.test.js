@@ -74,14 +74,11 @@ function watchRecord(id, laneId, expiresAt, states = ['landable']) {
   return { id, laneId, sessionId: `sub-${id}`, states, createdAt: BASE_TIME, expiresAt }
 }
 
-/** Fire a captured timer handler and flush its fire-and-forget async work. */
+/** Wait for expiry arbitration and lock release before inspecting or tearing down the repo. */
 async function fireTimer(/** @type {any} */ calls, /** @type {any} */ handle) {
   const entry = calls.timers.get(handle)
   assert.ok(entry, `timer ${handle} was armed`)
-  entry.handler()
-  // expireWatch's ledger update resolves within microtasks + macrotask turns.
-  await new Promise((resolve) => setImmediate(resolve))
-  await new Promise((resolve) => setImmediate(resolve))
+  await entry.handler()
 }
 
 test('apply performs a legal transition under the ledger lock and audits it', async () => {
