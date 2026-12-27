@@ -120,11 +120,15 @@ export function createLaneViews(core) {
   }
 
   /** Runtime-context board (sync; unverified is not empty). @param {any} session */
-  function board(session) {
+  function board(session, owner = undefined) {
+    // Standalone service consumers have no pre-step lifecycle. Enqueue a
+    // passive observation; the preset itself refreshes only on events.
+    if (owner === undefined) core.warm(session)
     const repo = repoCached(session)
+    const confirmed = owner === undefined || (owner && owner.repo === repo)
     const mode = safeMode(session)
     const approveMode = approveModeSafe(session)
-    if (!repo) return renderBoard({ lanes: [], mode, pending: true })
+    if (!confirmed || !repo) return renderBoard({ lanes: [], mode, pending: true })
     try {
       const ledger = repo.ledger.snapshot()
       if (!ledger) return renderBoard({ lanes: [], mode, pending: true })

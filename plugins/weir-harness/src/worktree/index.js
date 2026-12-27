@@ -7,7 +7,7 @@
 // the `delegation` group with `weirWorktreeLanes` isolated (S24 / S26 S-A).
 import { adminRoutes, jsonResponse as reply, wireAdmin } from '../shared/http-json.js'
 import { subscribeDetail } from '../status/detail.js'
-import { AsyncLocalStorage } from 'node:async_hooks'
+import { current as authorized, operation, checkCurrent } from './io.js'
 import { join } from 'node:path'
 import { emitWorktreeQuestionSettled, registerStatusProbe } from '../status/bridge.js'
 import { isActive } from './state.js'
@@ -18,8 +18,6 @@ import { isDelegatedChild } from '../shared/child-scope.js'
 import { createGit } from './git.js'
 import { createGitRunner, createSetupResolver, createShellRunner } from './runner.js'
 import { deliveryEvidence, probeDelivery } from './lane-delivery.js'
-import { createLaneCore } from './lane-core.js'
-import { createLaneViews } from './lane-views.js'
 import { createLaneService } from './lanes.js'
 import { createWorktreeTools } from './tools.js'
 import { createWorktreeCommand } from './command.js'
@@ -98,7 +96,54 @@ const apply = (ctx, config = {}) => {
   const globalApprove = () => resolveApproveMode(undefined, settings?.get?.('worktree')?.autoApprove)
   /** GUI language last reported by the browser per session (decision-card copy). @type {Map<string, string>} */
   const locales = new Map()
-  const statusRepos = new WeakMap()
+  let lifetime = new AbortController(), closed = false
+  const owners = new Map(), retired = new WeakSet()
+  const notices = new Set()
+  const ownerOf = session => {
+    const owner = owners.get(session?.id)
+    return owner?.session === session && owner?.current() ? owner : null
+  }
+  function detach(owner) {
+    if (!owner) return
+    owners.delete(owner.session.id)
+    retired.add(owner.session)
+    owner.controller.abort()
+  }
+  function attach(session, agent) {
+    if (!session?.id || closed || retired.has(session)) return null
+    const prior = owners.get(session.id)
+    if (prior?.session === session && (!agent || prior.agent === agent) && prior.current()) return prior
+    if (prior) {
+      detach(prior)
+      if (prior.session === session) retired.delete(session)
+    }
+    const cwd = session.header?.cwd
+    const controller = new AbortController()
+    const owner = { agent, session, controller, signal: controller.signal, repo: null,
+      current: () => !closed && !controller.signal.aborted && (!agent || agent.session === session) && session.header?.cwd === cwd,
+      ready: repo => { if (owner.current()) owner.repo = repo },
+    }
+    owners.set(session.id, owner)
+    return owner
+  }
+  function confirmed(session) {
+    const owner = ownerOf(session)
+    return owner?.repo && owner.repo === service.repoCached(session) ? owner.repo : null
+  }
+  async function run(session, signal, fn, validate = () => true) {
+    const owner = ownerOf(session)
+    const cwd = session?.header?.cwd, epoch = lifetime.signal, root = settingsNow().root
+    const current = () => !closed && !epoch.aborted && validate() && !retired.has(session) &&
+      (!owner || owner.current()) && session?.header?.cwd === cwd && settingsNow().root === root
+    return operation.run({ signal: AbortSignal.any([epoch, signal, owner?.signal].filter(Boolean)), current }, async () => {
+      checkCurrent()
+      const value = await fn()
+      checkCurrent()
+      const repo = service.repoCached(session)
+      if (repo) owner?.ready(repo)
+      return value
+    })
+  }
   /** Optional executors, captured when (and if) they mount. @type {{ shell?: any, sandboxPolicy?: any }} */
   const shellRef = {}
   ctx.inject?.(['shell'], (/** @type {any} */ scope) => {
@@ -111,20 +156,33 @@ const apply = (ctx, config = {}) => {
   })
 
   const subprocess = ctx.subprocess ?? ctx.get?.('subprocess') ?? missingSubprocess()
-  const git = createGit(createGitRunner(subprocess))
+  const runner = createGitRunner({
+    resolveExecutable: subprocess.resolveExecutable?.bind(subprocess),
+    spawn(spec) { checkCurrent(); return subprocess.spawn(spec) },
+  })
+  const git = createGit(async (argv, options) => {
+    checkCurrent()
+    const result = await runner(argv, { ...options, signal: operation.getStore()?.signal ?? lifetime.signal })
+    checkCurrent()
+    return result
+  })
   /** @type {Parameters<typeof createLaneService>[0]} */
   const deps = {
-    git,
+    git, lifetime: () => lifetime.signal,
     resolveSetup: createSetupResolver({ subprocess }),
     shellRun: (request) => {
       const run = createShellRunner(shellRef.shell ?? ctx.get?.('shell'), shellRef.sandboxPolicy ?? ctx.get?.('sandboxPolicy'))
       if (!run) return Promise.reject(new Error('no shell executor is available in this composition'))
-      return run(request)
+      checkCurrent()
+      return run({ ...request, signal: operation.getStore()?.signal ?? lifetime.signal })
     },
     settings: settingsNow,
-    ask: createAsk(ctx),
-    notify: (sessionId, text) => deliver(ctx, audit, sessionId, text),
-    audit: (kind, data, root, sessionId) => audit({ id: sessionId ?? null, header: { cwd: root } }, `${AUDIT_TYPES.worktree}/${kind}`, data, { root }),
+    ask(agent, questions, signal) {
+      checkCurrent()
+      return createAsk(ctx)(agent, questions, AbortSignal.any([signal, lifetime.signal, operation.getStore()?.signal].filter(Boolean)))
+    },
+    notify: (sessionId, text) => deliver(ctx, audit, sessionId, text, notices, lifetime.signal),
+    audit: (kind, data, root, sessionId) => !closed && authorized() && audit({ id: sessionId ?? null, header: { cwd: root } }, `${AUDIT_TYPES.worktree}/${kind}`, data, { root }),
     modeOf: sessionModeOf,
     approveModeOf: (session) => resolveApproveMode(sessionApproveOf(session), globalApprove()),
     approveModeSourceOf: (session) => (APPROVE_MODES.includes(sessionApproveOf(session)) ? 'session' : 'global'),
@@ -139,7 +197,7 @@ const apply = (ctx, config = {}) => {
   const land = service.land
   service.land = (agent, id, options) => {
     try {
-      const delivery = deliveryEvidence(statusRepos.get(agent.session), agent.session, id)
+      const delivery = deliveryEvidence(confirmed(agent.session), agent.session, id)
       if (delivery?.child) ctx.get?.('weirSupervisionEvidence')?.landRequested?.(agent, id, delivery.child)
     } catch { /* Evidence collection cannot authorize or interfere with Git. */ }
     return land(agent, id, options)
@@ -150,20 +208,30 @@ const apply = (ctx, config = {}) => {
     modeOf: (/** @type {any} */ session) => settingsNow().enabled && sessionModeOf(session),
     approveModeOf: (/** @type {any} */ session) => resolveApproveMode(sessionApproveOf(session), globalApprove()),
     approveModeSourceOf: (/** @type {any} */ session) => (APPROVE_MODES.includes(sessionApproveOf(session)) ? 'session' : 'global'),
-    prepareBind: async (session, id, options) => {
+    prepareBind: (session, id, options) => run(session, options?.signal, async () => {
       const binding = await service.prepareBind(session, id, options)
-      statusRepos.set(session, binding.repo)
+      const owner = ownerOf(session) ?? attach(session)
+      owner?.ready(binding.repo)
+      const context = operation.getStore()
+      for (const key of ['commit', 'rollback', 'transfer']) {
+        const action = binding[key]
+        if (action) binding[key] = (...args) => operation.run(context, () => action(...args))
+      }
       return binding
-    },
-    probeDelivery: (session, id, signal) => probeDelivery(git, statusRepos.get(session), session, id, signal),
-    deliveryFor: (session, id) => settingsNow().enabled ? deliveryEvidence(statusRepos.get(session), session, id) : null,
-    guardSpecOf: service.guardSpecOf,
-    writerBindingOf: service.writerBindingOf,
-    childSettled: service.childSettled,
-    claimChildBinding: service.claimChildBinding,
-    recoverChildBinding: service.recoverChildBinding,
+    }),
+    probeDelivery: (session, id, signal) => run(session, signal, async () => {
+      if (!ownerOf(session)) return null
+      const repo = await service.repoFor(session.header.cwd)
+      return probeDelivery(git, repo, session, id, signal)
+    }),
+    deliveryFor: (session, id) => deliveryEvidence(confirmed(session), session, id),
+    guardSpecOf: (session, ...args) => run(session, null, () => service.guardSpecOf(session, ...args)),
+    writerBindingOf: (session, id) => run(session, null, () => service.writerBindingOf(session, id)),
+    childSettled: (id, session, options) => run(session, null, () => service.childSettled(id, session, options)),
+    claimChildBinding: (session, ...args) => run(session, null, () => service.claimChildBinding(session, ...args)),
+    recoverChildBinding: (id, session, ...args) => run(session, null, () => service.recoverChildBinding(id, session, ...args)),
     resolveArgPath: service.resolveArgPath,
-    handoffEvidence: service.handoffEvidence,
+    handoffEvidence: (session, signal) => run(session, signal, () => service.handoffEvidence(session, signal)),
   })
 
   // The projection is registered unconditionally: it only folds existing
@@ -184,7 +252,13 @@ const apply = (ctx, config = {}) => {
     if (surface) return
     /** @type {Array<() => void>} */
     const disposers = []
-    for (const tool of createWorktreeTools(service)) disposers.push(ctx.tools.register(tool))
+    const registration = lifetime.signal
+    for (const tool of createWorktreeTools(service)) {
+      disposers.push(ctx.tools.register({ ...tool, execute(args, exec) {
+        const session = exec.agent.session
+        return run(session, exec.signal, () => tool.execute(args, exec), () => !registration.aborted && exec.agent.session === session)
+      } }))
+    }
     // The lanes section and the live board are orchestrator-facing: a
     // delegated child renders '' for both (a lane-bound child already receives
     // the lane contract in its delegation prompt, so it loses nothing). Main
@@ -196,21 +270,33 @@ const apply = (ctx, config = {}) => {
     disposers.push(ctx.systemPrompt.section({ name: LANES_SECTION_NAME, order: DOCTRINE_SECTION_ORDER + LANES_SECTION_ORDER_OFFSET, text: `{{${LANES_VARIABLE_NAME}}}` }))
     disposers.push(ctx.systemPrompt.variable(LANES_VARIABLE_NAME, (/** @type {any} */ context) => (isDelegatedChild(context) ? '' : LANES_SECTION_TEXT)))
     if (ctx.systemPrompt.context) {
-      disposers.push(ctx.systemPrompt.context({ name: LANES_CONTEXT_NAME, order: LANES_CONTEXT_ORDER, text: (/** @type {any} */ context) => (isDelegatedChild(context) ? '' : service.board(context?.agent?.session)) }))
-      // The serial creation chain releases input without waiting for Git.
-      disposers.push(ctx.on?.('agent/created', context => {
-        if (isDelegatedChild(context)) return
-        const session = context.agent?.session
-        const cwd = session?.header?.cwd
-        if (cwd) void service.repoFor(cwd).then(async repo => {
-          await repo.ledger.read({ verify: true })
-          if (context.agent.session === session && session.header.cwd === cwd) statusRepos.set(session, repo)
-        }).catch(() => {})
-      }))
+      disposers.push(ctx.systemPrompt.context({ name: LANES_CONTEXT_NAME, order: LANES_CONTEXT_ORDER, text(context) {
+        if (isDelegatedChild(context) || registration.aborted) return ''
+        const agent = context?.agent, session = agent?.session
+        const owner = ownerOf(session)
+        return service.board(session, owner?.agent === agent ? owner : null)
+      } }))
     }
+    // Serial creation dispatch never waits for repository or ledger IO.
+    disposers.push(ctx.on?.('agent/created', context => {
+      if (registration.aborted || isDelegatedChild(context)) return
+      const session = context.agent?.session
+      const owner = attach(session, context.agent)
+      if (owner) service.warm(session, owner)
+    }))
+    disposers.push(ctx.on?.('agent/pre-step', (context, next) => {
+      const session = context.agent?.session
+      const owner = ownerOf(session)
+      if (owner && !registration.aborted && owner.agent === context.agent) service.warm(session, owner)
+      return next()
+    }))
+    disposers.push(ctx.on?.('agent/disposed', ({ agent }) => {
+      const owner = owners.get(agent?.session?.id)
+      if (owner?.agent === agent) detach(owner)
+    }))
     const commands = ctx.get?.('commands')
     if (commands?.register) {
-      disposers.push(commands.register(createWorktreeCommand(service, {
+      const command = createWorktreeCommand(service, {
         modeAvailable: async (/** @type {any} */ session) => {
           try {
             await service.repoFor(session?.header?.cwd)
@@ -219,57 +305,39 @@ const apply = (ctx, config = {}) => {
             return /** @type {any} */ (error)?.reason ?? /** @type {any} */ (error)?.message ?? String(error)
           }
         },
-      })))
+      })
+      disposers.push(commands.register({ ...command, handler(invocation) {
+        const session = invocation.agent?.session
+        return run(session, invocation.signal, () => command.handler(invocation), () => !registration.aborted && invocation.agent?.session === session)
+      } }))
     }
     surface = { dispose: () => disposers.forEach((dispose) => dispose?.()) }
   }
+  let root = settingsNow().root
+  function reset() {
+    lifetime.abort()
+    for (const timer of notices) clearTimeout(timer)
+    notices.clear()
+    for (const owner of owners.values()) owner.repo = null
+    surface?.dispose()
+    surface = null
+    service.reset()
+  }
   function applyGate() {
-    if (settingsNow().enabled) setupSurface()
-    else {
-      surface?.dispose()
-      surface = null
+    if (closed) return
+    const next = settingsNow()
+    if (root !== next.root || !next.enabled) reset()
+    root = next.root
+    if (next.enabled && !surface) {
+      lifetime = new AbortController()
+      setupSurface()
+      for (const owner of owners.values()) if (owner.current()) service.warm(owner.session, owner)
     }
   }
   const offSettings = settings?.onChange?.(applyGate)
   applyGate()
 
-  // Read-only panel endpoints (S26 S-B): never written to the session log.
-  // Keep cancellable discovery out of the shared tool/version cache. Refresh
-  // must still share watch timers, reconciliation and audit across requests.
-  const panel = new AsyncLocalStorage()
-  const checkPanel = () => {
-    const request = panel.getStore()
-    if (!request.current()) throw new Error('Session changed')
-    return request.signal
-  }
-  const runPanelGit = createGitRunner({
-    resolveExecutable: subprocess.resolveExecutable?.bind(subprocess),
-    spawn(spec) { checkPanel(); return subprocess.spawn(spec) },
-  })
-  const panelGit = createGit(async (argv, options) => {
-    const result = await runPanelGit(argv, { ...options, signal: checkPanel() })
-    checkPanel()
-    return result
-  })
-  const panelCore = createLaneCore({ ...deps, git: panelGit,
-    // Watch expiry belongs to the ledger, not the HTTP request that found it.
-    setTimer: (handler, delay) => panel.run(undefined, () => setTimeout(handler, delay).unref()),
-  })
-  const views = createLaneViews({ ...panelCore,
-    async repoFor(cwd) {
-      checkPanel()
-      const repo = await createLaneCore({ ...deps, git: panelGit }).repoFor(cwd)
-      checkPanel()
-      return repo
-    },
-    laneOf(repo, id) { checkPanel(); return panelCore.laneOf(repo, id) },
-    async refresh(repo) {
-      checkPanel()
-      const result = await panelCore.refresh(repo)
-      checkPanel()
-      return result
-    },
-  })
+  // Panel and command share ledger facts and timers, not request cancellation.
   const offEndpoints = wireAdmin(ctx, ['connection'], scope => {
     if (!scope.connection?.fetch?.register) return
     const routes = adminRoutes(scope.connection, 'weir-worktree')
@@ -314,7 +382,7 @@ const apply = (ctx, config = {}) => {
       if (diff) {
         if (!session) return invalid('body needs { sessionId, lane } of a live session')
         try {
-          const value = await panel.run({ current, signal }, () => views.diffOf(session, lane))
+          const value = await run(session, signal, () => service.diffOf(session, lane), current)
           return current() ? reply({ ok: true, value: { lane, diff: value } }) : stale()
         } catch (error) {
           return current() ? reply({ ok: false, error: { code: error?.code ?? 'weir-worktree/internal', message: error?.reason ?? error?.message ?? String(error) } }, 500) : stale()
@@ -326,7 +394,7 @@ const apply = (ctx, config = {}) => {
           : { code: 'WORKTREE_DISABLED', message: 'worktree lanes are disabled' }
         return reply({ ok: true, value: { available: false, enabled, mode: false, approveMode: globalApprove(), approveModeSource: 'global', lanes: [], ownedBySession: [], unmanaged: [], repo: null, error } })
       }
-      const value = await panel.run({ current, signal }, () => views.view(session, cold?.options))
+      const value = await run(session, signal, () => service.view(session, cold?.options), current).catch(error => { if (current()) throw error })
       return current() ? reply({ ok: true, value: { enabled, ...value } }) : stale()
     }
     routes.post('/api/weir-worktree/view', (body, signal) => read(body, signal, false))
@@ -337,15 +405,15 @@ const apply = (ctx, config = {}) => {
   const offStatusProbe = registerStatusProbe('worktree', async ({ session, sessionId, signal }) => {
     // Sibling preset mounts race here. No evidence for this exact Session
     // means unavailable, never a successful zero ahead of the owning mount.
-    const repo = statusRepos.get(session)
+    const repo = confirmed(session)
     const current = () => {
-      if (signal?.aborted || !repo || repo !== statusRepos.get(session) ||
+      if (signal?.aborted || !repo || repo !== confirmed(session) ||
           session?.id !== sessionId || session.header?.cwd !== repo.cwd) return false
       const settings = settingsNow()
       return settings.enabled && normalizeRoot(settings.root) === repo.root
     }
     if (!current()) return null
-    const { lanes } = await repo.ledger.read({ verify: true })
+    const { lanes } = await run(session, signal, () => repo.ledger.read({ verify: true }), current)
     if (!lanes || !current()) return null
     const counts = { enabled: true, activeCount: 0, landableCount: 0, dirtyCount: 0 }
     for (const lane of lanes) {
@@ -358,12 +426,16 @@ const apply = (ctx, config = {}) => {
     return counts
   })
   return () => {
+    if (closed) return
+    closed = true
+    reset()
+    service.close()
+    owners.clear()
     offStatusProbe()
     offSettings?.()
-    offProjection?.()
+    if (typeof offProjection === 'function') offProjection()
+    else void Promise.resolve(offProjection).then(handle => handle?.dispose?.()).catch(() => {})
     offEndpoints()
-    surface?.dispose()
-    surface = null
   }
 }
 
@@ -473,12 +545,18 @@ function missingSubprocess() {
  * bounded retry, final failure audited.
  * @param {any} ctx @param {any} audit @param {string} sessionId @param {string} text
  */
-function deliver(ctx, audit, sessionId, text) {
+function deliver(ctx, audit, sessionId, text, notices, signal) {
+  const context = operation.getStore()
+  if (!authorized(context) || signal.aborted) return
   const agent = ctx.get?.('agents')?.get?.(sessionId)
   if (!agent) return
+  const session = agent.session
+  const valid = () => !signal.aborted && authorized(context) && agent.session === session && ctx.get?.('agents')?.get?.(sessionId) === agent
   const message = userTextMessage(text, 'weir-worktree')
   const attempt = (/** @type {number} */ count) => {
     const timer = setTimeout(() => {
+      notices.delete(timer)
+      if (!valid()) return
       let outcome
       try {
         outcome = agent.status === 'idle' ? agent.followup(message) : agent.steer(message)
@@ -486,10 +564,12 @@ function deliver(ctx, audit, sessionId, text) {
         outcome = Promise.reject(error)
       }
       Promise.resolve(outcome).catch((error) => {
+        if (!valid()) return
         if (count < 3) attempt(count + 1)
         else audit(agent.session, AUDIT_TYPES.worktree, { note: `lane notice delivery failed: ${String(error?.message ?? error)}` })
       })
     }, count === 1 ? 0 : 200 * (count - 1))
+    notices.add(timer)
     timer.unref?.()
   }
   attempt(1)

@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { WorktreeError } from './errors.js'
-import { checkCurrent, io } from './io.js'
+import { checkCurrent, current, io } from './io.js'
 import { LEDGER_FILE, validateLedger } from './ledger-schema.js'
 export * from './ledger-schema.js'
 
@@ -41,7 +41,7 @@ export function createLedger(directory, options = {}) {
       if (cache.revision === revision) publish(value)
       return value
     } catch (error) {
-      if (cache.revision === revision) publish(null)
+      if (current() && cache.revision === revision) publish(null)
       throw error
     }
   }
@@ -56,7 +56,8 @@ export function createLedger(directory, options = {}) {
         if (validateLedger(outcome.ledger)) throw new Error('Invalid lane ledger')
         const next = structuredClone(outcome.ledger)
         await io('publish', directory, { value: next, version, lock }, { authorize: outcome.authorize })
-        publish(next)
+        if (current()) publish(next)
+        else publish(null)
       }
       return outcome.result
     } catch (error) {

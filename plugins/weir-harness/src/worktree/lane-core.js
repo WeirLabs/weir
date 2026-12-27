@@ -7,7 +7,7 @@
 // Workflows and views build on this module; it never imports them.
 // ctx-free by construction: git, shell, questions, notifications, audit and
 // the session-mode reader are injected (src/worktree/index.js wires them).
-import { io, checkCurrent, operation } from './io.js'
+import { io, checkCurrent, operation, current } from './io.js'
 import { dirname, isAbsolute, join, sep, basename } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { WORKTREE_CODES, WorktreeError } from './errors.js'
@@ -148,6 +148,66 @@ export function createLaneCore(deps) {
    * The lock arbitrates between instances: whichever instance removes the
    * record under the ledger lock delivers that watch's single expiry notice. */
   const watchTimers = new Map()
+  const warmups = new Map()
+  const backoff = new Map()
+  let closed = false
+  function reset() {
+    for (const id of watchTimers.keys()) disarmWatch(id)
+    for (const task of warmups.values()) task.controller.abort()
+    warmups.clear()
+    backoff.clear()
+    generation.clear()
+    resolved.clear()
+    ledgers.clear()
+  }
+  function close() { closed = true; reset() }
+
+  // Coalesce only passive reads. Commands, panel requests and recovery retain
+  // their own cancellation authority; all publish to the same ledger cache.
+  function warm(session, owner) {
+    if (closed || !session?.header?.cwd || !deps.settings().enabled) return
+    const cwd = session.header.cwd, root = deps.settings().root
+    const key = JSON.stringify([cwd, root])
+    if (performance.now() < backoff.get(key)) return
+    let task = warmups.get(key)
+    if (task?.controller.signal.aborted) task = null
+    if (!task) {
+      if (warmups.size >= 16) return
+      task = { controller: new AbortController(), users: new Map() }
+      warmups.set(key, task)
+      const { controller, users } = task
+      const valid = () => !closed && !controller.signal.aborted && settings().enabled && settings().root === root &&
+        [...users.values()].some(user => user.current())
+      setImmediate(async () => {
+        const timer = setTimeout(() => controller.abort(), 5000)
+        try {
+          if (!valid()) return
+          await operation.run({ signal: controller.signal, current: valid, passive: true }, async () => {
+            const repo = await repoFor(cwd)
+            const ledger = await repo.ledger.read({ verify: true })
+            if (!valid() || repoCached(session) !== repo) return
+            for (const user of users.values()) if (user.current()) user.ready?.(repo)
+            for (const entry of ledger.watches) armWatch(repo, entry)
+          })
+        } catch {
+          if (warmups.get(key) === task && controller.signal.aborted && users.size) remember(backoff, key, performance.now() + 60000)
+        } finally {
+          clearTimeout(timer)
+          if (warmups.get(key) === task) warmups.delete(key)
+          for (const user of users.values()) user.off?.()
+        }
+      })
+    }
+    if (task.users.has(session) || task.users.size >= 32) return
+    const leave = () => {
+      task.users.delete(session)
+      if (!task.users.size) task.controller.abort()
+    }
+    const signal = owner?.signal
+    signal?.addEventListener('abort', leave, { once: true })
+    task.users.set(session, { current: () => session.header?.cwd === cwd && !signal?.aborted && (!owner || owner.current()),
+      ready: owner?.ready, off: () => signal?.removeEventListener('abort', leave) })
+  }
   const setTimer = deps.setTimer ?? ((/** @type {() => void} */ handler, /** @type {number} */ delayMs) => {
     const timer = setTimeout(handler, delayMs)
     timer.unref?.()
@@ -166,13 +226,17 @@ export function createLaneCore(deps) {
 
   /** @param {any} repo @param {any} entry */
   function armWatch(repo, entry) {
-    if (watchTimers.has(entry.id)) return
+    if (closed || !current() || watchTimers.has(entry.id)) return
     const delay = entry.expiresAt - now()
     if (delay <= 0) return
-    watchTimers.set(entry.id, setTimer(() => {
+    const lifetime = deps.lifetime?.()
+    const active = () => !closed && !lifetime?.aborted && settings().enabled && (!deps.lifetime || repoCached({ header: { cwd: repo.cwd } }) === repo)
+    const handle = setTimer(() => {
+      if (watchTimers.get(entry.id) !== handle || !active()) return
       watchTimers.delete(entry.id)
-      void expireWatch(repo, entry.id).catch((error) => deps.logger?.warn?.(`worktree: watch expiry failed: ${/** @type {any} */ (error)?.message ?? error}`))
-    }, delay))
+      return operation.run({ signal: lifetime, current: active }, () => expireWatch(repo, entry.id)).catch((error) => deps.logger?.warn?.(`worktree: watch expiry failed: ${/** @type {any} */ (error)?.message ?? error}`))
+    }, Math.min(delay, 2147483647))
+    watchTimers.set(entry.id, handle)
   }
 
   /**
@@ -221,7 +285,7 @@ export function createLaneCore(deps) {
 
   function config() {
     const value = settings()
-    if (!value.enabled) throw new WorktreeError(WORKTREE_CODES.WORKTREE_DISABLED, 'worktree lanes are disabled (worktreeEnabled is off)')
+    if (closed || !value.enabled) throw new WorktreeError(WORKTREE_CODES.WORKTREE_DISABLED, 'worktree lanes are disabled (worktreeEnabled is off)')
     return value
   }
 
@@ -266,7 +330,7 @@ export function createLaneCore(deps) {
   function repoCached(session) {
     try {
       const value = settings()
-      if (!value.enabled) return null
+      if (closed || !value.enabled) return null
       const cwd = cwdOf(session)
       const key = `${cwd}\0${normalizeRoot(value.root)}`
       return resolved.get(key) ?? null
@@ -704,7 +768,7 @@ export function createLaneCore(deps) {
     const checking = await apply(repo, laneId, { type: 'checked', to: 'checking', patch: { check: { enabled: true, tree, results: [], startedAt: now() } } }, undefined, observation)
     const run = runVerification(repo, checking, repoConfig.check, session, options.awaitVerification ? checkChanged : undefined)
     if (options.awaitVerification) return run
-    void run
+    void run.catch(() => deps.logger?.warn?.('worktree: verification interrupted; inspect current state'))
     return checking
   }
 
@@ -774,7 +838,7 @@ export function createLaneCore(deps) {
   return {
     deps, git, now, pid, asking,
     approveModeSafe, approveModeSourceSafe,
-    cwdOf, config, repoFor, repoCached,
+    cwdOf, config, repoFor, repoCached, warm, reset, close,
     armWatch, disarmWatch,
     laneOf, apply, patchLane, commitBinding, transferBinding, notifyOwner, result, readConfig, logFile,
     refresh, reconcileNote, reconcileBinding, childSettled, writerBindingOf, claimChildBinding, recoverChildBinding, check,

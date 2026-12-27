@@ -28,16 +28,16 @@ function fixture(t, agentPreset = 'weir') {
   }
   const host = { get: key => services[key] }
   function mount(config = {}) {
-    let created, board
+    let created, board, detached
     const register = () => () => {}
     const dispose = apply({ ...host, tools: { register }, systemPrompt: { section: register, variable: register, context({ text }) { board = text; return register() } },
-      on(name, fn) { if (name === 'agent/created') created = fn; return register() },
+      on(name, fn) { if (name === 'agent/created') created = fn; if (name === 'agent/disposed') detached = fn; return register() },
     }, config)
     t.after(dispose)
     return { async warm() {
       assert.equal(created({ agent, source: 'resume' }), undefined)
       await t.waitFor(() => assert.doesNotMatch(board({ agent }), /pending/))
-    }, dispose }
+    }, board: agent => board({ agent }), detach: () => detached({ agent }), dispose }
   }
   const directory = join(repo, '.weir/worktrees')
   mkdirSync(directory, { recursive: true })
@@ -116,4 +116,17 @@ test('the mount loses its evidence on cancellation, root change, replacement or 
   const last = read()
   owner.dispose()
   assert.equal(await last, null)
+})
+
+test('duplicate warmups share discovery; a disposed root cannot reuse a matching cwd or old status', async t => {
+  const { mount, write, read, agent } = fixture(t)
+  write([lane])
+  const owner = mount()
+  await Promise.all([owner.warm(), owner.warm()])
+  assert.equal((await read()).activeCount, 1)
+  assert.match(owner.board(agent), /one · dirty/)
+  assert.doesNotMatch(owner.board({ ...agent, session: { ...agent.session } }), /one · dirty/)
+  owner.detach()
+  assert.equal(await read(), null)
+  assert.doesNotMatch(owner.board(agent), /one · dirty/)
 })
