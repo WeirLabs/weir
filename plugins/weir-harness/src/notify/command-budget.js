@@ -13,7 +13,7 @@ export function startCommand(kind, execFile, { file, args, timeout, env }, signa
     return false
   }
   active[kind]++
-  let released = false, settled = false, stopped = false
+  let released = false, settled = false, stopped = false, exited = false
   /** @type {any} */
   let child
   const release = () => {
@@ -60,9 +60,24 @@ export function startCommand(kind, execFile, { file, args, timeout, env }, signa
     finish(error)
     return false
   }
+  const markExited = () => { exited = true }
+  child?.once?.('exit', markExited)
+  // execFile's own timeout and maxBuffer handlers also call child.kill(),
+  // even after exit if a descendant still has a pipe open. Gate all three
+  // paths on this handle only; the close listener still owns the slot.
+  if (child?.kill) {
+    const kill = child.kill
+    let requested = false
+    child.kill = signal => {
+      if (requested || released || exited || child.exitCode != null || child.signalCode != null) return false
+      requested = true
+      return kill.call(child, signal)
+    }
+  }
   const sources = [child, child?.stdin, child?.stdout, child?.stderr].filter(Boolean)
   for (const source of sources) source.on?.('error', stop)
   child?.once?.('close', () => {
+    child.off?.('exit', markExited)
     for (const source of sources) source.off?.('error', stop)
     release()
     finish(new Error('Command closed without a result'))
