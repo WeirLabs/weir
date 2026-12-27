@@ -295,3 +295,23 @@ test('a late change to the base during Git lookup stops the approved merge at sp
   assert.equal(merges, 0)
   assert.equal(sh(h.repo, 'show', 'HEAD:a.txt'), 'a')
 })
+
+test('a late scratch receipt cannot authorize removal when the host timer is delayed', async t => {
+  const actions = []
+  const h = await fixture(t, (argv, options) => {
+    if (destructive(argv)) actions.push(argv[1])
+    return nodeGitRun(argv, options)
+  })
+  const now = performance.now.bind(performance)
+  let late = false
+  // Simulate a host scheduler pause across delivery, not a clock used by Git.
+  t.mock.method(performance, 'now', () => {
+    if (existsSync(join(h.archive, 'note'))) late = true
+    return now() + (late ? 6000 : 0)
+  })
+  const outcome = await h.lanes.abandon(h.agent, h.lane).catch(error => error)
+  assert.ok(late)
+  assert.deepEqual(actions, [])
+  assert.match(outcome.message, /scratch/i)
+  assert.ok(existsSync(h.path))
+})

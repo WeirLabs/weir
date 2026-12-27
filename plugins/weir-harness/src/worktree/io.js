@@ -141,6 +141,9 @@ export async function io(op, directory, input = {}, options = {}) {
         signal?.removeEventListener('abort', cancel)
         bytes -= frame.length
         queue.delete(task)
+        // A reply may run before the expired timer's callback. Never turn
+        // a late archive or verification receipt into permission to remove.
+        if (!code && (op === 'scratch' || op === 'verifyScratch') && performance.now() >= until) code = 'TIMEOUT'
         if (code) reject(failure(task.committed && ['UNAVAILABLE', 'TIMEOUT'].includes(code) ? 'PUBLICATION_UNKNOWN' : code))
         else resolve(value)
       },
