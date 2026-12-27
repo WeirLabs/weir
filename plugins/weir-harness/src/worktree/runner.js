@@ -13,7 +13,7 @@ import { pathProbe } from '../process/path-probe.js'
 import { homedir } from 'node:os'
 import { runBounded, resolveExecutable } from '../process/index.js'
 import { MANAGER_INSTALL, resolveDerivedSetup } from './pkgmgr.js'
-import { operation, checkCurrent } from './io.js'
+import { operation, checkCurrent, io } from './io.js'
 
 /** Vendor git install locations, probed when PATH resolution fails. */
 function wellKnownGit(platform = process.platform) {
@@ -82,19 +82,25 @@ export function createGitRunner(subprocess) {
     if (!executable) return { code: 127, stdout: '', stderr: 'git executable not found', dispatched: false }
     let dispatched = false
     const [, ...args] = argv
+    const { fence, beforeSpawn } = operation.getStore() ?? {}
+    const mutation = args[0] === 'merge' || args[0] === 'branch' || args[0] === 'worktree' && args[1] === 'remove'
     try {
       const { stdout, stderr, exitCode, timedOut } = await runBounded({
         spawn(spec) { checkCurrent(); dispatched = true; return subprocess.spawn(spec) },
       }, {
         kind: 'git', until, signal, unref: true, cwd,
-        beforeSpawn: operation.getStore()?.beforeSpawn,
+        beforeSpawn: mutation && fence ? async deadline => {
+          if (beforeSpawn && args[1] !== '--abort') await beforeSpawn(deadline)
+          const snapshot = await io('read', fence.directory, { lock: fence.lock, verify: true }, { until: deadline })
+          if (snapshot.version !== fence.version) throw new Error('Lane ledger changed before dispatch')
+        } : beforeSpawn,
         argv: [executable, '-c', 'core.quotepath=off', ...args],
         // DSH scrubs KEY names. Ignore the incomplete overlay only for our Git children.
         env: { GIT_CONFIG_COUNT: '0', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' },
       })
       return { code: timedOut ? 124 : exitCode, stdout, stderr, timedOut, exited: !timedOut, dispatched }
     } catch (error) {
-      if (!dispatched && error?.code === 'CONFLICT') throw error
+      if (!dispatched && ['CONFLICT', 'STALE_LANDABLE', 'MAIN_STAGED', 'MAIN_DIRTY_OVERLAP'].includes(error?.code)) throw error
       return { code: 125, stdout: '', stderr: 'Git command interrupted', exited: false, dispatched }
     }
   }

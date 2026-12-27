@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { WorktreeError } from './errors.js'
-import { checkCurrent, current, io } from './io.js'
+import { checkCurrent, current, io, operation } from './io.js'
 import { LEDGER_FILE, validateLedger } from './ledger-schema.js'
 export * from './ledger-schema.js'
 
@@ -51,7 +51,8 @@ export function createLedger(directory, options = {}) {
     try {
       const { value, version } = await io('read', directory, { lock, rebuild })
       checkCurrent()
-      const outcome = await mutate(value) ?? {}
+      const context = { ...operation.getStore(), fence: { directory, lock, version } }
+      const outcome = await operation.run(context, () => mutate(value)) ?? {}
       uncertain = outcome.uncertain === true
       if (outcome.ledger) {
         if (validateLedger(outcome.ledger)) throw new Error('Invalid lane ledger')

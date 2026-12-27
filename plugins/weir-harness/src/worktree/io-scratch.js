@@ -3,7 +3,7 @@
 import fs from 'node:fs'
 import { dirname, join, sep } from 'node:path'
 import { createHash } from 'node:crypto'
-import { atomic, directoryKey, readRegular } from './ledger-io.js'
+import { atomic, directoryKey, readRegular, ledgerIO } from './ledger-io.js'
 import { normalizeRoot } from './rules.js'
 
 const LIMIT = 8 * 1024 * 1024
@@ -62,7 +62,7 @@ function verify(source, archive) {
   }
 }
 
-export function scratch(main, { root, id, identity, proof }, verifyOnly) {
+export function scratch(main, { root, id, identity, proof, fence }, verifyOnly) {
   requireSafe(typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id) && normalizeRoot(root) === root)
   const lane = join(main, root, id), from = join(lane, '.weir'), to = join(main, '.weir', 'lanes', id)
   requireSafe(!to.startsWith(lane + sep) && !lane.startsWith(to + sep) && lane !== to)
@@ -72,6 +72,11 @@ export function scratch(main, { root, id, identity, proof }, verifyOnly) {
     requireSafe(base && directoryKey(main) === base && identity && directoryKey(lane) === identity)
     parents.forEach((dir, i) => requireSafe(directoryKey(dir) === keys[i]))
   }
+  function checkFence() {
+    requireSafe(fence?.directory === dirname(lane) && fence.lock &&
+      ledgerIO('read', fence.directory, { lock: fence.lock, verify: true }).version === fence.version)
+  }
+  checkFence()
   checkRoots()
   const source = scan(from), before = scan(to)
   const expected = digest(source), previous = digest(before)
@@ -80,11 +85,13 @@ export function scratch(main, { root, id, identity, proof }, verifyOnly) {
     requireSafe(receipt(before) === proof)
     verify(source, before)
     checkRoots()
+    checkFence()
     return true
   }
   return () => {
     checkRoots()
     requireSafe(digest(scan(from)) === expected && digest(scan(to)) === previous)
+    checkFence()
     if (!source.size) return { copied: false, proof: receipt(before) }
     parents.forEach((dir, i) => { keys[i] = directoryKey(dir, true) })
     const created = new Map()

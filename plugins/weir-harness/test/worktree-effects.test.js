@@ -143,7 +143,7 @@ test('land keeps its merge receipt but never reuses revoked approval for cleanup
 })
 
 test('mounted tool and command reject expired authority during final Git preparation', async t => {
-  for (const fault of ['projection', 'agent', 'settings', 'stopped', 'source changed', 'archive changed', 'normal']) await t.test(fault, async t => {
+  for (const fault of ['projection', 'agent', 'settings', 'stopped', 'source changed', 'archive changed', 'lock replaced', 'normal']) await t.test(fault, async t => {
     const h = await fixture(t), actions = []
     const tools = {}, agent = { id: h.session.id, session: h.session }
     let command, active = agent, cut = false, stopped = false
@@ -164,6 +164,7 @@ test('mounted tool and command reject expired authority during final Git prepara
             if (fault === 'stopped') stopped = true
             if (fault === 'source changed') writeFileSync(join(h.scratch, 'note'), 'changed')
             if (fault === 'archive changed') writeFileSync(join(h.archive, 'note'), 'not the original')
+            if (fault === 'lock replaced') writeFileSync(join(h.repo, '.weir', 'worktrees', '.lock'), 'other owner')
           }
           return '/mock/git'
         },
@@ -241,4 +242,56 @@ test('a destructive answer only covers the disclosed changes and the same branch
     assert.deepEqual(actions, change === 'branch moved after remove' ? ['worktree'] : [])
     assert.ok(sh(h.repo, 'branch', '--list', `weir/${h.lane}`))
   })
+})
+
+test('explicit cleanup cannot reuse a stale auto-clean decision after downgrade', async t => {
+  const h = await fixture(t)
+  await h.lanes.abandon(h.agent, h.lane, { mode: 'keep' })
+  h.policy.approve = 'auto-keep'
+  await assert.rejects(h.lanes.cleanup(h.session, h.lane, 'all', { by: 'host', auto: true, approveMode: 'auto-clean' }))
+  assert.ok(existsSync(h.path))
+  assert.ok(!existsSync(h.archive))
+})
+
+test('a late change to the base during Git lookup stops the approved merge at spawn', async t => {
+  let approved = false, changed = false, merges = 0
+  const h = await fixture(t)
+  writeFileSync(join(h.path, 'a.txt'), 'reviewed change')
+  sh(h.path, 'commit', '-qam', 'reviewed')
+  await h.lanes.check(h.session, h.lane)
+  const tools = {}, agent = { id: h.session.id, session: h.session }
+  const services = {
+    agents: { get: () => agent }, weirSettings: { get: () => ({ enabled: true, autoApprove: 'manual' }) },
+    sessionProjections: { getProjections: () => ({ values: { weirWorktree: { mode: false, approve: 'manual' } } }) },
+    userQuestions: { ask: async ({ questions: [q] }) => {
+      approved = true
+      return { answers: [{ id: q.id, selected: [q.options[0].label] }] }
+    } },
+  }
+  let checked = false
+  const ctx = { get: name => services[name], emit() {}, tools: { register(def) { tools[def.name] = def } },
+    systemPrompt: { section() {}, variable() {} }, subprocess: {
+      async resolveExecutable() {
+        if (checked && !changed) {
+          changed = true
+          sh(h.repo, 'commit', '--allow-empty', '-qm', 'unreviewed base')
+        }
+        return '/mock/git'
+      },
+      spawn({ argv, cwd }) {
+        const stdout = new PassThrough(), stderr = new PassThrough(), args = ['git', ...argv.slice(3)]
+        if (approved && args[1] === 'status') checked = true
+        if (args[1] === 'merge') merges++
+        const done = nodeGitRun(args, { cwd }).then(value => {
+          stdout.end(value.stdout); stderr.end(value.stderr)
+          return { exitCode: value.code }
+        })
+        return { stdout, stderr, done }
+      },
+    } }
+  t.after(apply(ctx))
+  await tools.worktree_land.execute({ lane: h.lane }, { agent }).catch(() => {})
+  assert.ok(changed)
+  assert.equal(merges, 0)
+  assert.equal(sh(h.repo, 'show', 'HEAD:a.txt'), 'a')
 })

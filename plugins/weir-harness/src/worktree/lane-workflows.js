@@ -509,17 +509,20 @@ export function createLaneWorkflows(core) {
     // Check the exact conclusion and publish under the same cross-process lock
     // as bind; the check alone cannot authorize a later git side effect.
     const publish = (/** @type {any} */ expected) => apply(repo, laneId, async () => {
-      const sameMain = (await git.revParse(repo.mainRoot, 'HEAD')) === heads.main && (await git.currentBranch(repo.mainRoot)) === lane.base.branch
-      const sameLane = (await git.revParse(repo.mainRoot, lane.branch)) === heads.lane && (await git.revParse(lane.path, 'HEAD')) === heads.lane && (await git.tree(lane.path)) === lane.landableTree
-      if (!sameMain || !sameLane) throw stale(expected.state === 'awaiting-approval'
-        ? 'the main worktree or the lane changed while the approval card was open; nothing was merged'
-        : 'the main worktree or the lane changed before the merge; nothing was merged')
-      await checkMainEdits()
+      const context = operation.getStore()
+      const verify = until => operation.run({ ...context, until }, async () => {
+        const sameMain = (await git.revParse(repo.mainRoot, 'HEAD')) === heads.main && (await git.currentBranch(repo.mainRoot)) === lane.base.branch
+        const sameLane = await git.currentBranch(lane.path) === lane.branch && (await git.revParse(repo.mainRoot, `refs/heads/${lane.branch}`)) === heads.lane && (await git.revParse(lane.path, 'HEAD')) === heads.lane && (await git.tree(lane.path)) === lane.landableTree
+        if (!sameMain || !sameLane) throw stale(expected.state === 'awaiting-approval'
+          ? 'the main worktree or the lane changed while the approval card was open; nothing was merged'
+          : 'the main worktree or the lane changed before the merge; nothing was merged')
+        await checkMainEdits()
+        checkCurrent()
+      })
+      await verify(undefined)
       checkCurrent()
-      if (auto && !options.userApproved && approveModeSafe(session) !== approveMode) {
-        throw new WorktreeError(WORKTREE_CODES.ILLEGAL_TRANSITION, 'the approval mode changed before the merge; call worktree_land again under the current mode', { lane: laneId, next: nextFor(lane) })
-      }
-      const merged = await git.mergeNoFf(repo.mainRoot, heads.lane, `merge(lane): ${lane.title} (${lane.id})`)
+      const merged = await operation.run({ ...context, beforeSpawn: verify }, () =>
+        git.mergeNoFf(repo.mainRoot, heads.lane, `merge(lane): ${lane.title} (${lane.id})`))
       if (!merged.ok) return { type: 'conflict', reason: `merge failed and was aborted: ${merged.detail}` }
       return { type: 'land', receipt: true, by, audit: auto ? { auto: true, approveMode } : undefined, patch: { land: { commit: merged.commit, head: heads.lane, at: now(), by, stat } } }
     }, requireUnbound, observedLand(expected))
@@ -555,7 +558,7 @@ export function createLaneWorkflows(core) {
           return result(lane2, 'not merged: the approval card was dismissed or unavailable')
         }
         const reply = answer?.answers?.find((entry) => entry.id === 'merge')
-        const approved = reply?.selected?.length === 1 && reply.selected[0] === mergeLabel && !reply.custom
+        const approved = selected(answer, 'merge') === mergeLabel
         if (!approved) {
           const lane2 = await declined(reply?.custom ? 'the user replied instead of approving' : 'the user chose not to merge now', reply?.custom)
           return result(lane2, 'not merged: the user did not approve', reply?.custom ? { feedback: reply.custom } : {})
@@ -671,7 +674,7 @@ export function createLaneWorkflows(core) {
     try {
       const info = await io('path', lane.path)
       if (!info.directory || info.real !== join(repo.rootPath, lane.id) || info.real !== lane.path || info.link) throw new Error()
-      const input = { root: repo.root, id: lane.id, identity: info.identity }
+      const input = { root: repo.root, id: lane.id, identity: info.identity, fence: operation.getStore()?.fence }
       const { copied, proof } = await io('scratch', repo.mainRoot, input)
       const beforeSpawn = async until => {
         try { await io('verifyScratch', repo.mainRoot, { ...input, proof }, { until }) }
@@ -712,6 +715,10 @@ export function createLaneWorkflows(core) {
    * @param {any} session @param {string} laneId @param {'keep' | 'worktree' | 'all'} mode @param {{ by?: string, auto?: boolean, approveMode?: string, force?: boolean, expected?: any, dirty?: any, signal?: AbortSignal }} [options]
    */
   async function cleanup(session, laneId, mode, options = {}) {
+    if (options.auto && (approveModeSafe(session) !== options.approveMode ||
+        !['auto-keep', 'auto-clean'].includes(options.approveMode) || mode === 'all' && options.approveMode !== 'auto-clean')) {
+      throw new WorktreeError('ILLEGAL_TRANSITION', 'Automatic cleanup is not authorized in this approval mode', { lane: laneId })
+    }
     if (!['keep', 'worktree', 'all'].includes(mode)) throw new Error('cleanup mode must be keep, worktree, or all')
     const repo = await repoFor(cwdOf(session))
     const lane = options.expected ?? await laneOf(repo, laneId)

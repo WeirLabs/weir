@@ -280,6 +280,9 @@ const apply = (ctx, config = {}) => {
       disposers.push(ctx.tools.register({ ...tool, execute(args, exec) {
         const session = exec.agent.session
         const agent = exec.agent
+        // Let the tool's main-only gate reject a child before any privileged
+        // projection read. It cannot enter a decision workflow.
+        if ((session?.header?.delegationDepth ?? 0) >= 1 && ['worktree_land', 'worktree_cleanup', 'worktree_abandon'].includes(tool.name)) return tool.execute(args, exec)
         const valid = ['worktree_land', 'worktree_cleanup', 'worktree_abandon'].includes(tool.name) ? decisionCurrent(agent) : () => true
         return run(session, exec.signal, () => tool.execute(args, exec), () => !registration.aborted && exec.agent === agent && agent.session === session && valid())
       } }))

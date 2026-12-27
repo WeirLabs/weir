@@ -410,7 +410,7 @@ test('force reaches git only from an explicit user choice, never from an auto pa
     world.cleanup()
   }
   // The same force flag on an auto path is stripped.
-  const auto = makeWorld()
+  const auto = makeWorld([{}, { approveModeOf: () => 'auto-clean' }])
   try {
     await seedLane(auto, 'l1', 'landed', { land: { commit: 'abc1234deadbeef', at: BASE_TIME, by: 'host', stat: null } })
     await auto.workflows.cleanup(auto.session, 'l1', 'worktree', { by: 'host', auto: true, approveMode: 'auto-clean', force: true })
