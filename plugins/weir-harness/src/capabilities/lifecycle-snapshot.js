@@ -4,6 +4,7 @@
 // a missing parent authority cannot start a child. Neither publication is
 // atomic with Host session creation.
 import { readEffective } from './lifecycle-preload.js'
+import { consumeInheritance } from './lifecycle-admission.js'
 import { digestOf } from './store/record.js'
 import { isSegment } from './store/paths.js'
 import { openCapabilityStore } from './store/store.js'
@@ -60,6 +61,11 @@ export function createLifecycleSnapshots(options = {}) {
   const snapshots = new Map()
   const pending = new Map()
   const owners = new Map()
+  const candidates = new WeakMap()
+  const admissions = new WeakMap()
+  // At most 32 outstanding launch windows per mount. Replacing a reservation
+  // invalidates the old candidate before any write, even if the new one fails.
+  const reservations = new Map()
   const retired = new WeakSet()
   const lifetime = new AbortController()
   let disposed = false
@@ -185,6 +191,7 @@ export function createLifecycleSnapshots(options = {}) {
     retired.add(agent)
     owners.delete(id)
     snapshots.delete(id)
+    reservations.delete(id)
     pending.get(id)?.cancel()
     return true
   }
@@ -194,6 +201,7 @@ export function createLifecycleSnapshots(options = {}) {
     lifetime.abort()
     owners.clear()
     snapshots.clear()
+    reservations.clear()
     for (const ticket of pending.values()) ticket.cancel()
   }
 
@@ -341,6 +349,7 @@ export function createLifecycleSnapshots(options = {}) {
     const source = peek(sourceId)
     const sourceOwner = owners.get(sourceId)
     const resume = sourceId === childId
+    const reservation = { deadline, sourceId }
     const check = () => {
       const valid = /** @type {unknown} */ (checkAttempt())
       if (valid !== undefined && valid !== true) {
@@ -348,6 +357,7 @@ export function createLifecycleSnapshots(options = {}) {
         throw new Error('invalid inheritance attempt')
       }
       if (disposed || cancelled.aborted || performance.now() >= deadline || parent?.state !== 'ready' ||
+          reservations.get(childId) !== reservation ||
           parent.sessionId === childId || peek(parent.sessionId) !== parent ||
           pending.has(childId) || (!resume && (owners.has(childId) || peek(childId))) ||
           pending.has(sourceId) || owners.get(sourceId) !== sourceOwner || peek(sourceId) !== source ||
@@ -356,6 +366,11 @@ export function createLifecycleSnapshots(options = {}) {
       }
     }
     const candidate = await limited(inheritancePool, deadline, cancelled, async () => {
+      for (const [id, prior] of reservations) {
+        if (prior.deadline <= performance.now() || prior.sourceId === childId) reservations.delete(id)
+      }
+      if (!reservations.has(childId) && reservations.size >= 32) throw new Error('Too many inheritance reservations')
+      reservations.set(childId, reservation)
       check()
       if (!resume) {
         const own = await store.read({ kind: 'selection', sessionId: childId })
@@ -372,6 +387,7 @@ export function createLifecycleSnapshots(options = {}) {
       return freezeCandidate(await writeInheritance(childId, parent.sessionId, parent, limits, check, previous))
     })
     check()
+    candidates.set(candidate, { check, checkAttempt })
     return candidate
   }
 
@@ -448,13 +464,43 @@ export function createLifecycleSnapshots(options = {}) {
       parentRevision: payload.parent.revision, capturedAt: payload.capturedAt } }
   }
 
-  return {
+  function authorized(agent) {
+    const proof = admissions.get(agent)
+    if (!proof) return true
+    try {
+      return proof.session === agent.session && proof.snapshot === peek(agent.session.id) && proof.current(agent)
+    } catch { return false }
+  }
+  const lifecycle = {
+    checkInherited(candidate, checkAttempt) {
+      const attempt = candidates.get(candidate)
+      if (!attempt || attempt.checkAttempt !== checkAttempt) throw new Error('Invalid inheritance attempt')
+      attempt.check()
+    },
+    admitInherited(agent) {
+      const { candidate, checkAttempt, childCurrent, admitted } = consumeInheritance(lifecycle)
+      const attempt = candidates.get(candidate)
+      candidates.delete(candidate)
+      if (!attempt || attempt.checkAttempt !== checkAttempt || retired.has(agent) ||
+          agent?.session?.id !== candidate.sessionId || agent.id !== candidate.sessionId ||
+          agent.session.header?.delegationDepth !== 1 || agent.session.header.parentSession !== candidate.parent.sessionId) {
+        throw new Error('Invalid inheritance owner')
+      }
+      attempt.check()
+      if (!childCurrent(agent)) throw new Error('Invalid inheritance target')
+      reservations.delete(candidate.sessionId)
+      owners.set(candidate.sessionId, agent)
+      const snapshot = publish(candidate.sessionId, candidate)
+      admissions.set(agent, { session: agent.session, snapshot, current: childCurrent })
+      admitted(agent)
+    },
     support, publish, markBlocked, peek, captureInherited, prepareInherited, prepare, forget, close,
     owns: agent => Boolean(agent && !retired.has(agent) && owners.get(agent.session?.id) === agent),
     snapshotFor(id, agent) {
       const owner = owners.get(id)
       if (agent?.session?.header?.delegationDepth > 0 && owner !== agent) return null
       if (retired.has(agent) || (agent && owner && agent !== owner)) return null
+      if (agent && !authorized(agent)) return null
       return peek(id)
     },
     active(agent) {
@@ -462,7 +508,7 @@ export function createLifecycleSnapshots(options = {}) {
       // Provider caches are keyed by session and cwd. Even a cache hit must
       // belong to the admitted object; an ID-only management key is not it.
       const owner = owners.get(agent?.session?.id)
-      if (owner?.session.header?.delegationDepth > 0) return owner === agent
+      if (owner?.session.header?.delegationDepth > 0) return owner === agent && authorized(agent)
       return !(agent?.session?.header?.delegationDepth > 0)
     },
     ready: id => pending.get(id)?.promise ?? Promise.resolve(peek(id)),
@@ -497,4 +543,5 @@ export function createLifecycleSnapshots(options = {}) {
       }
     },
   }
+  return lifecycle
 }

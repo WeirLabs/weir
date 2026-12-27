@@ -49,20 +49,7 @@ let processFace = null
 /** Manager/Badge access without providing a new preset service or realm. */
 export const skillSelectionFor = ctx => mounted.get(ctx) ?? processFace
 
-/** Resolve a real parent, not an ID-only read key or a preset label. */
-export function delegationSelectionFor(ctx, parent) {
-  const presets = ctx.get('agentPresets')
-  const manager = presets.serviceFor(parent, 'weirMcpManager')
-  if (manager == null && (parent.session.header?.agentPreset || presets.presetForSession?.(parent.session) ||
-      presets.composedPreset?.(parent.ctx))) throw new Error('Missing retained delegation manager')
-  const feed = lifecycleFeedRegistry.selectionFor(parent, manager)
-  const snapshot = feed?.lifecycle.snapshotFor(parent.id, parent)
-  if (!feed?.provider || snapshot?.state !== 'ready' || parent.session.id !== parent.id ||
-      (parent.session.header?.delegationDepth ?? 0) !== 0 || ctx.get('agents').get(parent.id) !== parent) {
-    throw new Error('Delegation selection owner unavailable')
-  }
-  return { lifecycle: feed.lifecycle, provider: feed.provider, snapshot }
-}
+export { delegationSelectionFor } from './lifecycle-admission.js'
 
 /**
  * Read-only selection adapter. Selection payload: { skills: SkillIdentity[] }.
@@ -817,9 +804,22 @@ export function createSkillSelectionPlugin(dependencies = {}) {
     // Admission ownership is per mounted revision, not the process-local face.
     // Resolve the manager lazily so either row may mount first; the effect owns
     // exactly this token and its idempotent release cannot remove a replacement.
+    const { home, name } = ctx.get?.('profileContext') ?? {}
     ctx.effect?.(() => lifecycleFeedRegistry.register({
       lifecycle, provider,
       manager: () => ctx.get?.('weirMcpManager'),
+      sameProfile(profile) {
+        const current = ctx.get('profileContext')
+        return Boolean(home && name && current?.home === home && current.name === name &&
+          profile?.home === home && profile.name === name)
+      },
+      refresh(agent) {
+        const id = agent.session.id
+        provider.resetSession(id)
+        if (docMasks.has(agent)) syncDocumentTools(agent)
+        syncMcpSession(ctx, id, connectorsGate)
+        provider.refreshSession(id)
+      },
     }), 'weir-capability-lifecycle-feed')
     // The Host remote can see only this explicitly labeled preset's faces.
     // Its sessionQuery observation, not any creation-time cwd cache, owns routing.

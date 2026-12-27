@@ -50,7 +50,10 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
   let disposed = false
   const keyOf = options => JSON.stringify([options.scope?.session?.id ?? null, options.cwd ?? null])
   const stateOf = options => {
-    if (!active(options.scope)) return { options, retired: true, conflicts: [] }
+    if (!active(options.scope)) {
+      const error = options.scope?.session?.header?.delegationDepth > 0 ? 'Inherited skill snapshot is unavailable' : null
+      return { options, retired: true, conflicts: [], error }
+    }
     const key = keyOf(options)
     if (!states.has(key)) states.set(key, { options, selected: null, snapshot: null, result: null, pending: null, epoch: 0, error: null, failure: null, note: null, conflicts: [] })
     return states.get(key)
@@ -92,6 +95,7 @@ export function createSkillSelectionProvider({ control, readSelection, inventory
           const snapshot = selection.identities.length
             ? await inventory(state.options, state.snapshot, { ...contextFor(state, until), providerRead: true }) : { complete: true, candidates: [] }
           if (epoch !== state.epoch || disposed) continue
+          if (!active(state.options.scope)) break
           if (selection.identities.length) state.snapshot = snapshot
           const selected = new Set(selection.identities.map(skillIdentityKey))
           const matches = snapshot.candidates.filter(candidate => candidate.status === 'parsed' && selected.has(skillIdentityKey(candidate.identity)))
