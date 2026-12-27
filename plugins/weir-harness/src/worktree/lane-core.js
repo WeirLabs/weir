@@ -318,7 +318,8 @@ export function createLaneCore(deps) {
       else if (resolved.get(key)?.ledger !== ledger) throw new Error('Repository changed during discovery')
       return repo
     } catch (error) {
-      if ((generation.get(key) ?? 0) < ticket && !operation.getStore()?.signal?.aborted) {
+      // A withdrawn lookup is not evidence against another session's binding.
+      if ((generation.get(key) ?? 0) < ticket && current()) {
         remember(generation, key, ticket)
         resolved.delete(key)
       }
