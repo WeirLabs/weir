@@ -1,5 +1,6 @@
 import { describe, expect, it } from './helpers.js'
 import { createGroupCoordinator, SUPERVISION_CONTRACT, untrackedCatalogEntries } from '../src/delegate/group-coordinator.js'
+import { resumeEvidence } from './helpers/child-admission.js'
 import { parseTerminalStatus } from '../src/shared/terminal-evidence.js'
 
 describe('parseTerminalStatus', () => {
@@ -43,6 +44,11 @@ describe('group coordinator', () => {
       audits,
       facts,
       notifications,
+      async prepareResume(id, step, signal, current) {
+        const parent = { id: 'root', session: { id: 'root', header: { cwd: '/repo' } } }
+        const evidence = await resumeEvidence(parent, id, { writerBindingOf: async () => 'unbound' })
+        return evidence.prepareResume(parent, id, step, signal, current)
+      },
       sendTo: async (childId, text) => sent.push({ childId, text }),
       interruptChild: (childId) => interrupted.push(childId),
       schedule: (delayMs, fn) => scheduled.push({ delayMs, fn }),

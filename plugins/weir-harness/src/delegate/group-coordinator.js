@@ -394,23 +394,34 @@ export function createGroupCoordinator(deps, config = {}) {
       throw new Error(`resume_agent: child "${child.name}" is ${child.status}, not blocked`)
     }
     signal?.throwIfAborted()
-    const admission = deps.prepareResume?.(child.id, step)
+    if (pending.has(child)) throw new Error('resume_agent: another resume is pending')
     const ticket = { abort: new AbortController(), counted: false }
     pending.set(child, ticket)
     const { retries, lastText, report } = child
-    child.retries = 0
-    child.lastText = ''
-    child.status = 'running'
-    deps.onFact?.({ kind: 'resume', childId: child.id })
+    const delivery = signal ? AbortSignal.any([signal, ticket.abort.signal]) : ticket.abort.signal
+    const current = () => pending.get(child) === ticket && children.get(child.id) === child && !delivery.aborted
+    let admission
     try {
-      admission?.check()
-      const delivery = signal ? AbortSignal.any([signal, ticket.abort.signal]) : ticket.abort.signal
+      admission = await deps.prepareResume(child.id, step, delivery, current)
       delivery.throwIfAborted()
-      await (deps.resumeTo ?? deps.sendTo)(child.id, renderResumeMessage(context), delivery)
+      if (!current() || child.status !== 'blocked') throw new Error('resume_agent: attempt superseded')
+      admission.check()
+      child.retries = 0
+      child.lastText = ''
+      child.status = 'running'
+      deps.onFact?.({ kind: 'resume', childId: child.id })
+      admission.check()
+      delivery.throwIfAborted()
+      const send = () => (deps.resumeTo ?? deps.sendTo)(child.id, renderResumeMessage(context), delivery)
+      await admission.deliver(send)
       if (pending.get(child) === ticket) pending.delete(child)
     } catch (error) {
-      admission?.rollback()
       if (pending.get(child) !== ticket) throw error
+      admission?.rollback()
+      if (child.status === 'blocked') {
+        pending.delete(child)
+        throw error
+      }
       child.retries = retries
       child.lastText = lastText
       // Counter the tentative resume fact; the next process must also rebuild

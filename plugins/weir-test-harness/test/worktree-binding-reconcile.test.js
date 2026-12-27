@@ -17,6 +17,7 @@ import { cardCopy } from '../../weir-harness/src/worktree/cards.js'
 import { createGroupCoordinator } from '../../weir-harness/src/delegate/group-coordinator.js'
 import { applyChildLogRecovery } from '../../weir-harness/src/delegate/rehydrate.js'
 import { mountSupervision } from '../../weir-harness/src/delegate/supervision-mount.js'
+import { resumeEvidence } from '../../weir-harness/test/helpers/child-admission.js'
 import { makeRepo, nodeGitRun } from '../../weir-harness/test/helpers/worktree-fixtures.js'
 
 /** Shell runner over child_process with the host runner's result shape. */
@@ -67,10 +68,11 @@ async function laneOf(h, id) {
 }
 
 /** Open a lane and bind a writer child to it (lane is `working` afterwards). */
-async function boundLane(h, childId = 'child-1', title = 'Zombie work') {
+async function boundLane(h, childId = 'child-1', title = 'Zombie work', legacy = true) {
   const opened = await h.service.open(h.session, { title })
   const bound = await h.service.prepareBind(h.session, opened.lane, { readOnly: false })
   await bound.commit(childId)
+  if (!legacy) return opened.lane
   const repo = await h.service.repoFor(h.repo)
   await repo.ledger.update(ledger => {
     delete ledger.lanes.find(lane => lane.id === opened.lane).boundHostPid
@@ -572,17 +574,19 @@ describe('resumable lane workers (resumable-lane-workers D1/D2): terminal-only l
   // A lane-bound supervised member reporting blocked keeps its lane binding
   // (resume_agent continues it); only the terminal report frees the lane and
   // runs the host check. Driven through the REAL mount + lane service.
-  function mountFor(h) {
+  async function mountFor(h, laneId, childId = 'child-1') {
     const audits = []
     const handlers = new Map()
     const ctx = {
       on: (event, fn) => handlers.set(event, fn),
       subagents: { sendMessage: async () => {}, interrupt: () => {}, listDescendants: async () => [] },
-      get: () => undefined,
+      get: key => key === 'agents' ? agents : undefined,
       logger: { warn: () => {} },
     }
     const parent = { id: 'main-1', session: h.session, status: 'idle', steer: () => {}, followup: () => {} }
+    const agents = new Map([[parent.id, parent]])
     const mount = mountSupervision({
+      timeline: await resumeEvidence(parent, childId, h.service, laneId),
       ctx,
       audit: (session, type, payload) => { audits.push({ session, type, payload }); return Promise.resolve({ ok: true }) },
       supervisionNow: () => ({}),
@@ -612,8 +616,8 @@ describe('resumable lane workers (resumable-lane-workers D1/D2): terminal-only l
   }
 
   async function runningMember(h, childId = 'child-1') {
-    const laneId = await boundLane(h, childId, 'Resumable work')
-    const kit = mountFor(h)
+    const laneId = await boundLane(h, childId, 'Resumable work', false)
+    const kit = await mountFor(h, laneId, childId)
     const coordinator = await kit.mount.coordinatorFor(kit.parent)
     coordinator.hydrate({
       children: [{ id: childId, name: 'worker', group: `lane:${laneId}`, status: 'running' }],
@@ -683,8 +687,8 @@ describe('resumable lane workers (resumable-lane-workers D1/D2): terminal-only l
   it('a restart rebuild of a blocked lane-bound member re-emits NOTHING: binding kept, no fresh audit settle fact, member stays resumable (D6b)', async () => {
     const h = harness()
     try {
-      const laneId = await boundLane(h, 'child-1', 'Resumable work')
-      const { mount, parent, audits } = mountFor(h)
+      const laneId = await boundLane(h, 'child-1', 'Resumable work', false)
+      const { mount, parent, audits } = await mountFor(h, laneId)
       const coordinator = await mount.coordinatorFor(parent)
       coordinator.hydrate({
         children: [{ id: 'child-1', name: 'worker', group: `lane:${laneId}`, status: 'blocked', report: 'stuck across the restart' }],

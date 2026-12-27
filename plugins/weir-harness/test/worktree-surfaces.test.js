@@ -16,7 +16,7 @@ import { createGroupCoordinator } from '../src/delegate/group-coordinator.js'
 import { attachWorktreeModeGuard } from '../src/delegate/worktree-mode.js'
 import { DEFAULT_ROBASH, checkBashCommand } from '../src/delegate/robash-guard.js'
 import { DEFAULT_ROBASH_PWSH } from '../src/delegate/robash-guard-pwsh.js'
-import { createHandlerRecorder, createSpawnHarness } from './helpers/spawn-harness.js'
+import { captureAuthority, createHandlerRecorder, createSpawnHarness, receiptFixture } from './helpers/spawn-harness.js'
 import { createChildComposition } from '../src/delegate/child-composition.js'
 
 const LANE = '/r/.weir/worktrees/a-001'
@@ -25,6 +25,7 @@ const spec = (overrides = {}) => ({
   lanePath: LANE,
   scope: null,
   readOnly: false,
+  current: () => true,
   resolve: (path) => (path.startsWith('/') ? path : `/r/${path}`).replace(/\/+$/, ''),
   ...overrides,
 })
@@ -474,9 +475,11 @@ describe('worktree text and settings', () => {
 })
 
 describe('spawn adapter lane guard', () => {
+  const parent = { id: 'p', session: { id: 'p', header: { cwd: '/r' } } }
+  const tasteTarget = { targetKind: 'category', targetName: 'quick' }
   async function laneSpawn({ laneGuard = spec(), mutateChild } = {}) {
     const h = createSpawnHarness({ onChild: ({ agent, applied }) => mutateChild?.(agent, applied) })
-    await spawnGuardedChild({ target: { persona: 'p', label: 'l' }, prompt: [], parent: {}, laneGuard }, oneShotLane(), h.deps)
+    await spawnGuardedChild({ target: { persona: 'p', label: 'l' }, prompt: [], parent, tasteTarget, laneGuard }, oneShotLane(), h.deps)
     return h
   }
 
@@ -500,7 +503,7 @@ describe('spawn adapter lane guard', () => {
     let delivered = false
     const h = createSpawnHarness({ onChild: ({ agent }) => { agent.ctx.tools.guard = undefined }, result: () => { delivered = true } })
     const lane = supervisedLane({ coordinator: { registerMember: record => record }, groupName: 'g', members })
-    await assert.rejects(spawnGuardedChild({ target: { persona: 'p', label: 'l' }, prompt: [], parent: {}, laneGuard: spec() }, lane, h.deps), /no tool guard/)
+    await assert.rejects(spawnGuardedChild({ target: { persona: 'p', label: 'l' }, prompt: [], parent, tasteTarget, laneGuard: spec() }, lane, h.deps), /no tool guard/)
     assert.equal(delivered, false)
     assert.deepEqual(members, [])
     assert.deepEqual(h.children[0].applied.sections, [])
@@ -517,6 +520,7 @@ describe('delegate lane binding', () => {
     // A REAL child-composition shim: the implicit-supervision assertions read
     // the persona section and tool restriction the child actually received.
     const composition = createChildComposition({
+      ...receiptFixture(),
       ctx: { on: recorder.on },
       audit: () => {},
       logger: { warn: () => {} },
@@ -526,7 +530,7 @@ describe('delegate lane binding', () => {
       const applied = { sections: [], restrictions: [], guards: [] }
       const agent = {
         id,
-        session: { header: { delegationDepth: 1 } },
+        session: { header: { delegationDepth: 1, parentSession: 'p' } },
         ctx: {
           systemPrompt: { section: (section) => { applied.sections.push(section); return () => {} }, getSectionOrder: () => 0 },
           tools: {
@@ -544,6 +548,7 @@ describe('delegate lane binding', () => {
     // resume/terminate lookups, and group-name reuse through it.
     const coordinator = createGroupCoordinator({ sendTo: async () => {}, interruptChild: () => {}, schedule: () => {} })
     const tool = createDelegateTool({
+      captureAuthority,
       resolveTarget: async () => target,
       loadSkill: async () => '',
       subagents: {
@@ -587,7 +592,7 @@ describe('delegate lane binding', () => {
         log.push(['bind', laneId, options.readOnly])
         return {
           lane: { id: laneId },
-          spec: { laneId, lanePath: LANE, scope: null, readOnly: options.readOnly },
+          spec: { laneId, lanePath: LANE, scope: null, readOnly: options.readOnly, current: () => true },
           contract: `<lane id="${laneId}">contract</lane>`,
           commit: async (childId) => log.push(['commit', childId]),
           rollback: async () => log.push(['rollback']),

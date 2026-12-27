@@ -16,6 +16,20 @@ import { apply, readOnlyShellName } from '../src/delegate/index.js'
 import { FALLBACK_TABLES } from '../src/delegate/whitelist-defaults.js'
 import { CHILD_DENY_TOOLS, CONTINUABLE_CONTRACT, WORKER_CONTRACT } from '../src/shared/child-scope.js'
 import { createHandlerRecorder, createSpawnHarness } from './helpers/spawn-harness.js'
+import { createChildReplayIO } from '../src/delegate/child-replay-io.js'
+import { parentSelection } from './helpers/child-admission.js'
+const profile = () => ({ home: mkdtempSync(join(tmpdir(), 'profile-')), name: 'test' })
+const cwdForTest = () => mkdtempSync(join(tmpdir(), 'workspace-'))
+function registerParents(registered, parents, selection) {
+  for (const tool of registered) {
+    const execute = tool.execute
+    tool.execute = (args, exec) => {
+      parents.set(exec.agent.id, exec.agent)
+      selection.register(exec.agent)
+      return execute.call(tool, args, exec)
+    }
+  }
+}
 import { DOCTRINE_SECTION_ORDER } from '../src/core/doctrine.js'
 import {
   DELEGATE_TARGETS_SECTION_NAME,
@@ -35,17 +49,17 @@ function withDefaults(section) {
 
 function liveSettings(initial = {}) {
   const listeners = new Set()
-  const sections = { robash: undefined, delegate: undefined, ...initial }
+  const sections = { delegate: undefined, ...initial, robash: withDefaults(initial.robash) }
   return {
     service: {
-      get: (key) => key === 'robash' ? withDefaults(sections[key]) : sections[key],
+      get: key => sections[key],
       onChange: (callback) => {
         listeners.add(callback)
         return () => listeners.delete(callback)
       },
     },
     commit(section, value) {
-      sections[section] = value
+      sections[section] = section === 'robash' ? withDefaults(value) : value
       for (const callback of listeners) callback()
     },
     listenerCount: () => listeners.size,
@@ -193,7 +207,7 @@ describe('delegate tool', () => {
       agent: {
         id: 'parent-session',
         session: {
-          header: { delegationDepth: depth },
+          id: 'parent-session', header: { delegationDepth: depth, cwd: '/ws' },
           requestContext: () => undefined,
         },
       },
@@ -209,7 +223,7 @@ describe('delegate tool', () => {
         resolveTarget: async (item) => ({
           persona: 'persona',
           label: item.name ?? 'child',
-          ...(item.agent === 'finder' ? { toolFilter: { allow: ['read'] } } : {}),
+          ...(item.agent ? { readOnly: true, robash: { enabled: false }, toolFilter: { allow: ['read'] } } : {}),
         }),
       },
     })
@@ -250,12 +264,8 @@ describe('delegate tool', () => {
     }, fakeExec())
     execution.catch(() => {})
 
-    await started.get('first')
-    await Promise.race([
-      Promise.all([...started.values()]),
-      new Promise((resolve) => setImmediate(resolve)),
-    ])
-    expect(deps.spawned.map((spec) => spec.label)).toEqual(['first', 'second', 'third'])
+    await Promise.all(started.values())
+    expect(deps.spawned.toSorted((a, b) => a.childId.localeCompare(b.childId)).map(spec => spec.label)).toEqual(['first', 'second', 'third'])
 
     let settled = false
     execution.then(() => { settled = true })
@@ -342,8 +352,10 @@ describe('delegate tool', () => {
     const controller = new AbortController()
     const deps = fakeDeps()
     const original = deps.subagents.startActivation
+    const ready = Promise.withResolvers()
     deps.subagents.startActivation = async (spec) => {
       const activation = await original(spec)
+      if (deps.spawned.length === 2) ready.resolve()
       return {
         ...activation,
         result: new Promise((resolve) => {
@@ -361,7 +373,7 @@ describe('delegate tool', () => {
         { category: 'quick', prompt: 'TASK: b', name: 'b' },
       ],
     }, { ...fakeExec(), signal: controller.signal })
-    await new Promise((resolve) => setImmediate(resolve))
+    await ready.promise
     expect(deps.spawned).toHaveLength(2)
     expect(deps.spawned.every((spec) => spec.signal === controller.signal)).toBe(true)
 
@@ -518,7 +530,7 @@ describe('delegate continuable mode', () => {
       agent: {
         id: 'parent-session',
         session: {
-          header: { delegationDepth: depth },
+          id: 'parent-session', header: { delegationDepth: depth, cwd: '/ws' },
           requestContext: () => undefined,
         },
       },
@@ -534,7 +546,7 @@ describe('delegate continuable mode', () => {
         resolveTarget: async (item) => ({
           persona: 'persona',
           label: item.name ?? 'child',
-          ...(item.agent === 'finder' ? { toolFilter: { allow: ['read'] } } : {}),
+          ...(item.agent ? { readOnly: true, robash: { enabled: false }, toolFilter: { allow: ['read'] } } : {}),
         }),
       },
     })
@@ -670,11 +682,7 @@ describe('delegate continuable mode', () => {
       ],
     }, fakeExec())
 
-    await gates.get('one-a').started
-    await Promise.race([
-      Promise.all([...gates.values()].map((gate) => gate.started)),
-      new Promise((resolve) => setImmediate(resolve)),
-    ])
+    await Promise.all([...gates.values()].map(gate => gate.started))
     expect([...gates.keys()].filter((name) => deps.spawned.some((spec) => spec.label === name) || deps.continued.some((spec) => spec.label === name))).toEqual(['one-a', 'cont-a', 'one-b', 'cont-b'])
 
     let settled = false
@@ -853,7 +861,7 @@ describe('registry defaults', () => {
 })
 
 describe('delegate plugin apply', () => {
-  const execStub = () => ({ agent: { id: 'parent-session', session: { header: { delegationDepth: 0 } } }, signal: undefined })
+  const execStub = () => ({ agent: { id: 'parent-session', session: { id: 'parent-session', header: { delegationDepth: 0, cwd: cwdForTest() } } }, signal: undefined })
 
   it('registers the delegate tool', () => {
     const registered = []
@@ -946,6 +954,9 @@ describe('delegate plugin apply', () => {
     const recorder = createHandlerRecorder()
     const handlers = recorder.handlers
     const children = new Map()
+    const parents = new Map(), profileContext = profile(), section = withDefaults(settingsSections?.robash)
+    const selection = parentSelection(profileContext), lanes = { modeOf: () => false }
+    const settings = settingsService ?? { get: key => key === 'robash' ? section : settingsSections?.[key] }
     let sequence = 0
     const ctx = {
       tools: { register: (tool) => registered.push(tool) },
@@ -995,13 +1006,17 @@ describe('delegate plugin apply', () => {
         },
       },
       get: (name) => {
-        if (name === 'agents') return { get: (id) => children.get(id)?.agent }
-        if (name === 'weirSettings') return settingsService ?? { get: key => key === 'robash' ? withDefaults(settingsSections?.robash) : settingsSections?.[key] }
+        if (name === 'agents') return { get: id => parents.get(id) ?? children.get(id)?.agent }
+        if (name === 'profileContext') return profileContext
+        if (name === 'agentPresets') return selection.agentPresets
+        if (name === 'weirWorktreeLanes') return lanes
+        if (name === 'weirSettings') return settings
         return undefined
       },
       on: recorder.on,
     }
     const dispose = apply(ctx, config)
+    registerParents(registered, parents, selection)
     return { tool: registered[0], spawned, guards, ctx, dispose, sections, variables, children, handlers }
   }
 
@@ -1120,12 +1135,14 @@ describe('delegate plugin apply', () => {
     }, ({ applied, guards }) => snapshots.push({ allow: applied.restrictions[0].allow, guard: guards.at(-1) }))
     const shell = readOnlyShellName(process.platform)
 
-    await tool.execute({ agent: 'finder', prompt: 'first' }, execStub())
-    expect(snapshots[0].allow).toContain(shell)
-    expect(typeof snapshots[0].guard).toBe('function')
-    expect(snapshots[0].guard({ name: shell, arguments: { command: 'unlisted-reader' } })).toMatch(/read-only agent/)
+    await assert.rejects(tool.execute({ agent: 'finder', prompt: 'first' }, execStub()), /policy changed/)
+    assert.deepEqual(snapshots, [])
     await tool.execute({ agent: 'finder', prompt: 'second' }, execStub())
-    expect(snapshots[1].allow).not.toContain(shell)
+    expect(snapshots[0].allow).not.toContain(shell)
+    live.commit('robash', { enabled: true })
+    await tool.execute({ agent: 'finder', prompt: 'third' }, execStub())
+    expect(snapshots[1].allow).toContain(shell)
+    expect(snapshots[1].guard({ name: shell, arguments: { command: 'unlisted-reader' } })).toMatch(/read-only agent/)
   })
 
   it('hot reload: a committed allow list governs the next delegation fail-closed', async () => {
@@ -1214,7 +1231,7 @@ describe('delegate plugin apply', () => {
 })
 
 describe('supervised groups (mount layer)', () => {
-  const rootAgent = { id: 'parent-session', session: { id: 'parent-session', header: { delegationDepth: 0 } } }
+  let rootAgent
   const execStub = () => ({ agent: rootAgent, signal: new AbortController().signal })
 
   function groupHarness(config = {}, settingsService = undefined) {
@@ -1227,9 +1244,13 @@ describe('supervised groups (mount layer)', () => {
     const sessionEvents = []
     const recorder = createHandlerRecorder()
     const handlers = recorder.handlers
+    rootAgent = { id: 'parent-session', session: { id: 'parent-session', header: { delegationDepth: 0, cwd: cwdForTest() } } }
     const emitted = []
     const guards = []
     const children = new Map()
+    const parents = new Map(), profileContext = profile(), settings = settingsService ?? liveSettings().service
+    const selection = parentSelection(profileContext)
+    const lanes = { writerBindingOf: async () => 'unbound' }
     let catalogEntries = []
     let sequence = 0
     const ctx = {
@@ -1272,14 +1293,18 @@ describe('supervised groups (mount layer)', () => {
       // this double only has to accept both registrations.
       systemPrompt: { section: () => () => {}, variable: () => () => {} },
       get: (name) => {
-        if (name === 'agents') return { get: (id) => children.get(id)?.agent }
-        if (name === 'weirSettings') return settingsService ?? liveSettings().service
+        if (name === 'agents') return { get: id => parents.get(id) ?? children.get(id)?.agent }
+        if (name === 'profileContext') return profileContext
+        if (name === 'agentPresets') return selection.agentPresets
+        if (name === 'weirWorktreeLanes') return lanes
+        if (name === 'weirSettings') return settings
         return undefined
       },
       on: recorder.on,
       emit: (type, record) => emitted.push({ type, record }),
     }
     apply(ctx, config)
+    registerParents(registered, parents, selection)
     return {
       ctx,
       handlers,
@@ -1486,7 +1511,7 @@ describe('supervised groups (mount layer)', () => {
     const agent = { id: 'parent-session', status: 'idle', session: { id: 'parent-session', header: { cwd, delegationDepth: 0 }, requestContext: () => undefined }, followup: (message) => followedUp.push(message) }
     const parentExec = () => ({ agent, signal: new AbortController().signal })
     const notice = (childId) => handlers['session/event']({ id: 'parent-session' }, { type: 'user/message', data: { source: { kind: 'subagent-settled', senderSessionId: childId }, message: { content: [] } } })
-    await tools.delegate.execute(
+    const { members } = await tools.delegate.execute(
       { group: 'scan', tasks: [
         { category: 'quick', prompt: 'TASK: a', name: 'alpha' },
         { category: 'quick', prompt: 'TASK: b', name: 'beta' },
@@ -1495,8 +1520,9 @@ describe('supervised groups (mount layer)', () => {
     )
 
     await tools.terminate_agent.execute({ agent: 'alpha', reason: 'redirected' }, parentExec())
-    handlers['session/event']({ id: childIds()[1] }, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'STATUS: completed\nREPORT: beta done' }] } } })
-    await handlers['session/event']({ id: childIds()[1] }, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+    const beta = members.find(member => member.name === 'beta')
+    handlers['session/event']({ id: beta.id }, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'STATUS: completed\nREPORT: beta done' }] } } })
+    await handlers['session/event']({ id: beta.id }, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(followedUp).toHaveLength(0) // ordering gate
     notice(childIds()[0])
@@ -1639,7 +1665,11 @@ describe('supervised groups (mount layer)', () => {
       line('weir/supervision/seal', { kind: 'seal', group: 'scan', memberIds: ['child-r1'] }),
       line('weir/supervision/settle', { kind: 'settle', childId: 'child-r1', status: 'blocked', report: 'stuck before restart' }),
     ].join(''))
-    const { tools, sent } = groupHarness()
+    const { tools, sent, ctx } = groupHarness()
+    const io = createChildReplayIO(ctx.get('profileContext'))
+    const receipt = { version: 1, childId: 'child-r1', parentId: 'parent-1', lane: 'supervised', label: 'alpha', persona: 'worker', target: { kind: 'category', name: 'quick' }, toolFilter: { deny: [] }, readOnly: false, worktree: null }
+    assert.equal((await io.save('child-r1', cwd, receipt, { isCurrent: () => true })).ok, true)
+    await io.close()
     const restartExec = () => ({ agent: { id: 'parent-1', session: { id: 'parent-1', header: { delegationDepth: 0, cwd } } }, signal: new AbortController().signal })
     const outcome = await tools.resume_agent.execute({ agent: 'alpha', context: 'restored' }, restartExec())
     expect(outcome.status).toBe('running')
@@ -1729,7 +1759,7 @@ describe('supervisedToolFilter', () => {
 
 
 describe('batch lane orchestration', () => {
-  const fakeExec = () => ({ agent: { id: 'root', session: { id: 'root', header: { delegationDepth: 0 } } }, signal: new AbortController().signal })
+  const fakeExec = () => ({ agent: { id: 'root', session: { id: 'root', header: { delegationDepth: 0, cwd: '/ws' } } }, signal: new AbortController().signal })
   const tasks = ['first', 'second'].map((lane) => ({ category: 'quick', prompt: lane, worktree: lane, name: lane }))
 
   function kit({ resolveTarget, jobs, reserve } = {}) {
@@ -1744,7 +1774,7 @@ describe('batch lane orchestration', () => {
         await reserve?.(lane)
         let held = true
         return {
-          lane: { id: lane }, spec: { laneId: lane, lanePath: `/repo/${lane}`, scope: null, readOnly: options.readOnly },
+          lane: { id: lane }, spec: { laneId: lane, lanePath: `/repo/${lane}`, scope: null, readOnly: options.readOnly, current: () => true },
           contract: `work in ${lane}`,
           commit: async (id) => { held = false; log.push(['commit', lane, id]) },
           rollback: async () => { if (held) log.push(['rollback', lane]); held = false },
@@ -1757,7 +1787,7 @@ describe('batch lane orchestration', () => {
       ...h.deps, jobs, lanes: () => lanes, coordinatorFor: async () => coordinator,
       resolveTarget: resolveTarget ?? (async (item) => {
         log.push(['resolve', item.name])
-        return { persona: '', label: item.name, ...(item.model ? { agentOptions: { model: item.model } } : {}) }
+        return { persona: '', label: item.name, ...(item.agent ? { readOnly: true, robash: { enabled: false }, toolFilter: { allow: ['read'] } } : {}), ...(item.model ? { agentOptions: { model: item.model } } : {}) }
       }),
     }
     const tool = createDelegateTool(deps)
@@ -1767,16 +1797,19 @@ describe('batch lane orchestration', () => {
   it('reserves each lane before concurrent starts and seals in input order', async () => {
     const { tool, deps, log, coordinator } = kit()
     const first = Promise.withResolvers()
+    const both = Promise.withResolvers()
     const start = deps.subagents.startActivation
     deps.subagents.startActivation = async (spec) => {
       log.push(['start', spec.name])
+      if (log.length === 6) both.resolve()
+      await both.promise
       if (spec.name === 'first') await first.promise
       return start(spec)
     }
     const exec = fakeExec()
     const pending = tool.execute({ group: 'workers', tasks }, exec)
-    await new Promise((resolve) => setImmediate(resolve))
-    assert.deepEqual(log.slice(0, 6), [
+    await both.promise
+    assert.deepEqual([...log.slice(0, 4), ...log.slice(4, 6).sort()], [
       ['resolve', 'first'], ['resolve', 'second'], ['reserve', 'first', false], ['reserve', 'second', false], ['start', 'first'], ['start', 'second'],
     ])
     await assert.rejects(tool.execute({ group: 'workers', tasks }, exec), /already live/)
@@ -1816,7 +1849,7 @@ describe('batch lane orchestration', () => {
       { agent: 'advisor', name: 'b', prompt: 'b' },
     ] }, fakeExec())
     assert.deepEqual(value.results.map(({ label }) => label), ['a · lane:own', 'b · lane:default'])
-    assert.deepEqual(h.spawned.map(({ agentOptions }) => agentOptions.model), ['own-model', 'default-model'])
+    assert.deepEqual(value.results.map(({ id }) => h.spawned.find(spec => spec.childId === id).agentOptions.model), ['own-model', 'default-model'])
   })
 
   it('starts no background jobs when a target or a later lane fails preflight', async () => {

@@ -16,6 +16,23 @@
 // Tests therefore assert on what the child actually received
 // (`children[i].applied.sections/restrictions`) instead of on request fields
 // that no longer exist.
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import assert from 'node:assert/strict'
+import { createChildReplayIO } from '../../src/delegate/child-replay-io.js'
+
+export function captureAuthority(parent) {
+  const session = parent.session
+  return () => {
+    assert.equal(parent.session, session)
+    assert.equal(session.id, parent.id)
+  }
+}
+export function receiptFixture() {
+  const profile = { home: mkdtempSync(join(tmpdir(), 'child-')), name: 'test' }
+  return { profile, replayIO: createChildReplayIO(profile), checkOwner(parent) { assert.equal(parent.session.id, parent.id) } }
+}
 import { createChildComposition } from '../../src/delegate/child-composition.js'
 import { CHILD_DENY_TOOLS } from '../../src/shared/child-scope.js'
 
@@ -144,6 +161,7 @@ export function createSpawnSurface(options = {}) {
       if (spec.delivery === 'caller') spawned.push(record)
       else continued.push(record)
       const child = makeChild(spec.childId ?? childIdFor(++sequence))
+      Object.assign(child.agent.session.header, { parentSession: spec.parent.id, cwd: spec.parent.session.header.cwd })
       // The runtime announces agent/created inside the start call, before the
       // initial prompt is delivered — dispatch the real listener here.
       await handlers['agent/created']?.({ agent: child.agent, source: 'startup' })
@@ -190,12 +208,14 @@ export function createSpawnHarness(options = {}) {
   const handlers = recorder.handlers
   const surface = createSpawnSurface({ ...options, handlers })
   const composition = createChildComposition({
+    ...receiptFixture(),
     ctx,
     audit: () => {},
     logger: { warn: () => {} },
     restrictableNames: () => options.restrictableNames ?? FAKE_RESTRICTABLE,
   })
   const deps = {
+    captureAuthority,
     resolveTarget: async (item) => ({ persona: 'persona', label: item.name ?? 'child' }),
     loadSkill: async () => 'skill-body',
     subagents: surface.subagents,

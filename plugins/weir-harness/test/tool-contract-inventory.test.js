@@ -160,6 +160,7 @@ const examples = {
     const args = { category: 'general-low', prompt: 'compute', tasks: [] }
     await assert.rejects(tool.execute({ ...args, agent: 'advisor' }, { agent: root }), /DELEGATE_INVALID_ARGUMENTS/)
     const harness = createSpawnHarness({ deps: { resolveTarget: async () => ({ persona: 'worker', label: 'worker', agentOptions: {} }) } })
+    root.session.header.cwd = '/repo'
     const result = await createDelegateTool(harness.deps).execute(args, { agent: root })
     assert.equal(result.results[0].id, 'child-1')
     assert.equal(harness.spawned.length, 1)

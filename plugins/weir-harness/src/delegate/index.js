@@ -6,12 +6,11 @@
 // the worktree plugin).
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { CURATED_AGENTS } from './agents.js'
-import { DEFAULT_CATEGORIES } from './categories.js'
 import { createSettingsOverlay } from './settings-overlay.js'
 import { createTargetResolver } from './target-resolver.js'
 import { createStatusTool } from './status-tool.js'
 import { createSkillConsumerView } from '../capabilities/consumer-view.js'
-import { skillSelectionFor } from '../capabilities/skill-selection-plugin.js'
+import { delegationSelectionFor } from '../capabilities/lifecycle-admission.js'
 import { createResumeTool, createTerminateTool } from './supervision-tools.js'
 import { listDirectChildren, mountSupervision } from './supervision-mount.js'
 import { createAudit } from '../shared/audit.js'
@@ -23,7 +22,7 @@ import { DOCTRINE_SECTION_ORDER } from '../core/doctrine.js'
 import { isDelegatedChild } from '../shared/child-scope.js'
 import { ChildResumeError } from './child-resume-error.js'
 import { createChildComposition, validReceipt } from './child-composition.js'
-import { createChildReplayStore } from './child-replay-store.js'
+import { createChildReplayIO } from './child-replay-io.js'
 import { userTextMessage } from '../shared/user-message.js'
 import { registerStatusProbe } from '../status/bridge.js'
 import {
@@ -72,19 +71,48 @@ const apply = (ctx, config = {}) => {
   const lanes = () => ctx.get?.('weirWorktreeLanes')
   const tasteBroker = () => ctx.get?.('weirTasteBroker')
   const agents = { ...CURATED_AGENTS, ...(config.agents ?? {}) }
-  const receiptPolicy = { agents, categories: { ...DEFAULT_CATEGORIES, ...(config.categories ?? {}) }, shellName: overlay.shellName }
-  const replayStore = createChildReplayStore(ctx.get?.('profileContext'))
+  const receiptPolicy = { get agents() { return overlay.agentsNow() }, get categories() { return overlay.categoriesNow() }, shellName: overlay.shellName }
+  const { home, name } = ctx.get('profileContext') ?? {}
+  const replayIO = createChildReplayIO({ home, name })
   const execution = () => ctx.get?.('weirTaskExecution')
-  const timeline = createTimelineEvidence(ctx, execution, (parent, id) => {
-    if (!ctx.get?.('profileContext')) return
-    try {
-      const receipt = replayStore.read(id, parent.session.header?.cwd)
-      if (receipt?.timeline && !validReceipt(receipt, id, parent.id, receiptPolicy)) throw new Error('Invalid Timeline replay receipt')
-      return receipt
-    } catch {
+  let closed = false
+  function checkOwner(parent) {
+    const profile = ctx.get('profileContext')
+    if (closed || !home || !name || profile?.home !== home || profile.name !== name || !parent?.id ||
+        parent.session.id !== parent.id || ctx.get('agents')?.get(parent.id) !== parent) {
+      throw new Error('delegate: private receipt owner unavailable')
+    }
+  }
+  // A pending write cannot outlive this exact selection or switch to a
+  // different retained revision. This is not inherited-snapshot admission.
+  function captureAuthority(parent) {
+    checkOwner(parent)
+    const { lifecycle, snapshot, provider } = delegationSelectionFor(ctx, parent)
+    const session = parent.session, cwd = session.header.cwd
+    const service = lanes()
+    const identity = value => value?.[Symbol.for('cordis.original')] ?? value
+    return () => {
+      checkOwner(parent)
+      const now = delegationSelectionFor(ctx, parent)
+      if (!service || identity(lanes()) !== identity(service) || parent.session !== session || session.header.cwd !== cwd ||
+          now.lifecycle !== lifecycle || now.snapshot !== snapshot || now.provider !== provider) {
+        throw new Error('delegate: launch authority changed')
+      }
+    }
+  }
+  async function receiptFor(parent, id, options) {
+    const session = parent.session, cwd = session.header.cwd
+    const isCurrent = () => {
+      checkOwner(parent)
+      return parent.session === session && session.header.cwd === cwd && (!options?.isCurrent || options.isCurrent() === true)
+    }
+    const result = await replayIO.read(id, cwd, { ...options, isCurrent })
+    if (result.ok !== true || !isCurrent() || !validReceipt(result.value, id, parent.id, receiptPolicy) || result.value.lane !== 'supervised') {
       throw new ChildResumeError(id, new Error('cannot verify the original assignment'))
     }
-  })
+    return result.value
+  }
+  const timeline = createTimelineEvidence(ctx, execution, receiptFor, (...args) => composition.prepareResume(...args), captureAuthority)
   const mount = mountSupervision({
     timeline,
     ctx,
@@ -94,9 +122,9 @@ const apply = (ctx, config = {}) => {
     onChildSettled: (childId, parent, current) => lanes()?.childSettled(childId, parent.session, {
       supervised: () => current() && ctx.get?.('agents')?.get?.(parent.id) === parent && lanes()?.enabled() === true,
     }),
-    onColdTerminal: (child, parent, stillCold, onProven) => {
-      const receipt = replayStore.read(child.id, parent.session.header?.cwd)
-      if (validReceipt(receipt, child.id, parent.id, receiptPolicy) && receipt.lane === 'supervised' && receipt.worktree && !receipt.readOnly) {
+    onColdTerminal: async (child, parent, stillCold, onProven, options) => {
+      const receipt = await receiptFor(parent, child.id, { ...options, isCurrent: stillCold })
+      if (stillCold() && receipt.worktree && !receipt.readOnly) {
         return lanes()?.recoverChildBinding(child.id, parent.session, receipt.worktree, child.status, stillCold, onProven)
       }
     },
@@ -163,8 +191,7 @@ const apply = (ctx, config = {}) => {
     audit,
     robash: overlay.robashNow,
     lanes,
-    ...receiptPolicy,
-    replayStore,
+    policy: receiptPolicy, replayIO, checkOwner,
     authorizeReplay: timeline.authorizeReplay,
     presetOf: (agent) => ctx.get?.('agentPresets')?.presetForSession?.(agent.session) ?? undefined,
     notifyRefusal: (parentId, message) => {
@@ -181,12 +208,12 @@ const apply = (ctx, config = {}) => {
 
   ctx.tools.register(
     createDelegateTool({
+      captureAuthority,
       resolveTarget: targetResolver.resolveTarget,
       loadSkill: (name, plan) => plan.read(name),
       preflightLoadSkills(items, exec) {
         if (!items.some(item => item.load_skills?.length)) return
-        const provider = skillSelectionFor(ctx)?.provider
-        if (!provider) throw new Error('delegate: load_skills selection unavailable (zero spawned)')
+        const { provider } = delegationSelectionFor(ctx, exec.agent)
         return createSkillConsumerView({ provider }).preflightLoadSkills(items, exec)
       },
       subagents: ctx.subagents,
@@ -222,12 +249,15 @@ const apply = (ctx, config = {}) => {
 
   const offStatusProbe = registerStatusProbe('delegate', mount.statusFor)
   return () => {
+    closed = true
+    const closing = replayIO.close()
     offStatusProbe()
     offModeGuard()
     mount.dispose()
     if (typeof offScope === 'function') offScope()
     timeline.dispose()
     composition.dispose()
+    return closing
   }
 }
 

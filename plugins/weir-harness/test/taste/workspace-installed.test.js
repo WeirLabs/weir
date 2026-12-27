@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 import * as brokerPlugin from '../../src/taste/broker-plugin.js'
 import * as remotePlugin from '../../src/taste/remote-plugin.js'
 import { createChildComposition } from '../../src/delegate/child-composition.js'
-import { createChildReplayStore } from '../../src/delegate/child-replay-store.js'
+import { createChildReplayIO } from '../../src/delegate/child-replay-io.js'
 import { continuableLane, spawnGuardedChild } from '../../src/delegate/spawn-adapter.js'
 import { createFakeChildAgent, createSpawnSurface } from '../helpers/spawn-harness.js'
 
@@ -133,7 +133,7 @@ test('installed profile registry and Typert dispatch the workspace owner contrac
 })
 
 test('fresh delegated Taste follows recorded parent membership, not the cwd alias, and replays frozen text', { skip: !install }, async t => {
-  const { ctx, home, profileContext, sessions, mount, WorkspaceRegistry, brokerFiber } = await installedHost(t)
+  const { ctx, home, profileContext, agents, sessions, mount, WorkspaceRegistry, brokerFiber } = await installedHost(t)
   await mount(WorkspaceRegistry)
   const registry = ctx.get('workspaceRegistry')
   const broker = ctx.get('weirTasteBroker')
@@ -165,9 +165,14 @@ test('fresh delegated Taste follows recorded parent membership, not the cwd alia
   assert.match(card, /A-specific test/)
   assert.doesNotMatch(card, /B-specific test/)
 
-  const replayStore = createChildReplayStore(profileContext)
-  const listen = () => createChildComposition({ ctx, audit() {}, replayStore,
-    lanes: () => ({ writerBindingOf: async () => 'unbound' }), readTasteSlice: id => ctx.get('weirTasteBroker').loadChildSlice(id) })
+  agents.set(parent.id, parent)
+  const lanes = { writerBindingOf: async () => 'unbound' }
+  const listen = () => {
+    const replayIO = createChildReplayIO(profileContext)
+    t.after(() => replayIO.close())
+    return createChildComposition({ ctx, audit() {}, replayIO, checkOwner: owner => assert.equal(owner, parent),
+      lanes: () => lanes, readTasteSlice: id => ctx.get('weirTasteBroker').loadChildSlice(id) })
+  }
   const composition = listen()
   t.after(() => composition.dispose())
   const announce = (agent, source) => ctx.serial('agent/created', { agent, source })
@@ -195,6 +200,7 @@ test('fresh delegated Taste follows recorded parent membership, not the cwd alia
   const replay = listen()
   t.after(() => replay.dispose())
   const resumed = createFakeChildAgent(childId, { onChild: setChildHeader })
+  agents.set(childId, resumed.agent)
   await announce(resumed.agent, 'resume')
   assert.equal(resumed.applied.sections[0]?.text, fresh, 'cold composition replays the exact frozen text')
 })

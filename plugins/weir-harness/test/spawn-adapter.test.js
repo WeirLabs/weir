@@ -27,7 +27,8 @@ function assignmentOf(target, overrides = {}) {
   return {
     target,
     prompt: [{ type: 'text', text: 'TASK: x' }],
-    parent: { id: 'parent-1', session: { id: 'parent-session', header: { cwd: undefined } } },
+    parent: { id: 'parent-session', session: { id: 'parent-session', header: { cwd: '/repo' } } },
+    tasteTarget: target.readOnly ? { targetKind: 'agent', targetName: 'finder' } : { targetKind: 'category', targetName: 'quick' },
     signal: new AbortController().signal,
     ...overrides,
   }
@@ -162,7 +163,7 @@ describe('spawn-adapter composition shim', () => {
   it('denies a missing workdir during creation, before the host accepts the initial input', async () => {
     const h = createSpawnHarness()
     const created = h.handlers['agent/created']
-    const laneGuard = { laneId: 'writing', lanePath: '/repo/lane', scope: null, readOnly: false }
+    const laneGuard = { laneId: 'writing', lanePath: '/repo/lane', scope: null, readOnly: false, current: () => true }
     const observations = []
     h.handlers['agent/created'] = event => {
       expect(created(event)).toBeUndefined()
@@ -178,7 +179,7 @@ describe('spawn-adapter composition shim', () => {
   it('persists only the guard metadata required for cold composition', async () => {
     const h = createSpawnHarness()
     let composition
-    const laneGuard = { laneId: 'test-lane', lanePath: '/repo/lane', scope: ['src/**'], readOnly: true, resolve: (path) => path }
+    const laneGuard = { laneId: 'test-lane', lanePath: '/repo/lane', scope: ['src/**'], readOnly: true, resolve: (path) => path, current: () => true }
     await spawnGuardedChild(assignmentOf(readOnlyTarget(), { laneGuard }), oneShotLane(), {
       ...h.deps,
       composition: { beginSpawn(entry) { composition = entry; return h.composition.beginSpawn(entry) } },
@@ -195,7 +196,7 @@ describe('spawn-adapter composition shim', () => {
 
     const allow = { allow: ['read'] }
     const allowHarness = createSpawnHarness()
-    await spawnGuardedChild(assignmentOf(baseTarget({ toolFilter: allow })), oneShotLane(), allowHarness.deps)
+    await spawnGuardedChild(assignmentOf({ ...readOnlyTarget(false), toolFilter: allow }), oneShotLane(), allowHarness.deps)
     // Allow semantics stay untouched: no deny list is merged into an allow filter.
     expect(allowHarness.children[0].applied.restrictions[0]).toEqual(allow)
   })

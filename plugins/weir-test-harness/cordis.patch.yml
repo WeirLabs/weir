@@ -51,7 +51,7 @@
       name: 'weir-test-harness/mock-llm'
     - id: weir-skill-selection
       name: 'weir-test-harness/skill-selection'
-      disabled: !!js "Boolean(process.env.WEIR_IT_SKILL_COMPOSITION || process.env.WEIR_IT_CAPABILITY_REMOTE || process.env.WEIR_IT_CAPABILITY_DUAL || process.env.WEIR_IT_APPLY_TX || process.env.WEIR_IT_COLD_SESSION || process.env.WEIR_IT_LIFECYCLE || process.env.WEIR_IT_MCP_CONNECTORS === '1' || process.env.WEIR_IT_MCP || process.env.WEIR_IT_MCP_MANAGEMENT || process.env.WEIR_IT_PRESET || process.env.WEIR_IT_PRESET_SURFACE || process.env.WEIR_IT_CUSTOM_SKILL_PATHS)"
+      disabled: !!js "Boolean(process.env.WEIR_IT_COLD_RESUME_PRESET || process.env.WEIR_IT_NOTIFY_ORCHESTRATION || process.env.WEIR_IT_SKILL_COMPOSITION || process.env.WEIR_IT_CAPABILITY_REMOTE || process.env.WEIR_IT_CAPABILITY_DUAL || process.env.WEIR_IT_APPLY_TX || process.env.WEIR_IT_COLD_SESSION || process.env.WEIR_IT_LIFECYCLE || process.env.WEIR_IT_MCP_CONNECTORS === '1' || process.env.WEIR_IT_MCP || process.env.WEIR_IT_MCP_MANAGEMENT || process.env.WEIR_IT_PRESET || process.env.WEIR_IT_PRESET_SURFACE || process.env.WEIR_IT_CUSTOM_SKILL_PATHS)"
       config:
         readPresetId: weir
     - id: weir-it-tool-skill
@@ -59,7 +59,7 @@
       disabled: !!js "Boolean(process.env.WEIR_IT_SKILL_COMPOSITION || process.env.WEIR_IT_CUSTOM_SKILL_PATHS)"
     - id: weir-it-notify-preset
       name: '@deepseek-ai/dsh-agent-preset'
-      disabled: !!js "process.env.WEIR_IT_NOTIFY_ORCHESTRATION !== '1' && process.env.WEIR_IT_BLACKBOARD_FORK !== '1'"
+      disabled: !!js "process.env.WEIR_IT_BLACKBOARD_FORK !== '1'"
       config:
         id: weir
         plugins: []
@@ -88,7 +88,7 @@
       config:
         - id: weir-mcp-manager
           name: 'weir-harness/mcp-manager'
-          disabled: !!js process.env.WEIR_IT_MCP_CONNECTORS === '1'
+          disabled: !!js "Boolean(process.env.WEIR_IT_COLD_RESUME_PRESET || process.env.WEIR_IT_NOTIFY_ORCHESTRATION || process.env.WEIR_IT_MCP_CONNECTORS === '1')"
           config:
             startupTimeoutMs: !!js Number(process.env.WEIR_IT_MCP_STARTUP_TIMEOUT_MS || 15000)
         - id: weir-it-mcp-probe
@@ -185,7 +185,10 @@
       config:
         # Exercise the semantic classifier headlessly; the sidecar route comes
         # from the settings row above (weirSettings overlay proof).
-        classifier: 'llm'
+        # Joint Timeline boots explicitly request regex. At apply time the
+        # settings service may not yet be visible; don't send unaddressed
+        # classifier requests through the joint child adapter.
+        classifier: !!js "process.env.TIMELINE_JOINT === '1' ? 'regex' : 'llm'"
     # Only notification scenarios mount the real notification delivery path.
     - id: weir-it-notify
       name: 'weir-harness/notify'
@@ -263,9 +266,10 @@
               name: 'weir-harness/context-guard'
         - id: weir-it-worktree
           name: 'weir-harness/worktree'
+          disabled: !!js process.env.WEIR_IT_NOTIFY_ORCHESTRATION === '1'
         - id: weir-it-delegate
           name: 'weir-harness/delegate'
-          disabled: !!js process.env.WEIR_IT_ZOMBIE_ABORT_CUT === '1'
+          disabled: !!js "process.env.WEIR_IT_ZOMBIE_ABORT_CUT === '1' || process.env.WEIR_IT_NOTIFY_ORCHESTRATION === '1'"
           config: &weir-it-delegate-config
             # Keep the supervision backoff fast enough for a headless run.
             supervision:
@@ -283,6 +287,7 @@
           config: *weir-it-delegate-config
         - id: weir-it-todo-driver
           name: 'weir-harness/todo-driver'
+          disabled: !!js process.env.WEIR_IT_NOTIFY_ORCHESTRATION === '1'
         # Capability-store probe inside an isolated realm: proves the host
         # profileContext reaches Weir rows mounted under a cordis:group.
         - id: weir-it-capstore-probe-realm

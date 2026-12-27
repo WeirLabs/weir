@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from './helpers.js'
 import { createChildComposition, SPAWN_FACT_RECORD_TYPE, SPAWN_FACT_TYPE } from '../src/delegate/child-composition.js'
-import { createChildReplayStore } from '../src/delegate/child-replay-store.js'
+import { createChildReplayIO } from '../src/delegate/child-replay-io.js'
+import { receiptFixture } from './helpers/spawn-harness.js'
 import { createAudit, flushAudit } from '../src/shared/audit.js'
 import { CHILD_DENY_TOOLS } from '../src/shared/child-scope.js'
 
@@ -40,10 +41,14 @@ function fakeAgent({ id = 'child-1', header = {}, toolsKnown = KNOWN } = {}) {
   return { agent, applied }
 }
 
-function mount({ toolsKnown = KNOWN, restrictableNames = () => toolsKnown, audit = () => {}, robash, lanes, replayStore, presetOf, ...policy } = {}) {
+function mount({ toolsKnown = KNOWN, restrictableNames = () => toolsKnown, audit = () => {}, robash, lanes, replayIO = receiptFixture().replayIO, presetOf, ...policy } = {}) {
+  const registry = new Map(), service = lanes?.()
+  const parent = { id: 'parent-1', session: { id: 'parent-1', header: { cwd: '/repo' } } }
+  registry.set(parent.id, parent)
   const handlers = {}
   const warnings = []
   const ctx = {
+    get: key => key === 'agents' ? registry : undefined,
     on: (name, handler) => {
       handlers[name] = handler
       return () => {
@@ -57,12 +62,12 @@ function mount({ toolsKnown = KNOWN, restrictableNames = () => toolsKnown, audit
     logger: { warn: (message) => warnings.push(message) },
     restrictableNames,
     robash,
-    lanes,
-    replayStore,
+    lanes: () => service, replayIO, checkOwner: agent => assert.equal(agent, parent),
     presetOf,
     ...policy,
   })
-  return { composition, handlers, warnings }
+  const start = spec => composition.beginSpawn({ parent, check() {}, target: { kind: 'category', name: 'quick' }, readOnly: false, toolFilter: { deny: [] }, ...spec })
+  return { composition, handlers, registry, start, parent, warnings }
 }
 
 /**
@@ -80,10 +85,9 @@ function sectionOf(applied) {
 }
 
 describe('child-composition fresh spawn', () => {
-  it('applies the persona prefix section and the deny list inside the creation window', () => {
-    const { composition, handlers } = mount()
-    const registration = composition.beginSpawn({
-      session: { id: 'parent-1', header: {} },
+  it('applies the persona prefix section and the deny list inside the creation window', async () => {
+    const { start, handlers } = mount()
+    const registration = await start({
       childId: 'child-1',
       lane: 'one-shot',
       label: 'child-label',
@@ -103,24 +107,23 @@ describe('child-composition fresh spawn', () => {
     expect(deny.every((name) => KNOWN.has(name))).toBe(true)
   })
 
-  it('intersects allowlists with the child catalog so unmounted tools never make RC1 restrict() throw', () => {
-    const { composition, handlers } = mount()
+  it('intersects allowlists with the child catalog so unmounted tools never make RC1 restrict() throw', async () => {
     for (const [known, expected] of [
       [new Set(['read']), ['read']],
       [new Set(['read', 'blackboard_read']), ['read', 'blackboard_read']],
       [new Set(['read', 'blackboard_list', 'blackboard_read']), ['read', 'blackboard_list', 'blackboard_read']],
     ]) {
       const { agent, applied } = fakeAgent({ toolsKnown: known })
-      composition.beginSpawn({ childId: agent.id, persona: '', toolFilter: { allow: ['read', 'missing_core', 'blackboard_list', 'blackboard_read'] } })
+      const { start, handlers } = mount()
+      await start({ childId: agent.id, persona: '', readOnly: true, target: { kind: 'agent', name: 'finder' }, toolFilter: { allow: ['read', 'grep', 'blackboard_list', 'blackboard_read'] } })
       handlers['agent/created']({ agent })
       assert.deepEqual(applied.restrictions, [{ allow: expected }])
     }
   })
 
-  it('reports a failed outcome and rethrows when the application fails', () => {
-    const { composition, handlers } = mount()
-    const registration = composition.beginSpawn({
-      session: { id: 'parent-1', header: {} },
+  it('reports a failed outcome and rethrows when the application fails', async () => {
+    const { start, handlers } = mount()
+    const registration = await start({
       childId: 'child-1',
       lane: 'one-shot',
       persona: 'PERSONA',
@@ -143,18 +146,18 @@ describe('child-composition fresh spawn', () => {
     expect(outcome.error).toBe(caught)
   })
 
-  it('reports a not-applied outcome when the creation window never ran', () => {
-    const { composition } = mount()
-    const registration = composition.beginSpawn({ session: { id: 'p', header: {} }, childId: 'child-9', persona: 'P' })
+  it('reports a not-applied outcome when the creation window never ran', async () => {
+    const { start } = mount()
+    const registration = await start({ childId: 'child-9', persona: 'P' })
     const outcome = registration.outcome()
     expect(outcome.ok).toBe(false)
     expect(outcome.error.message).toContain('not applied inside the creation window')
     registration.forget()
   })
 
-  it('ignores non-delegated agents entirely', () => {
-    const { composition, handlers } = mount()
-    composition.beginSpawn({ session: { id: 'p', header: {} }, childId: 'main-1', persona: 'P' })
+  it('ignores non-delegated agents entirely', async () => {
+    const { start, handlers } = mount()
+    await start({ childId: 'main-1', persona: 'P' })
     const { agent, applied } = fakeAgent({ id: 'main-1', header: { delegationDepth: 0 } })
     handlers['agent/created']({ agent })
     expect(applied.sections).toHaveLength(0)
@@ -173,10 +176,16 @@ describe('child-composition cold resume', () => {
     const file = join(cwd, '.weir', 'audit.jsonl')
     const authority = join(root, 'weir', 'profiles', 'it', 'delegate-children', 'child-1.json')
     const fresh = (opts = {}) => fakeAgent({ header: { cwd, agentPreset: 'weir' }, ...opts })
-    const boot = (deps = {}) => mount({ shellName: 'bash', replayStore: createChildReplayStore(profile), ...deps })
-    function spawn(spec, deps = {}) {
+    const boot = (deps = {}) => {
+      const replayIO = createChildReplayIO(profile)
+      t.after(() => replayIO.close())
+      const h = mount({ shellName: 'bash', replayIO, ...deps })
+      h.parent.session.header.cwd = cwd
+      return h
+    }
+    async function spawn(spec, deps = {}) {
       const live = boot({ audit: createAudit({ emit() {} }), ...deps })
-      const registration = live.composition.beginSpawn({ ...composition, ...spec, session: { id: 'parent-1', header: { cwd } } })
+      const registration = await live.start({ ...composition, ...spec })
       live.handlers['agent/created']({ agent: fresh().agent, source: 'startup' })
       assert.deepEqual(registration.outcome(), { ok: true })
       live.composition.dispose()
@@ -184,12 +193,15 @@ describe('child-composition cold resume', () => {
     return { cwd, file, authority, fresh, boot, spawn }
   }
   const shellGuard = { bash: { allow: ['ls', 'private-old'], gitAllow: [], deny: ['touch'] } }
-  const resume = (boot, agent) => boot.handlers['agent/created']({ agent, source: 'resume' })
+  const resume = (boot, agent) => {
+    boot.registry.set(agent.id, agent)
+    return boot.handlers['agent/created']({ agent, source: 'resume' })
+  }
 
   it('retains only the reference privately and refuses a cold start without current authorization', async t => {
     const f = fixture(t)
     const timeline = { tree: 'private-tree', tasks: ['leaf'] }
-    f.spawn({ timeline })
+    await f.spawn({ timeline })
     assert.deepEqual(JSON.parse(readFileSync(f.authority)).timeline, timeline)
     await flushAudit(f.cwd)
     assert.doesNotMatch(readFileSync(f.file, 'utf8'), /private-tree/)
@@ -203,13 +215,13 @@ describe('child-composition cold resume', () => {
 
   it('replays a read-only receipt with the live shell guard or removes the shell when disabled', async (t) => {
     const f = fixture(t)
-    f.spawn({ target: { kind: 'agent', name: 'finder' }, readOnly: true, shellGuard, toolFilter: { allow: ['read', 'bash'] } })
+    await f.spawn({ target: { kind: 'agent', name: 'finder' }, readOnly: true, shellGuard, toolFilter: { allow: ['read', 'bash'] } })
     const { agent, applied } = f.fresh()
     await flushAudit(f.cwd)
     assert.doesNotMatch(readFileSync(f.file, 'utf8'), /private-old/)
     const policy = { enabled: true, lists: { bash: { allow: ['ls', 'new'], gitAllow: [], deny: ['touch'] } } }
     const live = f.boot({ robash: () => policy })
-    assert.equal(resume(live, agent), undefined)
+    assert.equal(await resume(live, agent), undefined)
     assert.equal(sectionOf(applied).text, 'WORKER')
     assert.deepEqual(applied.restrictions, [{ allow: ['read', 'bash'] }])
     assert.equal(applied.guards[0]({ name: 'bash', arguments: { command: 'ls' } }), undefined)
@@ -220,22 +232,22 @@ describe('child-composition cold resume', () => {
     assert.match(applied.guards[0]({ name: 'bash', arguments: { command: 'ls' } }), /read-only/)
     policy.enabled = true
     agent.ctx.tools.guard = () => { throw new Error('guard unavailable') }
-    assert.throws(() => resume(live, agent), /guard unavailable.*Re-delegate/)
+    await assert.rejects(resume(live, agent), /guard unavailable.*Re-delegate/)
     const disabled = f.fresh()
-    resume(f.boot({ robash: () => ({ enabled: false }) }), disabled.agent)
+    await resume(f.boot({ robash: () => ({ enabled: false }) }), disabled.agent)
     assert.deepEqual(disabled.applied.restrictions, [{ allow: ['read'] }])
     assert.deepEqual(disabled.applied.guards, [])
     disabled.agent.ctx.tools.restrict = () => { throw new Error('restriction unavailable') }
-    assert.throws(() => resume(f.boot(), disabled.agent), /restriction unavailable.*Re-delegate/)
+    await assert.rejects(resume(f.boot(), disabled.agent), /restriction unavailable.*Re-delegate/)
   })
 
-  it('revokes a disposed child guard without revoking a same-ID replacement', t => {
+  it('revokes a disposed child guard without revoking a same-ID replacement', async t => {
     const f = fixture(t)
-    f.spawn({ target: { kind: 'agent', name: 'finder' }, readOnly: true, shellGuard, toolFilter: { allow: ['read', 'bash'] } })
+    await f.spawn({ target: { kind: 'agent', name: 'finder' }, readOnly: true, shellGuard, toolFilter: { allow: ['read', 'bash'] } })
     const live = f.boot({ robash: () => ({ enabled: true, lists: shellGuard }) })
     const first = f.fresh(), second = f.fresh()
-    resume(live, first.agent)
-    resume(live, second.agent)
+    await resume(live, first.agent)
+    await resume(live, second.agent)
     const check = child => child.applied.guards[0]({ name: 'bash', arguments: { command: 'ls' } })
     assert.equal(check(first), undefined)
     live.handlers['agent/disposed']?.({ agent: first.agent })
@@ -247,7 +259,7 @@ describe('child-composition cold resume', () => {
     delete receipt.shellCeiling
     writeFileSync(f.authority, JSON.stringify(receipt))
     const legacy = f.fresh()
-    resume(f.boot({ robash: () => ({ enabled: true, lists: shellGuard }) }), legacy.agent)
+    await resume(f.boot({ robash: () => ({ enabled: true, lists: shellGuard }) }), legacy.agent)
     assert.deepEqual(legacy.applied.restrictions, [{ allow: ['read'] }])
     assert.deepEqual(legacy.applied.guards, [])
   })
@@ -256,7 +268,8 @@ describe('child-composition cold resume', () => {
     const f = fixture(t)
     const { agent, applied } = f.fresh()
     const worktree = { laneId: 'a-001', lanePath: join(f.cwd, 'lane'), scope: ['src/**'], readOnly: false }
-    f.spawn({ worktree })
+    await f.spawn({ worktree })
+    const entered = Promise.withResolvers()
     const hooks = { 'tools/pre-execute': [], 'tools/execute': [] }
     agent.ctx.on = (event, handler) => {
       hooks[event].push(handler)
@@ -286,6 +299,7 @@ describe('child-composition cold resume', () => {
     let finish
     const lookup = new Promise(resolve => { finish = resolve })
     const live = f.boot({ lanes: () => ({ claimChildBinding: async () => true, guardSpecOf(session, laneId, options) {
+      entered.resolve()
       assert.equal(session, agent.session)
       assert.equal(laneId, 'a-001')
       assert.deepEqual(options, { cwd: f.cwd, childId: agent.id, readOnly: false })
@@ -293,6 +307,7 @@ describe('child-composition cold resume', () => {
     } }) })
     const created = resume(live, agent)
     assert.ok(created instanceof Promise)
+    await entered.promise
     assert.equal(applied.guards.length, 0)
     assert.equal(applied.restrictions.length, 1, 'the saved tool restriction precedes slow lane and optional slice lookups')
     finish(spec)
@@ -308,9 +323,9 @@ describe('child-composition cold resume', () => {
     await assert.rejects(resume(f.boot({ lanes: changed }), agent), /no matching live guard spec.*Re-delegate/)
   })
 
-  it('refuses parseable receipts that contradict the role, allowlist, or lane', (t) => {
+  it('refuses parseable receipts that contradict the role, allowlist, or lane', async (t) => {
     const f = fixture(t)
-    f.spawn({ target: { kind: 'agent', name: 'finder' }, readOnly: true, shellGuard, toolFilter: { allow: ['read', 'bash'] } })
+    await f.spawn({ target: { kind: 'agent', name: 'finder' }, readOnly: true, shellGuard, toolFilter: { allow: ['read', 'bash'] } })
     const receipt = JSON.parse(readFileSync(f.authority, 'utf8'))
     for (const patch of [
       { toolFilter: { allow: ['read', 'write'] } },
@@ -320,16 +335,16 @@ describe('child-composition cold resume', () => {
     ]) {
       writeFileSync(f.authority, JSON.stringify({ ...receipt, ...patch }))
       const { agent, applied } = f.fresh()
-      assert.throws(() => resume(f.boot(), agent), /trusted evidence.*Re-delegate/)
+      await assert.rejects(resume(f.boot(), agent), /trusted evidence.*Re-delegate/)
       assert.deepEqual(applied, { sections: [], restrictions: [], guards: [] })
     }
   })
-  it('preserves explicitly configured specialist tools without widening the receipt', (t) => {
+  it('preserves explicitly configured specialist tools without widening the receipt', async (t) => {
     const f = fixture(t)
     const agents = { research: { tools: ['read', 'web_fetch'] } }
-    f.spawn({ target: { kind: 'agent', name: 'research' }, readOnly: true, toolFilter: { allow: ['web_fetch'] } })
+    await f.spawn({ target: { kind: 'agent', name: 'research' }, readOnly: true, toolFilter: { allow: ['web_fetch'] } }, { agents })
     const { agent, applied } = f.fresh({ toolsKnown: new Set([...KNOWN, 'web_fetch']) })
-    resume(f.boot({ agents }), agent)
+    await resume(f.boot({ agents }), agent)
     assert.deepEqual(applied.restrictions, [{ allow: ['web_fetch'] }])
   })
 
@@ -341,29 +356,29 @@ describe('child-composition cold resume', () => {
       const padding = kind === 'aged-out' ? JSON.stringify({ type: 'fixture', data: '.'.repeat(270_000) }) + '\n' : ''
       writeFileSync(f.file, lines + padding)
       if (kind === 'malformed') {
-        f.spawn({})
+        await f.spawn({})
         await flushAudit(f.cwd)
         writeFileSync(f.authority, '{ truncated')
       }
       const before = readFileSync(f.file)
       const { agent, applied } = f.fresh()
-      assert.throws(() => resume(f.boot(), agent), /cannot resume Weir child.*Re-delegate/)
+      await assert.rejects(resume(f.boot(), agent), /cannot resume Weir child.*Re-delegate/)
       assert.deepEqual(applied, { sections: [], restrictions: [], guards: [] })
       assert.deepEqual(readFileSync(f.file), before)
     })
   }
 
-  it('keeps other presets unaffected even in a workspace with Weir audit records', (t) => {
+  it('keeps other presets unaffected even in a workspace with Weir audit records', async (t) => {
     const f = fixture(t)
-    f.spawn({})
+    await f.spawn({})
     const { agent, applied } = fakeAgent({ header: { cwd: f.cwd, agentPreset: 'standard' } })
-    resume(f.boot({ presetOf: () => 'weir' }), agent)
+    await resume(f.boot({ presetOf: () => 'weir' }), agent)
     assert.deepEqual(applied, { sections: [], restrictions: [], guards: [] })
   })
 
   it('admits a no-lane writer only after independent confirmation of no binding', async (t) => {
     const f = fixture(t)
-    f.spawn({}) // supervised writer without a lane is valid
+    await f.spawn({}) // supervised writer without a lane is valid
     for (const verdict of ['unbound', 'bound', undefined]) {
       const { agent, applied } = f.fresh()
       const boot = f.boot({ lanes: () => ({ writerBindingOf: async (session, id) => {
@@ -384,7 +399,7 @@ describe('child-composition cold resume', () => {
   it('replays a valid receipt with no audit tail and re-applies the orchestrator-tool deny list', async (t) => {
     const f = fixture(t)
     const emitted = []
-    f.spawn({}, { audit: createAudit({ emit: (type) => emitted.push(type) }) })
+    await f.spawn({}, { audit: createAudit({ emit: (type) => emitted.push(type) }) })
     assert.equal(SPAWN_FACT_TYPE, 'delegate/spawn')
     assert.equal(SPAWN_FACT_RECORD_TYPE, 'weir/delegate/spawn')
     assert.deepEqual(emitted, [SPAWN_FACT_RECORD_TYPE])
@@ -398,9 +413,9 @@ describe('child-composition cold resume', () => {
 })
 
 describe('child-composition dispose', () => {
-  it('unregisters the listener and clears pending entries', () => {
-    const { composition, handlers } = mount()
-    composition.beginSpawn({ session: { id: 'p', header: {} }, childId: 'child-1', persona: 'P' })
+  it('unregisters the listener and clears pending entries', async () => {
+    const { composition, handlers, start } = mount()
+    await start({ childId: 'child-1', persona: 'P' })
     expect(typeof handlers['agent/created']).toBe('function')
     composition.dispose()
     expect(handlers['agent/created']).toBe(undefined)

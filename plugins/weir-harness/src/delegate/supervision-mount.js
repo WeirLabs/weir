@@ -242,7 +242,7 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
         persistenceUncertain: () => build.uncertain === true,
         persistencePending: () => pendingFacts > 0,
         holdReason: childId => timeline?.reason(parent, childId),
-        prepareResume: (childId, step) => timeline?.prepareResume(parent, childId, step),
+        prepareResume: (childId, step, signal, current) => timeline.prepareResume(parent, childId, step, signal, () => currentParent() && current()),
         sendTo: async (childId, text, signal) => {
           await ctx.subagents.sendMessage(parent, childId, [{ type: 'text', text }], { signal })
         },
@@ -324,7 +324,8 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
       if (!facts.has(fact.childId)) facts.set(fact.childId, fact)
     }
     coordinator.setSupervision(supervisionNow())
-    timeline?.restore(parent, state.children)
+    if (timeline) await timeline.restore(parent, state.children, () => ({ signal: build.abort.signal, timeoutMs: build.until - performance.now(), isCurrent: currentParent }))
+    if (!currentParent() || build.overflow) throw new Error('supervision parent disposed during recovery')
     coordinator.hydrate(state)
     coordinators.set(parent.id, { coordinator, parent, reports: build.reports, disposeDelivery: delivery.dispose })
     for (const [session, event] of events) onSessionEvent(session, event)
@@ -366,11 +367,11 @@ export function mountSupervision({ ctx, audit, settings, supervisionNow, onChild
             state.persistedTerminalChildren.add(child.id)
             Object.assign(child, terminated, { recoveredParentAbort: true })
             return true
-          })
+          }, { signal: build.abort.signal, timeoutMs: build.until - performance.now() })
         } else {
           const proof = build.terminals.get(child.id)
           if (!await proof?.confirmed || !proof.current()) continue
-          if (stillCold()) await onColdTerminal(child, parent, stillCold)
+          if (stillCold()) await onColdTerminal(child, parent, stillCold, undefined, { signal: build.abort.signal, timeoutMs: build.until - performance.now() })
         }
       } catch (error) {
         ctx.logger?.warn?.(`weir-delegate: could not reconcile cold writer ${child.id}: ${error?.message ?? error}`)

@@ -40,7 +40,8 @@ Start each prompt with TASK: <imperative>, then specify DELIVERABLE, SCOPE, VERI
  * @property {() => any} [lanes] - live getter for the weirWorktreeLanes service (absent = no lane support)
  * @property {() => any} [tasteBroker] - live getter for the optional profile taste service
  * @property {() => Set<string> | undefined} [restrictableNames] - live resolver for the composition's restrictable tool names (ctx.tools.view); intersects CHILD_DENY_TOOLS at spawn because tools.restrict() rejects unknown deny names
- * @property {{ beginSpawn: (composition: object) => { outcome: () => { ok: boolean, error?: Error }, forget: () => void } }} [composition] - the creation-window composition shim (child-composition.js): the reserved childId's persona/toolFilter are registered before startActivation and applied by the agent/created listener
+ * @property {ReturnType<typeof import('./child-composition.js').createChildComposition>} composition
+ * @property {(parent: any) => () => void} captureAuthority
  * @property {() => string} [reserveChildId] - child-id minter override (tests); defaults to crypto.randomUUID
  */
 
@@ -127,6 +128,8 @@ async function dispatch(items, batch, background, groupName, deps, exec) {
   // Batch preflight (task 7.2): one snapshot revision for the whole
   // batch, ANY load_skills failure rejects everything with zero spawns —
   // a supervision group name is never sealed by a rejected batch.
+  const checkAuthority = deps.captureAuthority(exec.agent)
+  deps = Object.assign(Object.create(deps), { checkAuthority })
   const plan = await deps.preflightLoadSkills?.(items, exec)
   const bodies = new Map()
   let remaining = 1024 * 1024
@@ -250,9 +253,13 @@ function tasteTargetOf(item) {
 // The adapter calls check after asynchronous preparation and again during
 // creation. Preserve timeline and escalation guards at both boundaries.
 function launch(assignment, lane, deps) {
-  if (!deps.checkSkills) return spawnGuardedChild(assignment, lane, deps)
+  const lanes = deps.lanes?.()
   const check = () => {
-    deps.checkSkills()
+    deps.checkAuthority()
+    if (assignment.laneGuard ? !lanes?.enabled() : !assignment.target.readOnly && lanes?.modeOf?.(assignment.parent.session)) {
+      throw new Error('delegate: worktree policy changed')
+    }
+    deps.checkSkills?.()
     if (assignment.check) assignment.check()
     else assertCurrent(assignment.timeline, deps, assignment.parent)
   }
@@ -492,7 +499,7 @@ async function delivery(started, item, originalTarget, deps, exec, binding, row)
     }
     const prompt = withLaneContract(await buildPrompt(escalatedItem, deps), binding)
     // The replacement uses the same lane guard and a fresh runtime name.
-    const respawned = await launch({ target, timeline: item.assignment, check, tasteTarget: tasteTargetOf(escalatedItem), prompt, parent: exec.agent, signal: exec.signal, label: `${laneLabel(target.label, binding)} (escalated)`, laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps)
+    const respawned = await launch({ target, previousChildId: started.id, timeline: item.assignment, check, tasteTarget: tasteTargetOf(escalatedItem), prompt, parent: exec.agent, signal: exec.signal, label: `${laneLabel(target.label, binding)} (escalated)`, laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps)
     try {
       await binding?.transfer?.(started.id, respawned.id)
     } catch (error) {

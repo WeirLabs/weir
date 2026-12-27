@@ -8,11 +8,17 @@ import { apply as mountWorktree } from '../src/worktree/index.js'
 import { makeRepo, nodeGitRun, sh } from './helpers/worktree-fixtures.js'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { parentSelection } from './helpers/child-admission.js'
 import { flushAudit } from '../src/shared/audit.js'
 import { PassThrough } from 'node:stream'
 import { join } from 'node:path'
 
-const parent = { id: 'parent-session', session: { id: 'parent-session', header: {} } }
+const parent = { id: 'parent-session', session: { id: 'parent-session', header: { cwd: '/repo' } } }
+const spec = { laneId: 'lane', lanePath: '/lane', scope: null, readOnly: false, current: () => true }
+const until = async condition => {
+  for (let i = 0; i < 500 && !condition(); i++) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.ok(condition())
+}
 const ref = (...tasks) => ({ tree: 'T', tasks })
 const item = { category: 'deep', prompt: 'TASK: investigate' }
 const initialScope = () => ({ tree: 'T', epoch: {}, eligible: ['a','b'], paused: [], active: ['a'], blocked: [], done: [], revoked: false })
@@ -58,7 +64,7 @@ test('an epoch change during taste collection prevents a start, preserving publi
   const slow = Promise.withResolvers()
   h.deps.tasteBroker = () => ({ renderChildSlice: ({ targetName }) => targetName === 'quick' ? slow.promise : '' })
   const pending = h.run({ timeline: ref('a'), tasks: [item, { ...item, category: 'quick' }] })
-  await new Promise(resolve => setImmediate(resolve))
+  await until(() => h.children.length === 1)
   h.scope.epoch = {}
   slow.resolve('')
   const result = await pending
@@ -74,7 +80,7 @@ test('paused escalation keeps the first findings, settles the original writer an
     h.scope.paused.push('a')
     return { stopReason: 'completed', output: [{ type: 'text', text: 'ESCALATE: deep-plus\nfirst findings' }] }
   } })
-  h.deps.lanes = () => ({ enabled: () => true, prepareBind: async () => ({ lane: { id: 'lane' }, spec: { laneId: 'lane' }, commit() {} }),
+  h.deps.lanes = () => ({ enabled: () => true, prepareBind: async () => ({ lane: { id: 'lane' }, spec, commit() {} }),
     childSettled: async id => { settled.push(id) } })
   const result = await h.run({ ...item, timeline: ref('a'), worktree: 'lane' })
   assert.equal(h.children.length, 1)
@@ -126,6 +132,16 @@ function mounted(t, options = {}) {
     child.agent.status = 'running'
   }, ...options })
   const sent = [], registered = {}, services = {}, jobs = [], pending = [], listeners = new Set()
+  services.profileContext = { home: mkdtempSync(join(tmpdir(), 'profile-')), name: 'test' }
+  services.weirWorktreeLanes = { writerBindingOf: async () => 'unbound' }
+  if (parent.session.header.cwd === '/repo') {
+    parent.session.header.cwd = mkdtempSync(join(tmpdir(), 'timeline-ws-'))
+    t.after(() => { parent.session.header.cwd = '/repo' })
+  }
+  const selection = parentSelection(services.profileContext)
+  services.agentPresets = selection.agentPresets
+  selection.register(parent)
+  t.after(selection.close)
   surface.agentsById.set(parent.id, parent)
   services.agents = { ...surface.agents, list: () => [...surface.agentsById.values()] }
   services.weirTaskExecution = { ...tasks(scope),
@@ -160,7 +176,7 @@ test('publication, not reservation, establishes ownership; all matching contribu
   const h = mounted(t, { result: spec => spec.name === 'one' ? one.promise : two.promise })
   const running = h.run({ timeline: ref('a'), tasks: [{ ...item, name: 'one' }, { ...item, name: 'two' }] })
   const report = { stopReason: 'completed', output: [{ type: 'text', text: 'report' }] }
-  await new Promise(resolve => setImmediate(resolve))
+  await until(() => h.spawned.length === 2)
   assert.equal(h.spawned.length, 2)
   assert.deepEqual(h.facts().waiting, ['a'])
   assert.deepEqual(h.facts().independent, [])
@@ -210,7 +226,7 @@ function auditWorkspace(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'timeline-'))
   parent.session.header.cwd = cwd
   t.after(async () => {
-    delete parent.session.header.cwd
+    parent.session.header.cwd = '/repo'
     await flushAudit(cwd)
     rmSync(cwd, { recursive: true, force: true })
   })
@@ -222,7 +238,8 @@ test('backoff pause blocks in place, without spending an attempt, stale timers o
   const h = mounted(t)
   const settled = []
   h.services.weirWorktreeLanes = { enabled: () => true,
-    prepareBind: async () => ({ lane: { id: 'lane' }, spec: { laneId: 'lane' }, commit() {} }),
+    guardSpecOf: async () => spec, claimChildBinding: async () => true,
+    prepareBind: async () => ({ lane: { id: 'lane' }, spec, commit() {} }),
     childSettled: async id => settled.push(id) }
   const result = await h.run({ ...item, timeline: ref('a'), mode: 'continuable', worktree: 'lane' })
   const id = result.members[0].id
@@ -264,8 +281,8 @@ test('backoff pause blocks in place, without spending an attempt, stale timers o
 
 test('running mixed assignment yields on the next step; unrelated and unbound members can nudge', async t => {
   const h = mounted(t)
-  await h.run({ group: 'g', tasks: [{ ...item, timeline: ref('a','b') }, { ...item, timeline: ref('b') }, item] })
-  const [first, other, ordinary] = h.children.map(child => child.agent)
+  const { members } = await h.run({ group: 'g', tasks: [{ ...item, timeline: ref('a','b') }, { ...item, timeline: ref('b') }, item] })
+  const [first, other, ordinary] = members.map(({ id }) => h.agents.get(id))
   const step = agent => h.handlers['agent/pre-step']({ agent }, async () => ({ kind: 'enter', messages: [], startsRequestSeries: true }))
   h.scope.paused.push('a'); h.change()
   const [held] = await step(first)
@@ -282,7 +299,7 @@ test('current writer checks gate acceptance; conflict, approval and actual merge
   const h = mounted(t)
   const lane = { state: 'checking', tree: 'rev1', verification: 'unknown' }
   h.services.weirWorktreeLanes = { enabled: () => true,
-    prepareBind: async () => ({ lane: { id: 'lane' }, spec: { laneId: 'lane' }, commit(id) { lane.child = id } }),
+    prepareBind: async () => ({ lane: { id: 'lane' }, spec, commit(id) { lane.child = id } }),
     childSettled: async () => ({ id: 'lane', notice: 'checking', ...lane }), deliveryFor: () => lane }
   await h.run({ ...item, timeline: ref('a'), worktree: 'lane' })
   h.scope.eligible = ['b']; h.scope.done = ['a']
@@ -326,9 +343,9 @@ test('withdrawing the provider during startup fences even a restored identical s
 test('first published worker gets a pause guard while a sibling is still starting', async t => {
   const h = mounted(t)
   const gate = Promise.withResolvers()
-  h.services.weirWorktreeLanes = { enabled: () => true, prepareBind: async () => ({ lane: { id: 'lane' }, spec: { laneId: 'lane' }, commit: () => gate.promise }) }
+  h.services.weirWorktreeLanes = { enabled: () => true, prepareBind: async () => ({ lane: { id: 'lane' }, spec, commit: () => gate.promise }) }
   const result = h.run({ ...item, group: 'g', timeline: ref('a'), worktree: 'lane' })
-  await new Promise(resolve => setImmediate(resolve))
+  await until(() => h.children.length === 1)
   const agent = h.children[0].agent
   h.scope.paused.push('a'); h.change()
   assert.ok(h.guards.some(guard => guard({ agent, name: 'write' })))
@@ -356,8 +373,8 @@ test('a later turn of a continuable supersedes a prior delivery, not a newer run
 
 test('unknown supervision in backoff cannot certify independence; an explicit sibling can run beside known work', async t => {
   const h = mounted(t)
-  await h.run({ group: 'g', tasks: [{ ...item, timeline: ref('a') }, { ...item, timeline: ref('b') }, item] })
-  const [worker, sibling, unbound] = h.children.map(child => child.agent)
+  const { members } = await h.run({ group: 'g', tasks: [{ ...item, timeline: ref('a') }, { ...item, timeline: ref('b') }, item] })
+  const [worker, sibling, unbound] = members.map(({ id }) => h.agents.get(id))
   end(h, worker, 'error')
   end(h, unbound, 'error')
   end(h, sibling, 'completed', 'STATUS: completed\nREPORT: ready')
@@ -374,7 +391,7 @@ test('stale physical revision contradicts done and reaches the parent without co
   const h = mounted(t)
   const ledger = { state: 'landable', verification: 'passed', tree: 'rev1' }
   h.services.weirWorktreeLanes = { enabled: () => true,
-    prepareBind: async () => ({ lane: { id: 'lane' }, spec: { laneId: 'lane' }, commit(id) { ledger.child = id } }),
+    prepareBind: async () => ({ lane: { id: 'lane' }, spec, commit(id) { ledger.child = id } }),
     childSettled: async () => ({ id: 'lane', notice: 'landable' }), deliveryFor: () => ledger,
     probeDelivery: async () => ({ ...ledger, state: 'stale', verification: 'unknown' }) }
   await h.run({ ...item, timeline: ref('a'), worktree: 'lane' })
@@ -435,9 +452,9 @@ test('a stale activation end does not prove quiescence for a replacement run', a
 test('only a completed parallel peer is reviewable, not a separate batch, a pending leaf or the busy peer', async t => {
   const h = mounted(t)
   h.scope.eligible.push('c', 'd')
-  await h.run({ group: 'parallel', tasks: [{ ...item, timeline: ref('a') }, { ...item, timeline: ref('b') }] })
-  await h.run({ group: 'other', ...item, timeline: ref('c') })
-  const [first, second, third] = h.children.map(child => child.agent)
+  const parallel = await h.run({ group: 'parallel', tasks: [{ ...item, timeline: ref('a') }, { ...item, timeline: ref('b') }] })
+  const other = await h.run({ group: 'other', ...item, timeline: ref('c') })
+  const [first, second, third] = [...parallel.members, ...other.members].map(({ id }) => h.agents.get(id))
   assert.deepEqual(h.facts().independent, [])
   end(h, first, 'completed', 'STATUS: completed\nREPORT: available')
   assert.deepEqual(h.facts().independent, [])
@@ -455,7 +472,7 @@ test('real land attempt requires actual merge even after failed preflight, decli
   const f = makeRepo()
   t.after(f.cleanup)
   parent.session.header.cwd = f.repo
-  t.after(() => { delete parent.session.header.cwd })
+  t.after(() => { parent.session.header.cwd = '/repo' })
   let path, approved = false
   const h = mounted(t, { result: () => {
     writeFileSync(join(path, 'a.txt'), 'delivery')
@@ -521,6 +538,7 @@ for (const whole of [true, false]) test(`unbound escalation after grant reset re
     return { stopReason: 'completed', output: [{ type: 'text', text: 'ESCALATE: deep-plus\nfirst findings' }] }
   } })
   h.deps.execution = () => d.api
+  d.agent.session.header.cwd = '/repo'
   const result = await createDelegateTool(h.deps).execute(item, { agent: d.agent })
   assert.equal(d.scope().tree, null)
   if (!whole) return assert.equal(h.children.length, 2)
@@ -539,6 +557,7 @@ async function backgroundDeep(d, assignment = {}) {
     done = spec.run({ id: 'job', updateProgress: running.resolve }).done
     return 'job'
   } }
+  d.agent.session.header.cwd = '/repo'
   await createDelegateTool(h.deps).execute({ ...item, ...assignment, run_in_background: true }, { agent: d.agent, toolStep: d.stepForCall() })
   await running.promise
   assert.equal(h.spawned.length, 1)

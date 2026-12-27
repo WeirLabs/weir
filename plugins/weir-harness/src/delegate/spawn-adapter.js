@@ -61,7 +61,16 @@ import { CONTINUABLE_CONTRACT, WORKER_CONTRACT, childToolFilter } from '../share
  */
 export async function spawnGuardedChild(assignment, lane, deps) {
   const { target } = assignment
-  const check = assignment.check ?? (() => assertCurrent(assignment.timeline, deps, assignment.parent))
+  const validate = assignment.check ?? (() => assertCurrent(assignment.timeline, deps, assignment.parent))
+  const session = assignment.parent.session, cwd = session?.header?.cwd
+  const check = () => {
+    assignment.signal?.throwIfAborted()
+    validate()
+    if (assignment.parent.session !== session || session?.header?.cwd !== cwd ||
+        target.robash?.lists?.revoked || assignment.laneGuard && assignment.laneGuard.current() !== true) {
+      throw new Error('delegate: launch policy changed')
+    }
+  }
   check()
   // Single activation-assembly point (D3): the four near-verbatim literals of
   // the pre-refactor lanes converge here; lane hooks absorb the per-lane
@@ -71,7 +80,7 @@ export async function spawnGuardedChild(assignment, lane, deps) {
   // every other filter gets CHILD_DENY_TOOLS merged in (intersected with the
   // composition's restrictable names — tools.restrict() rejects unknown deny
   // names), so no spawned child can see orchestrator-only tools.
-  if (assignment.laneGuard && !deps.composition) throw new Error('delegate: lane guard requires creation-window composition')
+  if (!deps.composition) throw new Error('delegate: missing child receipt composition')
   if (target.readOnly && (!deps.composition || !target.robash || !Array.isArray(target.toolFilter?.allow))) {
     throw new Error('delegate: read-only spawn requires a resolved tool and shell policy')
   }
@@ -82,13 +91,13 @@ export async function spawnGuardedChild(assignment, lane, deps) {
   // composition registration is keyed by it, the continuable/supervised lanes
   // get their messageId back through it, and handle normalization is exact.
   const childId = deps.reserveChildId?.() ?? randomUUID()
-  const tasteSlice = deps.composition ? await prepareTasteSlice(assignment, deps, childId, check) : ''
+  const tasteSlice = await prepareTasteSlice(assignment, deps, childId, check)
   // Register the pending composition BEFORE the start call: the child's
   // creation window (agent/created) runs inside startActivation, so this entry
   // is always present when the listener fires (no race).
   check()
-  const registration = deps.composition?.beginSpawn({
-    session: assignment.parent?.session ?? null,
+  const registration = await deps.composition.beginSpawn({
+    parent: assignment.parent, signal: assignment.signal, check, previousChildId: assignment.previousChildId,
     childId,
     lane: lane.laneName,
     timeline: assignment.timeline?.ref,
@@ -125,7 +134,7 @@ export async function spawnGuardedChild(assignment, lane, deps) {
   }
   let raw
   try {
-    check()
+    registration.check()
     raw = await deps.subagents.startActivation({
       provider: 'spawn',
       label,
@@ -137,22 +146,22 @@ export async function spawnGuardedChild(assignment, lane, deps) {
       delivery: lane.delivery,
     })
   } catch (error) {
-    registration?.forget()
+    registration.forget()
     throw error
   }
   const started = normalizeStarted(raw, childId, deps)
   // Fail-closed composition gate: a child whose persona/deny list did not land
   // inside its creation window is torn down instead of running uncomposed or
   // with the orchestrator-tool deny list missing.
-  const outcome = registration?.outcome()
-  if (outcome && !outcome.ok) {
+  const outcome = registration.outcome()
+  if (!outcome.ok || started.id !== childId) {
     registration.forget()
     try {
       await started.dispose?.()
     } catch {
       // best-effort teardown of the uncomposed child
     }
-    throw outcome.error
+    throw outcome.error ?? new Error('delegate: child ID changed during activation')
   }
   // The coordinator can process turn/end during registration or while a
   // sibling is still starting. This identity is for holds, not delivery.

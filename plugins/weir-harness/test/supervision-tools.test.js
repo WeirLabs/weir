@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createGroupCoordinator } from '../src/delegate/group-coordinator.js'
 import { describe, expect, it } from './helpers.js'
 import { createResumeTool, createTerminateTool, withUntrackedHint } from '../src/delegate/supervision-tools.js'
+import { resumeEvidence } from './helpers/child-admission.js'
 
 const execAt = (depth) => ({ agent: { id: 'parent-1', session: { header: { delegationDepth: depth } } } })
 
@@ -60,8 +61,12 @@ describe('resume_agent tool', () => {
   it('cancels in-flight resume delivery when the originating tool is cancelled', async () => {
     const entered = Promise.withResolvers(), release = Promise.withResolvers()
     const controller = new AbortController()
+    const exec = execAt(0)
+    exec.agent.session.id = exec.agent.id
+    const timeline = await resumeEvidence(exec.agent, 'worker', { writerBindingOf: async () => 'unbound' })
     const coordinator = createGroupCoordinator({
       schedule() {}, interruptChild() {},
+      prepareResume: (...args) => timeline.prepareResume(exec.agent, ...args),
       async sendTo(id, text, signal) {
         entered.resolve(signal)
         await release.promise
@@ -73,7 +78,7 @@ describe('resume_agent tool', () => {
       groups: [{ name: 'crew', sealed: true, memberIds: ['worker'] }], untracked: [], confidence: 'full',
     })
     const tool = createResumeTool({ coordinatorFor: async () => coordinator })
-    const result = tool.execute({ agent: 'worker', context: 'ready' }, { ...execAt(0), signal: controller.signal })
+    const result = tool.execute({ agent: 'worker', context: 'ready' }, { ...exec, signal: controller.signal })
     const signal = await entered.promise
     controller.abort()
     release.resolve()

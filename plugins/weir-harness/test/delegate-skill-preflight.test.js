@@ -3,13 +3,15 @@ import assert from 'node:assert/strict'
 import { createSkillConsumerView } from '../src/capabilities/consumer-view.js'
 import { createSkillSelectionProvider } from '../src/capabilities/skill-selection-provider.js'
 import { createDelegateTool } from '../src/delegate/tool.js'
+import { createSpawnHarness } from './helpers/spawn-harness.js'
 
 const task = name => ({ category: 'quick', prompt: 'test', load_skills: [name] })
 function setup({ resolve = () => {}, load = name => name } = {}) {
   const agent = { id: 'parent', session: { id: 'parent', header: { cwd: '/ws' } } }
   const controller = new AbortController()
   const options = { scope: agent, cwd: '/ws' }
-  const started = [], reads = []
+  const { deps, spawned: started } = createSpawnHarness()
+  const reads = []
   const candidates = ['alpha', 'beta', 'alpha'].map((name, i) => ({
     name, status: 'parsed', invocation: { modelInvocable: true },
     identity: { scope: 'user', root: `/root${i}`, name, opaqueId: String(i) },
@@ -25,13 +27,10 @@ function setup({ resolve = () => {}, load = name => name } = {}) {
   const apply = (...indices) => provider.acceptSelection(indices.map(i => candidates[i].identity), options)
   apply(0, 1)
   const tool = createDelegateTool({
+    ...deps,
     preflightLoadSkills: createSkillConsumerView({ provider }).preflightLoadSkills,
     loadSkill: (name, plan) => plan.read(name),
-    resolveTarget: async () => { resolve(); return { label: 'quick' } },
-    subagents: { async startActivation(spec) {
-      started.push(spec)
-      return { childId: spec.childId, result: Promise.resolve({ output: [], stopReason: 'completed' }), dispose() {} }
-    } },
+    resolveTarget: async () => { resolve(); return { label: 'quick', persona: 'worker' } },
   })
   return { started, reads, apply, controller, run: args => tool.execute(args, { agent, signal: controller.signal }) }
 }
