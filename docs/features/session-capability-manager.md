@@ -132,8 +132,10 @@ Skill 侧保持**官方形状**：`skills` 注册表留在宿主层，Weir 在�
 - **按身份加载**：只有完整清单中精确命中的已选项才进入 provider 正文加载。每次在[固定助手](../../plugins/weir-harness/src/capabilities/skill-source-files.js)内重读普通文件，核对来源根、实际路径、文件状态、名称和摘要；文件及编码后的回复帧各限 2 MiB。路径或内容变化须刷新，不用同名项代替。撤销、替换或卸载后拒绝迟到正文。同一代的并发读取可以共享，一个订阅取消不影响其余订阅。上述预算不涵盖官方 Office 自定义加载。
 - **Office 预算**：固定助手核对普通文件或安装版物理归档，两个包清单及技能文件合计限 2 MiB。原始清单最多 32 项，返回正文含环境说明限 2 MiB。每轮发现或加载最多 1.5 秒且不超过外层剩余时间；每挂载最多 8 个上游调用，未结算仍占位。读取与成功交付最多关联 5 秒，不另存正文。超限或来源不明时，管理器仍可列出健康来源；无法强行终止同进程提供者内部的同步操作。
 - **子代理持久捕获**：真正委派子代理要求父选择已在内存就绪，否则拒绝创建。其自身继承仍在 `agent/created` 内用阻塞式同步 I/O（`writeFileSync` + `fsyncSync`，经 `sessions/<id>/inherited.json` 与锁约定）捕获父已接受快照。捕获**并非**与宿主会话发布原子。预留 ID 的异步写入和读回入口只产生候选，不构成启动证明；派发、恢复与私有回执还需一起切换。
-- **创建时继承**（6.3）：创建取父快照逐字（叠加委派约束 `allowSkills`/`allowMcpServers`，只缩不扩）；显式 resume／escalation 取「子原快照 ∩ 当前父快照」——被移除的能力不恢复、父新增的能力不下发；向仍存活子代理发消息（无 `agent/created`）不重新捕获，存活子代理的快照不被父的后续编辑改动。
-- **读取路径**：根会话没有 accepted 记录时从其 inherited 快照解析。真正委派子代理（`delegationDepth > 0`）在创建确认之前不能仅凭旧继承文件获得权限，更不能授予根基线。
+- **继承上限与当前边界**：已运行的子代理沿用启动快照，父会话后续编辑和普通消息不会重捕。按同一子 ID 再次捕获时，旧记录限制当前父选择。不能据此推断换 ID 升级也自动受旧记录限制，或同实例显式恢复必定触发创建监听。
+- **预留 ID 的准入接口**（[生命周期准入](../../plugins/weir-harness/src/capabilities/lifecycle-admission.js)，尚未接入生产派发）：新建以父会话已接受的选择为上限；显式恢复和换 ID 升级还要指定原子代理的 ID，按完整 Skill 身份与 MCP 登记身份取交集。调用方须核实原尝试和本次私有回执，不能以候选、旧文件或工作区审计替代。仅本次激活范围内的同步消费才发布选择，成功返回 `undefined`；同实例显式恢复在交付前同步收窄并刷新目录。验证见[准入测试](../../plugins/weir-harness/test/lifecycle-admission.test.js)。
+- **读取路径**：根会话没有 accepted 记录时从其 inherited 快照解析。真正委派子代理（`delegationDepth > 0`）不能仅凭旧继承文件或同 ID 的缓存获得 Skill 或受管 MCP 权限，也不使用根基线。
+- **只读命令另受限制**：选中 Skill 或 MCP 不授予 Shell。白名单未就绪时，Worktree 模式主会话拒绝 Shell，新派发的只读子代理不获得 Shell；准备完成后需重新委派，普通对话无需等待。已有只读子代理的命令须同时符合派发时的上限和当前规则，旧设置快照不能继续授权。冷恢复时，私有回执没有对应平台的 `shellCeiling`、当前策略未就绪或只读 Shell 开关已关闭，都不恢复 Shell。详见[委派与守卫](category-delegation.md)及[设置页](settings-page.md)。
 - **Fork 继承有效能力集合**：深度为零且有 `parentSession` 的会话，以及 DSH 0.3 普通分叉经 `sessionController.fork` + `agents.createFromData` 由 [fork-provenance.js](<../../plugins/weir-harness/src/shared/fork-provenance.js>) 捕获来源的会话，在 `agent/created` 登记来源与当时的快照。源 ID 等于自身按无父处理。已有自身选择或继承记录的化身保留原记录，否则在异步捕获并核对后才开放继承集合。源可以是已接受的选择、之前分叉的继承结果或内存中的 revision 0。若源仍在准备，等待该次结果；中途被新 Apply 替代时不会把新策略当作分叉时的权限。已播种的会话无自身记录且无法证明来源时保持限制。
 
   只有在没有已解析或在途的源快照，且受支持存储已确认源的两份记录均缺席时才跳过捕获，该 depth-0 fork 执行一次普通根初始化并发布自身 revision-0 快照；不支持的存储、损坏、未知版本或不可读记录都不是「真实缺席」，也不把父缺席写成成功空继承。
@@ -167,6 +169,8 @@ Weir 是自身所管理 MCP server 的唯一挂载入口：用户经 Weir 配置
 **预设行 realm 布局**：manager 行经 reflect 发布 `weirMcpGate` / `weirMcpManager` 两个服务，而预设注册审计拒绝任何进入根 realm 的预设服务（`Preset services require isolate realms`），因此 `weir-mcp-manager`（提供者）与 `weir-skill-selection`（消费者，`/capabilities list` 读取 manager 列表）同置于预设的 `capabilities` cordis 组、由该组 isolate 这两个服务（S11 同 realm 纪律，`preset-realms` 单测对拍守卫）；facade 侧经模块级 realm bridge 取闸门面，不跨 realm 读服务。
 
 **MCP lifecycle 按 Mounted Preset Revision 归属**：每次 selection 挂载通过实际 `ctx.effect` 注册独立的 Lifecycle Feed token，token 持有该 revision 的 lifecycle 与惰性 manager accessor。manager 在每次 `snapshotFor` 裁决时都按自身可变 face 的引用身份寻找唯一 token；零个、多个、迟到或失败 accessor 均 fail closed，绝不回退到 `processFace`、挂载顺序、preset 名或唯一现存 feed。token 由该次 mount 幂等清理，乱序/重复销毁不影响 sibling 或 replacement。由此，memory-only revision 0（无需 Apply 或 durable 记录）、后续 Apply、继承/冷读与 retained old/new revisions 都读取各自 owning lifecycle；`skillSelectionFor` 仍仅供既有 delegate/intent-gate 消费者。该机制不新增 Cordis service、隔离组或生产 patch 行，也不改变 capability-remote 的冷读路由。
+
+**委派准入接口的归属**：通过 `agentPresets.serviceFor(parent, 'weirMcpManager')` 取存活父 Agent 保留的实际 manager，再核对 Lifecycle Feed 和 Agent 对象，从同一挂载取 provider 与 lifecycle。已指定预设却缺 manager 时拒绝；无预设的组合也必须能确定唯一持有该 Agent 对象的挂载。相同会话 ID 或最后挂载的选择面都不是证明。
 
 **保证等级（如实措辞）：**
 
@@ -249,7 +253,7 @@ Weir 是自身所管理 MCP server 的唯一挂载入口：用户经 Weir 配置
 所有 Skill 可用性消费者共享同一份预设层视图（[consumer-view.js](<../../plugins/weir-harness/src/capabilities/consumer-view.js>)）：选择 provider 的每会话候选（已选 + 可用 + 调用权限旗标）就是唯一事实来源，消费者只按用途（`model`／`user`）与旗标取交集，不各自保留授权副本、不叠加过滤层。
 
 - **模型目录、`skill` 工具、slash 候选与提交**：stock 消费者已经选择 provider（第 3、4 组）。
-- **委派 `load_skills`**（7.2）：派发前整批一次性预检（单一快照 revision），任一未选或不可模型调用即**整批零 spawn**——监督组名在预检失败时不被注册，可立即重用；`maxDepth: 1` 与精选只读契约不变。选择面经 realm 可见服务 `weirSkillSelection`（reflect）暴露，兄弟预设行从各自子 ctx 解析同一挂载面。
+- **委派 `load_skills`**（7.2）：派发前整批一次性预检，任一未选或不可模型调用即**整批零 spawn**，监督组名在预检失败时不被注册，可立即重用；`maxDepth: 1` 与精选只读契约不变。当前预检通过模块内 `skillSelectionFor(ctx)` 取 provider，未注册跨 realm 的选择服务。该旧入口可能回退到进程最近一次挂载，不能用来证明准入归属。
 - **意图门指针**（7.3）：Skill 指针与提醒在注入前过同一资格判定；被抑制时不注入替代文本、首次命中保持 unarmed（后续可用时仍注入完整初始指针）、不撤回历史注入，审计只记录「未注入 + 原因」；非 Skill 意图行为不变。
 
 ## 边界与失败语义
