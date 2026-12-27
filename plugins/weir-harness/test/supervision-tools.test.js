@@ -57,6 +57,31 @@ describe('resume_agent tool', () => {
     expect(tool.output.render({}, value)[0].text).toContain('Resumed supervised child worker (child-1)')
   })
 
+  it('cancels in-flight resume delivery when the originating tool is cancelled', async () => {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    const controller = new AbortController()
+    const coordinator = createGroupCoordinator({
+      schedule() {}, interruptChild() {},
+      async sendTo(id, text, signal) {
+        entered.resolve(signal)
+        await release.promise
+        signal.throwIfAborted()
+      },
+    })
+    coordinator.hydrate({
+      children: [{ id: 'worker', name: 'worker', group: 'crew', status: 'blocked', report: 'waiting' }],
+      groups: [{ name: 'crew', sealed: true, memberIds: ['worker'] }], untracked: [], confidence: 'full',
+    })
+    const tool = createResumeTool({ coordinatorFor: async () => coordinator })
+    const result = tool.execute({ agent: 'worker', context: 'ready' }, { ...execAt(0), signal: controller.signal })
+    const signal = await entered.promise
+    controller.abort()
+    release.resolve()
+    await assert.rejects(result, /could not deliver resume context/)
+    assert.equal(signal.aborted, true)
+    assert.equal(coordinator.memberOf('worker').status, 'blocked')
+    assert.equal(coordinator.memberOf('worker').report, 'waiting')
+  })
   it('decorates a rebuilt-registry miss with the untracked hint', async () => {
     const { coordinatorFor } = fakeCoordinatorFor({
       coordinator: {

@@ -387,12 +387,13 @@ export function createGroupCoordinator(deps, config = {}) {
   }
 
   /** resume_agent: blocked → running with resume context. */
-  async function resume(ref, context, step) {
+  async function resume(ref, context, step, signal) {
     const child = memberByRef(ref)
     if (!child) throw new Error(`resume_agent: no supervised child named "${ref}"`)
     if (child.status !== 'blocked') {
       throw new Error(`resume_agent: child "${child.name}" is ${child.status}, not blocked`)
     }
+    signal?.throwIfAborted()
     const admission = deps.prepareResume?.(child.id, step)
     const ticket = { abort: new AbortController(), counted: false }
     pending.set(child, ticket)
@@ -403,7 +404,9 @@ export function createGroupCoordinator(deps, config = {}) {
     deps.onFact?.({ kind: 'resume', childId: child.id })
     try {
       admission?.check()
-      await (deps.resumeTo ?? deps.sendTo)(child.id, renderResumeMessage(context), ticket.abort.signal)
+      const delivery = signal ? AbortSignal.any([signal, ticket.abort.signal]) : ticket.abort.signal
+      delivery.throwIfAborted()
+      await (deps.resumeTo ?? deps.sendTo)(child.id, renderResumeMessage(context), delivery)
       if (pending.get(child) === ticket) pending.delete(child)
     } catch (error) {
       admission?.rollback()
