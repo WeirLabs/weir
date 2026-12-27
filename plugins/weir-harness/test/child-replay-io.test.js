@@ -158,3 +158,57 @@ test('one unresponsive child read shares bounded subscriptions while another ses
   const { stdout, stderr } = await external(t, 'slow')
   assert.equal(stdout + stderr, '')
 })
+
+test('bound the entire queued launch payload before touching hidden or oversized data', async t => {
+  const { io, cwd, file } = setup(t)
+  const invalid = { ok: false, code: 'INVALID' }
+  let touched = false
+  const deny = ['send_message']
+  Object.defineProperty(deny, 0, { get() { touched = true; return 'write' } })
+  assert.deepEqual(await io.save('child', cwd, { ...receipt, toolFilter: { deny } }, allowed), invalid)
+  assert.equal(touched, false)
+  assert.deepEqual(await io.save('child', cwd, { ...receipt, persona: '字'.repeat(200000) }, allowed), invalid)
+  assert.deepEqual(await io.save('child', cwd, { ...receipt, toolFilter: { deny: Array(10) } }, allowed), invalid)
+  assert.equal(existsSync(file), false)
+  const writes = Array.from({ length: 9 }, (_, n) => {
+    const childId = `child-${n}`
+    return io.save(childId, cwd, { ...receipt, childId, persona: 'x'.repeat(480000) }, allowed)
+  })
+  assert.equal((await writes[8]).code, 'BUSY')
+  await io.close()
+  for (const result of await Promise.all(writes.slice(0, 8))) assert.equal(result.code, 'CLOSED')
+})
+
+test('rejects non-data child identities before serializing a private receipt', async t => {
+  const { io, cwd, dir } = setup(t)
+  let touched = false
+  const childId = { toJSON() { touched = true; return 'child' } }
+  assert.deepEqual(await io.save(childId, cwd, { ...receipt, childId }, allowed), { ok: false, code: 'INVALID' })
+  assert.equal(touched, false)
+  assert.equal(existsSync(dir), false)
+})
+
+test('a displaced authority cannot receive a write or turn a failed read into absence', { skip: process.platform === 'win32' }, async t => {
+  const { io, cwd, profile, file } = setup(t)
+  const redirect = join(profile.home, 'weir')
+  symlinkSync(cwd, redirect)
+  assert.deepEqual(await io.save('child', cwd, receipt, allowed), { ok: false, code: 'UNAVAILABLE' })
+  assert.equal(existsSync(join(cwd, 'profiles')), false)
+  assert.equal(existsSync(file), false)
+  const { io: fresh, dir, cwd: elsewhere } = setup(t)
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  mkdirSync(join(dir, 'child.json'))
+  assert.deepEqual(await fresh.read('child', elsewhere), { ok: false, code: 'UNAVAILABLE' })
+  assert.deepEqual(await fresh.save('child', elsewhere, receipt, allowed), { ok: false, code: 'UNAVAILABLE' })
+})
+
+test('queued writes lose authority before any profile preparation', async t => {
+  const { io, dir, cwd } = setup(t)
+  const reads = [io.read('a', cwd), io.read('b', cwd)]
+  let live = true
+  const queued = io.save('child', cwd, receipt, { isCurrent: () => live })
+  live = false
+  assert.deepEqual(await queued, { ok: false, code: 'DENIED' })
+  assert.equal(existsSync(dir), false)
+  for (const result of await Promise.all(reads)) assert.deepEqual(result, { ok: true, value: null })
+})

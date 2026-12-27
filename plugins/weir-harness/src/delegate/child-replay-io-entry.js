@@ -92,7 +92,7 @@ frames(process.stdin, ({ id, ...message }) => {
     if (!Number.isSafeInteger(id) || !validRequest(message)) return stop()
     location = locate(message, !!message.receipt)
     if (message.receipt) {
-      if (inspect(location.file)) return process.stdout.write(encode({ id, conflict: true }))
+      if (read(location.file, message.childId) !== null) return process.stdout.write(encode({ id, conflict: true }))
       prepared = { id, location, message }
       return process.stdout.write(encode({ id, ready: true }))
     }

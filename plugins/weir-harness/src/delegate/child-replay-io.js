@@ -22,7 +22,12 @@ function launch(owner) {
     unit.task = task
     unit.target = task.target
     task.unit = unit
-    try { child.stdin.write(encode({ id: ++id, ...task.message })) } catch { stop() }
+    try {
+      const frame = encode({ id: ++id, ...task.message })
+      const refusal = task.check?.()
+      if (refusal || unit.dead) return finish(task, fail(refusal ?? 'CLOSED'))
+      child.stdin.write(frame)
+    } catch { stop() }
   } }
   function stop() {
     if (unit.dead) return
@@ -37,7 +42,7 @@ function launch(owner) {
   function ended() {
     stop()
     units.delete(unit)
-    stopped.resolve()
+    stopped.resolve(undefined)
     pump()
   }
   child.on('error', stop).once('exit', ended).once('close', () => { if (!child.pid) ended() })
@@ -102,10 +107,21 @@ function pump() {
       }
       try { unit = task.launch(task.owner) } catch { return finish(task, fail('START_FAILED')) }
     }
+    if (!queue.includes(task) || task.owner.closed) return unit.stop()
     unit.send(task)
   }
 }
 
+/**
+ * One handle per delegate mount, using the Host profile (not request data).
+ * read(childId, cwd, options?) -> confirmed v1 record or null for absence.
+ * save(childId, cwd, receipt, options) -> exclusive, exact v1 readback.
+ * Both resolve {ok:true,value} or {ok:false,code}; no failure is absence.
+ * Options: timeoutMs (0,5000], signal, synchronous isCurrent() === true
+ * (required on save). Revalidate after await before admitting any child.
+ * UNKNOWN freezes writes until fresh readback; never retry the old intent.
+ * close() seals immediately; bounded cleanup is not proof of rollback.
+ */
 export function createChildReplayIO(profile) {
   const { home, name } = profile ?? {}
   const owner = { closed: false, checking: false }
@@ -141,8 +157,9 @@ export function createChildReplayIO(profile) {
       if (queue.some(t => t.target === target && (t.message.receipt || copy.receipt))) return fail('BUSY')
       let task = queue.find(t => t.owner === owner && t.message.childId === copy.childId && t.message.cwd === copy.cwd)
       if (!task) {
-        if (queue.length >= 24) return fail('BUSY')
-        task = { owner, launch, target, message: copy, check: copy.receipt ? check : null, deadline, subscribers: new Set() }
+        const bytes = Buffer.byteLength(JSON.stringify(copy))
+        if (queue.length >= 24 || queue.reduce((sum, job) => sum + job.bytes, bytes) > 4 * 1024 * 1024) return fail('BUSY')
+        task = { owner, launch, target, message: copy, bytes, check: copy.receipt ? check : null, deadline, subscribers: new Set() }
         task.timer = setTimeout(() => finish(task, fail('TIMEOUT')), Math.ceil(deadline - performance.now()))
         queue.push(task)
       }
@@ -186,7 +203,7 @@ export function createChildReplayIO(profile) {
       const mine = [...units].filter(unit => unit.owner === owner)
       for (const unit of mine) unit.stop()
       const timer = setTimeout(done.resolve, 500)
-      void Promise.all(mine.map(unit => unit.stopped)).then(() => { clearTimeout(timer); done.resolve() })
+      void Promise.all(mine.map(unit => unit.stopped)).then(() => { clearTimeout(timer); done.resolve(undefined) })
       return closing
     },
   }
