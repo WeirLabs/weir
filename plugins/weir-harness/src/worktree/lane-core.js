@@ -374,14 +374,18 @@ export function createLaneCore(deps) {
         throw observation.stale(current)
       }
       event = typeof decision === 'function' ? await decision(current) : decision
+      if (event.patchOnly) {
+        Object.assign(current, event.patch)
+        return { ledger, result: current, receipt: event.receipt === true }
+      }
       const next = transition(current, { at: now(), ...event })
       ledger.lanes[index] = next
       // One-shot watches: a hit is removed in the SAME atomic write as the
       // state transition, so it can never be collected twice (design D3).
       hits = collectWatchHits(ledger, next)
-      return { ledger, result: next }
+      return { ledger, result: next, receipt: event.receipt === true }
     })
-    if (!lane) return null
+    if (!lane || event.patchOnly) return lane
     const kind = AUDIT_KIND[/** @type {keyof typeof AUDIT_KIND} */ (event.type)]
     // `event.audit` carries extra payload for the SAME kind (the auto-approve
     // marker on land/abandon) without a new audit type; transition() ignores

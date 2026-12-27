@@ -471,6 +471,7 @@ test('real land attempt requires actual merge even after failed preflight, decli
     return { stdout, stderr, done }
   } }
   h.services.weirSettings = { get: () => ({ autoApprove: 'manual' }) }
+  h.services.sessionProjections = { getProjections: () => ({ values: { weirWorktree: { mode: false, approve: null } } }) }
   h.services.userQuestions = { ask: async ({ questions: [q] }) => ({ answers: [{ id: q.id, selected: [q.options[approved ? 0 : 1].label] }] }) }
   t.after(mountWorktree(h.ctx))
   const opened = await h.call('worktree_open', { title: 'evidence' })

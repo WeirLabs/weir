@@ -55,7 +55,9 @@ export function createLedger(directory, options = {}) {
       if (outcome.ledger) {
         if (validateLedger(outcome.ledger)) throw new Error('Invalid lane ledger')
         const next = structuredClone(outcome.ledger)
-        await io('publish', directory, { value: next, version, lock }, { authorize: outcome.authorize })
+        // After a confirmed external effect only its bookkeeping survives
+        // cancellation. The helper still verifies lock and ledger version.
+        await io('publish', directory, { value: next, version, lock }, { authorize: outcome.authorize, cleanup: outcome.receipt === true })
         if (current()) publish(next)
         else publish(null)
       }

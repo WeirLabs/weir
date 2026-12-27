@@ -144,6 +144,27 @@ const apply = (ctx, config = {}) => {
       return value
     })
   }
+  // A traceable Cordis service can yield a new proxy on each get. Compare
+  // provider identities, not method wrappers. A missing projection is not
+  // an explicit choice of the (potentially destructive) global default.
+  const identity = value => value?.[Symbol.for('cordis.original')] ?? value
+  function decisionCurrent(agent) {
+    const session = agent.session, id = agent.id, agents = ctx.get('agents')
+    const state = () => liveProjection(ctx.get('sessionProjections'), session, WORKTREE_PROJECTION_KEY)
+    const initial = state(), approve = initial?.approve, mode = initial?.mode
+    const global = approve == null ? globalApprove() : null
+    return () => {
+      try {
+        if (!id || agent.id !== id || agent.session !== session || !agents || !projections || !settings ||
+            identity(ctx.get('agents')) !== identity(agents) || agents.get(id) !== agent ||
+            identity(ctx.get('weirSettings')) !== identity(settings) ||
+            identity(ctx.get('sessionProjections')) !== identity(projections)) return false
+        const view = state()
+        return typeof mode === 'boolean' && view?.mode === mode && view.approve === approve &&
+          (approve == null ? globalApprove() === global : APPROVE_MODES.includes(approve)) && settingsNow().enabled
+      } catch { return false }
+    }
+  }
   /** Optional executors, captured when (and if) they mount. @type {{ shell?: any, sandboxPolicy?: any }} */
   const shellRef = {}
   ctx.inject?.(['shell'], (/** @type {any} */ scope) => {
@@ -163,7 +184,9 @@ const apply = (ctx, config = {}) => {
   const git = createGit(async (argv, options) => {
     checkCurrent()
     const result = await runner(argv, { ...options, signal: operation.getStore()?.signal ?? lifetime.signal })
-    checkCurrent()
+    // Do not turn a confirmed external effect into a lost receipt. Each
+    // new dispatch, including the actual spawn, checks its own authority.
+    if (!['merge', 'branch'].includes(argv[1]) && argv[2] !== 'remove') checkCurrent()
     return result
   })
   /** @type {Parameters<typeof createLaneService>[0]} */
@@ -256,7 +279,9 @@ const apply = (ctx, config = {}) => {
     for (const tool of createWorktreeTools(service)) {
       disposers.push(ctx.tools.register({ ...tool, execute(args, exec) {
         const session = exec.agent.session
-        return run(session, exec.signal, () => tool.execute(args, exec), () => !registration.aborted && exec.agent.session === session)
+        const agent = exec.agent
+        const valid = ['worktree_land', 'worktree_cleanup', 'worktree_abandon'].includes(tool.name) ? decisionCurrent(agent) : () => true
+        return run(session, exec.signal, () => tool.execute(args, exec), () => !registration.aborted && exec.agent === agent && agent.session === session && valid())
       } }))
     }
     // The lanes section and the live board are orchestrator-facing: a
@@ -308,7 +333,9 @@ const apply = (ctx, config = {}) => {
       })
       disposers.push(commands.register({ ...command, handler(invocation) {
         const session = invocation.agent?.session
-        return run(session, invocation.signal, () => command.handler(invocation), () => !registration.aborted && invocation.agent?.session === session)
+        const agent = invocation.agent
+        const valid = agent && /^\s*(land|clean|abandon)(?:\s|$)/.test(invocation.rawInput) ? decisionCurrent(agent) : () => true
+        return run(session, invocation.signal, () => command.handler(invocation), () => !registration.aborted && invocation.agent === agent && agent?.session === session && valid())
       } }))
     }
     surface = { dispose: () => disposers.forEach((dispose) => dispose?.()) }
