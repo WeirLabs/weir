@@ -286,7 +286,7 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
       const receipt = attempt.receipt
       const authorize = () => {
         current()
-        attempt?.check()
+        attempt.check()
         if (!validReceipt(receipt, agent.id, parentSession, policy)) throw new Error('trusted evidence does not establish the original role and lane restrictions')
         if (receipt.timeline) {
           if (!authorizeReplay) throw new Error('Timeline execution cannot be confirmed')

@@ -94,7 +94,8 @@
 - **continuable 派遣道**（`continuableLane()`，非车道 `mode: 'continuable'` 专用——车道绑定的 continuable item 在 execute 分发层改走受监督道，见「车道绑定 continuable 子代理以受监督运行」）：与受监督道同形地走 `startActivation` + `delivery: 'parent'`（预留 `childId` 使返回携带 `messageId`，与旧 `startContinuable` 返回形状对齐）；`toolFilterFor` 恒等（`send_message` 已在公共 `CHILD_DENY_TOOLS` 里，由装配点统一并入，子→父通道对所有道保持关闭）；只读 shell 守卫在 `agent/created` 串行创建窗口内挂载，失败即拒绝启动；结果送达、追问、打断、cold-resume 全部落在 DSH 内建通道上，Weir 零新增通知基建。
 - **私有回执**：一次性、后台、可续聊、受监督和升级重派都先预留新 `childId`，在宿主 profile 中独占保存 v1 原角色、工具限制及明确的有／无车道信息。每个委派挂载共用一个[异步端口](../../plugins/weir-harness/src/delegate/child-replay-io.js)。独立进程写入并读回，确认内容和现行授权后才登记 pending 组合、镜像 `weir/delegate/spawn` 并调用 `startActivation`。后台 job 编号只表示已登记工作，不表示已激活子代。并行成员的启动顺序可能变化，按返回的子 ID 核对。升级还要读取原 `deep` 的回执。私有回执不替代能力继承，两者与宿主启动都不是同一事务。
 - **创建窗口**：新派发在 `agent/created` 内同步挂只读 shell 和车道守卫，应用 `deployment:persona-prefix` 与 `tools.restrict`。宿主串行等待创建监听完成后才投递初始消息；应用失败拒绝创建，派发方复核结果并拆除未正确配置的子代。一次性道另以 `cancelOnAbort` 在发布后通过 `dispose()` 中断子代；可续聊和受监督道不随派发工具结束而销毁。
-- **恢复限制**：`resume_agent` 在发送之前异步核实原监督回执、父实例、Timeline 及车道，原 ID 不重新保存。绑定须匹配现行路径、写范围和权限；写入者须领取原绑定，声明无车道的写入者也须经独立账本确认没有绑定。恢复创建时使用该次核实的限制；其他冷联系仍在串行创建监听内异步读取，不能据此保证宿主尚未改动原生历史。只读 shell 仅允许派发上限与现行规则的交集；旧回执无命令上限、当前设置未就绪或守卫关闭时不提供 shell。非 Weir 预设不受影响。
+- **既有子代的联系**：`send_message` 按宿主实际调用者解析地址，不能拿标签猜测子 ID。普通续聊和黑板释放不能代替监督；`blocked` 成员必须由主代理显式 `resume_agent`。监督催促和退避等原运行结束及组封口再发送。每次交付（含黑板重试）先核对直属目录的唯一性、真实父子与预设、原角色私有回执、所属能力生命周期中的原继承、当前通道、Timeline 和车道。活实例只接受与实际安装角色相符的消息，不重捕继承；冷联系用有界、只读的 `observeSession` 核实子代自身的已提交回合，不能仅凭准备文件或工作区审计唤醒。失效时不调用宿主发送，原回执和继承不重建。
+- **恢复限制**：接管前先核原始证据；绑定须匹配现行路径、写范围和权限。写入者须领取原绑定，声明无车道的写入者须经独立账本确认没有绑定。接管和发送是分别核准的操作；后来的撤销不回滚已提交的接管。冷创建只在这次交付内同步消费已验的组合，切片只读派发时保存并确认的原文。只读 shell 仅允许派发上限与现行规则的交集；旧回执无命令上限、当前设置未就绪或守卫关闭时不提供 shell。非 Weir 预设不受影响。
 - 链解析规则：provider 已注册且（其 catalog 为空或包含该 model）即可解析；`reasoningEffort` 支持度经模型信息校验；适配器更新事件触发重解析。
 - 精选 agent 与类别**共用同一条解析路径**：`resolveTargetRoute`（原 `resolveCategory`）对任何 `{ chain, gateModels, disabled }` 目标定义生效。agent 分支的基线注册表经 `overlay.agentsNow()` 取得（`CURATED_AGENTS` ∪ 行 config，再叠设置面的整链替换），与 `categoriesNow()` 同形；agent 整链不可解析时抛显式错误并点名 agent 与尝试过的档位，**不回退继承**。
 - 兑现两处既有契约：`delegate(agent=…, model=…)` 的 `model` 覆盖生效为「否则会使用的那条路由」的 model id 覆盖（provider 取该路由的 provider；provider catalog 未列出不拒绝——DSH 契约里 catalog 是 advisory）；精选 agent 的 `reasoningEffort` 提示仅在所选路由确实声明该档位时应用，否则静默丢弃。
@@ -157,7 +158,7 @@
 
 ## 测试
 
-- [私有回执准入](../../plugins/weir-harness/test/child-admission.test.js)经公开工具测试保存失败、原父不符、准备中换父或撤权、并发恢复与终止；[存储端口](../../plugins/weir-harness/test/child-replay-io.test.js)覆盖丢确认和关闭。安装版 `lane-resumable` 逐代比对完整子历史（包括 `session/end-seed`）、绑定及 Git HEAD，再由原子代实际恢复和提交。
+- [私有回执准入](../../plugins/weir-harness/test/child-admission.test.js)经公开工具测试保存失败、原父不符、目录冲突、迟到观察释放、重定向、活角色变化、准备中换父或撤权、并发恢复与终止；[存储端口](../../plugins/weir-harness/test/child-replay-io.test.js)覆盖丢确认和关闭。安装版 `lane-resumable` 在原继承缺失、错父、损坏或普通消息试图唤醒 blocked 工人时，逐代比对完整子历史（包括 `session/end-seed`）、证据、绑定及 Git HEAD，再由原子代实际恢复和提交。另设 `WEIR_IT_LANE_NUDGE=1` 可验证真实催促后进入下一轮并给出阻塞报告。
 
 - `test/delegate-arguments.test.js` 用冻结输入检查占位、单批差异、字段继承、互斥、声明示例及绑定次数。`test/supervision-tools.test.js` 检查非法参数不会请求协调器，以及终止的两种默认报告。
 - [白名单守卫回归](../../plugins/weir-harness/test/whitelist-guards.test.js)通过真实设置服务和守卫验证接管、首次重载、并发更新、迟到回复、撤销、诊断及卸载。独立父进程限制无写者 FIFO 和读取挂起的测试时间；在真实辅助进程读取处暂停，核对其他设置仍可访问、超时回退与退出。子代冷恢复及同 ID 实例隔离见 `child-composition.test.js`。

@@ -242,7 +242,7 @@ const apply = (ctx, config = {}) => {
     try { return await deliverContact(parent, id, signal, send, options) }
     catch (error) {
       if (options?.automatic && error instanceof ChildResumeError && !signal?.aborted && !closed && ctx.get('agents').get(parent.id) === parent) {
-        try { await parent.inject?.(userTextMessage(error.message, 'weir-supervision')) } catch { /* Preserve refusal. */ }
+        try { Promise.resolve(parent.inject?.(userTextMessage(error.message, 'weir-supervision'))).catch(() => {}) } catch { /* Preserve refusal. */ }
       }
       throw error
     }

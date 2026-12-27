@@ -202,6 +202,23 @@ describe('child-composition cold resume', () => {
     }
     return { cwd, file, authority, fresh, boot, spawn }
   }
+  it('rechecks the previous authority after a writer claim before handing off to the host', async t => {
+    const f = fixture(t)
+    const worktree = { laneId: 'a-001', lanePath: join(f.cwd, 'lane'), scope: null, readOnly: false }
+    await f.spawn({ worktree })
+    const h = f.boot({ lanes: () => ({
+      guardSpecOf: async () => ({ ...worktree, current: () => true }),
+      async claimChildBinding() { writeFileSync(f.authority, '{'); return true },
+    }) })
+    let delivered = false
+    const receipt = (await h.replayIO.read('child-1', f.cwd)).value
+    await assert.rejects(async () => {
+      const ready = await h.composition.prepareResume(h.parent, receipt, undefined, () => true)
+      await ready.deliver(() => { delivered = true })
+    }, /Re-delegate/)
+    assert.equal(delivered, false)
+    assert.equal(readFileSync(f.authority, 'utf8'), '{')
+  })
   const shellGuard = { bash: { allow: ['ls', 'private-old'], gitAllow: [], deny: ['touch'] } }
   const resume = async (boot, agent) => {
     const create = () => {

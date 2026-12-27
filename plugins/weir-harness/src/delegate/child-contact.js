@@ -51,21 +51,21 @@ export async function verifyRun(ctx, parent, receipt, live, signal, purpose) {
   }
   check(live)
   const observe = () => read(signal, async cancelled => {
-      const lease = await ctx.get('sessionQuery').observeSession(id, { projectionMode: 'none', signal: cancelled })
-      try {
-        cancelled.throwIfAborted()
-        verifyHeader(lease.header)
-        const { events, inheritedEventCount: offset } = lease
-        if (!Array.isArray(events) || events.length > 65536 || lease.cursor !== events.at(-1)?.seq) throw new Error('Incomplete child history')
-        const descriptor = events[offset]
-        const turn = latestCommittedTurn(lease, { includeUserInput: true })
-        if (descriptor?.type !== 'subagent/descriptor' || descriptor.data?.provider !== 'spawn' || descriptor.data.mode !== 'continuable' ||
-            (descriptor.data.label ?? '') !== label || !turn?.reason?.kind || turn.laterInput ||
-            receipt.lane === 'supervised' && (turn.terminal?.status === 'completed' ||
-              purpose !== 'resume' && (turn.terminal || turn.reason.kind === 'aborted'))) throw new Error('Unverified child run')
-        return JSON.stringify([lease.header.createdAt, offset, lease.cursor, events.at(-1).time])
-      } finally { lease[Symbol.dispose]() }
-    })
+    const lease = await ctx.get('sessionQuery').observeSession(id, { projectionMode: 'none', signal: cancelled })
+    try {
+      cancelled.throwIfAborted()
+      verifyHeader(lease.header)
+      const { events, inheritedEventCount: offset } = lease
+      if (!Array.isArray(events) || events.length > 65536 || lease.cursor !== events.at(-1)?.seq) throw new Error('Incomplete child history')
+      const descriptor = events[offset]
+      const turn = latestCommittedTurn(lease, { includeUserInput: true })
+      if (descriptor?.type !== 'subagent/descriptor' || descriptor.data?.provider !== 'spawn' || descriptor.data.mode !== 'continuable' ||
+          (descriptor.data.label ?? '') !== label || !turn?.reason?.kind || turn.laterInput ||
+          receipt.lane === 'supervised' && (turn.terminal?.status === 'completed' ||
+            purpose !== 'resume' && (turn.terminal || turn.reason.kind === 'aborted'))) throw new Error('Unverified child run')
+      return JSON.stringify([lease.header.createdAt, offset, lease.cursor, events.at(-1).time])
+    } finally { lease[Symbol.dispose]() }
+  })
   const observed = live ? null : await observe()
   return { check, async confirm() {
     if (await directory() !== name) throw new Error('Child address changed')

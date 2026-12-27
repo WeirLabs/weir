@@ -33,16 +33,18 @@ export function replayAdmission({ ctx, lanes, checkOwner, valid, retired, readTa
       if (!spec || spec.laneId !== laneId || spec.lanePath !== lanePath || spec.readOnly !== readOnly || JSON.stringify(spec.scope) !== JSON.stringify(scope)) {
         throw new Error(`lane ${laneId}: no matching live guard spec for this child`)
       }
+    } else if (!readOnly && await service?.writerBindingOf(session, childId) !== 'unbound') {
+      throw new Error('cannot exclude an authoritative lane binding')
+    }
+    check()
+    await confirm()
+    if (worktree && !readOnly) {
       check()
-      await confirm()
-      check()
-      if (!readOnly && await service.claimChildBinding(session, spec, childId, parentId, { parent, signal, isCurrent: check }) !== true) {
-        throw new Error(`lane ${laneId}: the writer binding could not be claimed by this host`)
+      if (await service.claimChildBinding(session, spec, childId, parentId, { parent, signal, isCurrent: check }) !== true) {
+        throw new Error(`lane ${worktree.laneId}: the writer binding could not be claimed by this host`)
       }
-    } else if (!readOnly) {
-      if (await service?.writerBindingOf(session, childId) !== 'unbound') throw new Error('cannot exclude an authoritative lane binding')
-      await confirm()
-    } else {
+      // Claim and host delivery are separate effects, not a transaction.
+      check()
       await confirm()
     }
     check()
@@ -51,10 +53,13 @@ export function replayAdmission({ ctx, lanes, checkOwner, valid, retired, readTa
 
   async function prepareResume(parent, receipt, signal, validate, { purpose = 'resume', confirm } = {}) {
     const { childId } = receipt
+    const until = performance.now() + 5000
     const session = parent.session, cwd = session.header.cwd
     const live = ctx.get('agents').get(childId)
     let created, used = false, previous, run, slice
     const active = () => {
+      signal?.throwIfAborted()
+      if (performance.now() >= until) throw new Error('Child contact expired')
       validate()
       if (!created) previous?.check()
       const child = ctx.get('agents').get(childId)
@@ -74,14 +79,14 @@ export function replayAdmission({ ctx, lanes, checkOwner, valid, retired, readTa
         try { slice = await limited(slices, performance.now() + 500, signal, () => readTasteSlice?.(childId)) } catch { /* Optional. */ }
       }
       active()
-      previous = await owner.previousInheritance(childId, { signal })
+      previous = await owner.previousInheritance(childId, { signal, until })
       const { check, spec } = await prepare(parent, session, receipt, signal, active, async () => {
         active()
         await run.confirm()
         active()
         await confirm?.()
         active()
-        const now = await owner.previousInheritance(childId, { signal })
+        const now = await owner.previousInheritance(childId, { signal, until })
         if (previous.revision !== now.revision || previous.digest !== now.digest) throw new Error('Previous inheritance changed')
       })
       return { check, async deliver(send) {
