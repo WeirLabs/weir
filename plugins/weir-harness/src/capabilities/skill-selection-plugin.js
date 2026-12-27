@@ -702,6 +702,15 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         }
         if (session?.id && !session.header?.delegationDepth && !owner.aborted && !signal?.aborted) {
           const cancelled = signal ? AbortSignal.any([signal, owner]) : owner
+          // A preset selected during the serial creation announcement misses
+          // its own listener. Adopt only an unowned, registered root in this
+          // exact retained revision; never use a discovery key as an Agent.
+          if (lifecycle?.owns && !lifecycle.owns(agent) && current() && ctx.get('agents')?.get(agent.id) === agent) {
+            const manager = ctx.get('agentPresets')?.serviceFor?.(agent, 'weirMcpManager')
+            if (manager && lifecycleFeedRegistry.lifecycleFor(manager) === lifecycle) {
+              lifecycle.adoptRoot(agent, preparation({ scope: agent, cwd: session.header?.cwd }))
+            }
+          }
           // Give healthy MCP admission a head start; the independent durable
           // notification obligation must not be inside this deadline.
           try { await limited(stepReaders, performance.now() + 160, cancelled, () => lifecycle?.ready?.(session.id)) }

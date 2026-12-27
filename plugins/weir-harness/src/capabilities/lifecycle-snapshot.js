@@ -519,6 +519,12 @@ export function createLifecycleSnapshots(options = {}) {
     },
     support, publish, markBlocked, peek, captureInherited, prepareInherited, prepare, forget, close,
     previousInheritance,
+    adoptRoot(agent, preparation) {
+      if (disposed || retired.has(agent) || owners.has(agent.id) || agent.session.id !== agent.id ||
+          !isSegment(agent.id) || (agent.session.header.delegationDepth ?? 0) !== 0) return
+      owners.set(agent.id, agent)
+      void prepare(agent.id, { ...preparation, header: agent.session.header })
+    },
     owns: agent => Boolean(agent && !retired.has(agent) && owners.get(agent.session?.id) === agent),
     snapshotFor(id, agent) {
       const owner = owners.get(id)
