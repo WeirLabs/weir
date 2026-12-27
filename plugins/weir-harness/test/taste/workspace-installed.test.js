@@ -11,6 +11,7 @@ import { createChildComposition } from '../../src/delegate/child-composition.js'
 import { createChildReplayIO } from '../../src/delegate/child-replay-io.js'
 import { continuableLane, spawnGuardedChild } from '../../src/delegate/spawn-adapter.js'
 import { createFakeChildAgent, createSpawnSurface } from '../helpers/spawn-harness.js'
+import { childHistory, parentSelection } from '../helpers/child-admission.js'
 
 const install = process.env.WEIR_TASTE_HOST_INSTALL
 
@@ -166,17 +167,29 @@ test('fresh delegated Taste follows recorded parent membership, not the cwd alia
   assert.doesNotMatch(card, /B-specific test/)
 
   agents.set(parent.id, parent)
+  const selection = parentSelection(profileContext)
+  t.after(selection.close)
+  selection.register(parent)
+  const history = childHistory(parent, 'child-1', 'Test child')
+  ctx.reflect.provide('agentPresets', selection.agentPresets)
+  Object.assign(ctx.get('sessionQuery'), history.sessionQuery)
+  const delegate = { on: ctx.on.bind(ctx), get: key => ctx.get(key), subagents: history.subagents }
+  ctx.on('agent/created', event => selection.lifecycle.agentCreated(event))
+  const replayIO = createChildReplayIO(profileContext)
+  t.after(() => replayIO.close())
   const lanes = { writerBindingOf: async () => 'unbound' }
   const listen = () => {
-    const replayIO = createChildReplayIO(profileContext)
-    t.after(() => replayIO.close())
-    return createChildComposition({ ctx, audit() {}, replayIO, checkOwner: owner => assert.equal(owner, parent),
+    return createChildComposition({ ctx: delegate, audit() {}, replayIO, checkOwner: owner => assert.equal(owner, parent),
       lanes: () => lanes, readTasteSlice: id => ctx.get('weirTasteBroker').loadChildSlice(id) })
   }
   const composition = listen()
   t.after(() => composition.dispose())
   const announce = (agent, source) => ctx.serial('agent/created', { agent, source })
-  const setChildHeader = ({ agent }) => Object.assign(agent.session.header, { cwd: alias, parentSession: session.id })
+  const setChildHeader = ({ agent }) => {
+    agent.session.id = agent.id
+    agent.session.header = { ...history.header }
+    agents.set(agent.id, agent)
+  }
   const surface = createSpawnSurface({ handlers: { 'agent/created': ({ agent, source }) => announce(agent, source) }, onChild: setChildHeader })
   const { childId } = await spawnGuardedChild({
     target: { persona: 'Synthetic child persona', label: 'Test child' }, tasteTarget: { targetKind: 'category', targetName: 'quick' },
@@ -192,6 +205,8 @@ test('fresh delegated Taste follows recorded parent membership, not the cwd alia
   await one.detachSession(session.id)
   assert.equal(await registry.resolveByPath(alias), undefined)
   composition.dispose()
+  selection.lifecycle.forget(surface.children[0].agent)
+  agents.delete(childId)
   await brokerFiber.dispose()
   await mount(brokerPlugin)
   const reopened = ctx.get('weirTasteBroker')
@@ -199,8 +214,13 @@ test('fresh delegated Taste follows recorded parent membership, not the cwd alia
   assert.equal((await reopened.loadChildSlice(childId)), frozen)
   const replay = listen()
   t.after(() => replay.dispose())
-  const resumed = createFakeChildAgent(childId, { onChild: setChildHeader })
-  agents.set(childId, resumed.agent)
-  await announce(resumed.agent, 'resume')
+  const receipt = await replayIO.read(childId, alias)
+  assert.equal(receipt.ok, true)
+  const ready = await replay.prepareResume(parent, receipt.value, undefined, () => true)
+  const resumed = await ready.deliver(async () => {
+    const child = createFakeChildAgent(childId, { onChild: setChildHeader })
+    await announce(child.agent, 'resume')
+    return child
+  })
   assert.equal(resumed.applied.sections[0]?.text, fresh, 'cold composition replays the exact frozen text')
 })
