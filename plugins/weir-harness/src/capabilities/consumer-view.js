@@ -8,6 +8,7 @@
 // view; this module only intersects the flags with the caller's purpose
 // ('model' vs 'user') and stamps stable reasons for denials.
 
+import { skillIdentityKey } from './skill-identity.js'
 /** The provider tag the selection provider stamps on its own candidates. */
 export const SKILL_VIEW_PROVIDER = 'weir-selected'
 
@@ -75,11 +76,11 @@ export function createSkillConsumerView({ provider }) {
     return (await conclusions(options, [name], purpose)).get(name)
   }
 
-  async function preflightLoadSkills(items, exec) {
+  async function preflightLoadSkills(items, exec, original = null) {
     const names = [...new Set(items.flatMap(item => item.load_skills ?? []))]
     if (!names.length) return
     const { agent, signal } = exec
-    const options = { cwd: agent?.session?.header?.cwd, scope: { session: { id: agent?.id } } }
+    const options = { cwd: agent?.session?.header?.cwd, scope: agent }
     const reject = reason => {
       throw new Error(`delegate: load_skills preflight rejected the whole batch (zero spawned): ${reason}`)
     }
@@ -106,11 +107,21 @@ export function createSkillConsumerView({ provider }) {
     const snapshot = await bounded(() => provider.list(options))
     check()
     const { out, byName } = evaluate(snapshot, names, 'model')
-    const failures = [...out.values()].filter(v => !v.invocable)
-    if (failures.length) reject(failures.map(v => `"${v.name}" ${v.reason}`).join(', '))
     if (!snapshot.complete) reject('incomplete selection')
+    const identities = new Map()
+    for (const [name, verdict] of out) {
+      const candidate = byName.get(name)
+      if (verdict.invocable && candidate?.identity) identities.set(name, skillIdentityKey(candidate.identity))
+    }
+    if (original) {
+      for (const [name, key] of identities) if (original.get(name) !== key) identities.delete(name)
+    } else {
+      const failures = [...out.values()].filter(v => !v.invocable)
+      if (failures.length) reject(failures.map(v => `"${v.name}" ${v.reason}`).join(', '))
+    }
     return {
       check,
+      identities,
       async verify() {
         // The selection provider drops its cached result on source change,
         // even when accepted identities remain the same.
@@ -120,6 +131,7 @@ export function createSkillConsumerView({ provider }) {
       async read(name) {
         check()
         const candidate = byName.get(name)
+        if (!identities.has(name) || identities.get(name) !== skillIdentityKey(candidate.identity)) reject('skill identity changed')
         const loaded = candidate?.identity && await bounded(() => provider.get(candidate, { ...options, signal: readSignal }))
         check()
         if (loaded?.provider !== SKILL_VIEW_PROVIDER || loaded.name !== name || typeof loaded.content !== 'string') {

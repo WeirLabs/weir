@@ -361,7 +361,7 @@ export function createLifecycleSnapshots(options = {}) {
       return freezeCandidate(await writeInheritance(childId, parent.sessionId, parent, limits, check, previous))
     })
     check()
-    candidates.set(candidate, { check, checkAttempt })
+    candidates.set(candidate, { check, checkAttempt, deadline, cancelled })
     return candidate
   }
 
@@ -450,6 +450,23 @@ export function createLifecycleSnapshots(options = {}) {
       const attempt = candidates.get(candidate)
       if (!attempt || attempt.checkAttempt !== checkAttempt) throw new Error('Invalid inheritance attempt')
       attempt.check()
+    },
+    async confirmInherited(candidate, checkAttempt) {
+      const check = () => lifecycle.checkInherited(candidate, checkAttempt)
+      check()
+      const { deadline, cancelled } = candidates.get(candidate)
+      await limited(inheritancePool, deadline, cancelled, async () => {
+        const previous = candidate.previous
+        const evidence = previous && previous.sessionId !== candidate.sessionId ? [previous, candidate] : [candidate]
+        for (const proof of evidence) {
+          check()
+          const current = await store.read({ kind: 'inherited', sessionId: proof.sessionId })
+          check()
+          if (current.kind !== 'ok' || current.revision !== proof.revision || current.digest !== proof.digest) {
+            throw new Error('Changed inheritance before handoff')
+          }
+        }
+      })
     },
     admitInherited(agent) {
       const { candidate, checkAttempt, childCurrent, admitted } = consumeInheritance(lifecycle)

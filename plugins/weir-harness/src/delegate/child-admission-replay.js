@@ -4,6 +4,7 @@ import { delegationSelectionFor } from '../capabilities/lifecycle-admission.js'
 import { verifyRun } from './child-contact.js'
 import { limited } from '../process/deadline.js'
 const slices = { active: 0, max: 16 }
+const contacts = { active: 0, max: 32 }
 
 const identity = value => value?.[Symbol.for('cordis.original')] ?? value
 
@@ -51,9 +52,16 @@ export function replayAdmission({ ctx, lanes, checkOwner, valid, retired, readTa
     return { spec, check }
   }
 
-  async function prepareResume(parent, receipt, signal, validate, { purpose = 'resume', confirm } = {}) {
+  async function prepareResume(parent, receipt, signal, validate, options = {}) {
+    const until = Math.min(options.until ?? Infinity, performance.now() + 5000)
+    try {
+      return await limited(contacts, until, signal, cancelled =>
+        prepareContact(parent, receipt, signal, cancelled, validate, until, options))
+    } catch (cause) { throw new ChildResumeError(receipt.childId, cause) }
+  }
+
+  async function prepareContact(parent, receipt, signal, cancelled, validate, until, { purpose = 'resume', confirm }) {
     const { childId } = receipt
-    const until = performance.now() + 5000
     const session = parent.session, cwd = session.header.cwd
     const live = ctx.get('agents').get(childId)
     let created, used = false, previous, run, slice
@@ -61,6 +69,7 @@ export function replayAdmission({ ctx, lanes, checkOwner, valid, retired, readTa
     let reserved = false, delivering = false
     const active = () => {
       signal?.throwIfAborted()
+      cancelled.throwIfAborted()
       if (performance.now() >= until) throw new Error('Child contact expired')
       validate()
       if (!reserved) previous?.check()
@@ -71,24 +80,24 @@ export function replayAdmission({ ctx, lanes, checkOwner, valid, retired, readTa
       if (parent.session !== session || session.header.cwd !== cwd || child !== (created ?? live) ||
           child && (retired.has(child) || child.session.header.parentSession !== parent.id)) throw new Error('resume owner changed')
     }
-    try {
+    {
       active()
       if (receipt.parentId !== parent.id || receipt.lane === 'one-shot' || !valid(receipt, childId, parent.id)) {
         throw new Error('trusted evidence does not establish the original role and lane restrictions')
       }
       const owner = delegationSelectionFor(ctx, parent)
-      run = await verifyRun(ctx, parent, receipt, live, signal, purpose)
+      run = await verifyRun(ctx, parent, receipt, live, cancelled, purpose)
       active()
       if (!live && receipt.tasteSliceId === childId) {
         try { slice = await limited(slices, performance.now() + 500, signal, () => readTasteSlice?.(childId)) } catch { /* Optional. */ }
       }
       active()
       previous = await owner.previousInheritance(childId, { signal, until })
-      const { check, spec } = await prepare(parent, session, receipt, signal, active, async () => {
+      const { check, spec } = await prepare(parent, session, receipt, cancelled, active, async () => {
         active()
         await run.confirm()
         active()
-        await confirm?.()
+        await confirm?.(cancelled, until)
         active()
         const now = await owner.previousInheritance(childId, { signal, until })
         if (previous.revision !== now.revision || previous.digest !== now.digest) throw new Error('Previous inheritance changed')
@@ -99,6 +108,13 @@ export function replayAdmission({ ctx, lanes, checkOwner, valid, retired, readTa
       reserved = !live || purpose === 'resume'
       const attempt = reserved ? await owner.prepareInherited(childId,
         { previousChildId: childId, expectedPrevious: previous, signal, until }, check) : undefined
+      if (attempt) {
+        check()
+        await run.confirm()
+        check()
+        await confirm?.(cancelled, until)
+        await attempt.confirm()
+      }
       check()
       const confirmed = candidate => check() && candidate === attempt.candidate && candidate.sessionId === childId &&
         candidate.revision === previous.revision + 1 && Boolean(candidate.digest) &&
@@ -124,7 +140,7 @@ export function replayAdmission({ ctx, lanes, checkOwner, valid, retired, readTa
           return await attempt.activate(attempt.candidate, confirmed, start)
         } finally { window.attempt = undefined }
       } }
-    } catch (cause) { throw new ChildResumeError(childId, cause) }
+    }
   }
   return { prepareResume, attempt: () => resuming.getStore()?.attempt }
 }

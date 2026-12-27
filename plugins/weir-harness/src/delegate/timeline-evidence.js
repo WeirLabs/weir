@@ -92,6 +92,7 @@ export function createTimelineEvidence(ctx, execution, receiptFor, prepareReplay
     }
   }
   async function prepareResume(parent, id, step, signal, currentAttempt) {
+    const until = performance.now() + 5000
     const prior = parents.get(parent)?.get(id)
     const assignment = prior && resumeAssignment(prior.assignment, readExecution(execution, 'dispatchFor', parent, step))
     const checkAuthority = captureAuthority(parent)
@@ -112,7 +113,7 @@ export function createTimelineEvidence(ctx, execution, receiptFor, prepareReplay
     if (!receipt || receipt.lane !== 'supervised' || JSON.stringify(receipt.timeline) !== JSON.stringify(assignment?.ref)) {
       throw new Error('Original Timeline task identity unavailable. Confirm the work and delegate afresh.')
     }
-    const replay = await prepareReplay(parent, receipt, signal, check)
+    const replay = await prepareReplay(parent, receipt, signal, check, { until })
     // Publish only at the synchronous delivery boundary; preparation never
     // lifts the previous run's hold, including on an already-live child.
     return { check: replay.check, deliver(send) {

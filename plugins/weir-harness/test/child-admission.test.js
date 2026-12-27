@@ -46,6 +46,37 @@ function mount(t) {
   return { ...surface, tools, agent, profileContext, cwd, execute, facts, controller, services, selection, dir: join(home, 'weir', 'profiles', 'test') }
 }
 
+test('a changed inherited record during receipt confirmation cannot be handed to the host', async t => {
+  const h = mount(t)
+  const base = join(h.dir, 'capabilities', 'sessions')
+  let changed = false
+  h.services.weirWorktreeLanes.modeOf = () => {
+    if (!changed && existsSync(join(h.dir, 'delegate-children'))) {
+      const id = readdirSync(base).find(id => existsSync(join(base, id, 'inherited.json')))
+      if (id) {
+        writeFileSync(join(base, id, 'inherited.json'), '{')
+        changed = true
+      }
+    }
+    return false
+  }
+  await assert.rejects(h.execute({}), /inheritance/)
+  assert.equal(changed, true)
+  assert.equal(h.spawned.length, 0)
+  assert.deepEqual(h.facts, [])
+})
+test('a later creation listener failure revokes admission without a successful spawn fact', async t => {
+  const h = mount(t)
+  const created = h.handlers['agent/created']
+  h.handlers['agent/created'] = payload => {
+    created(payload)
+    assert.equal(h.selection.lifecycle.active(payload.agent), true)
+    throw new Error('downstream failed')
+  }
+  await assert.rejects(h.execute({}), /downstream failed/)
+  assert.equal(h.selection.lifecycle.active(h.children[0].agent), false)
+  assert.deepEqual(h.facts, [])
+})
 test('a completed deep worker can escalate across Apply, inheriting neither additions nor removals', async t => {
   const h = mount(t)
   const lifecycle = h.selection.lifecycle
@@ -184,6 +215,26 @@ test('concurrent sends cannot both start the same cold child', async t => {
   assert.equal(sends, 1)
 })
 
+test('a stalled binding lookup cannot hold a cancelled cold message or write after cancellation', async t => {
+  const h = await messageFixture(t)
+  h.park()
+  const path = join(h.dir, 'capabilities', 'sessions', h.id, 'inherited.json')
+  const before = readFileSync(path)
+  const entered = Promise.withResolvers(), finish = Promise.withResolvers()
+  h.services.weirWorktreeLanes.writerBindingOf = () => { entered.resolve(); return finish.promise }
+  let sent = false
+  const delivery = h.message(() => { sent = true })
+  await entered.promise
+  h.controller.abort()
+  try {
+    await assert.rejects(Promise.race([delivery, new Promise(resolve => setImmediate(resolve))]), /Re-delegate/)
+  } finally {
+    finish.resolve('unbound')
+    await delivery.catch(() => {})
+  }
+  assert.equal(sent, false)
+  assert.deepEqual(readFileSync(path), before)
+})
 for (const cut of ['duplicate', 'no-turn', 'late', 'retarget', 'cancel', 'wrong-parent', 'invalid-preset']) {
   test(`send_message needs the same verified cold run, never just prepared records: ${cut}`, async t => {
     const h = await messageFixture(t)

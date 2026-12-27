@@ -93,7 +93,7 @@ export function delegationSelectionFor(ctx, parent) {
         for (const key of Object.keys(window)) window[key] = null
       }
     }
-    return Object.freeze({ candidate, activate })
+    return Object.freeze({ candidate, activate, confirm: () => lifecycle.confirmInherited(candidate, guard) })
   }
   async function previousInheritance(id, options) {
     const live = ctx.get('agents').get(id), session = live?.session

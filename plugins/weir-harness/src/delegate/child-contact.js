@@ -80,6 +80,7 @@ export function interceptMessages(ctx, contact) {
     if (exec.name !== 'send_message' || !exec.agent) return next()
     const parent = exec.agent, address = exec.arguments?.agent, signal = exec.signal
     if (foreign(presetFor(ctx, parent))) return next()
+    const until = performance.now() + 5000
     const resolve = () => read(signal, () => ctx.subagents.resolveName(parent, address))
     let id
     try {
@@ -87,7 +88,7 @@ export function interceptMessages(ctx, contact) {
       if (!id || typeof id !== 'string') throw new Error('Unknown address')
     } catch { throw new ChildResumeError('unknown', new Error('Cannot confirm agent address')) }
     if (id === parent.id || parent.session.header.delegationDepth > 0 && id === parent.session.header.parentSession) return next()
-    return contact(parent, id, signal, next, { check() {
+    return contact(parent, id, signal, next, { until, check() {
       if (exec.agent !== parent || exec.arguments?.agent !== address || exec.signal !== signal) throw new Error('Message target changed')
     }, async confirm() {
       if (await resolve() !== id) throw new Error('Message address changed')

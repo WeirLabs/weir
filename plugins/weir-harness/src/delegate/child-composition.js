@@ -96,7 +96,7 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
  * @param {Function} [deps.authorizeReplay]
  */
 export function createChildComposition({ ctx, audit, restrictableNames, onSpawn, readTasteSlice, robash, lanes, replayIO, checkOwner, presetOf, notifyRefusal, authorizeReplay, agents = CURATED_AGENTS, categories = DEFAULT_CATEGORIES, shellName = readOnlyShellName(process.platform), policy = { agents, categories, shellName } }) {
-  /** @type {Map<string, SpawnComposition & { parent: any, session: any, check: Function, publish: Function, role: string, applied: boolean, error?: Error }>} */
+  /** @type {Map<string, SpawnComposition & { parent: any, session: any, agent?: any, check: Function, publish: Function, role: string, applied: boolean, error?: Error }>} */
   const pending = new Map()
   const launching = new AsyncLocalStorage()
   // Only successfully admitted, returned handles can be an escalation source.
@@ -190,6 +190,15 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
         JSON.stringify(saved.value) !== JSON.stringify(receipt) || pending.has(childId)) {
       throw new Error('delegate: private child receipt not confirmed; delegate afresh')
     }
+    if (previous) {
+      const original = await replayIO.read(previous, cwd, options)
+      check()
+      if (!original.ok || JSON.stringify(original.value) !== prior.role) throw new Error('delegate: changed escalation receipt')
+    }
+    // Independent units: the receipt write may have waited behind another
+    // launch. Re-read both inheritance bounds, never assume atomicity.
+    await attempt.confirm()
+    check()
     entry.toolFilter = saved.value.toolFilter
     entry.role = JSON.stringify(saved.value)
     const confirmed = candidate => check() && pending.get(childId) === entry && candidate === attempt.candidate &&
@@ -197,7 +206,10 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
       candidate.revision === 1 && Boolean(candidate.digest) && candidate.previous?.sessionId === previous &&
       (!previous || candidate.previous.revision === prior.candidate.revision && candidate.previous.digest === prior.candidate.digest) &&
       JSON.stringify(receipt) === entry.role && JSON.stringify(saved.value) === entry.role
+    let published = false
     entry.publish = () => {
+      if (published || !entry.applied || pending.get(childId) !== entry) return
+      published = true
       audit(entry.session, SPAWN_FACT_TYPE, fact)
       try { onSpawn?.({ session: entry.session, childId, lane: entry.lane }) } catch { /* observational */ }
     }
@@ -207,6 +219,7 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
         const window = { entry }
         try {
           const handle = await attempt.activate(attempt.candidate, confirmed, () => launching.run(window, start))
+          entry.publish()
           if (handle && entry.applied && handle.id === childId && receipt.target?.name === 'deep') {
             launches.set(handle, { parent, session, cwd, lifecycle: owner.lifecycle, provider: owner.provider,
               receipt: saved.value, role: entry.role, candidate: attempt.candidate })
@@ -372,7 +385,7 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
         entry.check()
         entry.applied = true
         applied.set(agent, { parent: entry.parent, session: agent.session, role: entry.role })
-        entry.publish()
+        entry.agent = agent
       } catch (error) {
         entry.error = compositionError(childId, error)
         throw entry.error
@@ -382,6 +395,12 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
     if (payload.source === 'resume' || payload.source === 'compact') return replay(agent, header, payload.signal)
   }
 
+  // Inbox insertion is the first Host delivery fact, after all creation
+  // listeners but before turn/start. Some hosts only return a handle.
+  const offInput = ctx.on('agent/inbox/inserted', ({ agent }) => {
+    const entry = pending.get(agent?.id)
+    if (entry && entry.agent === agent) entry.publish()
+  })
   const offDisposed = ctx.on('agent/disposed', ({ agent }) => { if (agent) retired.add(agent) })
   const off = ctx.on('agent/created', onAgentCreated)
 
@@ -395,8 +414,10 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
           throw new ChildResumeError(receipt.childId, new Error('Live child role unverified'))
         }
       }
-      return admission.prepareResume(parent, receipt, signal, validate, { ...options, async confirm() {
-        const read = await replayIO.read(receipt.childId, parent.session.header.cwd, { signal })
+      return admission.prepareResume(parent, receipt, signal, validate, { ...options, async confirm(cancelled, until) {
+        const read = await replayIO.read(receipt.childId, parent.session.header.cwd, {
+          signal: cancelled, timeoutMs: Math.max(1, Math.floor(until - performance.now())),
+        })
         if (!read.ok || JSON.stringify(read.value) !== JSON.stringify(receipt)) throw new Error('Child receipt changed')
         await options.confirm?.()
       } })
@@ -406,6 +427,7 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
       pending.clear()
       off?.()
       offDisposed?.()
+      offInput?.()
     },
   }
 }

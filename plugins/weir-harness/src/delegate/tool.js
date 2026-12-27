@@ -131,6 +131,11 @@ async function dispatch(items, batch, background, groupName, deps, exec) {
   const checkAuthority = deps.captureAuthority(exec.agent)
   deps = Object.assign(Object.create(deps), { checkAuthority })
   const plan = await deps.preflightLoadSkills?.(items, exec)
+  deps = await withSkillBodies(items, deps, plan)
+  return dispatchPrepared(items, batch, background, groupName, deps, exec)
+}
+
+async function withSkillBodies(items, deps, plan) {
   const bodies = new Map()
   let remaining = 1024 * 1024
   for (const item of items) {
@@ -149,8 +154,12 @@ async function dispatch(items, batch, background, groupName, deps, exec) {
   if (bodies.size) {
     await plan?.verify?.()
     // Per-dispatch data must not snapshot live route or policy services.
-    deps = Object.assign(Object.create(deps), { bodies, checkSkills: plan?.check })
+    deps = Object.assign(Object.create(deps), { bodies, checkSkills: plan?.check, skillIdentities: plan?.identities })
   }
+  return deps
+}
+
+async function dispatchPrepared(items, batch, background, groupName, deps, exec) {
   for (const item of items) assertCurrent(item.assignment, deps, exec.agent)
 
   // Supervised group lane: all items of this call form one supervised group.
@@ -491,7 +500,7 @@ async function delivery(started, item, originalTarget, deps, exec, binding, row)
     // This is a distinct attempt on the same mount. Never replay the first
     // prompt's load_skills prose: only the newly admitted intersection may
     // resolve skills. Preserve live getters and the original execution guard.
-    const next = Object.assign(Object.create(deps), {
+    let next = Object.assign(Object.create(deps), {
       checkAuthority: deps.captureAuthority(exec.agent), checkSkills: undefined,
     })
     const escalatedItem = {
@@ -503,6 +512,13 @@ async function delivery(started, item, originalTarget, deps, exec, binding, row)
     const target = await deps.resolveTarget(escalatedItem, parentRouteOf(exec))
     if (Boolean(target.readOnly) !== Boolean(originalTarget.readOnly)) {
       return { id: started.id, status: first.stopReason, text }
+    }
+    if (item.load_skills?.length && deps.skillIdentities) {
+      check()
+      next.checkAuthority()
+      const plan = await next.preflightLoadSkills([item], exec, deps.skillIdentities)
+      escalatedItem.load_skills = item.load_skills.filter(name => plan.identities.has(name))
+      next = await withSkillBodies([escalatedItem], next, plan)
     }
     const prompt = withLaneContract(await buildPrompt(escalatedItem, next), binding)
     // The replacement uses the same lane guard and a fresh runtime name.

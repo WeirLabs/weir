@@ -250,6 +250,7 @@ const apply = (ctx, config = {}) => {
   }
   async function deliverContact(parent, id, signal, send, options = {}) {
     const lane = options.automatic ? 'supervised' : 'continuable'
+    const until = options.until ?? performance.now() + 5000
     let prepared
     try {
       const current = captureContactAuthority(parent)
@@ -266,9 +267,9 @@ const apply = (ctx, config = {}) => {
         return true
       }
       check()
-      receipt = await receiptFor(parent, id, { signal, lane, isCurrent: check })
+      receipt = await receiptFor(parent, id, { signal, lane, isCurrent: check, timeoutMs: Math.max(1, Math.floor(until - performance.now())) })
       check()
-      prepared = await composition.prepareResume(parent, receipt, signal, check, { purpose: 'message', confirm: options.confirm })
+      prepared = await composition.prepareResume(parent, receipt, signal, check, { purpose: 'message', confirm: options.confirm, until })
       prepared.check()
       delivering = true
     } catch (error) {
@@ -283,10 +284,10 @@ const apply = (ctx, config = {}) => {
       captureAuthority,
       resolveTarget: targetResolver.resolveTarget,
       loadSkill: (name, plan) => plan.read(name),
-      preflightLoadSkills(items, exec) {
+      preflightLoadSkills(items, exec, original) {
         if (!items.some(item => item.load_skills?.length)) return
         const { provider } = delegationSelectionFor(ctx, exec.agent)
-        return createSkillConsumerView({ provider }).preflightLoadSkills(items, exec)
+        return createSkillConsumerView({ provider }).preflightLoadSkills(items, exec, original)
       },
       subagents: ctx.subagents,
       agents: ctx.get('agents'),

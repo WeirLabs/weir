@@ -6,11 +6,12 @@ import { createDelegateTool } from '../src/delegate/tool.js'
 import { createSpawnHarness } from './helpers/spawn-harness.js'
 
 const task = name => ({ category: 'quick', prompt: 'test', load_skills: [name] })
-function setup({ resolve = () => {}, load = name => name } = {}) {
+function setup({ resolve = () => {}, load = name => name, result } = {}) {
   const agent = { id: 'parent', session: { id: 'parent', header: { cwd: '/ws' } } }
   const controller = new AbortController()
   const options = { scope: agent, cwd: '/ws' }
-  const { deps, spawned: started } = createSpawnHarness()
+  const { deps, spawned: started, selection } = createSpawnHarness({ result })
+  selection.register(agent)
   const reads = []
   const candidates = ['alpha', 'beta', 'alpha'].map((name, i) => ({
     name, status: 'parsed', invocation: { modelInvocable: true },
@@ -24,7 +25,11 @@ function setup({ resolve = () => {}, load = name => name } = {}) {
     },
   }))
   const provider = createSkillSelectionProvider({ control: { invalidate() {} }, readSelection: async () => [], inventory: async () => ({ candidates, complete: true }) })
-  const apply = (...indices) => provider.acceptSelection(indices.map(i => candidates[i].identity), options)
+  const apply = (...indices) => {
+    const skills = indices.map(i => candidates[i].identity)
+    selection.lifecycle.publish(agent.id, { revision: selection.lifecycle.peek(agent.id).revision + 1, skills })
+    return provider.acceptSelection(skills, options)
+  }
   apply(0, 1)
   const tool = createDelegateTool({
     ...deps,
@@ -35,6 +40,23 @@ function setup({ resolve = () => {}, load = name => name } = {}) {
   return { started, reads, apply, controller, run: args => tool.execute(args, { agent, signal: controller.signal }) }
 }
 
+test('escalation reloads only still selected original identities, never stale prose or a same-name replacement', async () => {
+  let version = 'first'
+  const h = setup({ load: name => `${name}-${version}`, result() {
+    if (version === 'first') {
+      version = 'next'
+      h.apply(1, 2)
+      return { stopReason: 'completed', output: [{ type: 'text', text: 'ESCALATE: deep-plus\nfindings' }] }
+    }
+    return { stopReason: 'completed', output: [] }
+  } })
+  await h.run({ category: 'deep', prompt: 'task', load_skills: ['alpha', 'beta'] })
+  assert.equal(h.started.length, 2)
+  assert.deepEqual(h.reads, [0, 1, 1])
+  const replacement = h.started[1].prompt.map(b => b.text).join('\n')
+  assert.match(replacement, /beta-next/)
+  assert.doesNotMatch(replacement, /alpha|beta-first/)
+})
 test('same-name replacement after reading cannot launch under the new selection', async () => {
   const h = setup({ resolve: () => h.apply(2) })
   await assert.rejects(h.run(task('alpha')), /selection changed/)
