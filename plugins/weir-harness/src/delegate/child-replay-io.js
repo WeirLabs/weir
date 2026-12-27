@@ -39,9 +39,21 @@ function launch(owner) {
   child.unref()
   frames(child.stdout, result => {
     const task = unit.task
-    if (unit.dead || !task || result?.id !== id || !exact(result, ['id', 'value'])) return stop()
+    if (unit.dead || !task || result?.id !== id) return stop()
+    if (task.message.receipt && !task.delivered && exact(result, ['id', 'ready']) && result.ready === true) {
+      const refusal = task.check()
+      if (refusal || unit.dead) return finish(task, fail(refusal ?? 'CLOSED'))
+      task.delivered = true
+      child.stdin.write(encode({ id, commit: true }))
+      return
+    }
+    if (task.message.receipt && exact(result, ['id', 'conflict']) && result.conflict === true) return finish(task, fail('CONFLICT'))
+    if (!exact(result, ['id', 'value'])) return stop()
+    if (task.message.receipt && (!task.delivered || JSON.stringify(result.value) !== JSON.stringify(task.message.receipt))) return stop()
     if (result.value !== null && (!validRecord(result.value, task.message.childId) ||
       Buffer.byteLength(JSON.stringify(result.value)) > MAX_BYTES)) return stop()
+    const refusal = task.check()
+    if (refusal) return finish(task, fail(refusal))
     unit.task = undefined
     unit.idle = setTimeout(stop, 500)
     unit.idle.unref()
@@ -56,6 +68,7 @@ function finish(task, result) {
   if (index < 0) return
   queue.splice(index, 1)
   clearTimeout(task.timer)
+  task.signal?.removeEventListener('abort', task.cancel)
   if (task.unit?.task === task) task.unit.stop()
   task.resolve(result)
   pump()
@@ -64,6 +77,8 @@ function finish(task, result) {
 function pump() {
   for (const task of queue) {
     if (task.unit) continue
+    if (task.owner.closed) continue
+    if (performance.now() >= task.deadline) return finish(task, fail('TIMEOUT'))
     let unit = [...units].find(u => !u.dead && !u.task && u.owner === task.owner)
     if (!unit) {
       if (units.size >= 2) {
@@ -79,25 +94,50 @@ function pump() {
 
 export function createChildReplayIO(profile) {
   const { home, name } = profile ?? {}
-  const owner = {}
+  const owner = { closed: false, checking: false }
   let closing
-  return {
-    async read(childId, cwd) {
-      if (closing) return fail('CLOSED')
-      const message = { home, name, childId, cwd }
+  async function submit(message, options) {
+    if (closing) return fail('CLOSED')
+    if (owner.checking) return fail('BUSY')
+    try {
+      const started = performance.now()
+      const { signal, timeoutMs = 5000, isCurrent } = options ?? {}
+      if ((signal !== undefined && !(signal instanceof AbortSignal)) || !Number.isFinite(timeoutMs) ||
+        timeoutMs <= 0 || timeoutMs > 5000) return fail('INVALID')
+      const deadline = started + timeoutMs
       if (!validRequest(message)) return fail('INVALID')
       if (queue.length >= 24) return fail('BUSY')
+      const copy = structuredClone(message)
+      const invalid = () => closing ? 'CLOSED' : signal?.aborted ? 'CANCELLED' : performance.now() >= deadline ? 'TIMEOUT' : null
+      const check = () => {
+        if (invalid() || (!copy.receipt && isCurrent === undefined)) return invalid()
+        owner.checking = true
+        try {
+          const ok = isCurrent()
+          if (ok?.then) void Promise.resolve(ok).catch(() => {})
+          return invalid() ?? (ok === true ? null : 'DENIED')
+        } catch { return 'DENIED' } finally { owner.checking = false }
+      }
+      const refusal = check()
+      if (refusal) return fail(refusal)
       return new Promise(resolve => {
-        const task = { owner, launch, message, resolve }
-        task.timer = setTimeout(() => finish(task, fail('TIMEOUT')), 5000)
+        const task = { owner, launch, message: copy, resolve, check, signal, deadline }
+        task.cancel = () => finish(task, fail('CANCELLED'))
+        signal?.addEventListener('abort', task.cancel, { once: true })
+        task.timer = setTimeout(() => finish(task, fail('TIMEOUT')), Math.ceil(deadline - performance.now()))
         queue.push(task)
         pump()
       })
-    },
+    } catch { return fail('INVALID') }
+  }
+  return {
+    read: (childId, cwd, options) => submit({ home, name, childId, cwd }, options),
+    save: (childId, cwd, receipt, options) => submit({ home, name, childId, cwd, receipt }, options),
     close() {
       if (closing) return closing
       const done = Promise.withResolvers()
       closing = done.promise
+      owner.closed = true
       for (const task of [...queue]) if (task.owner === owner) finish(task, fail('CLOSED'))
       const mine = [...units].filter(unit => unit.owner === owner)
       for (const unit of mine) unit.stop()

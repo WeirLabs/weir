@@ -5,7 +5,12 @@ import { exact, validRoot } from '../background/validation.js'
 const segment = value => typeof value === 'string' && /^[\w-][\w.-]{0,199}$/.test(value)
 
 export function validRequest(message) {
-  return exact(message, ['home', 'name', 'childId', 'cwd']) && validRoot(message.home) &&
+  const keys = ['home', 'name', 'childId', 'cwd']
+  if ('receipt' in message) {
+    keys.push('receipt')
+    if (!validRecord(message.receipt, message.childId) || Buffer.byteLength(JSON.stringify(message.receipt)) > MAX_BYTES) return false
+  }
+  return exact(message, keys) && validRoot(message.home) &&
     segment(message.name) && segment(message.childId) && validRoot(message.cwd)
 }
 
