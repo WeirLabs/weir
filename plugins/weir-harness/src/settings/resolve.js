@@ -16,7 +16,11 @@ export function createWhitelistSection(config, logger) {
   }
   function publish() {
     if (!matches() || !additions || !file?.value) return
-    section = Object.freeze({ ...additions, ready: true, defaults: file.value.tables, defaultsSource: file.value.source })
+    const snapshot = Object.freeze({
+      ...additions, defaults: file.value.tables, defaultsSource: file.value.source,
+      get ready() { return section === snapshot && matches() },
+    })
+    section = snapshot
   }
   function update() {
     if (closed) return

@@ -91,7 +91,8 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
   /** @type {Map<string, SpawnComposition & { session: object | null, applied: boolean, error?: Error }>} */
   const pending = new Map()
   let disposed = false
-  const attachShell = (agent, lists) => attachReadOnlyBashGuard(agent, lists, () => !disposed)
+  const retired = new WeakSet()
+  const attachShell = (agent, lists) => attachReadOnlyBashGuard(agent, lists, () => !disposed && !retired.has(agent))
 
   /**
    * Reserve one composition and write its cold-safe spawn fact. Called
@@ -337,6 +338,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
     if (payload.source === 'resume' || payload.source === 'compact') return replay(agent, header)
   }
 
+  const offDisposed = ctx.on('agent/disposed', ({ agent }) => { if (agent) retired.add(agent) })
   const off = ctx.on('agent/created', onAgentCreated)
 
   return {
@@ -345,6 +347,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       disposed = true
       pending.clear()
       off?.()
+      offDisposed?.()
     },
   }
 }

@@ -258,6 +258,9 @@ test('a retained policy cannot authorize a main guard after replacement or dispo
   await t.waitFor(() => assert.ok(main('old')))
   const overlay = createSettingsOverlay({ settings, config: {}, platform: 'linux' })
   const saved = overlay.robashNow()
+  const retained = settings.get('robash')
+  const stale = createSettingsOverlay({ settings: { get: () => retained }, config: {}, platform: 'linux' })
+  assert.equal(stale.robashNow().enabled, true)
   let guard
   t.after(attachWorktreeModeGuard({ tools: { guard(fn) { guard = fn; return () => {} } } }, {
     lanes: () => ({ modeOf: () => true }), robash: () => saved,
@@ -267,6 +270,20 @@ test('a retained policy cannot authorize a main guard after replacement or dispo
   config.robashDeny = '["old"]'
   update()
   assert.ok(check())
+  assert.equal(stale.robashNow().enabled, false)
   await dispose()
   assert.ok(check())
 })
+
+for (const mode of ['fifo', 'dispose', 'timeout']) {
+  test(`real helper under watchdog: ${mode}`, { skip: mode === 'fifo' && process.platform === 'win32' }, async () => {
+    const { spawnSync } = await import('node:child_process')
+    const home = mkdtempSync(join(tmpdir(), 'weir-whitelist-fault-'))
+    const result = spawnSync(process.execPath, [join(import.meta.dirname, 'fixtures', 'whitelist-fault.js'), mode], {
+      encoding: 'utf8', timeout: mode === 'timeout' ? 9000 : 4000, killSignal: 'SIGKILL', cwd: home,
+      env: { HOME: home, USERPROFILE: home, DSH_HOME: home, DSH_PROFILE_DIR: home, TMPDIR: home, TEMP: home, TMP: home },
+    })
+    assert.equal(result.status, 0, String(result.error ?? result.stderr))
+    assert.deepEqual(JSON.parse(result.stdout), { exited: true, beats: mode === 'fifo' ? 0 : 10, warnings: mode === 'dispose' ? 0 : 1 })
+  })
+}

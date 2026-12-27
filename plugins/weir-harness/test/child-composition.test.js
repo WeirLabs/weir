@@ -229,6 +229,29 @@ describe('child-composition cold resume', () => {
     assert.throws(() => resume(f.boot(), disabled.agent), /restriction unavailable.*Re-delegate/)
   })
 
+  it('revokes a disposed child guard without revoking a same-ID replacement', t => {
+    const f = fixture(t)
+    f.spawn({ target: { kind: 'agent', name: 'finder' }, readOnly: true, shellGuard, toolFilter: { allow: ['read', 'bash'] } })
+    const live = f.boot({ robash: () => ({ enabled: true, lists: shellGuard }) })
+    const first = f.fresh(), second = f.fresh()
+    resume(live, first.agent)
+    resume(live, second.agent)
+    const check = child => child.applied.guards[0]({ name: 'bash', arguments: { command: 'ls' } })
+    assert.equal(check(first), undefined)
+    live.handlers['agent/disposed']?.({ agent: first.agent })
+    assert.ok(check(first))
+    assert.equal(check(second), undefined)
+    live.composition.dispose()
+    assert.ok(check(second))
+    const receipt = JSON.parse(readFileSync(f.authority, 'utf8'))
+    delete receipt.shellCeiling
+    writeFileSync(f.authority, JSON.stringify(receipt))
+    const legacy = f.fresh()
+    resume(f.boot({ robash: () => ({ enabled: true, lists: shellGuard }) }), legacy.agent)
+    assert.deepEqual(legacy.applied.restrictions, [{ allow: ['read'] }])
+    assert.deepEqual(legacy.applied.guards, [])
+  })
+
   it('waits for a matching live lane spec and rejects lost or changed lane restrictions', async (t) => {
     const f = fixture(t)
     const { agent, applied } = f.fresh()
