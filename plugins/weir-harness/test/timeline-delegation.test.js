@@ -616,6 +616,7 @@ for (const whole of [true, false]) test(`late unbound escalation after independe
   assert.equal(old.spawned.length, whole ? 1 : 2)
   if (whole) assert.match(result.detail, /first findings\nEscalation withheld/)
   else assert.equal(result.result, 'verified')
+  old.selection.close()
 
   d.start()
   const fresh = await backgroundDeep(d)

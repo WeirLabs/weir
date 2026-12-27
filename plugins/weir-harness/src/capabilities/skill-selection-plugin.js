@@ -277,7 +277,8 @@ export function createSkillSelectionPlugin(dependencies = {}) {
         warn: text => ctx.logger?.warn?.(text),
       })
       ctx.on('agent/created', ({ agent }) => {
-        if (!agent?.session?.id) {
+        if (!agent?.session?.id || agent.session.header?.delegationDepth > 0) {
+          // The lifecycle consumes child admission before touching any cache.
           lifecycle.agentCreated({ agent })
           return
         }

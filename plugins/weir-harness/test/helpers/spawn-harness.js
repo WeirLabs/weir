@@ -21,6 +21,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { createChildReplayIO } from '../../src/delegate/child-replay-io.js'
+import { parentSelection } from './child-admission.js'
 
 export function captureAuthority(parent) {
   const session = parent.session
@@ -88,7 +89,7 @@ export function createFakeChildAgent(id, options = {}) {
   const applied = { sections: [], restrictions: [], guards: [] }
   const agent = {
     id,
-    session: { header: { delegationDepth: 1, parentSession: 'parent-session', cwd: undefined } },
+    session: { id, header: { id, origin: 'subagent', delegationDepth: 1, parentSession: 'parent-session', cwd: undefined } },
     ctx: {
       systemPrompt: {
         section: (section) => {
@@ -204,16 +205,25 @@ export function createSpawnSurface(options = {}) {
  */
 export function createSpawnHarness(options = {}) {
   const recorder = createHandlerRecorder()
-  const ctx = { on: recorder.on }
+  const fixture = receiptFixture()
+  const selection = parentSelection(fixture.profile)
   const handlers = recorder.handlers
   const surface = createSpawnSurface({ ...options, handlers })
+  const ctx = { on: recorder.on, get: key => ({ profileContext: fixture.profile, agents: surface.agents, agentPresets: selection.agentPresets })[key] }
+  recorder.on('agent/created', payload => selection.lifecycle.agentCreated(payload))
   const composition = createChildComposition({
-    ...receiptFixture(),
+    ...fixture,
     ctx,
     audit: () => {},
     logger: { warn: () => {} },
     restrictableNames: () => options.restrictableNames ?? FAKE_RESTRICTABLE,
   })
+  const begin = composition.beginSpawn
+  composition.beginSpawn = input => {
+    selection.register(input.parent)
+    surface.agentsById.set(input.parent.id, input.parent)
+    return begin(input)
+  }
   const deps = {
     captureAuthority,
     resolveTarget: async (item) => ({ persona: 'persona', label: item.name ?? 'child' }),
@@ -224,5 +234,5 @@ export function createSpawnHarness(options = {}) {
     composition,
     ...options.deps,
   }
-  return { ...surface, deps, composition, handlers }
+  return { ...surface, deps, composition, handlers, selection }
 }

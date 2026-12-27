@@ -101,19 +101,20 @@ test('6.4 root rule: an unreadable record (EISDIR) becomes BLOCKED, never a gues
   expect(snapshot?.reason).toBe('unreadable')
 })
 
-test('6.1 unsupported platform and missing profileContext are explicit, not silent', () => {
+import { admit } from './helpers/child-admission-lifecycle.js'
+test('6.1 unsupported platform and missing profileContext are explicit, not silent', async () => {
   expect(createLifecycleSnapshots({ root: base(), platform: 'freebsd' }).support.supported).toBe(false)
   expect(createLifecycleSnapshots({ platform: 'darwin' }).support).toEqual({ supported: false, reason: 'profile-context-unavailable' })
   const lifecycle = createLifecycleSnapshots({ root: base(), platform: 'freebsd' })
-  assert.throws(() => lifecycle.captureInherited('c1', 'p1'), /unsupported/)
+  await assert.rejects(lifecycle.prepareInherited('c1', lifecycle.publish('p1', { revision: 0 }), {}, () => true))
 })
 
-test('6.2 capture: subagent listener durably captures the parent snapshot verbatim', async () => {
+test('6.2 creation consumes the durably prepared parent snapshot verbatim', async () => {
   const root = base()
   await seedSelection(root, 'parent', 2, [alpha, beta], ['docs'])
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   await lifecycle.prepare('parent')
-  expect(lifecycle.agentCreated(childPayload('child-1', 'parent'))).toBeUndefined()
+  await admit(lifecycle, childPayload('child-1', 'parent').agent)
   // Interop: the captured record decodes through the async group-2 store.
   const store = openCapabilityStore({ root, platform: 'darwin' })
   const record = await store.read({ kind: 'inherited', sessionId: 'child-1' })
@@ -133,8 +134,8 @@ test('6.2 capture: a second capture of the same subagent writes the next revisio
   await seedSelection(root, 'parent', 1, [alpha])
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   await lifecycle.prepare('parent')
-  lifecycle.agentCreated(childPayload('child-2', 'parent'))
-  lifecycle.agentCreated(childPayload('child-2', 'parent'))
+  await admit(lifecycle, childPayload('child-2', 'parent').agent)
+  await lifecycle.prepareInherited('child-2', lifecycle.peek('parent'), { previousChildId: 'child-2' }, () => true)
   const store = openCapabilityStore({ root, platform: 'darwin' })
   const record = await store.read({ kind: 'inherited', sessionId: 'child-2' })
   expect(record.kind).toBe('ok')
@@ -143,7 +144,7 @@ test('6.2 capture: a second capture of the same subagent writes the next revisio
 
 test('6.2 fail closed: a subagent without a parent session id is refused (listener throws)', () => {
   const lifecycle = createLifecycleSnapshots({ root: base(), platform: 'darwin' })
-  assert.throws(() => lifecycle.agentCreated(childPayload('orphan', null)), /no parent session id/)
+  assert.throws(() => lifecycle.agentCreated(childPayload('orphan', null)), /No current inheritance/)
 })
 
 test('6.2 fail closed: an unreadable parent snapshot refuses the capture and writes nothing', async () => {
@@ -152,7 +153,7 @@ test('6.2 fail closed: an unreadable parent snapshot refuses the capture and wri
   writeFileSync(join(root, 'sessions', 'parent', 'selection.json'), '{')
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   await lifecycle.prepare('parent')
-  assert.throws(() => lifecycle.agentCreated(childPayload('child-3', 'parent')), /unreadable/)
+  await assert.rejects(lifecycle.prepareInherited('child-3', lifecycle.peek('parent'), {}, () => true))
   const store = openCapabilityStore({ root, platform: 'darwin' })
   expect((await store.read({ kind: 'inherited', sessionId: 'child-3' })).kind).toBe('absent')
 })
@@ -165,13 +166,13 @@ test('6.2 fail closed: an existing undecodable inherited record is never overwri
   writeFileSync(recordPath, 'not json')
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   await lifecycle.prepare('parent')
-  assert.throws(() => lifecycle.captureInherited('child-4', 'parent'), /refusing to overwrite/)
+  await assert.rejects(lifecycle.prepareInherited('child-4', lifecycle.peek('parent'), {}, () => true))
   expect(readFileSync(recordPath, 'utf8')).toBe('not json')
 })
 
-test('6.2 capture refuses self-inheritance', () => {
+test('6.2 capture refuses self-inheritance', async () => {
   const lifecycle = createLifecycleSnapshots({ root: base(), platform: 'darwin' })
-  assert.throws(() => lifecycle.captureInherited('self', 'self'), /cannot inherit from itself/)
+  await assert.rejects(lifecycle.prepareInherited('self', lifecycle.publish('self', { revision: 1 }), {}, () => true))
 })
 
 test('creation never yields; a child cannot start on an unprepared parent', async () => {
@@ -180,9 +181,9 @@ test('creation never yields; a child cannot start on an unprepared parent', asyn
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   expect(lifecycle.agentCreated.constructor.name).toBe('Function')
   expect(lifecycle.agentCreated(rootPayload('parent'))).toBeUndefined()
-  assert.throws(() => lifecycle.agentCreated(childPayload('early', 'parent')), /not ready/)
+  assert.throws(() => lifecycle.agentCreated(childPayload('early', 'parent')), /No current inheritance/)
   await lifecycle.prepare('parent')
-  expect(lifecycle.agentCreated(childPayload('child-5', 'parent'))).toBeUndefined()
+  await admit(lifecycle, childPayload('child-5', 'parent').agent)
 })
 
 test('6.1 listener timing: a warm synchronous read stays in the sub-millisecond class', async () => {

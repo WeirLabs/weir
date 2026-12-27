@@ -58,8 +58,18 @@ function mount(t, agents = new Map(), retained = new Map(), manager = {}, before
 }
 
 test('only the admitted child can use its cached catalog, Skill body and managed MCP', async t => {
-  const { create, catalog, gate } = mount(t)
-  const child = create(agent('child', 'parent'))
+  const { ctx, parent, create, catalog, gate, register } = mount(t)
+  const owner = selectionPlugin.delegationSelectionFor(ctx, parent)
+  const attempt = await owner.prepareInherited('child', {}, () => ctx.get('agents').get(parent.id) === parent)
+  const child = agent('child', 'parent')
+  await attempt.activate(attempt.candidate, proof => proof === attempt.candidate, async () => {
+    register(child)
+    for (const name of ['alpha', 'omitted']) {
+      assert.equal(await catalog.get({ name }, { scope: child }), undefined)
+    }
+    assert.equal(gate.enabledFor(child, 'docs'), false)
+    create(child)
+  })
   const next = agent('child', 'parent')
   const row = (await catalog.list({ scope: child })).candidates.find(c => c.selected)
   assert.equal((await catalog.get(row, { scope: child })).content, 'selected')

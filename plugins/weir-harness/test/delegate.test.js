@@ -970,7 +970,7 @@ describe('delegate plugin apply', () => {
           const applied = { sections: [], restrictions: [] }
           const agent = {
             id: childId,
-            session: { header: { delegationDepth: 1, parentSession: 'parent-session' } },
+            session: { id: childId, header: childHistory(spec.parent, childId, spec.label).header },
             ctx: {
               systemPrompt: { section: (section) => { applied.sections.push(section); return () => {} }, getSectionOrder: () => 0 },
               tools: {
@@ -984,6 +984,7 @@ describe('delegate plugin apply', () => {
             },
           }
           children.set(childId, { agent, applied })
+          selection.lifecycle.agentCreated({ agent })
           await handlers['agent/created']?.({ agent, source: 'startup' })
           onInitialInput?.({ applied, guards })
           return {
@@ -1276,12 +1277,19 @@ describe('supervised groups (mount layer)', () => {
             },
           }
           children.set(childId, { agent, applied })
-          seedChild(selection, spec.parent, childId, agent)
+          selection.lifecycle.agentCreated({ agent })
           catalogEntries.push(childHistory(spec.parent, childId, spec.label).row)
           handlers['agent/created']?.({ agent, source: 'startup' })
           return { childId, messageId: `msg-${childId}`, result: Promise.resolve({ output: [], stopReason: 'completed' }), dispose: async () => {} }
         },
         async sendMessage(sender, targetId, content) {
+          if (!children.has(targetId)) {
+            const agent = { id: targetId, session: { id: targetId, header: childHistory(sender, targetId, 'alpha').header },
+              ctx: { tools: { restrict() {} }, systemPrompt: { section() {}, getSectionOrder: () => 0 } } }
+            children.set(targetId, { agent })
+            selection.lifecycle.agentCreated({ agent })
+            handlers['agent/created']({ agent, source: 'resume' })
+          }
           sent.push({ targetId, text: content[0].text })
           return `msg-${sent.length}`
         },
@@ -1680,7 +1688,7 @@ describe('supervised groups (mount layer)', () => {
     await io.close()
     const parent = { id: 'parent-1', session: { id: 'parent-1', header: { delegationDepth: 0, cwd } } }
     selection.register(parent)
-    seedChild(selection, parent, receipt.childId)
+    await seedChild(selection, parent, receipt.childId)
     const history = childHistory(parent, receipt.childId, receipt.label)
     setCatalog([history.row])
     const get = ctx.get

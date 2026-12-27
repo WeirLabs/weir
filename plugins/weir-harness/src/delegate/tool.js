@@ -488,18 +488,27 @@ async function delivery(started, item, originalTarget, deps, exec, binding, row)
   }
 
   async function escalate(check) {
+    // This is a distinct attempt on the same mount. Never replay the first
+    // prompt's load_skills prose: only the newly admitted intersection may
+    // resolve skills. Preserve live getters and the original execution guard.
+    const next = Object.assign(Object.create(deps), {
+      checkAuthority: deps.captureAuthority(exec.agent), checkSkills: undefined,
+    })
     const escalatedItem = {
       ...item,
       category: escalation.target,
+      load_skills: [],
       prompt: `${item.prompt}\n\n<escalation_findings>\n${escalation.findings}\n</escalation_findings>`,
     }
     const target = await deps.resolveTarget(escalatedItem, parentRouteOf(exec))
     if (Boolean(target.readOnly) !== Boolean(originalTarget.readOnly)) {
       return { id: started.id, status: first.stopReason, text }
     }
-    const prompt = withLaneContract(await buildPrompt(escalatedItem, deps), binding)
+    const prompt = withLaneContract(await buildPrompt(escalatedItem, next), binding)
     // The replacement uses the same lane guard and a fresh runtime name.
-    const respawned = await launch({ target, previousChildId: started.id, timeline: item.assignment, check, tasteTarget: tasteTargetOf(escalatedItem), prompt, parent: exec.agent, signal: exec.signal, label: `${laneLabel(target.label, binding)} (escalated)`, laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), deps)
+    const respawned = await launch({ target, previousChildId: started.id, previousRun: started, timeline: item.assignment,
+      check, tasteTarget: tasteTargetOf(escalatedItem), prompt, parent: exec.agent, signal: exec.signal,
+      label: `${laneLabel(target.label, binding)} (escalated)`, laneGuard: laneGuardOf(binding, deps, exec) }, oneShotLane(), next)
     try {
       await binding?.transfer?.(started.id, respawned.id)
     } catch (error) {

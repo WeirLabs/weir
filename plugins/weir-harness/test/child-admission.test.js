@@ -46,6 +46,59 @@ function mount(t) {
   return { ...surface, tools, agent, profileContext, cwd, execute, facts, controller, services, selection, dir: join(home, 'weir', 'profiles', 'test') }
 }
 
+test('a completed deep worker can escalate across Apply, inheriting neither additions nor removals', async t => {
+  const h = mount(t)
+  const lifecycle = h.selection.lifecycle
+  h.services.weirTaskExecution.autoFor = () => ({ escalationEpoch: 1 })
+  lifecycle.publish(h.agent.id, { revision: 1, mcpServers: ['docs', 'removed'] })
+  const start = h.subagents.startActivation
+  h.subagents.startActivation = async spec => {
+    const handle = await start(spec)
+    if (h.spawned.length === 1) {
+      lifecycle.publish(h.agent.id, { revision: 2, mcpServers: ['docs', 'new'] })
+      handle.result = Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: 'ESCALATE: deep-plus\nfirst' }] })
+    }
+    return handle
+  }
+  const result = await h.execute({ category: 'deep' })
+  assert.equal(result.results[0].escalated, 'deep-plus')
+  assert.equal(h.children.length, 2)
+  const [first, plus] = h.children
+  assert.notEqual(first.id, plus.id)
+  assert.deepEqual(lifecycle.snapshotFor(plus.id, plus.agent).mcpServers, ['docs'])
+})
+test('delegate proves both records before handoff, but only synchronous creation admits the child', async t => {
+  const h = mount(t)
+  const start = h.subagents.startActivation
+  let observed
+  h.subagents.startActivation = async spec => {
+    const id = spec.childId
+    observed = [existsSync(join(h.dir, 'delegate-children', `${id}.json`)),
+      existsSync(join(h.dir, 'capabilities', 'sessions', id, 'inherited.json')), h.selection.lifecycle.peek(id)]
+    return start(spec)
+  }
+  await h.execute({})
+  assert.deepEqual(observed, [true, true, null])
+  const [{ agent }] = h.children
+  assert.equal(h.selection.lifecycle.snapshotFor(agent.id, agent).revision, 1)
+  assert.throws(() => h.handlers['agent/created']({ agent, source: 'startup' }))
+  assert.equal(h.selection.lifecycle.snapshotFor(agent.id, agent).revision, 1)
+})
+
+test('cold message intersects before host delivery and consumes in the creation window', async t => {
+  const h = await messageFixture(t)
+  h.park()
+  const { lifecycle } = h.selection
+  lifecycle.publish(h.agent.id, { revision: 3, skills: [], mcpServers: ['new'] })
+  const child = { ...h.live, session: { id: h.id, header: h.history.header } }
+  await h.message(() => {
+    assert.equal(JSON.parse(readFileSync(join(h.dir, 'capabilities', 'sessions', h.id, 'inherited.json'))).revision, 2)
+    h.agentsById.set(h.id, child)
+    assert.equal(h.handlers['agent/created']({ agent: child, source: 'resume' }), undefined)
+    assert.deepEqual(lifecycle.snapshotFor(h.id, child).mcpServers, [])
+  })
+  assert.equal(lifecycle.snapshotFor(h.id, child).captured.parentRevision, 3)
+})
 async function messageFixture(t) {
   const h = mount(t)
   await h.execute({ mode: 'continuable', name: 'reader' })
@@ -117,7 +170,14 @@ test('concurrent sends cannot both start the same cold child', async t => {
   h.park()
   const started = Promise.withResolvers(), finish = Promise.withResolvers()
   let sends = 0
-  const first = h.message(() => { sends++; started.resolve(); return finish.promise })
+  const first = h.message(async () => {
+    sends++
+    started.resolve()
+    await finish.promise
+    const agent = { ...h.live, session: { id: h.id, header: h.history.header } }
+    h.agentsById.set(h.id, agent)
+    h.handlers['agent/created']({ agent, source: 'resume' })
+  })
   await started.promise
   try { await assert.rejects(h.message(() => ++sends), /Re-delegate/) }
   finally { finish.resolve(); await first }
@@ -233,6 +293,7 @@ for (const cut of ['cancel', 'terminate', 'selection', 'parent', 'success']) {
     const deliveries = []
     h.subagents.sendMessage = (parent, child, content, { signal }) => {
       signal.throwIfAborted()
+      assert.equal(h.selection.lifecycle.snapshotFor(id, h.agentsById.get(id)).revision, 2)
       deliveries.push([parent, child])
     }
     const run = (name, args) => h.tools.get(name).execute(args, { agent: h.agent, signal: h.controller.signal })

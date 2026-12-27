@@ -12,6 +12,7 @@ import { createLifecycleSnapshots } from '../src/capabilities/lifecycle-snapshot
 import { openCapabilityStore } from '../src/capabilities/store/store.js'
 import { createNodeFs, instrumentFs } from '../src/capabilities/store/fs-adapter.js'
 import { createSkillIdentity } from '../src/capabilities/skill-identity.js'
+import { admit } from './helpers/child-admission-lifecycle.js'
 
 // Pin the supported store row: createLifecycleSnapshots accepts an explicit
 // `platform` (the same platform-matrix seam as openCapabilityStore), and the
@@ -48,12 +49,12 @@ test('6.3 create: the child inherits the parent accepted set verbatim, constrain
   await seedSelection(root, 'parent', 1, [alpha, beta], ['docs', 'web'])
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   await lifecycle.prepare('parent')
-  lifecycle.agentCreated(childPayload('child-a', 'parent'))
+  await admit(lifecycle, childPayload('child-a', 'parent').agent)
   expect(names((await inheritedRecord(root, 'child-a')).payload.skills)).toEqual(['alpha', 'beta'])
   // Constraints intersect: beta dropped, and gamma (not in the parent) never appears.
   const narrowed = createLifecycleSnapshots({ root, platform: 'darwin' })
   await narrowed.prepare('parent')
-  narrowed.captureInherited('child-b', 'parent', { allowSkills: [alpha, gamma], allowMcpServers: ['web'] })
+  await admit(narrowed, childPayload('child-b', 'parent').agent, { allowSkills: [alpha, gamma], allowMcpServers: ['web'] })
   const record = await inheritedRecord(root, 'child-b')
   expect(names(record.payload.skills)).toEqual(['alpha'])
   expect(record.payload.mcpServers).toEqual(['web'])
@@ -64,13 +65,13 @@ test('6.3 resume after the parent narrowed: the removed capability never returns
   await seedSelection(root, 'parent', 1, [alpha, beta], ['docs', 'web'])
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   await lifecycle.prepare('parent')
-  lifecycle.agentCreated(childPayload('child-c', 'parent'))
+  await admit(lifecycle, childPayload('child-c', 'parent').agent)
   // Parent narrows to alpha-only.
   await seedSelection(root, 'parent', 1, [alpha], ['docs'])
   // A fresh lifecycle (cold process) re-reads everything from disk.
   const cold = createLifecycleSnapshots({ root, platform: 'darwin' })
   await cold.prepare('parent')
-  cold.agentCreated(childPayload('child-c', 'parent'))
+  await admit(cold, childPayload('child-c', 'parent').agent, { previousChildId: 'child-c' })
   const record = await inheritedRecord(root, 'child-c')
   expect(record.revision).toBe(2)
   expect(names(record.payload.skills)).toEqual(['alpha'])
@@ -82,7 +83,7 @@ test('6.3 a live child is never widened: parent additions arrive only at an expl
   await seedSelection(root, 'parent', 1, [alpha], ['docs'])
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   await lifecycle.prepare('parent')
-  lifecycle.agentCreated(childPayload('child-d', 'parent'))
+  await admit(lifecycle, childPayload('child-d', 'parent').agent)
   // Parent widens with gamma. Messaging the live child produces NO
   // agent/created, so no recapture: the durable record stays revision 1.
   await seedSelection(root, 'parent', 1, [alpha, gamma], ['docs', 'web'])
@@ -93,7 +94,7 @@ test('6.3 a live child is never widened: parent additions arrive only at an expl
   // NOT granted (the child never had it), alpha is kept.
   const cold = createLifecycleSnapshots({ root, platform: 'darwin' })
   await cold.prepare('parent')
-  cold.agentCreated(childPayload('child-d', 'parent'))
+  await admit(cold, childPayload('child-d', 'parent').agent, { previousChildId: 'child-d' })
   const record = await inheritedRecord(root, 'child-d')
   expect(record.revision).toBe(2)
   expect(names(record.payload.skills)).toEqual(['alpha'])
@@ -105,20 +106,20 @@ test('6.3 escalation follows the resume rule and constraints still apply on top'
   await seedSelection(root, 'parent', 1, [alpha, beta], ['docs'])
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   await lifecycle.prepare('parent')
-  lifecycle.agentCreated(childPayload('child-e', 'parent'))
+  await admit(lifecycle, childPayload('child-e', 'parent').agent)
   await seedSelection(root, 'parent', 1, [beta], ['docs'])
   const cold = createLifecycleSnapshots({ root, platform: 'darwin' })
   // Escalation re-announces agent/created: resume ∩ plus constraints.
   await cold.prepare('parent')
-  cold.captureInherited('child-e', 'parent', { allowSkills: [alpha] })
-  const record = await inheritedRecord(root, 'child-e')
+  await admit(cold, childPayload('plus', 'parent').agent, { previousChildId: 'child-e', allowSkills: [alpha] })
+  const record = await inheritedRecord(root, 'plus')
   expect(names(record.payload.skills)).toEqual([]) // previous {α,β} ∩ current {β} = {β}, ∩ allow {α} = ∅
   expect(record.payload.mcpServers).toEqual(['docs'])
 })
 
 test('6.3 missing parent authority refuses a delegated child', () => {
   const lifecycle = createLifecycleSnapshots({ root: base(), platform: 'darwin' })
-  assert.throws(() => lifecycle.captureInherited('child-f', 'no-such-parent'), /not ready/)
+  assert.throws(() => lifecycle.agentCreated(childPayload('child-f', 'no-such-parent')), /No current inheritance/)
 })
 
 test('preparing a reserved inheritance writes a restricted candidate but never admits the child', async () => {
@@ -194,7 +195,7 @@ test('explicit resume advances the inherited revision without changing the live 
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   lifecycle.publish('parent', { revision: 0, skills: [alpha, beta], mcpServers: ['docs', 'web'] })
   const child = childPayload('worker', 'parent')
-  lifecycle.agentCreated(child)
+  await admit(lifecycle, child.agent)
   const live = lifecycle.snapshotFor('worker', child.agent)
   const changed = lifecycle.publish('parent', { revision: 1, skills: [alpha, gamma], mcpServers: ['web', 'new'] })
   const limits = { previousChildId: 'worker', allowMcpServers: [] }
@@ -223,14 +224,15 @@ test('the source and parent incarnations must survive every read and write throu
   for (const change of ['replace-source', 'forget-source', 'revise-source', 'replace-parent', 'revoke-parent', 'close', 'cancel']) {
     const root = base()
     const child = childPayload('worker', 'parent')
-    const owner = { session: { id: 'parent' } }
+    const owner = { id: 'parent', session: { id: 'parent', header: {} } }
+    let armed = false
     let hit = false
-    const lifecycle = withStorageFault(root, (op, [path], phase) => {
-      if (hit || phase !== 'after') return
+    const lifecycle = withStorageFault(root, async (op, [path], phase) => {
+      if (!armed || hit || phase !== 'after') return
       if (change === 'replace-source' ? op !== 'readText' || !path.endsWith('inherited.json') : op !== 'fsyncFile') return
       hit = true
       switch (change) {
-        case 'replace-source': lifecycle.agentCreated(childPayload('worker', 'parent')); break
+        case 'replace-source': lifecycle.forget(child.agent); await admit(lifecycle, childPayload('worker', 'parent').agent, { previousChildId: 'worker' }); break
         case 'forget-source': lifecycle.forget(child.agent); break
         case 'revise-source': lifecycle.publish('worker', { ...lifecycle.peek('worker'), skills: [] }); break
         case 'replace-parent': lifecycle.agentCreated({ agent: { session: { id: 'parent' } } }); break
@@ -240,7 +242,8 @@ test('the source and parent incarnations must survive every read and write throu
     })
     lifecycle.agentCreated({ agent: owner })
     const parent = lifecycle.publish('parent', { revision: 1, skills: [alpha] })
-    lifecycle.agentCreated(child)
+    await admit(lifecycle, child.agent, {}, owner)
+    armed = true
     await assert.rejects(lifecycle.prepareInherited('plus', parent, { previousChildId: 'worker' }, () => {
       if (hit && change === 'cancel') throw new Error('cancelled')
     }), change)
@@ -279,7 +282,7 @@ test('a newer durable record is not proof of the currently live attempt', async 
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   lifecycle.publish('parent', { revision: 0, skills: [alpha] })
   const { agent } = childPayload('worker', 'parent')
-  lifecycle.agentCreated({ agent })
+  await admit(lifecycle, agent)
   const parent = lifecycle.publish('parent', { revision: 1, skills: [alpha, beta] })
   const before = await inheritedRecord(root, 'worker')
   const store = openCapabilityStore({ root, platform: 'darwin' })

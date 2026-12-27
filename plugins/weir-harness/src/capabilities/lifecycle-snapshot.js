@@ -1,8 +1,7 @@
 // Creation is synchronous and never bails on success. Roots start denied and
 // publish from one bounded preparation per incarnation. Delegated children
-// still require durable capture in the existing non-yielding creation window;
-// a missing parent authority cannot start a child. Neither publication is
-// atomic with Host session creation.
+// consume one fully prepared inheritance in the creation window. Storage
+// publication is not atomic with Host session creation.
 import { readEffective } from './lifecycle-preload.js'
 import { consumeInheritance } from './lifecycle-admission.js'
 import { digestOf } from './store/record.js'
@@ -242,58 +241,6 @@ export function createLifecycleSnapshots(options = {}) {
     return (Array.isArray(values) ? values : []).filter(value => typeof value === 'string' && keep.has(value))
   }
 
-  /**
-   * Durably capture a session's inherited snapshot (6.2), synchronously.
-   * The inherited sets follow creation-time inheritance (6.3): verbatim
-   * parent at creation, child-previous ∩ current-parent on an explicit
-   * resume/escalation, narrowed by delegation constraints — never widened.
-   * The parent's EFFECTIVE set is its accepted selection when one exists,
-   * otherwise its own inherited snapshot (a fork of a fork). A parent with NO
-   * effective snapshot at all is not an empty inheritance: the depth-0 fork
-   * caller skips this capture entirely (see `agentCreated`) and lets that fork
-   * run the ordinary root initialization instead.
-   *
-   * NOT ATOMIC with the host's session publication (see the module header):
-   * a crash between the two durable acts leaves a child session without a
-   * snapshot, which a later explicit resume settles through the subagent
-   * fail-closed rule.
-   * @param {string} childSessionId @param {string} parentSessionId
-   * @param {{ allowSkills?: unknown[], allowMcpServers?: string[] }} [constraints] delegation constraints (6.3): intersection only, never a widening
-   * @returns {ReadySnapshot}
-   */
-  function captureInherited(childSessionId, parentSessionId, constraints = {}) {
-    if (!isSegment(childSessionId)) throw new TypeError(`invalid inherited snapshot session: ${JSON.stringify(childSessionId)}`)
-    if (childSessionId === parentSessionId) throw new Error(`inherited snapshot capture refused: session "${childSessionId}" cannot inherit from itself`)
-    const parent = peek(parentSessionId)
-    if (parent?.state === 'blocked') {
-      throw new Error(`parent snapshot of "${parentSessionId}" is unreadable (${parent.reason}); refusing to capture the inherited snapshot of subagent "${childSessionId}"`)
-    }
-    if (!support.supported) {
-      throw new Error(`inherited snapshot capture unsupported for subagent "${childSessionId}": ${support.reason}`)
-    }
-    if (!parent) throw new Error('parent snapshot is not ready')
-    // Same-unit CAS discipline, synchronously through the store's sync commit
-    // path: the record decodes under the store's sync lock and the next
-    // revision commits only over the exact expected one. A record that cannot
-    // be decoded fails closed — it is never overwritten from this path.
-    const unit = { kind: 'inherited', sessionId: childSessionId }
-    const current = store.readSync(unit)
-    if (current.kind !== 'absent' && current.kind !== 'ok') {
-      throw new Error(`existing inherited snapshot of "${childSessionId}" is ${current.kind}; refusing to overwrite it`)
-    }
-    const payload = inheritedPayload(parentSessionId, parent, current, constraints)
-    // The store's sync commit performs the temp+fsync+rename+directory-fsync
-    // sequence under the sync lock. A non-committed outcome (lock contention,
-    // a CAS race, a failed write) fails the capture and refuses the subagent
-    // creation; a later explicit resume recaptures.
-    const result = store.commitSync(unit, current.kind === 'ok' ? current.revision : 0, () => payload)
-    if (result.status !== 'committed') {
-      const reason = /** @type {{ reason?: unknown }} */ (result).reason ?? result.status
-      throw new Error(`inherited snapshot capture failed for subagent "${childSessionId}": ${reason}`)
-    }
-    return publish(childSessionId, capturedSnapshot(payload, result.revision))
-  }
-
   // The store validates the envelope and digest, not the inherited payload.
   function verifyPrevious(record, parentId, source) {
     const value = record?.payload
@@ -354,13 +301,14 @@ export function createLifecycleSnapshots(options = {}) {
    * storage before retrying. No fallback to a fresh attempt or audit data.
    * @param {string} childId
    * @param {ReadySnapshot} parent
-   * @param {{previousChildId?: string, allowSkills?: unknown[], allowMcpServers?: string[],
+   * @param {{previousChildId?: string, expectedPrevious?: {sessionId:string, revision:number, digest:string}, allowSkills?: unknown[], allowMcpServers?: string[],
    *   signal?: AbortSignal, until?: number}} constraints
    * @param {() => void | boolean} checkAttempt
    */
   async function prepareInherited(childId, parent, constraints = {}, checkAttempt) {
     const { signal, until = Infinity, allowSkills, allowMcpServers, previousChildId: sourceId } = constraints
     const hasSource = 'previousChildId' in constraints
+    const expected = constraints.expectedPrevious
     if (!isSegment(childId) || (hasSource && !isSegment(sourceId)) ||
         (allowSkills !== undefined && !Array.isArray(allowSkills)) ||
         (allowMcpServers !== undefined && !Array.isArray(allowMcpServers))) {
@@ -406,6 +354,9 @@ export function createLifecycleSnapshots(options = {}) {
         previous = await store.read({ kind: 'inherited', sessionId: sourceId })
         check()
         verifyPrevious(previous, parent.sessionId, source)
+        if (expected && (sourceId !== expected.sessionId || previous.revision !== expected.revision || previous.digest !== expected.digest)) {
+          throw new Error('previous inheritance changed before reservation')
+        }
       }
       return freezeCandidate(await writeInheritance(childId, parent.sessionId, parent, limits, check, previous))
     })
@@ -433,7 +384,7 @@ export function createLifecycleSnapshots(options = {}) {
       check()
       const latest = await store.read({ kind: 'inherited', sessionId: constraints.previousChildId })
       check()
-      if (latest.kind !== 'ok' || latest.digest !== previous.digest) throw new Error('previous inheritance changed')
+      if (latest.kind !== 'ok' || latest.revision !== previous.revision || latest.digest !== previous.digest) throw new Error('previous inheritance changed')
     }
     const result = await store.commit(unit, revision, async current => {
       if (previous && !revision) await verifySource()
@@ -517,7 +468,7 @@ export function createLifecycleSnapshots(options = {}) {
       admissions.set(agent, { session: agent.session, snapshot, current: childCurrent })
       admitted(agent)
     },
-    support, publish, markBlocked, peek, captureInherited, prepareInherited, prepare, forget, close,
+    support, publish, markBlocked, peek, prepareInherited, prepare, forget, close,
     previousInheritance,
     adoptRoot(agent, preparation) {
       if (disposed || retired.has(agent) || owners.has(agent.id) || agent.session.id !== agent.id ||
@@ -549,28 +500,19 @@ export function createLifecycleSnapshots(options = {}) {
         if (header.delegationDepth > 0) throw new Error('invalid subagent session id')
         return
       }
-      const prior = owners.get(sessionId)
-      if (prior && prior !== agent) forget(prior)
-      if (disposed) {
-        if (header.delegationDepth > 0) throw new Error('selection unavailable')
+      if (header.delegationDepth > 0) {
+        lifecycle.admitInherited(agent)
         return
       }
+      const prior = owners.get(sessionId)
+      if (prior && prior !== agent) forget(prior)
+      if (disposed) return
       if (!prior) {
         pending.get(sessionId)?.cancel()
         snapshots.delete(sessionId)
       }
       owners.set(sessionId, agent)
-      if ((header.delegationDepth ?? 0) === 0) {
-        void prepare(sessionId, { ...preparation, header })
-        return
-      }
-      try {
-        if (!header.parentSession) throw new Error(`inherited snapshot capture refused: subagent session "${sessionId}" carries no parent session id`)
-        captureInherited(sessionId, header.parentSession)
-      } catch (error) {
-        forget(agent)
-        throw error
-      }
+      void prepare(sessionId, { ...preparation, header })
     },
   }
   return lifecycle

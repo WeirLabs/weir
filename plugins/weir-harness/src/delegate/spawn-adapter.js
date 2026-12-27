@@ -22,6 +22,8 @@
 // throws. Callers can never receive an uncomposed or unguarded child.
 import { assertCurrent } from './timeline.js'
 import { randomUUID } from 'node:crypto'
+import { limited } from '../process/deadline.js'
+const slices = { active: 0, max: 16 }
 import { SUPERVISION_CONTRACT } from './group-coordinator.js'
 import { CONTINUABLE_CONTRACT, WORKER_CONTRACT, childToolFilter } from '../shared/child-scope.js'
 
@@ -63,9 +65,11 @@ export async function spawnGuardedChild(assignment, lane, deps) {
   const { target } = assignment
   const validate = assignment.check ?? (() => assertCurrent(assignment.timeline, deps, assignment.parent))
   const session = assignment.parent.session, cwd = session?.header?.cwd
+  const until = performance.now() + 5000
   const check = () => {
     assignment.signal?.throwIfAborted()
     validate()
+    if (performance.now() >= until) throw new Error('delegate: launch expired')
     if (assignment.parent.session !== session || session?.header?.cwd !== cwd ||
         target.robash?.lists?.revoked || assignment.laneGuard && assignment.laneGuard.current() !== true) {
       throw new Error('delegate: launch policy changed')
@@ -91,13 +95,16 @@ export async function spawnGuardedChild(assignment, lane, deps) {
   // composition registration is keyed by it, the continuable/supervised lanes
   // get their messageId back through it, and handle normalization is exact.
   const childId = deps.reserveChildId?.() ?? randomUUID()
-  const tasteSlice = await prepareTasteSlice(assignment, deps, childId, check)
+  const tasteSlice = await limited(slices, Math.min(until, performance.now() + 1000), assignment.signal,
+    signal => prepareTasteSlice(assignment, deps, childId, () => { signal.throwIfAborted(); check() })).catch(() => '')
   // Register the pending composition BEFORE the start call: the child's
   // creation window (agent/created) runs inside startActivation, so this entry
   // is always present when the listener fires (no race).
   check()
   const registration = await deps.composition.beginSpawn({
+    until,
     parent: assignment.parent, signal: assignment.signal, check, previousChildId: assignment.previousChildId,
+    previousRun: assignment.previousRun,
     childId,
     lane: lane.laneName,
     timeline: assignment.timeline?.ref,
@@ -132,37 +139,23 @@ export async function spawnGuardedChild(assignment, lane, deps) {
     ...(target.agentOptions ? { agentOptions: target.agentOptions } : {}),
     maxDepth: 1,
   }
-  let raw
+  let started
   try {
-    registration.check()
-    raw = await deps.subagents.startActivation({
-      provider: 'spawn',
-      label,
-      ...(typeof assignment.name === 'string' && assignment.name.trim().length > 0 ? { name: assignment.name } : {}),
-      childId,
-      ...activationRequest,
-      // RC1 uses flat activation fields (prompt, parent, agentOptions, maxDepth)
-      signal: assignment.signal,
-      delivery: lane.delivery,
+    await registration.activate(async () => {
+      const raw = await deps.subagents.startActivation({
+        provider: 'spawn', label,
+        ...(typeof assignment.name === 'string' && assignment.name.trim().length > 0 ? { name: assignment.name } : {}),
+        childId, ...activationRequest, signal: assignment.signal, delivery: lane.delivery,
+      })
+      started = normalizeStarted(raw, childId, deps)
+      const outcome = registration.outcome()
+      if (!outcome.ok || started.id !== childId) throw outcome.error ?? new Error('delegate: child ID changed during activation')
+      return started
     })
   } catch (error) {
-    registration.forget()
+    try { await started?.dispose() } catch { /* Preserve the admission failure. */ }
     throw error
-  }
-  const started = normalizeStarted(raw, childId, deps)
-  // Fail-closed composition gate: a child whose persona/deny list did not land
-  // inside its creation window is torn down instead of running uncomposed or
-  // with the orchestrator-tool deny list missing.
-  const outcome = registration.outcome()
-  if (!outcome.ok || started.id !== childId) {
-    registration.forget()
-    try {
-      await started.dispose?.()
-    } catch {
-      // best-effort teardown of the uncomposed child
-    }
-    throw outcome.error ?? new Error('delegate: child ID changed during activation')
-  }
+  } finally { registration.forget() }
   // The coordinator can process turn/end during registration or while a
   // sibling is still starting. This identity is for holds, not delivery.
   if (lane.laneName === 'supervised' && assignment.timeline) assignment.timeline.pendingId = started.childId

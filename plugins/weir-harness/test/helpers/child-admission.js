@@ -6,25 +6,42 @@ import { receiptFixture } from './spawn-harness.js'
 import { createLifecycleSnapshots } from '../../src/capabilities/lifecycle-snapshot.js'
 import { lifecycleFeedRegistry } from '../../src/capabilities/lifecycle-feed.js'
 import { createSkillSelectionProvider } from '../../src/capabilities/skill-selection-provider.js'
+import { delegationSelectionFor } from '../../src/capabilities/lifecycle-admission.js'
+import { afterEach } from 'node:test'
+
+// Some legacy driver tests intentionally share a parent object across cases.
+// A new test is a new Host: dispose the previous retained selection first.
+const mounts = new Set()
+afterEach(() => { for (const close of mounts) close() })
 
 export function parentSelection(profile) {
   const lifecycle = createLifecycleSnapshots({ profileContext: profile, platform: 'darwin' })
   const manager = {}
   const provider = createSkillSelectionProvider({ control: { invalidate() {} }, inventory: async () => ({ complete: true, candidates: [] }), readSelection: async () => [] })
   const release = lifecycleFeedRegistry.register({ lifecycle, manager: () => manager, provider,
+    refresh: agent => provider.refreshSession(agent.id),
     sameProfile: current => current.home === profile.home && current.name === profile.name })
-  return { lifecycle, agentPresets: { serviceFor: (_, key) => key === 'weirMcpManager' ? manager : undefined },
+  function close() { if (mounts.delete(close)) { release(); lifecycle.close() } }
+  mounts.add(close)
+  return { lifecycle, profile, agentPresets: { serviceFor: (_, key) => key === 'weirMcpManager' ? manager : undefined },
     register(agent) {
       if (lifecycle.owns(agent) || agent.session.header.delegationDepth) return
       lifecycle.agentCreated({ agent })
       lifecycle.publish(agent.id, { revision: 0, skills: [], mcpServers: [] })
-    }, close() { release(); lifecycle.close() } }
+    }, close }
 }
 
-export function seedChild(selection, parent, id, agent) {
-  const child = agent ?? { id, session: { id, header: { delegationDepth: 1, parentSession: parent.id } } }
-  selection.lifecycle.agentCreated({ agent: child })
-  if (!agent) selection.lifecycle.forget(child)
+export async function seedChild(selection, parent, id) {
+  const child = { id, session: { id, header: childHistory(parent, id, 'worker').header } }
+  const agents = new Map([[parent.id, parent]])
+  const ctx = { get: key => ({ profileContext: selection.profile, agentPresets: selection.agentPresets, agents })[key] }
+  const owner = delegationSelectionFor(ctx, parent)
+  const attempt = await owner.prepareInherited(id, {}, () => agents.get(parent.id) === parent)
+  await attempt.activate(attempt.candidate, proof => proof === attempt.candidate, () => {
+    agents.set(id, child)
+    selection.lifecycle.agentCreated({ agent: child })
+  })
+  selection.lifecycle.forget(child)
 }
 
 export function childHistory(parent, id, label, agentPreset) {
@@ -52,7 +69,7 @@ export async function resumeEvidence(parent, childId, lanes, laneId) {
   const cwd = parent.session.header.cwd ??= '/repo'
   history.header.cwd = cwd
   selection.register(parent)
-  seedChild(selection, parent, childId)
+  await seedChild(selection, parent, childId)
   const spec = laneId && await lanes.guardSpecOf(parent.session, laneId, { childId, readOnly: false })
   if (laneId) assert.ok(spec)
   const record = { version: 1, parentId: parent.id, childId, lane: 'supervised', label: 'worker', persona: 'Worker',
@@ -67,5 +84,13 @@ export async function resumeEvidence(parent, childId, lanes, laneId) {
     const result = await replayIO.read(id, cwd, options)
     assert.deepEqual(result, { ok: true, value: record })
     return result.value
-  }, replay.prepareResume, owner => () => checkOwner(owner))
+  }, async (...args) => {
+    const ready = await replay.prepareResume(...args)
+    return { ...ready, deliver: send => ready.deliver(() => {
+      const agent = { id: childId, session: { id: childId, header: history.header } }
+      agents.set(childId, agent)
+      selection.lifecycle.agentCreated({ agent })
+      return send()
+    }) }
+  }, owner => () => checkOwner(owner))
 }

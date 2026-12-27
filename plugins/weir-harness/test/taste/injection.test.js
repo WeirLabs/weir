@@ -382,7 +382,7 @@ test('child slice is target-specific and finder/scholar have the tighter hard bu
   assert.equal(rendered('category', 'visual', { maxChars: 50 }), '')
 })
 
-import { childHistory, parentSelection, seedChild } from '../helpers/child-admission.js'
+import { childHistory, parentSelection } from '../helpers/child-admission.js'
 test('delegate applies the private slice and cold replay uses the exact spawn snapshot without auditing taste prose', async t => {
   const { broker, cwd, options, makeBroker, profileContext } = createFixture(t)
   const entry = await broker.createEntry({ ...tuple, prefer: 'PRIVATE COLOR PALETTE', categories: ['ui'] })
@@ -390,6 +390,9 @@ test('delegate applies the private slice and cold replay uses the exact spawn sn
   const root = context(cwd).agent
   root.id = root.session.id
   const agents = new Map([[root.id, root]])
+  const selection = parentSelection(profileContext)
+  t.after(selection.close)
+  selection.register(root)
   const lanes = { writerBindingOf: async () => 'unbound' }
   const audit = createAudit({ emit() {} })
   const freshPersonas = new Map()
@@ -400,7 +403,7 @@ test('delegate applies the private slice and cold replay uses the exact spawn sn
     let created
     const replayIO = createChildReplayIO(profileContext)
     t.after(() => replayIO.close())
-    const ctx = { get: key => key === 'agents' ? agents : undefined, on: (_event, fn) => { created = fn } }
+    const ctx = { get: key => ({ agents, profileContext, agentPresets: selection.agentPresets })[key], on: (_event, fn) => { created = fn } }
     const composition = createChildComposition({ ctx,
       audit, replayIO, categories: { visual: {}, custom: {} }, checkOwner: parent => assert.equal(parent, root),
       lanes: () => lanes, readTasteSlice: id => withBroker.loadChildSlice(id) })
@@ -411,7 +414,13 @@ test('delegate applies the private slice and cold replay uses the exact spawn sn
     captureAuthority: agent => () => assert.equal(agents.get(agent.id), root),
     resolveTarget: async () => ({ label: 'Arbitrary UI display label', persona: 'Base child persona' }),
     tasteBroker: () => broker, composition,
-    subagents: { startActivation: async spec => { created({ agent: child(spec.childId, freshPersonas), source: 'startup' }); return { childId: spec.childId } } },
+    subagents: { startActivation: async spec => {
+      const agent = child(spec.childId, freshPersonas)
+      agents.set(agent.id, agent)
+      selection.lifecycle.agentCreated({ agent })
+      created({ agent, source: 'startup' })
+      return { childId: spec.childId }
+    } },
   })
   const spawn = async category => (await tool.execute({ category, mode: 'continuable', prompt: 'TASK: test taste' }, { agent: root, signal: new AbortController().signal })).children[0].childId
   const first = await spawn('visual')
@@ -436,10 +445,8 @@ test('delegate applies the private slice and cold replay uses the exact spawn sn
   const reopened = makeBroker()
   const replay = listen(reopened)
   const replayed = new Map()
-  const selection = parentSelection(profileContext)
-  t.after(selection.close)
-  selection.register(root)
-  seedChild(selection, root, first)
+  selection.lifecycle.forget(agents.get(first))
+  agents.delete(first)
   const receipt = (await replay.replayIO.read(first, cwd)).value
   const history = childHistory(root, first, 'Arbitrary UI display label')
   replay.ctx.subagents = history.subagents
@@ -449,6 +456,7 @@ test('delegate applies the private slice and cold replay uses the exact spawn sn
     const agent = child(first, replayed)
     agent.session.header = history.header
     agents.set(first, agent)
+    selection.lifecycle.agentCreated({ agent })
     assert.equal(replay.created({ agent, source: 'resume' }), undefined)
   })
   assert.equal(replayed.get(first), fresh)

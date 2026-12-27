@@ -9,7 +9,7 @@ import { describe, expect, it } from './helpers.js'
 import { createChildComposition, SPAWN_FACT_RECORD_TYPE, SPAWN_FACT_TYPE } from '../src/delegate/child-composition.js'
 import { createChildReplayIO } from '../src/delegate/child-replay-io.js'
 import { receiptFixture } from './helpers/spawn-harness.js'
-import { childHistory, parentSelection, seedChild } from './helpers/child-admission.js'
+import { childHistory, parentSelection } from './helpers/child-admission.js'
 import { createAudit, flushAudit } from '../src/shared/audit.js'
 import { CHILD_DENY_TOOLS } from '../src/shared/child-scope.js'
 
@@ -42,14 +42,16 @@ function fakeAgent({ id = 'child-1', header = {}, toolsKnown = KNOWN } = {}) {
   return { agent, applied }
 }
 
-function mount({ toolsKnown = KNOWN, restrictableNames = () => toolsKnown, audit = () => {}, robash, lanes, replayIO = receiptFixture().replayIO, presetOf, ...policy } = {}) {
+function mount({ toolsKnown = KNOWN, restrictableNames = () => toolsKnown, audit = () => {}, robash, lanes, fixture = receiptFixture(), replayIO = fixture.replayIO, profile = fixture.profile, presetOf, ...policy } = {}) {
   const registry = new Map(), service = lanes?.()
   const parent = { id: 'parent-1', session: { id: 'parent-1', header: { cwd: '/repo' } } }
   registry.set(parent.id, parent)
+  const selection = parentSelection(profile)
+  selection.register(parent)
   const handlers = {}
   const warnings = []
   const ctx = {
-    get: key => key === 'agents' ? registry : undefined,
+    get: key => ({ agents: registry, profileContext: profile, agentPresets: selection.agentPresets })[key],
     on: (name, handler) => {
       handlers[name] = handler
       return () => {
@@ -68,7 +70,12 @@ function mount({ toolsKnown = KNOWN, restrictableNames = () => toolsKnown, audit
     ...policy,
   })
   const start = spec => composition.beginSpawn({ parent, check() {}, target: { kind: 'category', name: 'quick' }, readOnly: false, toolFilter: { deny: [] }, ...spec })
-  return { ctx, replayIO, composition, handlers, registry, start, parent, warnings }
+  const activate = (registration, agent) => registration.activate(() => {
+    registry.set(agent.id, agent)
+    selection.lifecycle.agentCreated({ agent })
+    assert.equal(handlers['agent/created']({ agent, source: 'startup' }), undefined)
+  })
+  return { ctx, replayIO, composition, handlers, registry, start, activate, selection, parent, warnings }
 }
 
 /**
@@ -87,7 +94,7 @@ function sectionOf(applied) {
 
 describe('child-composition fresh spawn', () => {
   it('applies the persona prefix section and the deny list inside the creation window', async () => {
-    const { start, handlers } = mount()
+    const { start, activate } = mount()
     const registration = await start({
       childId: 'child-1',
       lane: 'one-shot',
@@ -96,7 +103,7 @@ describe('child-composition fresh spawn', () => {
       toolFilter: { deny: ['send_message'] },
     })
     const { agent, applied } = fakeAgent()
-    handlers['agent/created']({ agent })
+    await activate(registration, agent)
     expect(registration.outcome()).toEqual({ ok: true })
     const section = sectionOf(applied)
     expect(section.order).toBe(42)
@@ -115,15 +122,15 @@ describe('child-composition fresh spawn', () => {
       [new Set(['read', 'blackboard_list', 'blackboard_read']), ['read', 'blackboard_list', 'blackboard_read']],
     ]) {
       const { agent, applied } = fakeAgent({ toolsKnown: known })
-      const { start, handlers } = mount()
-      await start({ childId: agent.id, persona: '', readOnly: true, target: { kind: 'agent', name: 'finder' }, toolFilter: { allow: ['read', 'grep', 'blackboard_list', 'blackboard_read'] } })
-      handlers['agent/created']({ agent })
+      const { start, activate } = mount()
+      const registration = await start({ childId: agent.id, persona: '', readOnly: true, target: { kind: 'agent', name: 'finder' }, toolFilter: { allow: ['read', 'grep', 'blackboard_list', 'blackboard_read'] } })
+      await activate(registration, agent)
       assert.deepEqual(applied.restrictions, [{ allow: expected }])
     }
   })
 
   it('reports a failed outcome and rethrows when the application fails', async () => {
-    const { start, handlers } = mount()
+    const { start, activate } = mount()
     const registration = await start({
       childId: 'child-1',
       lane: 'one-shot',
@@ -136,7 +143,7 @@ describe('child-composition fresh spawn', () => {
     }
     let caught
     try {
-      handlers['agent/created']({ agent })
+      await activate(registration, agent)
     } catch (error) {
       caught = error
     }
@@ -180,11 +187,10 @@ describe('child-composition cold resume', () => {
     const boot = (deps = {}) => {
       const replayIO = createChildReplayIO(profile)
       t.after(() => replayIO.close())
-      const h = mount({ shellName: 'bash', replayIO, ...deps })
+      const h = mount({ shellName: 'bash', replayIO, profile, ...deps })
       h.parent.session.header.cwd = cwd
       h.parent.session.header.agentPreset = 'weir'
-      const selection = parentSelection(profile)
-      selection.register(h.parent)
+      const { selection } = h
       t.after(selection.close)
       const history = childHistory(h.parent, 'child-1', '', 'weir')
       h.ctx.subagents = history.subagents
@@ -195,9 +201,8 @@ describe('child-composition cold resume', () => {
     async function spawn(spec, deps = {}) {
       const live = boot({ audit: createAudit({ emit() {} }), ...deps })
       const registration = await live.start({ ...composition, ...spec })
-      live.handlers['agent/created']({ agent: fresh().agent, source: 'startup' })
+      await live.activate(registration, fresh().agent)
       assert.deepEqual(registration.outcome(), { ok: true })
-      seedChild(live.selection, live.parent, 'child-1')
       live.composition.dispose()
     }
     return { cwd, file, authority, fresh, boot, spawn }
@@ -221,15 +226,19 @@ describe('child-composition cold resume', () => {
   })
   const shellGuard = { bash: { allow: ['ls', 'private-old'], gitAllow: [], deny: ['touch'] } }
   const resume = async (boot, agent) => {
+    let prepared
     const create = () => {
       boot.registry.set(agent.id, agent)
+      if (agent.session.header.agentPreset === 'weir' && prepared) boot.selection.lifecycle.agentCreated({ agent })
       assert.equal(boot.handlers['agent/created']({ agent, source: 'resume' }), undefined)
     }
     if (agent.session.header.agentPreset !== 'weir') return create()
+    const previous = boot.registry.get(agent.id)
+    if (previous) boot.selection.lifecycle.forget(previous)
     boot.registry.delete(agent.id)
     const read = await boot.replayIO.read(agent.id, boot.parent.session.header.cwd)
     if (!read.ok || !read.value) return create()
-    const prepared = await boot.composition.prepareResume(boot.parent, read.value, undefined, () => true)
+    prepared = await boot.composition.prepareResume(boot.parent, read.value, undefined, () => true)
     return prepared.deliver(create)
   }
 
@@ -266,14 +275,16 @@ describe('child-composition cold resume', () => {
     policy.enabled = false
     assert.match(applied.guards[0]({ name: 'bash', arguments: { command: 'ls' } }), /read-only/)
     policy.enabled = true
-    agent.ctx.tools.guard = () => { throw new Error('guard unavailable') }
-    await assert.rejects(resume(live, agent), /guard unavailable.*Re-delegate/)
+    const broken = f.fresh().agent
+    broken.ctx.tools.guard = () => { throw new Error('guard unavailable') }
+    await assert.rejects(resume(live, broken), /guard unavailable.*Re-delegate/)
     const disabled = f.fresh()
     await resume(f.boot({ robash: () => ({ enabled: false }) }), disabled.agent)
     assert.deepEqual(disabled.applied.restrictions, [{ allow: ['read'] }])
     assert.deepEqual(disabled.applied.guards, [])
-    disabled.agent.ctx.tools.restrict = () => { throw new Error('restriction unavailable') }
-    await assert.rejects(resume(f.boot(), disabled.agent), /restriction unavailable.*Re-delegate/)
+    const unrestricted = f.fresh().agent
+    unrestricted.ctx.tools.restrict = () => { throw new Error('restriction unavailable') }
+    await assert.rejects(resume(f.boot(), unrestricted), /restriction unavailable.*Re-delegate/)
   })
 
   it('revokes a disposed child guard without revoking a same-ID replacement', async t => {
@@ -352,8 +363,9 @@ describe('child-composition cold resume', () => {
     assert.match(await dispatch('bash', { command: 'ls', workdir: f.cwd }), /outside the lane/)
     assert.match(await dispatch('write', { file_path: join(worktree.lanePath, 'other', 'x.js') }), /outside the lane scope/)
     assert.equal(await dispatch('write', { file_path: join(worktree.lanePath, 'src', 'x.js') }), delivered)
-    agent.ctx.tools.guard = () => { throw new Error('lane attachment failed') }
-    await assert.rejects(resume(live, agent), /lane attachment failed.*Re-delegate/)
+    const broken = f.fresh().agent
+    broken.ctx.tools.guard = () => { throw new Error('lane attachment failed') }
+    await assert.rejects(resume(live, broken), /lane attachment failed.*Re-delegate/)
     await assert.rejects(resume(f.boot(), agent), /no matching live guard spec.*Re-delegate/)
     const changed = () => ({ guardSpecOf: async () => ({ ...spec, scope: null }) })
     await assert.rejects(resume(f.boot({ lanes: changed }), agent), /no matching live guard spec.*Re-delegate/)

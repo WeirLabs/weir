@@ -14,6 +14,7 @@ import { createSkillSelectionPlugin } from '../src/capabilities/skill-selection-
 import { openCapabilityStore } from '../src/capabilities/store/store.js'
 import { createSkillIdentity } from '../src/capabilities/skill-identity.js'
 import { createLifecycleSnapshots } from '../src/capabilities/lifecycle-snapshot.js'
+import { admit } from './helpers/child-admission-lifecycle.js'
 
 const home = () => mkdtempSync(join(tmpdir(), 'weir-init-'))
 const rootOf = home => join(home, 'weir', 'profiles', 'it', 'capabilities')
@@ -215,14 +216,12 @@ test('6.5 mounted: an unreadable default fails closed with a classified reason',
 
 test('6.5+6.2 mounted: a captured inherited snapshot drives a subagent without an accepted record', { skip: storePlatformSkip }, async () => {
   const dir = home()
-  const store = openCapabilityStore({ root: rootOf(dir), platform: 'darwin' })
-  await store.commit({ kind: 'inherited', sessionId: 'child-1' }, 0, () => ({ skills: [alpha], mcpServers: [], origin: 'inherited' }))
   const lifecycle = createLifecycleSnapshots({ root: rootOf(dir), platform: 'darwin' })
   const provider = mount(dir, { inventoryCandidates: [candidateOf(alpha), candidateOf(builtinA)], lifecycle })
   const options = { cwd: '/ws', scope: { session: { id: 'child-1', header: { delegationDepth: 1, parentSession: 'p' } } } }
   expect((await provider.list(options)).complete).toBe(false)
   lifecycle.publish('p', { revision: 1, skills: [alpha, builtinA] })
-  lifecycle.agentCreated({ agent: options.scope })
+  await admit(lifecycle, options.scope, { allowSkills: [alpha] })
   const list = await provider.list(options)
   const enabled = list.candidates.filter(item => item.invocation.modelInvocable).map(item => item.name)
   expect(enabled).toEqual(['alpha'])

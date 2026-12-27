@@ -57,12 +57,16 @@ export function replayAdmission({ ctx, lanes, checkOwner, valid, retired, readTa
     const session = parent.session, cwd = session.header.cwd
     const live = ctx.get('agents').get(childId)
     let created, used = false, previous, run, slice
+    const role = JSON.stringify(receipt)
+    let reserved = false, delivering = false
     const active = () => {
       signal?.throwIfAborted()
       if (performance.now() >= until) throw new Error('Child contact expired')
       validate()
-      if (!created) previous?.check()
+      if (!reserved) previous?.check()
+      if (JSON.stringify(receipt) !== role) throw new Error('Child role changed')
       const child = ctx.get('agents').get(childId)
+      if (delivering && !live && child && !created) created = child
       run?.check(child)
       if (parent.session !== session || session.header.cwd !== cwd || child !== (created ?? live) ||
           child && (retired.has(child) || child.session.header.parentSession !== parent.id)) throw new Error('resume owner changed')
@@ -89,17 +93,36 @@ export function replayAdmission({ ctx, lanes, checkOwner, valid, retired, readTa
         const now = await owner.previousInheritance(childId, { signal, until })
         if (previous.revision !== now.revision || previous.digest !== now.digest) throw new Error('Previous inheritance changed')
       })
+      // No yield between the last old-owner check and reservation. The new
+      // attempt compares the old digest again BEFORE CAS and at consumption.
+      check()
+      reserved = !live || purpose === 'resume'
+      const attempt = reserved ? await owner.prepareInherited(childId,
+        { previousChildId: childId, expectedPrevious: previous, signal, until }, check) : undefined
+      check()
+      const confirmed = candidate => check() && candidate === attempt.candidate && candidate.sessionId === childId &&
+        candidate.revision === previous.revision + 1 && Boolean(candidate.digest) &&
+        candidate.parent.sessionId === parent.id && candidate.parent.revision === owner.snapshot.revision &&
+        candidate.previous?.sessionId === childId && candidate.previous.revision === previous.revision &&
+        candidate.previous.digest === previous.digest
       return { check, async deliver(send) {
         if (used) throw new Error('Spent child contact')
         used = true
         check()
         const window = { attempt: live ? undefined : { receipt, spec, check, slice, accept(agent) {
-          if (!window.attempt || created || agent.id !== childId || agent.session.header.cwd !== cwd) throw new Error('stale resume attempt')
+          if (!window.attempt || created && created !== agent || agent.id !== childId || agent.session.header.cwd !== cwd) throw new Error('stale resume attempt')
           window.attempt = undefined
           created = agent
           check()
         } } }
-        try { return await resuming.run(window, send) } finally { window.attempt = undefined }
+        const start = () => {
+          delivering = true
+          return resuming.run(window, send)
+        }
+        try {
+          if (!attempt) return await start()
+          return await attempt.activate(attempt.candidate, confirmed, start)
+        } finally { window.attempt = undefined }
       } }
     } catch (cause) { throw new ChildResumeError(childId, cause) }
   }

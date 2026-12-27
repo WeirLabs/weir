@@ -84,7 +84,7 @@ test('revision-0 and inherited/cold snapshots carry only current identity incarn
   expect(initial.selection.mcpIncarnations).toEqual({ docs: 'inc-a' })
   const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin' })
   lifecycle.publish('parent', { revision: 0, skills: [], mcpServers: initial.selection.mcpServers, mcpIncarnations: initial.selection.mcpIncarnations, captured: null })
-  lifecycle.captureInherited('child', 'parent')
+  await lifecycle.prepareInherited('child', lifecycle.peek('parent'), {}, () => true)
   const cold = createLifecycleSnapshots({ root, platform: 'darwin' })
   const snapshot = await cold.prepare('child')
   expect(snapshot.mcpServers).toEqual(['docs'])

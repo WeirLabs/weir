@@ -17,6 +17,7 @@ import { attachWorktreeModeGuard } from '../src/delegate/worktree-mode.js'
 import { DEFAULT_ROBASH, checkBashCommand } from '../src/delegate/robash-guard.js'
 import { DEFAULT_ROBASH_PWSH } from '../src/delegate/robash-guard-pwsh.js'
 import { captureAuthority, createHandlerRecorder, createSpawnHarness, receiptFixture } from './helpers/spawn-harness.js'
+import { parentSelection } from './helpers/child-admission.js'
 import { createChildComposition } from '../src/delegate/child-composition.js'
 
 const LANE = '/r/.weir/worktrees/a-001'
@@ -519,9 +520,11 @@ describe('delegate lane binding', () => {
     const recorder = createHandlerRecorder()
     // A REAL child-composition shim: the implicit-supervision assertions read
     // the persona section and tool restriction the child actually received.
+    const fixture = receiptFixture(), selection = parentSelection(fixture.profile), registry = new Map()
+    recorder.on('agent/created', payload => selection.lifecycle.agentCreated(payload))
     const composition = createChildComposition({
-      ...receiptFixture(),
-      ctx: { on: recorder.on },
+      ...fixture,
+      ctx: { on: recorder.on, get: key => ({ agents: registry, profileContext: fixture.profile, agentPresets: selection.agentPresets })[key] },
       audit: () => {},
       logger: { warn: () => {} },
     })
@@ -530,7 +533,7 @@ describe('delegate lane binding', () => {
       const applied = { sections: [], restrictions: [], guards: [] }
       const agent = {
         id,
-        session: { header: { delegationDepth: 1, parentSession: 'p' } },
+        session: { id, header: { delegationDepth: 1, parentSession: 'p' } },
         ctx: {
           systemPrompt: { section: (section) => { applied.sections.push(section); return () => {} }, getSectionOrder: () => 0 },
           tools: {
@@ -541,6 +544,7 @@ describe('delegate lane binding', () => {
         },
       }
       children.set(id, { agent, applied })
+      registry.set(id, agent)
       recorder.handlers['agent/created']?.({ agent, source: 'startup' })
       return { agent, applied }
     }
@@ -548,7 +552,11 @@ describe('delegate lane binding', () => {
     // resume/terminate lookups, and group-name reuse through it.
     const coordinator = createGroupCoordinator({ sendTo: async () => {}, interruptChild: () => {}, schedule: () => {} })
     const tool = createDelegateTool({
-      captureAuthority,
+      captureAuthority(parent) {
+        registry.set(parent.id, parent)
+        selection.register(parent)
+        return captureAuthority(parent)
+      },
       resolveTarget: async () => target,
       loadSkill: async () => '',
       subagents: {
@@ -630,7 +638,7 @@ describe('delegate lane binding', () => {
     await writer.tool.execute({ category: 'quick', prompt: 'TASK: x' }, exec).then(() => expect(1).toBe(0), (error) => expect(error.message).toContain('WORKTREE_REQUIRED'))
     expect(writer.spawned).toHaveLength(0)
     const reader = delegateWith({ lanes, target: { persona: 'p', label: 'finder', readOnly: true, robash: { enabled: false }, toolFilter: { allow: ['read'] } } })
-    await reader.tool.execute({ agent: 'finder', prompt: 'TASK: find' }, exec)
+    await reader.tool.execute({ agent: 'finder', prompt: 'TASK: find' }, { ...exec, agent: { ...exec.agent } })
     expect(reader.spawned).toHaveLength(1)
   })
 

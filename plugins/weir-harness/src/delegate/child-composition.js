@@ -15,6 +15,8 @@
 // mirrors a `delegate/spawn` fact to the workspace audit. Authorization and
 // composition replay use the host-owned receipt, not that editable mirror.
 import { replayAdmission } from './child-admission-replay.js'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { delegationSelectionFor } from '../capabilities/lifecycle-admission.js'
 import { AUDIT_TYPES, AUDIT_SUBTYPES } from '../shared/audit.js'
 import { childToolFilter } from '../shared/child-scope.js'
 import { invalidReference } from './timeline.js'
@@ -94,8 +96,11 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
  * @param {Function} [deps.authorizeReplay]
  */
 export function createChildComposition({ ctx, audit, restrictableNames, onSpawn, readTasteSlice, robash, lanes, replayIO, checkOwner, presetOf, notifyRefusal, authorizeReplay, agents = CURATED_AGENTS, categories = DEFAULT_CATEGORIES, shellName = readOnlyShellName(process.platform), policy = { agents, categories, shellName } }) {
-  /** @type {Map<string, SpawnComposition & { parent: any, session: any, check: Function, role: string, applied: boolean, error?: Error }>} */
+  /** @type {Map<string, SpawnComposition & { parent: any, session: any, check: Function, publish: Function, role: string, applied: boolean, error?: Error }>} */
   const pending = new Map()
+  const launching = new AsyncLocalStorage()
+  // Only successfully admitted, returned handles can be an escalation source.
+  const launches = new WeakMap()
   // A registered agent may still be in an earlier creation listener. Bind
   // later live contacts to the restrictions actually installed on this object.
   const applied = new WeakMap()
@@ -105,16 +110,26 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
 
   /**
    * Only a confirmed private record can enter the synchronous creation window.
-   * @param {SpawnComposition & { parent: any, signal?: AbortSignal, check: Function, previousChildId?: string }} composition
+   * @param {SpawnComposition & { parent: any, signal?: AbortSignal, until?: number, check: Function, previousChildId?: string, previousRun?: object }} composition
    */
   async function beginSpawn(composition) {
     const { parent, signal, childId } = composition
     const session = parent.session, cwd = session.header.cwd, parentId = session.id
+    const until = composition.until ?? performance.now() + 5000
+    const owner = delegationSelectionFor(ctx, parent)
+    const previous = composition.previousChildId
+    const prior = launches.get(composition.previousRun)
     const check = () => {
       signal?.throwIfAborted()
       composition.check()
       checkOwner(parent)
-      if (disposed || retired.has(parent) || parent.session !== session || session.id !== parentId || session.header.cwd !== cwd) {
+      if (previous && (!prior || prior.parent !== parent || prior.session !== session || prior.cwd !== cwd ||
+          prior.lifecycle !== owner.lifecycle || prior.provider !== owner.provider || prior.candidate.sessionId !== previous ||
+          !validReceipt(prior.receipt, previous, parentId, policy) || prior.role !== JSON.stringify(prior.receipt) ||
+          receipt.target?.kind !== 'category' || receipt.target.name !== 'deep-plus' || receipt.readOnly || receipt.lane !== 'one-shot')) {
+        throw new Error('delegate: invalid escalation source')
+      }
+      if (performance.now() >= until || disposed || retired.has(parent) || parent.session !== session || session.id !== parentId || session.header.cwd !== cwd) {
         throw new Error('delegate: receipt owner unavailable')
       }
       if (!validReceipt(receipt, childId, parentId, policy)) throw new Error('delegate: invalid child receipt')
@@ -156,17 +171,19 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
       persona: composition.persona, toolFilter: entry.toolFilter,
     }
     check()
-    const options = { signal, isCurrent: check }
-    const previous = composition.previousChildId
+    const options = { signal, isCurrent: check, get timeoutMs() { return Math.max(1, Math.floor(until - performance.now())) } }
     if (previous) {
       const source = await replayIO.read(previous, cwd, options)
       check()
       const old = source.value
-      if (source.ok !== true || !validReceipt(old, previous, parentId, policy) || old.lane !== 'one-shot' || old.readOnly ||
+      if (source.ok !== true || JSON.stringify(old) !== prior.role || !validReceipt(old, previous, parentId, policy) || old.lane !== 'one-shot' || old.readOnly ||
           old.target.kind !== 'category' || old.target.name !== 'deep' ||
           JSON.stringify(old.timeline) !== JSON.stringify(receipt.timeline) ||
           JSON.stringify(old.worktree) !== JSON.stringify(receipt.worktree)) throw new Error('delegate: invalid escalation receipt')
     }
+    const attempt = await owner.prepareInherited(childId, { signal, until,
+      ...(previous ? { previousChildId: previous, expectedPrevious: prior.candidate } : {}) }, check)
+    check()
     const saved = await replayIO.save(childId, cwd, receipt, options)
     check()
     if (saved.ok !== true || !validReceipt(saved.value, childId, parentId, policy) ||
@@ -175,19 +192,27 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
     }
     entry.toolFilter = saved.value.toolFilter
     entry.role = JSON.stringify(saved.value)
-    pending.set(childId, entry)
-    audit(entry.session, SPAWN_FACT_TYPE, fact)
-    // Live consumers (the supervision catalog cross-check) see the same fact
-    // without re-reading the file.
-    try {
-      onSpawn?.({ session: entry.session, childId: entry.childId, lane: entry.lane })
-    } catch {
-      // a live sink failure must never break the spawn
+    const confirmed = candidate => check() && pending.get(childId) === entry && candidate === attempt.candidate &&
+      candidate.sessionId === childId && candidate.parent.sessionId === parentId && candidate.parent.revision === owner.snapshot.revision &&
+      candidate.revision === 1 && Boolean(candidate.digest) && candidate.previous?.sessionId === previous &&
+      (!previous || candidate.previous.revision === prior.candidate.revision && candidate.previous.digest === prior.candidate.digest) &&
+      JSON.stringify(receipt) === entry.role && JSON.stringify(saved.value) === entry.role
+    entry.publish = () => {
+      audit(entry.session, SPAWN_FACT_TYPE, fact)
+      try { onSpawn?.({ session: entry.session, childId, lane: entry.lane }) } catch { /* observational */ }
     }
+    pending.set(childId, entry)
     return {
-      check() {
-        check()
-        if (pending.get(childId) !== entry) throw new Error('delegate: stale child reservation')
+      async activate(start) {
+        const window = { entry }
+        try {
+          const handle = await attempt.activate(attempt.candidate, confirmed, () => launching.run(window, start))
+          if (handle && entry.applied && handle.id === childId && receipt.target?.name === 'deep') {
+            launches.set(handle, { parent, session, cwd, lifecycle: owner.lifecycle, provider: owner.provider,
+              receipt: saved.value, role: entry.role, candidate: attempt.candidate })
+          }
+          return handle
+        } finally { window.entry = undefined }
       },
       outcome: () => (entry.applied
         ? { ok: true }
@@ -332,7 +357,9 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
     const childId = agent.id
     const entry = pending.get(childId)
     if (entry) {
-      pending.delete(childId)
+      const window = launching.getStore()
+      if (window?.entry !== entry) throw new Error('delegate: stale child reservation')
+      window.entry = undefined
       try {
         entry.check()
         if (header.parentSession !== entry.session.id || header.delegationDepth !== 1 || payload.source === 'resume' || payload.source === 'compact') {
@@ -345,6 +372,7 @@ export function createChildComposition({ ctx, audit, restrictableNames, onSpawn,
         entry.check()
         entry.applied = true
         applied.set(agent, { parent: entry.parent, session: agent.session, role: entry.role })
+        entry.publish()
       } catch (error) {
         entry.error = compositionError(childId, error)
         throw entry.error
