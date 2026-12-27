@@ -9,7 +9,7 @@
 import { isAbsolute, join, resolve as resolvePath } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { WORKTREE_CODES, WorktreeError } from './errors.js'
-import { DISPATCHABLE, LANDABLE_FROM, isActive, nextFor } from './state.js'
+import { DISPATCHABLE, LANDABLE_FROM, isActive, nextFor, transition } from './state.js'
 import { createWatch, normalizeWatchStates, upsertWatch, watchTimeoutMinutesOf } from './watches.js'
 import { branchFor, laneIdFor, normalizeScope, parseRepoConfig, scopesOverlap, setupManagerFor, suggestChecks } from './rules.js'
 import { bareSetupCommand, setupMissingReason } from './pkgmgr.js'
@@ -85,6 +85,7 @@ export function createLaneWorkflows(core) {
     await refresh(repo)
     await ensureExclude(repo.commonDir, repo.root)
     const at = now()
+    const noCommand = { type: 'setup-ok', patch: { setup: { status: settingsNow.autoSetup ? 'none' : 'disabled' } } }
     const lane = await repo.ledger.update(async (/** @type {any} */ ledger) => {
       const active = ledger.lanes.filter(isActive)
       if (active.length >= settingsNow.maxActive) {
@@ -127,7 +128,10 @@ export function createLaneWorkflows(core) {
       // concurrent refresh must not mark a just-admitted scope as missing.
       if (await git.branchExists(repo.mainRoot, record.branch)) throw new WorktreeError(WORKTREE_CODES.BRANCH_EXISTS, `branch ${record.branch} already exists`)
       const next = { ...ledger, seq, lanes: [...ledger.lanes, record] }
-      compactLedger(next) // check the locked reservation before creating any Git state
+      // The no-command transition adds a history entry. Check that larger
+      // shape under the same lock, but publish only the pending reservation.
+      const ready = transition(record, noCommand)
+      compactLedger({ ...next, lanes: [...ledger.lanes, ready] })
       await git.worktreeAdd(repo.mainRoot, record.path, record.branch, baseCommit)
       return { ledger: next, result: record }
     })
@@ -161,7 +165,7 @@ export function createLaneWorkflows(core) {
       return result(failed, `lane opened at ${failed.path}, but setup could not start: ${configError}`)
     }
     if (!command) {
-      const ready = await apply(repo, lane.id, { type: 'setup-ok', patch: { setup: { status: settingsNow.autoSetup ? 'none' : 'disabled' } } })
+      const ready = await apply(repo, lane.id, noCommand)
       return result(ready, `lane opened at ${ready.path} on ${ready.branch} (base ${base})`)
     }
     const preparing = await patchLane(repo, lane.id, () => ({ setup: { status: 'running', display: display ?? command, provenance } }))

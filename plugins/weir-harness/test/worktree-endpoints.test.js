@@ -129,9 +129,9 @@ it('reads a single large v1 lane without conflict or rewriting the file', async 
   } finally { panel.close() }
 })
 
-function writer(panel) {
+function writer(panel, autoSetup = false, run = nodeGitRun) {
   const session = { id: 's1', header: { cwd: panel.repo } }
-  const service = createLaneService({ git: createGit(nodeGitRun), settings: () => ({ enabled: true, root: '.weir/worktrees', maxActive: 4 }),
+  const service = createLaneService({ git: createGit(run), settings: () => ({ enabled: true, root: '.weir/worktrees', maxActive: 4, autoSetup }),
     audit() {}, notify() {}, modeOf: () => false })
   return { open: () => service.open(session, { title: 'growth' }), close: service.close }
 }
@@ -190,6 +190,36 @@ it('rejects foreseeable ledger growth before creating a branch or worktree', asy
   } finally { service.close(); panel.close() }
 })
 
+for (const autoSetup of [false, true]) {
+  it(`reserves capacity for ready before worktree add (autoSetup=${autoSetup}, no command)`, async () => {
+    const panel = historyPanel(539)
+    let adds = 0
+    const service = writer(panel, autoSetup, (argv, options) => {
+      if (argv.includes('worktree') && argv.includes('add')) adds++
+      return nodeGitRun(argv, options)
+    })
+    try {
+      const { repo, file, ledger } = panel
+      function seed(margin) {
+        ledger.extension = ''
+        ledger.extension = 'x'.repeat(1920 * 1024 - margin - Buffer.byteLength(JSON.stringify(ledger)))
+        const bytes = JSON.stringify(ledger)
+        writeFileSync(file, bytes)
+        return bytes
+      }
+      const original = seed(550)
+      await assert.rejects(service.open(), { code: 'LEDGER_TOO_LARGE' })
+      assert.equal(adds, 0)
+      assert.deepEqual(readdirSync(join(file, '..')), ['lanes.json'])
+      assert.equal(sh(repo, 'for-each-ref', 'refs/heads/weir/'), '')
+      assert.ok(readFileSync(file, 'utf8') === original)
+      seed(8192)
+      assert.equal((await service.open()).state, 'ready')
+      assert.equal(adds, 1)
+      assert.equal(JSON.parse(readFileSync(file, 'utf8')).lanes.at(-1).state, 'ready')
+    } finally { service.close(); panel.close() }
+  })
+}
 it('keeps retained branches, abandoned worktrees, actions, unmanaged paths and diff in large views', async () => {
   const panel = historyPanel(539)
   try {
