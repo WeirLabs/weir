@@ -18,6 +18,7 @@ import { createLaneService } from '../src/worktree/lanes.js'
 import { createDelegateTool } from '../src/delegate/tool.js'
 import { createGroupCoordinator } from '../src/delegate/group-coordinator.js'
 import { makeRepo, nodeGitRun } from './helpers/worktree-fixtures.js'
+import { createSpawnHarness } from './helpers/spawn-harness.js'
 
 function harness(pid = process.pid) {
   const fixture = makeRepo()
@@ -54,9 +55,10 @@ function harness(pid = process.pid) {
     const reserved = ledger.lanes.find((lane) => typeof lane.boundChild === 'string' && lane.boundChild.startsWith('pending:'))
     if (reserved) await service.childSettled(reserved.boundChild, session)
   }
-  const agent = { ctx: { tools: { guard: () => () => {} } } }
+  const h = createSpawnHarness()
   const coordinator = createGroupCoordinator({ sendTo: async () => {}, interruptChild: () => {}, schedule: () => {} })
   const tool = createDelegateTool({
+    ...h.deps,
     resolveTarget: async () => ({ persona: 'p', label: 'quick', readOnly: false }),
     loadSkill: async () => '',
     subagents: {
@@ -64,27 +66,27 @@ function harness(pid = process.pid) {
       // 'parent' the continuable/supervised lanes. The flat spec is the host
       // contract (0.2.2-rc.2+); the nested envelope is a legacy mirror.
       async startActivation(spec) {
+        await h.subagents.startActivation(spec)
         if (spec.delivery === 'caller') {
           spawned.push(spec)
           if (state.reclaimOnSpawn) await reclaimReservation()
-          const id = `child-${spawned.length}`
+          const id = spec.childId
           return {
             childId: id,
-            agent,
+            agent: h.agents.get(id),
             result: Promise.resolve({ output: [{ type: 'text', text: 'done' }], stopReason: 'completed' }),
             dispose: async () => { disposed.push(id) },
           }
         }
         continued.push(spec)
         if (state.reclaimOnSpawn) await reclaimReservation()
-        return { childId: `child-c${continued.length}`, messageId: `msg-c${continued.length}` }
+        return { childId: spec.childId, messageId: `msg-c${continued.length}` }
       },
       interrupt() {},
     },
     jobs: undefined,
     robash: () => ({ enabled: false, lists: {} }),
     coordinatorFor: async () => coordinator,
-    agents: { get: () => agent },
     lanes: () => lanes,
   })
   const exec = { agent: { id: 'main-1', session }, signal: new AbortController().signal }
@@ -126,15 +128,15 @@ describe('delegate lane-commit refusal', () => {
       expect(error?.code).toBe('LANE_RESERVATION_LOST')
       // The existing group rollback terminated the spawned member and freed
       // the group name: a retry binds and commits cleanly.
-      expect(h.coordinator.memberOf('child-c1')?.status).toBe('terminated')
+      expect(h.coordinator.memberOf('child-1')?.status).toBe('terminated')
       h.state.reclaimOnSpawn = false
       const retry = await h.tool.execute(
         { group: 'crew', worktree: lane, tasks: [{ category: 'quick', prompt: 'TASK: b', name: 'beta' }] },
         h.exec,
       )
       expect(retry.supervised).toBe(true)
-      expect(retry.members).toEqual([{ id: 'child-c2', name: 'quick' }])
-      expect((await h.laneOf(lane)).boundChild).toBe('child-c2')
+      expect(retry.members).toEqual([{ id: 'child-2', name: 'quick' }])
+      expect((await h.laneOf(lane)).boundChild).toBe('child-2')
     } finally {
       h.cleanup()
     }

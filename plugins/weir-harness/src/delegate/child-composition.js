@@ -65,6 +65,7 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
  * @property {boolean} [readOnly]
  * @property {{ kind: 'agent' | 'category', name: string }} [target] - stable profile target, not a display label
  * @property {Parameters<typeof attachReadOnlyBashGuard>[1]} [shellGuard] - launch ceiling; only the platform lists go to the private receipt
+ * @property {import('../worktree/guard.js').LaneGuardSpec} [laneGuard] - live guard only; never serialized
  * @property {{ laneId: string, readOnly: boolean, lanePath: string, scope: string[] | null }} [worktree]
  */
 
@@ -113,6 +114,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       persona: withTasteSlice(composition.persona ?? '', composition.tasteSlice),
       toolFilter: composition.toolFilter,
       shellGuard: composition.shellGuard,
+      laneGuard: composition.laneGuard,
       authorizeStart: composition.authorizeStart,
       applied: false,
       error: undefined,
@@ -332,6 +334,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
       pending.delete(childId)
       try {
         if (entry.shellGuard) attachShell(agent, { ...entry.shellGuard, current: robash ?? entry.shellGuard.current })
+        if (entry.laneGuard) attachLaneGuard(agent, entry.laneGuard)
         apply(agent, entry)
         entry.authorizeStart?.(agent)
         entry.applied = true

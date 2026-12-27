@@ -147,6 +147,22 @@ describe('spawn-adapter composition shim', () => {
     expect(rendered.session).toBe(assignment.parent.session)
   })
 
+  it('denies a missing workdir during creation, before the host accepts the initial input', async () => {
+    const h = createSpawnHarness()
+    const created = h.handlers['agent/created']
+    const laneGuard = { laneId: 'writing', lanePath: '/repo/lane', scope: null, readOnly: false }
+    const observations = []
+    h.handlers['agent/created'] = event => {
+      expect(created(event)).toBeUndefined()
+      observations.push(...h.children[0].applied.guards.map(guard => guard({
+        agent: event.agent, name: 'bash', arguments: { command: 'ls' },
+      })))
+    }
+    await spawnGuardedChild(assignmentOf(baseTarget(), { laneGuard }), oneShotLane(), h.deps)
+    expect(observations).toHaveLength(1)
+    expect(observations[0]).toContain('workdir')
+    expect(h.children[0].applied.guards).toHaveLength(1)
+  })
   it('persists only the guard metadata required for cold composition', async () => {
     const h = createSpawnHarness()
     let composition
