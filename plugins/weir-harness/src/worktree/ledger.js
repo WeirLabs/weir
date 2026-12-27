@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { WorktreeError } from './errors.js'
 import { checkCurrent, current, io, operation } from './io.js'
-import { LEDGER_FILE, validateLedger } from './ledger-schema.js'
+import { LEDGER_FILE, compactLedger, validateLedger } from './ledger-schema.js'
 export * from './ledger-schema.js'
 
 // The Host owns the transaction (including Git awaits), never the helper
@@ -33,7 +33,9 @@ export function createLedger(directory, options = {}) {
     cache.revision++
     cache.value = value ? structuredClone(value) : null
   }
-  async function read({ verify = false } = {}) {
+  async function read({ verify = false, status = false } = {}) {
+    // Status has a smaller budget and must never publish or evict a board snapshot.
+    if (status) return (await io('read', directory, { verify: true, status })).value
     const revision = cache.revision
     try {
       const { value } = await io('read', directory, { verify })
@@ -57,6 +59,7 @@ export function createLedger(directory, options = {}) {
       if (outcome.ledger) {
         if (validateLedger(outcome.ledger)) throw new Error('Invalid lane ledger')
         const next = structuredClone(outcome.ledger)
+        compactLedger(next) // reject before framing even when the mutation exceeds MAX_FRAME
         // After a confirmed external effect only its bookkeeping survives
         // cancellation. The helper still verifies lock and ledger version.
         await io('publish', directory, { value: next, version, lock }, { authorize: outcome.authorize, cleanup: outcome.receipt === true })
@@ -66,7 +69,7 @@ export function createLedger(directory, options = {}) {
       return outcome.result
     } catch (error) {
       uncertain ||= error.code === 'PUBLICATION_UNKNOWN' || error.data?.unknown === true
-      if (uncertain || ['LOCK_FAILED', 'LEDGER_CORRUPT', 'CONFLICT'].includes(error.code)) publish(null)
+      if (uncertain || ['LOCK_FAILED', 'LEDGER_CORRUPT', 'LEDGER_TOO_LARGE', 'CONFLICT'].includes(error.code)) publish(null)
       throw error
     } finally {
       // Never release into a potentially still-running publication. The

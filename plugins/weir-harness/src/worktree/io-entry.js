@@ -35,7 +35,7 @@ frames(process.stdin, request => {
     }
     process.stdout.write(encode({ id, ok: true, value }))
   } catch (error) {
-    const code = ['LOCK_FAILED', 'LOCK_TIMEOUT', 'LEDGER_CORRUPT', 'CONFLICT', 'PUBLICATION_UNKNOWN'].includes(error.code) ? error.code : 'IO_FAILED'
+    const code = ['LOCK_FAILED', 'LOCK_TIMEOUT', 'LEDGER_CORRUPT', 'LEDGER_TOO_LARGE', 'CONFLICT', 'PUBLICATION_UNKNOWN'].includes(error.code) ? error.code : 'IO_FAILED'
     process.stdout.write(encode({ id, ok: false, code }))
   }
 }, stop)

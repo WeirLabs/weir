@@ -9,7 +9,7 @@
 import { isAbsolute, join, resolve as resolvePath } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { WORKTREE_CODES, WorktreeError } from './errors.js'
-import { DISPATCHABLE, LANDABLE_FROM, isActive, nextFor } from './state.js'
+import { DISPATCHABLE, LANDABLE_FROM, isActive, nextFor, transition } from './state.js'
 import { createWatch, normalizeWatchStates, upsertWatch, watchTimeoutMinutesOf } from './watches.js'
 import { branchFor, laneIdFor, normalizeScope, parseRepoConfig, scopesOverlap, setupManagerFor, suggestChecks } from './rules.js'
 import { bareSetupCommand, setupMissingReason } from './pkgmgr.js'
@@ -17,6 +17,7 @@ import { ensureExclude } from './exclude.js'
 import { renderChildContract, renderWatchHit } from './prompts.js'
 import { cardCopy, cardLocale, hasDirtyContent } from './cards.js'
 import { io, operation, current as isCurrent, checkCurrent } from './io.js'
+import { compactLedger } from './ledger-schema.js'
 import { CONFIG_FILE, approvalKey, pathKey, exists, saveLog } from './lane-core.js'
 
 const SETUP_TIMEOUT_MS = 600_000
@@ -84,6 +85,7 @@ export function createLaneWorkflows(core) {
     await refresh(repo)
     await ensureExclude(repo.commonDir, repo.root)
     const at = now()
+    const noCommand = { type: 'setup-ok', patch: { setup: { status: settingsNow.autoSetup ? 'none' : 'disabled' } } }
     const lane = await repo.ledger.update(async (/** @type {any} */ ledger) => {
       const active = ledger.lanes.filter(isActive)
       if (active.length >= settingsNow.maxActive) {
@@ -125,8 +127,13 @@ export function createLaneWorkflows(core) {
       // Publish the worktree before the reservation can be observed. A
       // concurrent refresh must not mark a just-admitted scope as missing.
       if (await git.branchExists(repo.mainRoot, record.branch)) throw new WorktreeError(WORKTREE_CODES.BRANCH_EXISTS, `branch ${record.branch} already exists`)
+      const next = { ...ledger, seq, lanes: [...ledger.lanes, record] }
+      // The no-command transition adds a history entry. Check that larger
+      // shape under the same lock, but publish only the pending reservation.
+      const ready = transition(record, noCommand)
+      compactLedger({ ...next, lanes: [...ledger.lanes, ready] })
       await git.worktreeAdd(repo.mainRoot, record.path, record.branch, baseCommit)
-      return { ledger: { ...ledger, seq, lanes: [...ledger.lanes, record] }, result: record }
+      return { ledger: next, result: record }
     })
     deps.audit('open', { lane: lane.id, title: lane.title, branch: lane.branch, base: lane.base, scope }, repo.mainRoot, lane.ownerSession)
     let command = null
@@ -158,7 +165,7 @@ export function createLaneWorkflows(core) {
       return result(failed, `lane opened at ${failed.path}, but setup could not start: ${configError}`)
     }
     if (!command) {
-      const ready = await apply(repo, lane.id, { type: 'setup-ok', patch: { setup: { status: settingsNow.autoSetup ? 'none' : 'disabled' } } })
+      const ready = await apply(repo, lane.id, noCommand)
       return result(ready, `lane opened at ${ready.path} on ${ready.branch} (base ${base})`)
     }
     const preparing = await patchLane(repo, lane.id, () => ({ setup: { status: 'running', display: display ?? command, provenance } }))

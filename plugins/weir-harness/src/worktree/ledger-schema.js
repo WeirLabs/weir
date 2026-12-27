@@ -1,8 +1,16 @@
+import { WorktreeError } from './errors.js'
 import { STATES } from './state.js'
 
 export const LEDGER_FILE = 'lanes.json'
 export const LOCK_FILE = '.lock'
 export const SCHEMA_VERSION = 1
+
+// Leave room in both directions for the envelope, directory and lock proof.
+export function compactLedger(value) {
+  const json = JSON.stringify(value)
+  if (Buffer.byteLength(json) > 1920 * 1024) throw new WorktreeError('LEDGER_TOO_LARGE', 'Compact ledger exceeds 1920 KiB; preserve the original, do not rebuild')
+  return json
+}
 /** @returns {{ schemaVersion: number, seq: number, lanes: any[], watches: any[] }} */
 export function emptyLedger() {
   return { schemaVersion: SCHEMA_VERSION, seq: 0, lanes: [], watches: [] }
