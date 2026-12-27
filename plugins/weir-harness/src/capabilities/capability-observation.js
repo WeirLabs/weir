@@ -2,10 +2,18 @@
 // Never admit another subscriber once payload sampling has begun.
 const active = new Set()
 
+// Invalidation is only a scheduling hint. It never authorizes reuse of a
+// sampled payload. Keep it on live rounds, not in a growing Profile cache.
+export function invalidatePathObservations(profile) {
+  for (const task of active) {
+    if (task.finalProfile?.home === profile.home && task.finalProfile?.name === profile.name) task.invalidated = true
+  }
+}
+
 export function observationRounds(dependencies, unavailable, capture) {
   const pending = new Map()
-  // One stalled sample still leaves a lane for a fresh read. Further calls
-  // share one unsampled round until either physical operation finishes.
+  // A stalled first observation leaves room for one independent refresh.
+  // Once sampling starts, keep later callers together behind that sample.
   function dispatch(key) {
     const next = pending.get(key)
     if (!next || next.started) return
@@ -13,6 +21,7 @@ export function observationRounds(dependencies, unavailable, capture) {
     // One recovery attempt after both original waits expired. Early
     // cancellation alone cannot open it; all stragglers still count in active.
     if (running.length >= 3 || (running.length === 2 && running.some(item => item.deadline > next.admitted))) return
+    if (running.some(item => item.sampled && !item.invalidated && item.deadline > performance.now())) return
     if (!running.length) pending.delete(key)
     next.start()
   }
@@ -70,6 +79,7 @@ export function observationRounds(dependencies, unavailable, capture) {
       // each caller's admission snapshot before touching the payload.
       const authorize = first => {
         if (pending.get(key) === task) pending.delete(key)
+        task.sampled = true
         for (const listener of subscribers) {
           try { listener.validate(first) } catch (error) {
             subscribers.delete(listener)
@@ -79,7 +89,10 @@ export function observationRounds(dependencies, unavailable, capture) {
         if (!subscribers.size) abort()
         check()
       }
-      const round = { signal: controller.signal, until, check, authorize, wait, suspend, resume, interrupted: undefined }
+      // While the file itself is in flight there is no spare I/O lane.
+      // A published change during the final lease can bypass that wait.
+      const finalizing = profile => { task.finalProfile = profile }
+      const round = { signal: controller.signal, until, check, authorize, finalizing, wait, suspend, resume, interrupted: undefined }
       const cleanup = () => {
         clearTimeout(timer)
         dependencies.signal?.removeEventListener('abort', abort)
@@ -96,6 +109,7 @@ export function observationRounds(dependencies, unavailable, capture) {
           else listener.reject(unavailable())
         }
         subscribers.clear()
+        if (method && task.started) queueMicrotask(() => dispatch(key))
       }, { once: true })
       task = { id, subscribers, controller, scope: pending, key, admission, admitted, deadline, started: false }
       active.add(task)
@@ -116,10 +130,8 @@ export function observationRounds(dependencies, unavailable, capture) {
           if (method) dispatch(key)
         }
       }
-      if (method) {
-        pending.set(key, task)
-        queueMicrotask(() => dispatch(key))
-      } else queueMicrotask(task.start)
+      if (method) pending.set(key, task)
+      else queueMicrotask(task.start)
     }
     const { subscribers, controller } = task
     if (controller.signal.aborted) throw unavailable()
@@ -132,6 +144,10 @@ export function observationRounds(dependencies, unavailable, capture) {
     const listener = Promise.withResolvers()
     listener.validate = admission.validate
     subscribers.add(listener)
+    if (method && !task.started && !task.scheduled) {
+      task.scheduled = true
+      queueMicrotask(() => { task.scheduled = false; dispatch(key) })
+    }
     const cancel = () => {
       if (!subscribers.has(listener)) return
       if (subscribers.size === 1) return controller.abort(unavailable())

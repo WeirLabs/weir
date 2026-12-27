@@ -23,7 +23,7 @@ import { PRESET_SELECTED_EVENT } from './preset-invalidation.js'
 import { createAudit } from '../shared/audit.js'
 import { mcpDiagnostic, sanitizeMcpPayload } from './mcp-diagnostics.js'
 import { createSkillScanPathRegistry, SKILL_SCAN_PATH_UNIT } from './skill-scan-path-registry.js'
-import { observationRounds } from './capability-observation.js'
+import { invalidatePathObservations, observationRounds } from './capability-observation.js'
 
 // The released root-fiber keys cannot be reclaimed. These internal keys stay
 // stable across subsequent revisions; the namespaces below stay on the wire.
@@ -260,6 +260,7 @@ export function createCapabilityReadService(dependencies = {}) {
           })
         } catch { /* diagnostics never break a read */ }
       }
+      if (method === 'skillPaths') round.finalizing(first.profile)
       const second = await observe(sessionId, round)
       if (!sameMutationOwner(first, second) || second.owner.selectionSeq !== selectionSeq) {
         throw new CapabilityReadError('owner-changed', 'capability read: owner or feed changed during read')
@@ -318,6 +319,7 @@ export function invalidateSkillScanPathProviders(profile) {
   if (typeof profile?.home !== 'string' || typeof profile?.name !== 'string') {
     return [new Error('changed Profile identity is unavailable')]
   }
+  invalidatePathObservations(profile)
   for (const feeds of bridgeFeeds.values()) {
     for (const token of feeds) {
       const faces = token.faces ?? token

@@ -115,6 +115,70 @@ for (const change of ['Agent', 'Profile', 'Profile during observation', 'equival
     assert.deepEqual(f.appends, [])
   })
 }
+for (const phase of ['file', 'final', 'cancel', 'peer write']) {
+  test(`48 staggered path calls sample at most one latest refresh: ${phase}`, { skip: storePlatformSkip }, async t => {
+    const f = pathRemoteFixture(t)
+    const feed = f.mount('normal', 'weir', f.profiles.one)
+    f.bind('a', feed)
+    f.bind('peer', feed)
+    assert.equal((await f.mutations.skillPathAdd('peer', { path: f.root, expectedRevision: 0 })).saved, true)
+    const entered = Promise.withResolvers()
+    const gate = Promise.withResolvers()
+    const controller = new AbortController()
+    let samples = 0, observations = 0
+    const fs = instrumentFs(createNodeFs(), async (op, args, step) => {
+      if (op !== 'readText' || step !== 'after' || !args[0].endsWith('scan-paths.json')) return
+      samples++
+      if (phase !== 'final') { entered.resolve(); await gate.promise }
+    })
+    const service = createCapabilityReadService({ ...f.deps,
+      store: profileContext => openCapabilityStore({ profileContext, platform, fs, liveness: createStubLiveness() }),
+      async observeSession(id) {
+        if (++observations % 2 === 0 && phase === 'final') { entered.resolve(); await gate.promise }
+        return f.deps.observeSession(id)
+      },
+    })
+    const reads = [service.skillPaths('a', controller.signal).catch(error => error)]
+    await entered.promise
+    try {
+      if (phase === 'peer write') assert.equal((await f.mutations.skillPathRemove('peer', { path: f.root, expectedRevision: 1 })).revision, 2)
+      for (let i = 1; i < 48; i++) {
+        reads.push(service.skillPaths('a').catch(error => error))
+        await turn()
+      }
+      if (phase === 'cancel') controller.abort()
+    } finally { gate.resolve() }
+    const results = await Promise.all(reads)
+    assert.equal(results.at(-1).revision, phase === 'peer write' ? 2 : 1)
+    assert.ok(results.filter(r => r.status === 'ok').length >= 32)
+    if (phase === 'cancel') assert.equal(results[0].code, 'channel-unavailable')
+    assert.equal(samples, 2)
+    assert.equal(observations, phase === 'cancel' ? 3 : 4)
+  })
+}
+test('a published peer change can be read before a stalled final ownership check returns', { skip: storePlatformSkip }, async t => {
+  const f = pathRemoteFixture(t)
+  const feed = f.mount('normal', 'weir', f.profiles.one)
+  f.bind('a', feed)
+  f.bind('peer', feed)
+  const entered = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  let calls = 0
+  const reader = createCapabilityReadService({ ...f.deps, async observeSession(id) {
+    if (++calls === 2) { entered.resolve(); await gate.promise }
+    return f.deps.observeSession(id)
+  } })
+  const earlier = reader.skillPaths('a').catch(error => error)
+  await entered.promise
+  const guard = setTimeout(gate.resolve, 2000)
+  try {
+    assert.equal((await f.mutations.skillPathAdd('peer', { path: f.root, expectedRevision: 0 })).saved, true)
+    const winner = await Promise.race([reader.skillPaths('a'), gate.promise])
+    assert.equal(winner?.revision, 1)
+    assert.equal(calls, 4)
+  } finally { clearTimeout(guard); gate.resolve(); await earlier }
+  assert.equal((await earlier).revision, 0)
+})
 test('cross-turn path refreshes leave room for conditions and sample queued reads after a peer write', { skip: storePlatformSkip }, async t => {
   const f = pathRemoteFixture(t)
   const feed = f.mount('normal', 'weir', f.profiles.one)
@@ -122,13 +186,15 @@ test('cross-turn path refreshes leave room for conditions and sample queued read
   f.bind('peer', feed)
   const gate = Promise.withResolvers()
   const entered = Promise.withResolvers()
+  const firstLease = Promise.withResolvers()
   const second = Promise.withResolvers()
   const seen = new Set()
   let finals = 0
   const service = createCapabilityReadService({ ...f.deps, async observeSession(id, options) {
+    // Admit the independent refresh before the first payload is sampled.
+    if (!seen.size) { entered.resolve(); await firstLease.promise }
     if (seen.has(options.signal)) {
       finals++
-      entered.resolve()
       if (finals === 2) second.resolve()
       if (finals <= 2) await gate.promise
     }
@@ -142,12 +208,13 @@ test('cross-turn path refreshes leave room for conditions and sample queued read
       if (i === 46) assert.equal((await f.mutations.skillPathAdd('peer', { path: f.root, expectedRevision: 0 })).saved, true)
       reads.push(service.skillPaths('a').catch(error => error))
       await turn()
-      if (!i) await second.promise
+      if (!i) { firstLease.resolve(); await second.promise }
     }
     assert.ok(seen.size <= 2, `started ${seen.size} reads`)
     assert.equal(finals, 2)
     await service.conditions('a')
   } finally {
+    firstLease.resolve()
     gate.resolve()
     await Promise.all(reads)
   }
