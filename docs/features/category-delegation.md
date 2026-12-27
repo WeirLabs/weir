@@ -47,6 +47,7 @@
 - **工具面扣除编排者专属工具**：spawn 的唯一装配点 `spawnGuardedChild` 在 lane 变换（如受监督道的 `send_message` deny）之后，把 `CHILD_DENY_TOOLS`（`delegate`/`subagent`/`subagent_fork`/`workflow`/监督与车道管控工具/`exit_plan_mode`/`ask_user_question`/`present`/`edit_lock_*`）并入待应用的 deny 列表并去重；带 `allow` 白名单的目标（精选只读 agent）原样返回、语义不动。DSH ≥ 0.2.1 起运行时不再接受 spawn 请求级 `toolFilter` 字段，该列表改由创建窗口垫片（`child-composition.js`）在子代 `agent/created` 时机对子代 scope 调 `tools.restrict()` 应用（严格先于子代初始消息投递，无竞态）。`tools.restrict()` 会拒绝子代 scope 中**不可 restrict** 的 deny 名（如 headless 组合没有 `ask_user_question`/`present`/`edit_lock_*`），故 deny 名单与子代 scope 现读的 `restrictableNames` 求交——组合里没有的工具本来就不出现在子代目录里。`tool.js` 的深度守卫（`delegationDepth >= 1` 拒派）保留为纵深防御第二道。
 - 上述原生工具的子代 deny 项仍保留：常规 headless 测试等组合可能从宿主继承这些工具，名单求交继续提供纵深防御；不能因正式预设删行而删除它们。
 - **子代品味切片（`<User_Taste_Slice>`）**：当 `tasteLearningEnabled` 开启时，spawn 期由 `src/taste/injection/slice.js` 按目标类别/代理过滤热品味条目并渲染有界 `<User_Taste_Slice>`（例如 `visual`/`artistry` 取 `ui`/`general`，`finder`/`scholar` 取 `communication`/`workflow` 且收紧条目与字符上限），持久化至 SQLite `child_taste_slices` 表；冷安全审计事件 `weir/delegate/spawn` 仅携带不透明的 `tasteSliceId`，应用重启冷恢复（cold-resume）时按该 ID 回填切片，既保证子代理持续遵守用户品味，又绝不把偏好正文写入 `.weir/audit.jsonl`。详见 [偏好与品味](preferences-and-taste.md)。
+  切片是可选内容。只有私有存储明确确认保存成功，才把原文加入本次角色并登记引用。没有确认时按无切片启动，恢复时也不以当下偏好补填。省略切片不会免除任何权限检查。
 
 ## 配置
 

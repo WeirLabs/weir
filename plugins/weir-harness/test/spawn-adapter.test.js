@@ -147,6 +147,18 @@ describe('spawn-adapter composition shim', () => {
     expect(rendered.session).toBe(assignment.parent.session)
   })
 
+  it('does not inject optional taste text when saving returned no confirmation', async () => {
+    const h = createSpawnHarness()
+    const assignment = assignmentOf(baseTarget(), { tasteTarget: { targetKind: 'category', targetName: 'visual' } })
+    const saved = []
+    const broker = {
+      renderChildSlice: async () => 'PRIVATE TASTE',
+      saveChildSlice: async (childId, text) => { saved.push([childId, text]); return false },
+    }
+    await spawnGuardedChild(assignment, oneShotLane(), { ...h.deps, tasteBroker: () => broker })
+    expect(saved).toEqual([['child-1', 'PRIVATE TASTE']])
+    expect(personaSectionOf(h.children[0]).text).toBe('PERSONA' + WORKER_CONTRACT)
+  })
   it('denies a missing workdir during creation, before the host accepts the initial input', async () => {
     const h = createSpawnHarness()
     const created = h.handlers['agent/created']

@@ -181,8 +181,7 @@ async function prepareTasteSlice({ parent, tasteTarget }, deps, childId, check) 
     const slice = await broker?.renderChildSlice({ session: parent?.session, targetKind, targetName })
     if (!slice) return ''
     check()
-    await broker.saveChildSlice(childId, slice)
-    return slice
+    return await broker.saveChildSlice(childId, slice) === true ? slice : ''
   } catch {
     // A taste store failure must not break delegation or apply an unrecorded slice.
     return ''
