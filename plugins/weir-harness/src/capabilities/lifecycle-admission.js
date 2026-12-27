@@ -95,7 +95,13 @@ export function delegationSelectionFor(ctx, parent) {
     }
     return Object.freeze({ candidate, activate })
   }
-  return { lifecycle, provider, snapshot, prepareInherited }
+  async function previousInheritance(id, options) {
+    const live = ctx.get('agents').get(id), session = live?.session
+    return lifecycle.previousInheritance(id, snapshot, options, () => current() &&
+      ctx.get('agents').get(id) === live && (!live || live.session === session &&
+        lifecycle.owns(live) && lifecycle.active(live) && retained(ctx, live) === manager))
+  }
+  return { lifecycle, provider, snapshot, previousInheritance, prepareInherited }
 }
 
 // Only the current activation can supply the original candidate. Clearing the

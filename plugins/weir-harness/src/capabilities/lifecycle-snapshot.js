@@ -314,6 +314,29 @@ export function createLifecycleSnapshots(options = {}) {
     }))) throw new Error('live inheritance differs from storage')
   }
 
+  // A read-only precondition, not an admission or a reservation. In particular,
+  // a failed lane claim must not advance the inherited revision.
+  async function previousInheritance(id, parent, { signal, until = Infinity }, current) {
+    const deadline = Math.min(performance.now() + 5000, until)
+    const cancelled = signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal
+    const owner = owners.get(id), source = peek(id)
+    const check = () => {
+      if (current() !== true || disposed || cancelled.aborted || !(performance.now() < deadline) ||
+          !isSegment(id) || id === parent.sessionId || parent.state !== 'ready' || peek(parent.sessionId) !== parent ||
+          pending.has(id) || reservations.has(id) && reservations.get(id).deadline > performance.now() ||
+          owners.get(id) !== owner || peek(id) !== source || Boolean(owner) !== Boolean(source) ||
+          source && source.captured?.parentSessionId !== parent.sessionId) throw new Error('unverified previous child')
+      return true
+    }
+    return limited(inheritancePool, deadline, cancelled, async () => {
+      check()
+      const record = await store.read({ kind: 'inherited', sessionId: id })
+      check()
+      verifyPrevious(record, parent.sessionId, source)
+      return Object.freeze({ sessionId: id, revision: record.revision, digest: record.digest, check })
+    })
+  }
+
   /**
    * Storage only, never admission. Pass the exact accepted parent snapshot
    * from this mount. Omit previousChildId for a new reservation (CAS 0);
@@ -495,6 +518,7 @@ export function createLifecycleSnapshots(options = {}) {
       admitted(agent)
     },
     support, publish, markBlocked, peek, captureInherited, prepareInherited, prepare, forget, close,
+    previousInheritance,
     owns: agent => Boolean(agent && !retired.has(agent) && owners.get(agent.session?.id) === agent),
     snapshotFor(id, agent) {
       const owner = owners.get(id)

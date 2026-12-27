@@ -995,8 +995,9 @@ describe('supervision without the retired Edit Lock lifecycle bridge', () => {
     coordinator.hydrate({ children: [{ id: 'c', name: 'c', group: 'g', status: 'blocked' }], groups: [], untracked: [], confidence: 'full' })
     expect((await coordinator.resume('c', 'continue')).status).toBe('running')
 
-    const failing = makeMount({ timeline: await evidence(parent, 'c'), live: [parent], subagents: { sendMessage: async () => { throw new Error('delivery rejected') } } })
-    const strict = await failing.mount.coordinatorFor(parent)
+    const next = fakeParent()
+    const failing = makeMount({ timeline: await evidence(next, 'c'), live: [next], subagents: { sendMessage: async () => { throw new Error('delivery rejected') } } })
+    const strict = await failing.mount.coordinatorFor(next)
     strict.hydrate({ children: [{ id: 'c', name: 'c', group: 'g', status: 'blocked' }], groups: [], untracked: [], confidence: 'full' })
     await expect(() => strict.resume('c', 'continue')).rejects.toThrow(/delivery rejected/)
     expect(strict.snapshot().children[0].status).toBe('blocked')

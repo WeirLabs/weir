@@ -21,12 +21,20 @@ export function parentSelection(profile) {
     }, close() { release(); lifecycle.close() } }
 }
 
+export function seedChild(selection, parent, id, agent) {
+  const child = agent ?? { id, session: { id, header: { delegationDepth: 1, parentSession: parent.id } } }
+  selection.lifecycle.agentCreated({ agent: child })
+  if (!agent) selection.lifecycle.forget(child)
+}
 // Seed the actual private v1 record before constructing a recovered registry.
 export async function resumeEvidence(parent, childId, lanes, laneId) {
-  const { replayIO } = receiptFixture()
+  const { profile, replayIO } = receiptFixture()
   const agents = new Map([[parent.id, parent]])
-  const ctx = { get: key => key === 'agents' ? agents : undefined, on() {} }
+  const selection = parentSelection(profile)
+  const ctx = { get: key => ({ agents, agentPresets: selection.agentPresets, profileContext: profile })[key], on() {} }
   const cwd = parent.session.header.cwd ??= '/repo'
+  selection.register(parent)
+  seedChild(selection, parent, childId)
   const spec = laneId && await lanes.guardSpecOf(parent.session, laneId, { childId, readOnly: false })
   if (laneId) assert.ok(spec)
   const record = { version: 1, parentId: parent.id, childId, lane: 'supervised', label: 'worker', persona: 'Worker',

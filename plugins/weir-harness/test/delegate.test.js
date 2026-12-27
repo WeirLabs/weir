@@ -17,7 +17,7 @@ import { FALLBACK_TABLES } from '../src/delegate/whitelist-defaults.js'
 import { CHILD_DENY_TOOLS, CONTINUABLE_CONTRACT, WORKER_CONTRACT } from '../src/shared/child-scope.js'
 import { createHandlerRecorder, createSpawnHarness } from './helpers/spawn-harness.js'
 import { createChildReplayIO } from '../src/delegate/child-replay-io.js'
-import { parentSelection } from './helpers/child-admission.js'
+import { parentSelection, seedChild } from './helpers/child-admission.js'
 const profile = () => ({ home: mkdtempSync(join(tmpdir(), 'profile-')), name: 'test' })
 const cwdForTest = () => mkdtempSync(join(tmpdir(), 'workspace-'))
 function registerParents(registered, parents, selection) {
@@ -1264,7 +1264,7 @@ describe('supervised groups (mount layer)', () => {
           const applied = { sections: [], restrictions: [] }
           const agent = {
             id: childId,
-            session: { header: { delegationDepth: 1, parentSession: 'parent-session' } },
+            session: { id: childId, header: { delegationDepth: 1, parentSession: spec.parent.id, cwd: spec.parent.session.header.cwd, origin: 'subagent' } },
             ctx: {
               systemPrompt: { section: (section) => { applied.sections.push(section); return () => {} }, getSectionOrder: () => 0 },
               tools: {
@@ -1275,6 +1275,7 @@ describe('supervised groups (mount layer)', () => {
             },
           }
           children.set(childId, { agent, applied })
+          seedChild(selection, spec.parent, childId, agent)
           handlers['agent/created']?.({ agent, source: 'startup' })
           return { childId, messageId: `msg-${childId}`, result: Promise.resolve({ output: [], stopReason: 'completed' }), dispose: async () => {} }
         },
@@ -1305,7 +1306,10 @@ describe('supervised groups (mount layer)', () => {
     }
     apply(ctx, config)
     registerParents(registered, parents, selection)
+    const event = handlers['session/event']
+    handlers['session/event'] = (session, data) => event(children.get(session.id)?.agent.session ?? session, data)
     return {
+      selection,
       ctx,
       handlers,
       continued,
@@ -1665,12 +1669,15 @@ describe('supervised groups (mount layer)', () => {
       line('weir/supervision/seal', { kind: 'seal', group: 'scan', memberIds: ['child-r1'] }),
       line('weir/supervision/settle', { kind: 'settle', childId: 'child-r1', status: 'blocked', report: 'stuck before restart' }),
     ].join(''))
-    const { tools, sent, ctx } = groupHarness()
+    const { tools, sent, ctx, selection } = groupHarness()
     const io = createChildReplayIO(ctx.get('profileContext'))
     const receipt = { version: 1, childId: 'child-r1', parentId: 'parent-1', lane: 'supervised', label: 'alpha', persona: 'worker', target: { kind: 'category', name: 'quick' }, toolFilter: { deny: [] }, readOnly: false, worktree: null }
     assert.equal((await io.save('child-r1', cwd, receipt, { isCurrent: () => true })).ok, true)
     await io.close()
-    const restartExec = () => ({ agent: { id: 'parent-1', session: { id: 'parent-1', header: { delegationDepth: 0, cwd } } }, signal: new AbortController().signal })
+    const parent = { id: 'parent-1', session: { id: 'parent-1', header: { delegationDepth: 0, cwd } } }
+    selection.register(parent)
+    seedChild(selection, parent, receipt.childId)
+    const restartExec = () => ({ agent: parent, signal: new AbortController().signal })
     const outcome = await tools.resume_agent.execute({ agent: 'alpha', context: 'restored' }, restartExec())
     expect(outcome.status).toBe('running')
     expect(sent.at(-1).text).toContain('restored')

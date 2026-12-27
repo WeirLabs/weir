@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { attachLaneGuard } from '../worktree/guard.js'
 import { ChildResumeError } from './child-resume-error.js'
+import { delegationSelectionFor } from '../capabilities/lifecycle-admission.js'
 
 const identity = value => value?.[Symbol.for('cordis.original')] ?? value
 
@@ -47,13 +48,17 @@ export function replayAdmission({ ctx, lanes, checkOwner, valid, retired }) {
     const session = parent.session, cwd = session.header.cwd
     const live = ctx.get('agents').get(childId)
     let created, open = false
+    let previous
     const active = () => {
       validate()
+      if (!created) previous?.check()
       const child = ctx.get('agents').get(childId)
       if (parent.session !== session || session.header.cwd !== cwd || child !== (created ?? live) ||
           child && (retired.has(child) || child.session.header.parentSession !== parent.id)) throw new Error('resume owner changed')
     }
     try {
+      active()
+      previous = await delegationSelectionFor(ctx, parent).previousInheritance(childId, { signal })
       const { check, spec } = await prepare(parent, session, receipt, signal, active)
       return { check, async deliver(send) {
         check()

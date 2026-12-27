@@ -22,6 +22,7 @@ function mount(t) {
   const tools = new Map(), facts = []
   const selection = parentSelection(profileContext)
   selection.register(agent)
+  on('agent/created', ({ agent }) => { agent.session.id = agent.id; selection.lifecycle.agentCreated({ agent }) })
   t.after(selection.close)
   const services = { profileContext, agents: surface.agents, agentPresets: selection.agentPresets,
     weirWorktreeLanes: { modeOf: () => false, writerBindingOf: async () => 'unbound' } }
@@ -78,7 +79,7 @@ test('actual supervised role is private before activation and checked again befo
   assert.equal(receipt.parentId, h.agent.id)
   assert.equal(receipt.target.name, 'quick')
   assert.equal(h.facts.length, 1)
-  const session = { id: receipt.childId, header: { parentSession: h.agent.id } }
+  const session = h.agentsById.get(receipt.childId).session
   h.handlers['session/event'](session, { type: 'turn/end', data: { reason: { kind: 'aborted', reason: { kind: 'user' } } } })
   writeFileSync(join(h.dir, 'delegate-children', `${receipt.childId}.json`), JSON.stringify({ ...receipt, parentId: 'other' }))
   const resume = h.tools.get('resume_agent')
@@ -91,7 +92,7 @@ for (const cut of ['cancel', 'terminate', 'selection', 'parent', 'success']) {
     const h = mount(t)
     h.subagents.listDescendants = async () => []
     const { members: [{ id }] } = await h.execute({ group: 'crew', name: 'worker' })
-    h.handlers['session/event']({ id, header: { parentSession: h.agent.id } }, { type: 'turn/end', data: { reason: { kind: 'aborted', reason: { kind: 'user' } } } })
+    h.handlers['session/event'](h.agentsById.get(id).session, { type: 'turn/end', data: { reason: { kind: 'aborted', reason: { kind: 'user' } } } })
     const waiting = Promise.withResolvers(), gate = Promise.withResolvers()
     h.services.weirWorktreeLanes.writerBindingOf = () => { waiting.resolve(); return gate.promise }
     const deliveries = []
