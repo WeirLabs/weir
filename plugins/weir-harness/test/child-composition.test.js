@@ -183,6 +183,7 @@ describe('child-composition cold resume', () => {
     }
     return { cwd, file, authority, fresh, boot, spawn }
   }
+  const shellGuard = { bash: { allow: ['ls', 'private-old'], gitAllow: [], deny: ['touch'] } }
   const resume = (boot, agent) => boot.handlers['agent/created']({ agent, source: 'resume' })
 
   it('retains only the reference privately and refuses a cold start without current authorization', async t => {
@@ -200,16 +201,24 @@ describe('child-composition cold resume', () => {
     assert.deepEqual(applied.restrictions, [{ deny: tools }])
   })
 
-  it('replays a read-only receipt with the live shell guard or removes the shell when disabled', (t) => {
+  it('replays a read-only receipt with the live shell guard or removes the shell when disabled', async (t) => {
     const f = fixture(t)
-    f.spawn({ target: { kind: 'agent', name: 'finder' }, readOnly: true, toolFilter: { allow: ['read', 'bash'] } })
+    f.spawn({ target: { kind: 'agent', name: 'finder' }, readOnly: true, shellGuard, toolFilter: { allow: ['read', 'bash'] } })
     const { agent, applied } = f.fresh()
-    const live = f.boot({ robash: () => ({ enabled: true, lists: { bash: { allow: ['ls'], gitAllow: [], deny: ['touch'] } } }) })
+    await flushAudit(f.cwd)
+    assert.doesNotMatch(readFileSync(f.file, 'utf8'), /private-old/)
+    const policy = { enabled: true, lists: { bash: { allow: ['ls', 'new'], gitAllow: [], deny: ['touch'] } } }
+    const live = f.boot({ robash: () => policy })
     assert.equal(resume(live, agent), undefined)
     assert.equal(sectionOf(applied).text, 'WORKER')
     assert.deepEqual(applied.restrictions, [{ allow: ['read', 'bash'] }])
     assert.equal(applied.guards[0]({ name: 'bash', arguments: { command: 'ls' } }), undefined)
     assert.match(applied.guards[0]({ name: 'bash', arguments: { command: 'touch disposable.txt' } }), /explicitly denied/)
+    assert.match(applied.guards[0]({ name: 'bash', arguments: { command: 'private-old' } }), /read-only/)
+    assert.match(applied.guards[0]({ name: 'bash', arguments: { command: 'new' } }), /read-only/)
+    policy.enabled = false
+    assert.match(applied.guards[0]({ name: 'bash', arguments: { command: 'ls' } }), /read-only/)
+    policy.enabled = true
     agent.ctx.tools.guard = () => { throw new Error('guard unavailable') }
     assert.throws(() => resume(live, agent), /guard unavailable.*Re-delegate/)
     const disabled = f.fresh()
@@ -220,12 +229,60 @@ describe('child-composition cold resume', () => {
     assert.throws(() => resume(f.boot(), disabled.agent), /restriction unavailable.*Re-delegate/)
   })
 
+  it('revokes a disposed child guard without revoking a same-ID replacement', t => {
+    const f = fixture(t)
+    f.spawn({ target: { kind: 'agent', name: 'finder' }, readOnly: true, shellGuard, toolFilter: { allow: ['read', 'bash'] } })
+    const live = f.boot({ robash: () => ({ enabled: true, lists: shellGuard }) })
+    const first = f.fresh(), second = f.fresh()
+    resume(live, first.agent)
+    resume(live, second.agent)
+    const check = child => child.applied.guards[0]({ name: 'bash', arguments: { command: 'ls' } })
+    assert.equal(check(first), undefined)
+    live.handlers['agent/disposed']?.({ agent: first.agent })
+    assert.ok(check(first))
+    assert.equal(check(second), undefined)
+    live.composition.dispose()
+    assert.ok(check(second))
+    const receipt = JSON.parse(readFileSync(f.authority, 'utf8'))
+    delete receipt.shellCeiling
+    writeFileSync(f.authority, JSON.stringify(receipt))
+    const legacy = f.fresh()
+    resume(f.boot({ robash: () => ({ enabled: true, lists: shellGuard }) }), legacy.agent)
+    assert.deepEqual(legacy.applied.restrictions, [{ allow: ['read'] }])
+    assert.deepEqual(legacy.applied.guards, [])
+  })
+
   it('waits for a matching live lane spec and rejects lost or changed lane restrictions', async (t) => {
     const f = fixture(t)
     const { agent, applied } = f.fresh()
     const worktree = { laneId: 'a-001', lanePath: join(f.cwd, 'lane'), scope: ['src/**'], readOnly: false }
     f.spawn({ worktree })
-    const spec = { ...worktree, resolve: path => path }
+    const hooks = { 'tools/pre-execute': [], 'tools/execute': [] }
+    agent.ctx.on = (event, handler) => {
+      hooks[event].push(handler)
+      return () => hooks[event].splice(hooks[event].indexOf(handler), 1)
+    }
+    const spec = {
+      ...worktree, resolve: path => path, current: () => true,
+      prove: async (owner, path) => {
+        assert.equal(owner, agent)
+        return { path }
+      },
+    }
+    const delivered = Symbol('delivered')
+    async function dispatch(name, args) {
+      const exec = { agent, name, arguments: args }
+      const run = (event, end) => hooks[event].reduceRight(
+        (next, handler) => () => handler(exec, next), end)()
+      const allowed = Symbol('allowed')
+      assert.equal(await run('tools/pre-execute', () => allowed), allowed)
+      for (const guard of applied.guards) {
+        const refusal = guard(exec)
+        assert.notEqual(typeof refusal?.then, 'function')
+        if (refusal !== undefined) return refusal
+      }
+      return run('tools/execute', () => delivered)
+    }
     let finish
     const lookup = new Promise(resolve => { finish = resolve })
     const live = f.boot({ lanes: () => ({ claimChildBinding: async () => true, guardSpecOf(session, laneId, options) {
@@ -240,9 +297,10 @@ describe('child-composition cold resume', () => {
     assert.equal(applied.restrictions.length, 1, 'the saved tool restriction precedes slow lane and optional slice lookups')
     finish(spec)
     await created
-    assert.match(applied.guards[0]({ name: 'bash', arguments: { command: 'ls', workdir: f.cwd } }), /outside the lane/)
-    assert.match(applied.guards[0]({ name: 'write', arguments: { file_path: join(worktree.lanePath, 'other', 'x.js') } }), /outside the lane scope/)
-    assert.equal(applied.guards[0]({ name: 'write', arguments: { file_path: join(worktree.lanePath, 'src', 'x.js') } }), undefined)
+    assert.equal(applied.guards.length, 1)
+    assert.match(await dispatch('bash', { command: 'ls', workdir: f.cwd }), /outside the lane/)
+    assert.match(await dispatch('write', { file_path: join(worktree.lanePath, 'other', 'x.js') }), /outside the lane scope/)
+    assert.equal(await dispatch('write', { file_path: join(worktree.lanePath, 'src', 'x.js') }), delivered)
     agent.ctx.tools.guard = () => { throw new Error('lane attachment failed') }
     await assert.rejects(resume(live, agent), /lane attachment failed.*Re-delegate/)
     await assert.rejects(resume(f.boot(), agent), /no matching live guard spec.*Re-delegate/)
@@ -252,7 +310,7 @@ describe('child-composition cold resume', () => {
 
   it('refuses parseable receipts that contradict the role, allowlist, or lane', (t) => {
     const f = fixture(t)
-    f.spawn({ target: { kind: 'agent', name: 'finder' }, readOnly: true, toolFilter: { allow: ['read', 'bash'] } })
+    f.spawn({ target: { kind: 'agent', name: 'finder' }, readOnly: true, shellGuard, toolFilter: { allow: ['read', 'bash'] } })
     const receipt = JSON.parse(readFileSync(f.authority, 'utf8'))
     for (const patch of [
       { toolFilter: { allow: ['read', 'write'] } },

@@ -25,7 +25,7 @@
 - **放弃**：手动档下 `worktree_abandon({ lane })` 弹出确认卡片，同时选择清理方式；卡片写明"N 个未合并提交将永久丢失"，只有你选中"清理 worktree 和分支"才会强删分支。车道有未提交内容时卡片同样披露计数与永久销毁警示，破坏选项据此以 `--force` 移除 worktree（知情显式放行）；键入模式路径与自动档不强制移除有未提交改动的 worktree（显式键入 `--force` 除外）；`auto-clean` 按已授权档位删除未合并的车道分支。
 - **自动授权**：`/worktree approve <manual|auto-keep|auto-clean>` 逐会话切换自动授权模式。`manual` 为手动档（合并/收尾/放弃三张决策卡片照常）；`auto-keep` 自动批准合并与放弃，收尾时清理 worktree 但保留分支；`auto-clean` 自动批准合并与放弃，收尾时清理 worktree 并删除分支。自动模式下模型仍显式调用 `worktree_land`/`worktree_abandon`，只是跳过卡片——动作与审计照常留痕；尝试清理 worktree，受阻时如实报告，不强制移除；档位决定是否保留分支。新会话的初始模式由全局设置 `worktreeAutoApprove` 决定（默认 `auto-clean`），会话命令覆盖之（投影折叠，重启回放恢复）。失效绑定的 force-reclaim 永不自动——对账未放行时一律回退手动确认卡。
 - **Worktree 模式**：`/worktree on|off` 切换会话级模式。开启后主代理的写类工具一律被拒、shell 只允许只读命令（与只读子代理同一份白名单），写类委派必须带 `worktree`，否则 `WORKTREE_REQUIRED`。关闭只解除守卫，不影响已有车道。模式为可选纪律，车道能力不依赖模式开启。
-- **车道看板**：每次请求组装时，运行时上下文里展示会话生效 `approve` 档位（`manual` 会询问、`auto-keep` 跳过卡片并保留分支、`auto-clean` 跳过卡片并删除分支），并实时列出本仓库每条活跃车道一行 `id · state · next`，模型无需查询工具。恢复主会话时，首个可调用工具的请求就能看到已有车道和生效授权档位，即使 Worktree 模式关闭；无活跃车道且 Worktree 模式关闭时不显示看板。有活跃订阅的车道追加 `· N watching` 计数。**看板 context（`weir:worktree-board`）与 `orchestrator:worktree-lanes` 提示词段落都是仅编排者可见**：委派子代的装配上下文里两者渲染为空（子代判定见 [category-delegation.md](category-delegation.md)「子代提示词构成」）；绑定车道的子代理经其委派提示词末尾的车道契约获得所需的全部车道信息，并无损失。
+- **车道看板**：根会话创建、恢复和每步开始时，宿主在后台发现仓库、核对账本。同一工作目录和车道根的在途预热合并，普通请求不等 Git。每次组装提示词只读当前会话已确认的内存快照。冷恢复首个请求可能看到 `pending or unavailable`，这不表示没有车道，也不授予操作权限；Worktree 模式的限制仍有效。确认后的下一次请求显示生效 `approve` 档位（`manual` 会询问、`auto-keep` 跳过卡片并保留分支、`auto-clean` 跳过卡片并删除分支）及每条活跃车道的 `id · state · next`，有订阅时追加 `· N watching`。仅在确认无活跃车道且模式关闭时隐藏。**看板 `weir:worktree-board` 和提示词段落 `orchestrator:worktree-lanes` 仅编排者可见**；绑定车道的子代理从[委派提示词](category-delegation.md)获得车道契约。
 - **车道订阅**：主代理调用 `worktree_watch({ lane, states })` 订阅同仓库任意车道（包括别的会话开的车道）的一组**结论态**（过渡态 `preparing`/`working`/`checking`/`awaiting-approval` 不可订阅，报 `UNWATCHABLE_STATE`）。车道进入其中任一状态时，订阅者会话收到恰好一条通知并被续推（跨会话投递给订阅者，不是车道属主）；超时未到达也收到恰好一条过期通知——订阅是一次性的，命中或超时即自动解除，同一会话对同一车道重复订阅时旧订阅被替换。建立订阅时车道已在目标状态的立即命中；订阅随账本持久化，重启后未过期的继续有效。
   `states` 必须是非空数组，允许值见工具的结论态枚举。重复状态会去重，非法状态或空列表不会覆盖旧订阅。
 - **用户命令**：`/worktree` 命令族让你不经过模型直接操作（见下表），GUI 按钮也都执行这些命令；你发起的 `/worktree land` 本身就是批准，不再弹卡片。
@@ -84,9 +84,14 @@
 
 ## 设计细节
 
-- **模块划分**（`plugins/weir-harness/src/worktree/`）：`state.js` 纯函数状态机（转移表、`nextFor`、可订阅集合 `WATCHABLE`）；`rules.js` 规则推导（id/分支/根目录校验、lockfile、验证建议、scope glob、git 输出解析）；`reconcile.js` 账本↔git 对账决策；`ledger.js` 账本 IO（`O_EXCL` 锁 + 陈旧锁抢占 + 临时文件 rename；损坏时备份并以 `LEDGER_CORRUPT` 失败关闭，绝不静默重建）；`watches.js` 订阅注册表纯逻辑（状态集合校验、替换插入、命中扫描、过期摘除、看板计数）；`git.js` 唯一调用 git 的模块（argv 形态、无 shell、移除从不**静默** `--force`——`worktree remove --force` 只在用户知情显式选择（披露脏计数的卡片破坏选项或显式键入 `--force`）下，`branch -D` 在放弃时按显式选择或 `auto-clean` 授权执行；`dirtyCounts` 是绝不抛出的只读脏内容探针）；`pkgmgr.js` 推导 setup 的可执行方式解析（系统优先、DSH 捆绑运行时回退、Node 目录注入、缺失诊断；所有命令字符串构造的唯一来源）；`runner.js` 三个执行器（git、shell、setup 解析器缝）（git 走 `ctx.subprocess` + S21 扩展解析；setup/验证走 `ctx.shell` 并携带会话 per-call 沙箱策略）；`lanes.js` 车道服务门面（**所有变更的唯一入口**——变更 worktree-lanes-deepening 后装配三块：`lane-core.js` 账本应用与检查管线（全树唯一 `apply()`：账本更新、状态转移与订阅命中摘除在同一次原子写内）、`lane-workflows.js` 决策工作流（open/setup/land/cleanup/abandon/watch/config 与 auto-approve）、`lane-views.js` 只读视图（view/board/actionsFor 等，只读账本不写））；`guard.js` 车道守卫与 Worktree 模式判定；`tools.js` / `command.js` / `projection.js` / `prompts.js` 表面适配；`index.js` 组合根。子代理终态证据（STATUS/REPORT 解析、`isTerminalStatus`、audit 尾读、子日志冷读）自变更 worktree-lanes-deepening 起统一定义在 `../shared/terminal-evidence.js`，delegate 与 worktree 两侧共用一份（「blocked 不是终态」只陈述一次）。
+- **模块划分**（`plugins/weir-harness/src/worktree/`）：`state.js` 是纯函数状态机；`rules.js` 推导规则并解析 Git 输出；`reconcile.js` 决定账本与 Git 如何对账；`ledger.js` 管理锁与原子写回；`watches.js` 管理订阅。`git.js` 是唯一发起 Git 操作的模块，使用 argv 而非 shell，`dirtyCounts` 失败会拒绝，不推断为干净。`pkgmgr.js` 解析 setup；`runner.js` 对接宿主进程服务及会话沙箱。`lanes.js` 装配 `lane-core.js`（账本应用与检查管线，状态转移与命中订阅摘除共用一次原子写）、`lane-workflows.js`（决策与执行）和 `lane-views.js`（视图）。`guard.js` 执行守卫；`tools.js`、`command.js`、`projection.js`、`prompts.js` 适配各入口，`index.js` 负责组合。委派与车道共用 `../shared/terminal-evidence.js` 的子代理终态证据，`blocked` 不是终态。
 - **状态机**：17 个状态（`preparing`、`setup-failed`、`ready`、`working`、`dirty`、`no-commits`、`branch-moved`、`checking`、`check-failed`、`landable`、`conflicted`、`awaiting-approval`、`declined`、`landed`、`kept`、`cleaned`、`abandoned`）。`landable` 记录 `HEAD^{tree}`；每次工具调用与面板刷新都会比对，车道内容一变即退回 `working`（与是否启用验证无关），保证你批准的就是实际要合并的那份内容。主仓离开 base 分支时，活跃车道叠加 `base-moved` 标记，`worktree_land` 拒绝，切回后自动解除。
 - **迟到结论**：检查、普通对账、合并及放弃等待 Git 或卡片后，在原有账本锁内复核同一车道的状态、绑定、检查与批准记录以及完整状态历史，而不是比较全仓更新时间、历史条数或看板上的截断历史。手工检查发现新工人时返回 `LANE_BUSY`，`next` 点名当前绑定；普通对账跳过已过时的状态变更。普通放弃卡片的答复不能回收后来绑定的工人，也不能移除其 worktree 或分支；争议绑定仍需用户显式 force-reclaim。放弃先获准时，同一把锁覆盖 scratch 归档、worktree 移除、分支删除及结果写回；不在锁内等待用户。显式 `reconcile --rebuild` 也在取得这把锁后才读取 Git 拓扑，不会根据删除前的快照重新登记已经移除的车道。作废的结论不写入账本、不触发订阅；账本 v1 无需迁移，绑定 commit 的 nonce 条件更新不变。
+- **异步证据**：`ledger.read()` 异步返回账本，`snapshot()` 只供展示，不能代替工具、绑定或恢复时的核验。宿主管理事务与 Git 调用，账本与锁、真实路径、配置、排除规则和检查日志的文件操作由 [io-entry.js](../../plugins/weir-harness/src/worktree/io-entry.js) 在独立进程执行。车道路径证明绑定本次执行、参数与会话；执行前异步准备，同步守卫在缺少证明时拒绝，批准后实际调用前再次异步核验，不回退到字符串前缀放行。
+- **scratch 归档**：同一 I/O 辅助进程通道先检查来源与归档，再请求提交许可。每棵目录树最多 1024 项（含根）、深度 32、普通文件合计 8 MiB，单次归档含排队限 5 秒。核对规范路径和目录身份，拒绝软链接、硬链接文件、FIFO、设备及不可读对象。逐文件原子替换并读回，比对完整来源及归档内容；不保证整棵目录一次性提交。失败时源保留，目标可能已有部分文件，先核对两侧再决定下一步。
+- **逐动作授权**：工具和命令核对当前 Agent、Session、设置和投影提供者，以及会话模式、审批档位及来源。投影不可用不是默认同意。手动卡片只接受单一明确选项；自动收尾、显式收尾与放弃均在核对车道结论和绑定的账本锁内执行，不在锁内等待用户。合并、复制、移除、删分支是独立动作；准备 Git 路径和环境后，派发前再次核对锁、账本版本和对应证据。移除前复验分支、HEAD、脏计数与归档摘要；删分支前复验原分支尖端，不额外运行全仓 `worktree prune`。撤权不追溯撤销已经交付的动作，也不授权下一步。
+- **移除范围**：自动收尾、显式收尾和放弃只移除获准车道的工作树。即使其他工作树也位于车道根目录下，或因磁盘暂时离线而不可访问，Weir 仍保留它们的 Git 登记、分支和内容。
+- **并发边界**：锁约束遵守同一账本协议的写入者。路径和内容检查不是对任意外部写入者的系统级隔离；请勿在清理时另行改写车道、归档或仓库引用。卡片披露的是 Git 状态计数，并非未提交内容的快照。
 - **范围语言**：仓库相对 glob 与写路径守卫共用匹配语义。`*` 匹配段内零或多个字符，`?` 匹配段内一个字符，仅占据整段的 `**` 匹配零或更多段（例如 `src/**/test.js` 也匹配 `src/test.js`）。无通配符的路径覆盖自身和子树。输入裁剪首尾空白，统一分隔符，去除 `.` 与重复分隔符；拒绝绝对路径、`..` 和空范围条目。已声明的范围用段级/字符级记忆化交集判断，不扫描磁盘：`store*.test.js` 与 `client-taste*.test.js` 可在同一目录并行，共同匹配一个尚不存在的文件也报冲突。未声明范围的车道没有写范围预约，仍沿用原有策略。
 - **车道守卫**：`delegate(worktree)` 在 `spawn-adapter.js` 现有只读守卫的挂载点之后追加车道守卫（`tools.guard` 只能拒绝，拒绝文本给出正确的绝对路径）：shell 必须带车道内的 `workdir`；写类工具（`write`/`edit`/`hash_edit`/`str_replace_editor`）的 `file_path` 必须在车道内、且在 `scope` 内；`lsp_rename` 对写入者一律拒绝（会改写引用文件，无法事前界定）；命令位置上的 `git checkout`/`switch`/`worktree`/`push`/`update-ref`/`symbolic-ref`、带重命名/删除标志的 `branch`、指向非 HEAD 相对引用的 `reset`、以及 `-C`/`--git-dir`/`--work-tree` 被拒。允许在车道里合并或变基 base 以解决冲突。挂载失败沿用 `onGuardFailure`：一次性子代理被拆除，受监督成员进入组回滚——绑定车道的子代理绝不会无守卫运行。
 - **服务与 realm**：worktree 模块 provide 预设服务 `weirWorktreeLanes`（`prepareBind`、`childSettled`、`modeOf`、`resolveArgPath`），按 S24 在 `delegation` 组 `isolate` 中列出，消费者 `delegate` 同组；`userQuestions`、`commands`、`connection`、`subprocess`、`shell` 等均为 host 层服务（S26 S-A）。
@@ -140,6 +145,7 @@
 - 前置条件不满足时 `worktree_open` 不创建任何东西：`NOT_A_REPO`、`GIT_TOO_OLD`（需要 git ≥ 2.38，`merge-tree --write-tree` 的门槛；低于它整个能力不可用而不是降级跳过预检）、`DETACHED_HEAD`、`MAX_ACTIVE`、`SCOPE_OVERLAP`、`BRANCH_EXISTS`、`ROOT_OUTSIDE_REPO`、`WORKTREE_DISABLED`。
 - **区分非仓库与探测失败**：有工作目录时，只有 Git 明确报告找不到仓库才返回 `NOT_A_REPO`。Git 无法启动、配置无效、拒绝访问、所有权检查失败、超时或关键路径不完整会返回 `GIT_FAILED`；无法取得工作树列表时不猜测主仓位置，不创建车道。`GIT_TOO_OLD` 仅表示已读到不支持的版本。解决对应问题后可以重试。
 - DSH 会过滤名称含 `KEY` 的环境变量，可能仅留下 `GIT_CONFIG_COUNT` 和 `GIT_CONFIG_VALUE_n`。Weir 仅在车道自己启动的 Git 子进程设置 `GIT_CONFIG_COUNT=0` 和 `LC_ALL=C`，忽略这组编号的临时覆盖并稳定解析诊断，不恢复被过滤的环境变量，不修改 Git 配置文件、宿主环境或用户终端。普通 Shell、setup 和验证命令不经过此 Git 执行器。
+- 并发查找 Git 共享首次请求的单调时钟截止（最多 5 秒），后来者不会延长它。定时器提前唤醒时按剩余时间继续等待；共享查找超时后，即使结果迟到也不启动命令。单独取消一名订阅者不影响仍在期限内的其他订阅者。
 - 查找 Git、解析 Windows 命令包装和准备 PATH 均计入命令总限时。读取 nvm 目录、常见安装位置和 DSH 捆绑工具的工作在独立只读进程完成，单次探测不超过 5 秒。工作树的 Git 命令仍由宿主进程服务启动，stdout 与 stderr 合计最多 2 MiB、4096 块。退出码、两路输出结束和可用的进程退出证明都要核对；输出超限、格式残缺或状态警告不证明文件干净、分支不存在或可以继续清理。合并超时后先核对仓库，不盲目执行 `merge --abort`。
 - 绑定 commit 拒绝（`LANE_RESERVATION_LOST`）：预留在子代理 spawn 期间被回收（force-reclaim / `reconcile --rebuild`），或车道在对账中离开 `working`（如外部 `git worktree remove` 后转 `abandoned`）时，`delegate` 的绑定 commit 以该码拒绝——结构化 `{ code, message, lane, next }`，`next` 指向恢复方向（车道仍在可派发状态时是重新 `delegate`，车道消失/放弃时提示用户开新车道）；已被 spawn 的子代理在错误上浮前拆除（一次性 `dispose` / 受监督 `terminate`），账本绝不写入该 childId；拒绝与成功均写 `worktree/bind` 审计。
 - `worktree_open` 与 `worktree_scope` 的输入与预约拒绝保留结构化错误 `{ code, message, lane?, next?, data? }`：
@@ -147,20 +153,24 @@
   - `SCOPE_OVERLAP`：`lane` 为冲突车道 id，`data.overlapping` 为 `{ scope: string[], laneScope: string[] }`，分别只列新范围与已有车道范围中参与重叠的 glob（只列存在共同匹配路径的 glob）。`message` 与 `next.hint` 建议收窄新范围以避开冲突 glob，或等待该车道结束再开车道或追加范围；`next.waitFor` 为 `user`。
   - `INVALID_SCOPE`：提供的 `worktree_open.scope` 或 `worktree_scope.add` 不是合法的仓库相对 glob 数组，或 `add` 为空数组。`next` 指明应修正的参数与合法路径格式，不给出未经修正的重试调用；拒绝不修改账本、不创建 worktree，也不写 scope 审计。
 - `worktree_scope`：委派子代理报 `MAIN_AGENT_ONLY`，非车道属主报 `NOT_LANE_OWNER`，有写入绑定报 `LANE_BUSY`，非空闲可派工状态报 `ILLEGAL_TRANSITION`。追加与开车道在同一账本锁内检查活跃预约；拒绝或无变化均不写入账本、不写 scope 审计。
-- `worktree_land` 的拒绝：`NOT_LANDABLE`、`STALE_LANDABLE`、`BASE_MOVED`、`MAIN_STAGED`、`MAIN_DIRTY_OVERLAP`；冲突不弹卡片，车道转 `conflicted` 并列出冲突路径；`git merge` 意外失败时执行 `merge --abort`，主仓保持原状。
+- `worktree_land` 的拒绝：`NOT_LANDABLE`、`STALE_LANDABLE`、`BASE_MOVED`、`MAIN_STAGED`、`MAIN_DIRTY_OVERLAP`。预检冲突不弹卡片，车道转 `conflicted` 并列出冲突路径；仅在 Git 确认合并冲突且仍有权限时尝试 `merge --abort`，中断不代表已经回滚。
+- **结果待核对**：合并、移除、删分支已交付但超时、输出不完整或未确认退出时，报告 `GIT_FAILED` 和 `outcome unknown`，保留账本锁阻止冲突写入。已确认合并或移除的事实单独写回；不把分支删除失败写成删除成功。检查 Git 当前分支、提交、工作树列表、归档及账本，确认原写入者已经退出，再由用户决定后续动作，不自动重试。
 - 移除契约（`REMOVE_BLOCKED`）：`git worktree remove` 被拒绝时，收尾不改变车道状态，放弃记录为 `abandoned` 并保留 worktree；两者都记录 `cleanup.blocked`，返回简洁原因（含脏内容计数，绝不裸显 git `fatal:` 原文）及确切的 `/worktree clean <lane> <mode> --force` 重试指引。若放弃已移除 worktree、但 Git 拒绝删除分支，则仍返回 `GIT_FAILED`，账本只记录已完成的 worktree 移除，不声称已删除分支。`--force` 只来自两处：披露脏计数后的卡片破坏选项，或用户显式键入 `--force`；自动授权与模型工具路径（工具无 force 参数）永不自行强制移除。
 - 自动授权模式下失败语义不变：合并前置检查/冲突预检照原错误码拒绝；自动收尾/放弃删除受阻时**不强删**（收尾仍为 `landed`，放弃记录 `abandoned` + `keep` + blocked），可按重试指引手动收尾；`auto-clean` 放弃删除未合并分支时结果摘要写明丢弃的提交数；force-reclaim 永不自动批准。
 - setup 被沙箱拒绝（如包管理器要写全局缓存）时车道进入 `setup-failed`，原因写明 "sandbox denied" 与 `/worktree setup <lane>` / `--skip`；不在插件里另造提权流程。无 shell 执行器的组合（win32 无 bash 行）报 `SHELL_UNAVAILABLE`。
 - 对账：账本里有、git 里没有的车道转 `abandoned`（原因 `missing`）；车道根下 git 里有、账本里没有的 worktree 只报告，绝不删除。
-- **账本写锁**：申请 `.lock` 使用单调时钟，预算 10 秒、最多 400 次尝试。只有竞争、检查时锁已消失或成功清理陈旧锁才让出事件循环，等最多 25 ms 再试。耗尽预算返回 `LOCK_TIMEOUT`，不进入写操作。此限制针对重试，不会中断已在执行的单次同步文件调用或持锁的 Git 操作。
+- **账本写锁**：申请 `.lock` 使用单调时钟，预算 10 秒、最多 400 次尝试。只有竞争、检查时锁已消失或成功清理陈旧锁才让出事件循环，等最多 25 ms 再试。重试预算耗尽返回 `LOCK_TIMEOUT`，不进入写操作；该预算不是持锁期间 Git 操作的截止时间。
 - 锁超过 30 秒不等于可删除。只有有效 PID 明确不存在（`ESRCH`）且文件身份和内容复验一致才清理。检查、删除遭拒，陈旧锁记录损坏、活性未知或身份变更时返回 `LOCK_FAILED`，不以超时推定授权。写回前和释放时复核本次锁；释放失败可能发生在写回之后，应核对仓库与账本现状及权限，不要直接删锁或重做操作。
-- 账本损坏：所有操作 `LEDGER_CORRUPT`，原文件保留并另存 `lanes.json.corrupt-<ts>`；只有 `/worktree reconcile --rebuild` 会重建。
+- 账本限 1 MiB，锁记录限 4 KiB。写入前复核锁和原文件版本，临时文件原子替换后读回核对。`CONFLICT` 表示版本不符；`PUBLICATION_UNKNOWN` 表示无法确认写入结果，保留锁阻止后续写入。先核对账本和 Git 现场，不要假定回滚或盲目重试。
+- 账本内容损坏时保留原件，备份名为 `lanes.json.corrupt-<时间戳>-<摘要>`，普通操作报 `LEDGER_CORRUPT`；只有 `/worktree reconcile --rebuild` 会重建。
 - 订阅的目标状态集合为空或含过渡态/未知态时报 `UNWATCHABLE_STATE`，不创建订阅（`data.watchable` 给出可订阅集合）；车道不存在报 `UNKNOWN_LANE`。
-- **订阅命中时订阅者会话不在线**（未打开/未加载）：维持一次性语义——命中即摘除，投递失败走既有有限重试后写审计，不会重投；会话下次组装时运行时上下文看板会显示车道已达目标态，编排者不会真正丢失信息。
+- **订阅命中时订阅者会话不在线**：命中即摘除，不持久排队重投。重新打开后，等看板确认再核对车道当前状态；需要立即核实时可用 `/worktree`。
 - `/worktree reconcile --rebuild` 从 git 现场重建账本时**订阅随之丢失**——这是你显式发起的灾难恢复路径，在此声明；普通对账（不带 `--rebuild`）保留订阅。
 - **已知限制**：守卫解析的是命令文本，不是进程级隔离——子代理仍可能用非 git 手段（如 `cd` 后用相对路径、或任意程序）写到车道外的仓库内路径；沙箱保证不写出仓库。车道必须位于仓库内（沙箱约束），跨盘隔离不在范围内。Edit Lock 采用"路径即身份"，不同车道是不同文件，跨车道冲突由合并预检和 `scope` 重叠拦截覆盖。
 
 ## 测试
+
+- [收尾与实际派发边界](../../plugins/weir-harness/test/worktree-effects.test.js)：隔离 Git 仓库上的直接服务、真实挂载工具与命令；覆盖来源及目的地链接、FIFO、超量、审批和实例变更、合并后及移除后撤权、锁替换、未知回执与迟到的命令准备。
 
 - `worktree-runner.test.js`、`process-path-lifetime.test.js` 和 `worktree-core.test.js` 覆盖慢查找、路径探测进程断连、先退出后收完输出、跨块字符和不完整 Git 证据。编辑锁转交集成 `filelease-wake` 另从目标真实出现时计时；已运行的仲裁器完成握手不代表文件已写入。
 

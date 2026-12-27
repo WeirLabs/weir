@@ -13,7 +13,7 @@ import { resolveTargetRoute, rungResolves, snapshotProviders } from '../src/dele
 import { delegatePlan } from '../src/delegate/arguments.js'
 import { createDelegateTool, supervisedToolFilter, DELEGATE_DESCRIPTION } from '../src/delegate/tool.js'
 import { apply, readOnlyShellName } from '../src/delegate/index.js'
-import { readWhitelistDefaults } from '../src/delegate/whitelist-defaults.js'
+import { FALLBACK_TABLES } from '../src/delegate/whitelist-defaults.js'
 import { CHILD_DENY_TOOLS, CONTINUABLE_CONTRACT, WORKER_CONTRACT } from '../src/shared/child-scope.js'
 import { createHandlerRecorder, createSpawnHarness } from './helpers/spawn-harness.js'
 import { DOCTRINE_SECTION_ORDER } from '../src/core/doctrine.js'
@@ -30,8 +30,7 @@ import {
 // list keys (they come from the plugin's own data file, not from any config
 // row). A stub that omitted them would test a state the product cannot reach.
 function withDefaults(section) {
-  if (!section || section.defaults) return section
-  return { ...section, defaults: readWhitelistDefaults().tables }
+  return { ready: true, defaults: FALLBACK_TABLES, ...section }
 }
 
 function liveSettings(initial = {}) {
@@ -39,7 +38,7 @@ function liveSettings(initial = {}) {
   const sections = { robash: undefined, delegate: undefined, ...initial }
   return {
     service: {
-      get: (key) => withDefaults(sections[key]),
+      get: (key) => key === 'robash' ? withDefaults(sections[key]) : sections[key],
       onChange: (callback) => {
         listeners.add(callback)
         return () => listeners.delete(callback)
@@ -997,7 +996,7 @@ describe('delegate plugin apply', () => {
       },
       get: (name) => {
         if (name === 'agents') return { get: (id) => children.get(id)?.agent }
-        if (name === 'weirSettings') return settingsService ?? (settingsSections ? { get: (section) => withDefaults(settingsSections[section]) } : undefined)
+        if (name === 'weirSettings') return settingsService ?? { get: key => key === 'robash' ? withDefaults(settingsSections?.robash) : settingsSections?.[key] }
         return undefined
       },
       on: recorder.on,
@@ -1081,7 +1080,7 @@ describe('delegate plugin apply', () => {
     expect(guards[0]({ name: 'bash', arguments: { command: 'cat x' } })).toBe(undefined)
   })
 
-  it('settings service without a robash section keeps the module defaults', async () => {
+  it('settings service without user changes publishes the default policy', async () => {
     const { tool, guards } = applyHarness({}, { delegate: { supervisionMaxRetries: 2 } })
     await tool.execute({ agent: 'finder', prompt: 'TASK: find' }, execStub())
     expect(guards).toHaveLength(1)
@@ -1274,7 +1273,7 @@ describe('supervised groups (mount layer)', () => {
       systemPrompt: { section: () => () => {}, variable: () => () => {} },
       get: (name) => {
         if (name === 'agents') return { get: (id) => children.get(id)?.agent }
-        if (name === 'weirSettings') return settingsService
+        if (name === 'weirSettings') return settingsService ?? liveSettings().service
         return undefined
       },
       on: recorder.on,

@@ -60,7 +60,11 @@ function harness({ ask = null, bindingLiveness } = {}) {
   return { ...fixture, service, session, agent, notices, audits, asked, warnings }
 }
 
-const laneOf = async (h, id) => (await h.service.repoFor(h.repo)).ledger.read().lanes.find((lane) => lane.id === id)
+async function laneOf(h, id) {
+  const { ledger } = await h.service.repoFor(h.repo)
+  const { lanes } = await ledger.read()
+  return lanes.find((lane) => lane.id === id)
+}
 
 /** Open a lane and bind a writer child to it (lane is `working` afterwards). */
 async function boundLane(h, childId = 'child-1', title = 'Zombie work') {

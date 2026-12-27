@@ -244,6 +244,7 @@ export async function runBounded(subprocess, options) {
     check(until, signal)
     argv = await spawnArgv(command, args, platform, { until, signal })
     env = { ...await childEnvironment(process.env, platform, { until, signal }), ...options.env }
+    if (options.beforeSpawn) await options.beforeSpawn(until)
   } catch (error) {
     if (/** @type {any} */ (error)?.code !== 'TIMEOUT') throw error
     return { timedOut: true, exitCode: null, stdout: '', stderr: '', output: '' }

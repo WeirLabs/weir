@@ -10,7 +10,7 @@ function liveSettings(initial = {}) {
   const sections = { robash: undefined, delegate: undefined, ...initial }
   return {
     service: {
-      get: (key) => sections[key],
+      get: (key) => key === 'robash' ? { ready: true, defaults: FALLBACK_TABLES, ...sections[key] } : sections[key],
       onChange: (callback) => {
         listeners.add(callback)
         return () => listeners.delete(callback)
@@ -189,7 +189,7 @@ describe('createSettingsOverlay', () => {
     expect(overlay.supervisionNow().maxRetries).toBe(7)
   })
 
-  it('works without a settings service (absent service = no-op overlay)', () => {
+  it('keeps unrelated settings without a service but cannot grant the shell', () => {
     const overlay = createSettingsOverlay({
       settings: undefined,
       config: {},
@@ -197,7 +197,7 @@ describe('createSettingsOverlay', () => {
       platform: 'linux',
       fallbackTables: FALLBACK_TABLES,
     })
-    expect(overlay.robashNow().enabled).toBe(true)
+    expect(overlay.robashNow().enabled).toBe(false)
     expect(overlay.supervisionNow()).toEqual({})
     expect(overlay.agentsNow().finder.name).toBe('finder')
     expect(overlay.categoriesNow().quick.disabled).toBeUndefined()

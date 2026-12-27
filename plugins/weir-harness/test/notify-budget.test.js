@@ -144,3 +144,27 @@ test('an execFile callback before close cannot recycle a live slot or defeat ter
   assert.equal(calls.length, 8)
   assert.ok(calls.every(({ child }) => child.kills === 1))
 })
+
+test('exit prevents termination but only close frees delivery capacity across mounts', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { calls, execFile } = mockCommands()
+  const open = () => createNotifier({ platform: 'linux', execFile })
+  const first = open()
+  for (let i = 0; i < 8; i++) first.send(note, options)
+  const children = calls.map(call => call.child)
+  children[0].exitCode = 0
+  children[1].signalCode = 'SIGTERM'
+  children[2].emit('exit', 1, null)
+  children[3].emit('exit', null, 'SIGTERM')
+  children[3].emit('error', Error('late failure'))
+  const next = open()
+  const drain = first.drainAndClose()
+  t.mock.timers.tick(1000)
+  await drain
+  assert.equal(next.send(note, options), false)
+  children[0].emit('close')
+  assert.equal(next.send(note, options), true)
+  next.close()
+  for (const { child } of calls) child.emit('close')
+  assert.deepEqual(children.map(child => child.kills), [0, 0, 0, 0, 1, 1, 1, 1])
+})

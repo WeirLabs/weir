@@ -26,7 +26,7 @@ test('locked cold handoff waits for confirmation and rechecks authority before r
       started.resolve(); return confirmation.promise
     })
     await started.promise
-    assert.equal(ledger.read().lanes[0].boundChild, 'c')
+    assert.equal((await ledger.read()).lanes[0].boundChild, 'c')
     cold = outcome !== 'active'
     enabled = outcome !== 'disabled'
     stopped = outcome !== 'host-alive'
@@ -34,7 +34,7 @@ test('locked cold handoff waits for confirmation and rechecks authority before r
     const result = await handoff
     if (outcome !== 'confirmed') {
       assert.equal(result, null, outcome)
-      assert.equal(ledger.read().lanes[0].boundChild, 'c')
+      assert.equal((await ledger.read()).lanes[0].boundChild, 'c')
       assert.ok(!audits.includes('reconcile-binding'))
     } else assert.equal(result.state, 'no-commits')
     cold = enabled = stopped = true
@@ -64,7 +64,7 @@ test('live supervision checks writer identity, permission and runtime inside led
     enabled = sample !== 'disabled'
     const result = await pending
     enabled = true
-    assert.equal(ledger.read().lanes[0].boundChild, sample === 'confirmed' ? null : 'c', sample)
+    assert.equal((await ledger.read()).lanes[0].boundChild, sample === 'confirmed' ? null : 'c', sample)
     if (sample === 'confirmed') assert.equal(result.state, 'no-commits')
   }
 })

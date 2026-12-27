@@ -46,12 +46,13 @@ export function renderNext(next) {
  * Runtime-context board: one line per lane of this session's repository.
  * Lanes with active watches append `· N watching` (watches come from the
  * ledger's top-level array; absent/empty means no suffix).
- * @param {{ lanes: any[], mode: boolean, watches?: any[], approveMode?: string }} input
+ * @param {{ lanes: any[], mode: boolean, pending?: boolean, watches?: any[], approveMode?: string }} input
  */
-export function renderBoard({ lanes, mode, watches, approveMode = 'manual' }) {
+export function renderBoard({ lanes, mode, pending = false, watches, approveMode = 'manual' }) {
   const active = lanes.filter(isActive)
-  if (active.length === 0 && !mode) return ''
+  if (!pending && active.length === 0 && !mode) return ''
   const lines = [`Worktree lanes${mode ? ' (Worktree mode ON: the main agent does not edit files; writing delegations need worktree=<lane>)' : ''}:`]
+  if (pending) return [...lines, '- Lane status pending or unavailable. Do not infer an empty ledger or permission to act.'].join('\n')
   const effective = Object.hasOwn(APPROVAL_EFFECTS, approveMode) ? approveMode : 'manual'
   lines.push(`- approve: ${effective} — ${APPROVAL_EFFECTS[effective]} (no silent force; disputed bindings still require confirmation)`)
   if (active.length === 0) lines.push('- (no active lanes)')

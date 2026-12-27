@@ -104,7 +104,7 @@ export async function spawnGuardedChild(assignment, lane, deps) {
     ...(toolFilter ? { toolFilter } : {}),
     readOnly: Boolean(target.readOnly),
     target: assignment.tasteTarget && { kind: assignment.tasteTarget.targetKind, name: assignment.tasteTarget.targetName },
-    ...(target.robash?.enabled ? { shellGuard: target.robash.lists } : {}),
+    ...(target.robash?.enabled ? { shellGuard: { ...target.robash.lists, current: target.robash.lists?.current ?? (() => target.robash) } } : {}),
     ...(assignment.laneGuard ? { worktree: {
       laneId: assignment.laneGuard.laneId, readOnly: assignment.laneGuard.readOnly,
       lanePath: assignment.laneGuard.lanePath, scope: assignment.laneGuard.scope,

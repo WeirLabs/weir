@@ -257,13 +257,27 @@ describe('worktree reconciliation', () => {
 })
 
 describe('worktree ledger', () => {
+  it('cannot publish across a ledger replacement during a locked callback', async t => {
+    const { root, cleanup } = makeRepo()
+    t.after(cleanup)
+    const { renameSync } = await import('node:fs')
+    const ledger = createLedger(join(root, 'lanes'))
+    await ledger.replace(emptyLedger)
+    const other = JSON.stringify({ ...emptyLedger(), seq: 19 })
+    await assert.rejects(ledger.update(current => {
+      writeFileSync(ledger.file + '.other', other)
+      renameSync(ledger.file + '.other', ledger.file)
+      return { ledger: { ...current, seq: 1 } }
+    }))
+    assert.equal(readFileSync(ledger.file, 'utf8'), other)
+  })
   it('reads an empty ledger, updates atomically, and keeps the file valid', async () => {
     const { root, cleanup } = makeRepo()
     try {
       const ledger = createLedger(join(root, 'lanes'))
-      expect(ledger.read()).toEqual(emptyLedger())
+      expect((await ledger.read())).toEqual(emptyLedger())
       await ledger.update((value) => ({ ledger: { ...value, seq: 1, lanes: [lane('ready')] } }))
-      expect(ledger.read().lanes.map((entry) => entry.id)).toEqual(['a-001'])
+      expect((await ledger.read()).lanes.map((entry) => entry.id)).toEqual(['a-001'])
       expect(existsSync(join(root, 'lanes', '.lock'))).toBe(false)
     } finally {
       cleanup()
@@ -277,7 +291,7 @@ describe('worktree ledger', () => {
       await ledger.update(() => ({})) // create the lane-root directory
       // A ledger written by an older plugin version has no top-level watches.
       writeFileSync(ledger.file, JSON.stringify({ schemaVersion: 1, seq: 1, lanes: [lane('ready')] }) + '\n')
-      const read = ledger.read()
+      const read = (await ledger.read())
       expect(read.watches).toEqual([])
       // The next write carries the (still empty) array along — no schemaVersion bump.
       await ledger.update((value) => ({ ledger: { ...value, seq: 2 } }))
@@ -303,7 +317,7 @@ describe('worktree ledger', () => {
       const ledger = createLedger(join(root, 'lanes'))
       await ledger.update(() => ({}))
       writeFileSync(ledger.file, JSON.stringify({ schemaVersion: 1, seq: 0, lanes: [], watches: [{ bogus: true }] }) + '\n')
-      expect(() => ledger.read()).toThrow(/LEDGER_CORRUPT/)
+      await assert.rejects(ledger.read(), /LEDGER_CORRUPT/)
     } finally {
       cleanup()
     }
@@ -332,7 +346,7 @@ describe('worktree ledger', () => {
       const two = createLedger(join(root, 'lanes'), { pid: 2 })
       const add = (ledger, id) => ledger.update((value) => ({ ledger: { ...value, seq: value.seq + 1, lanes: [...value.lanes, { ...lane('ready'), id }] } }))
       await Promise.all([add(one, 'x-001'), add(two, 'y-002'), add(one, 'z-003'), add(two, 'w-004')])
-      const final = one.read()
+      const final = await one.read()
       expect(final.seq).toBe(4)
       expect(final.lanes.map((entry) => entry.id).sort()).toEqual(['w-004', 'x-001', 'y-002', 'z-003'])
     } finally {
@@ -350,7 +364,7 @@ describe('worktree ledger', () => {
       const old = (Date.now() - 60_000) / 1000
       utimesSync(join(dir, '.lock'), old, old)
       await ledger.update((value) => ({ ledger: { ...value, seq: 7 } }))
-      expect(ledger.read().seq).toBe(7)
+      expect((await ledger.read()).seq).toBe(7)
     } finally {
       cleanup()
     }
@@ -363,8 +377,8 @@ describe('worktree ledger', () => {
       const ledger = createLedger(dir)
       await ledger.update(() => ({}))
       writeFileSync(ledger.file, '{ not json')
-      expect(() => ledger.read()).toThrow(/LEDGER_CORRUPT/)
-      expect(() => ledger.read()).toThrow(/LEDGER_CORRUPT/)
+      await assert.rejects(ledger.read(), /LEDGER_CORRUPT/)
+      await assert.rejects(ledger.read(), /LEDGER_CORRUPT/)
       await ledger.update(() => ({ ledger: emptyLedger() })).catch((error) => expect(error.code).toBe('LEDGER_CORRUPT'))
       expect(readFileSync(ledger.file, 'utf8')).toBe('{ not json')
       const { readdirSync } = await import('node:fs')
@@ -391,7 +405,7 @@ describe('worktree ledger', () => {
       expect(readFileSync(ledger.file, 'utf8')).toBe(corrupt)
       expect(existsSync(lockFile)).toBe(false)
       await ledger.replace(async () => ({ schemaVersion: 1, seq: 1, lanes: [lane('working')] }))
-      expect(ledger.read()).toEqual({ schemaVersion: 1, seq: 1, lanes: [lane('working')], watches: [] })
+      expect((await ledger.read())).toEqual({ schemaVersion: 1, seq: 1, lanes: [lane('working')], watches: [] })
     } finally {
       cleanup()
     }
@@ -399,19 +413,19 @@ describe('worktree ledger', () => {
 })
 
 describe('worktree local exclude (real git)', () => {
-  it('ignores the whole .weir scratch directory in the common exclude, idempotently, without touching .gitignore', () => {
+  it('ignores the whole .weir scratch directory in the common exclude, idempotently, without touching .gitignore', async () => {
     const { repo, cleanup } = makeRepo()
     try {
       const commonDir = join(repo, '.git')
-      expect(ensureExclude(commonDir, '.weir/worktrees')).toEqual({ file: join(commonDir, 'info', 'exclude'), written: true })
-      expect(ensureExclude(commonDir, '.weir/worktrees').written).toBe(false)
+      expect((await ensureExclude(commonDir, '.weir/worktrees'))).toEqual({ file: join(commonDir, 'info', 'exclude'), written: true })
+      expect((await ensureExclude(commonDir, '.weir/worktrees')).written).toBe(false)
       const text = readFileSync(join(commonDir, 'info', 'exclude'), 'utf8')
       expect(text.split('\n').filter((line) => line === '/.weir/')).toHaveLength(1)
       expect(text).toContain('# weir-harness: runtime scratch and worktree lanes (local only)')
       // audit / Edit Lock scratch written at the repository root is ignored too
       mkdirSync(join(repo, '.weir'), { recursive: true })
       writeFileSync(join(repo, '.weir', 'audit.jsonl'), '{}\n')
-      expect(hasExclude(commonDir, '.weir/worktrees')).toBe(true)
+      expect((await hasExclude(commonDir, '.weir/worktrees'))).toBe(true)
       sh(repo, 'worktree', 'add', '-q', '-b', 'weir/t-001', '.weir/worktrees/t-001')
       expect(sh(repo, 'status', '--porcelain')).toBe('')
       expect(existsSync(join(repo, '.gitignore'))).toBe(false)
@@ -443,18 +457,18 @@ describe('worktree git wrapper', () => {
     expect(calls).toContain('git branch -D weir/y')
   })
 
-  it('adds the lane-root rule only when the root lies outside .weir, and keeps a legacy rule', () => {
+  it('adds the lane-root rule only when the root lies outside .weir, and keeps a legacy rule', async () => {
     const { repo, cleanup } = makeRepo()
     try {
       const commonDir = join(repo, '.git')
       mkdirSync(join(commonDir, 'info'), { recursive: true })
       writeFileSync(join(commonDir, 'info', 'exclude'), '# weir-harness: git-worktree lanes (local only)\n/.weir/worktrees/\n')
-      expect(ensureExclude(commonDir, '.weir/worktrees').written).toBe(true)
-      expect(ensureExclude(commonDir, 'lanes').written).toBe(true)
+      expect((await ensureExclude(commonDir, '.weir/worktrees')).written).toBe(true)
+      expect((await ensureExclude(commonDir, 'lanes')).written).toBe(true)
       const lines = readFileSync(join(commonDir, 'info', 'exclude'), 'utf8').split('\n')
       expect(lines.filter((line) => line === '/.weir/')).toHaveLength(1)
       expect(lines.filter((line) => line === '/lanes/')).toHaveLength(1)
-      expect(hasExclude(commonDir, 'lanes')).toBe(true)
+      expect((await hasExclude(commonDir, 'lanes'))).toBe(true)
     } finally {
       cleanup()
     }
@@ -514,7 +528,7 @@ describe('worktree git wrapper', () => {
       expect(realpathSync.native(info.mainRoot)).toBe(repo)
       expect(await git.currentBranch(repo)).toBe('main')
       const path = join(repo, '.weir', 'worktrees', 'x-001')
-      ensureExclude(info.commonDir, '.weir/worktrees')
+      await ensureExclude(info.commonDir, '.weir/worktrees')
       await git.worktreeAdd(repo, path, 'weir/x-001', 'main')
       expect(await git.branchExists(repo, 'weir/x-001')).toBe(true)
       writeFileSync(join(path, 'b.txt'), 'b\n')
@@ -557,4 +571,16 @@ describe('worktree git wrapper', () => {
       cleanup()
     }
   })
+})
+
+
+it('never appends exclude rules through a redirected info directory', async t => {
+  const { root, cleanup } = makeRepo()
+  t.after(cleanup)
+  const { symlinkSync } = await import('node:fs')
+  const common = join(root, 'common')
+  mkdirSync(common)
+  symlinkSync(root, join(common, 'info'), 'junction')
+  await assert.rejects(async () => ensureExclude(common, '.weir/worktrees'))
+  assert.equal(existsSync(join(root, 'exclude')), false)
 })

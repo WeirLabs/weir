@@ -9,8 +9,7 @@
 // config contains only the values the user actually set, so the settings
 // service can overlay them over preset-row config without clobbering
 // bundle-shipped defaults (layering: module defaults ← row config ← service).
-import { createWhitelistDefaultsCache, DEFAULT_WHITELIST_PATH } from '../delegate/whitelist-defaults.js'
-import { configValue } from './volatile.js'
+import { createWhitelistSection } from './resolve.js'
 import { computeSections } from './sections.js'
 import { wireLspAdmin } from '../lsp/admin.js'
 import { wireEnvAdmin } from './env-admin.js'
@@ -23,24 +22,14 @@ const inject = []
 // Arrow apply: cordis must retain the returned endpoint disposer, not construct it.
 export function createSettingsPlugin() {
 return (ctx, config = {}) => {
-  // The whitelist defaults cache: the defaults file is read once per process,
-  // and an explicit reload entry (robashDefaultsReload) clears it. Nothing here
-  // runs on the guard's per-command decision path.
-  const whitelistDefaults = createWhitelistDefaultsCache({ logger: ctx.logger })
-  const readDefaults = (path) => whitelistDefaults.tables(path ?? DEFAULT_WHITELIST_PATH)
-  // Sections are recomputed on every get(): volatile settings commits mutate
-  // this `config` reference IN PLACE (no remount), so live reads see saved
-  // values immediately; consumers resolve `ctx.get('weirSettings')` at
-  // read time for the same freshness.
-  const compute = () => computeSections(config, { readDefaults })
-
-  // Compute eagerly: malformed categoryChains/lspServers/robash lists fail
-  // activation loud.
-  compute()
+  const compute = () => computeSections(config)
+  compute() // Malformed sections fail activation before registering the service.
+  const whitelist = createWhitelistSection(config, ctx.logger)
   const listeners = new Set()
   // Host-plane service: preset modules read their override section on demand.
   ctx.reflect.provide('weirSettings', {
     get(key) {
+      if (key === 'robash') return whitelist.get()
       return compute()[key]
     },
     /** Subscribe to volatile settings commits (loader/volatile-update). */
@@ -49,24 +38,8 @@ return (ctx, config = {}) => {
       return () => listeners.delete(callback)
     },
   })
-  // The explicit defaults-reload entry (robashDefaultsReload): a volatile commit
-  // that only bumps this number clears the cache, so an edited defaults file is
-  // picked up without a restart. It is a setting, not a tool, on purpose — the
-  // entry exists for an administrator debugging their own whitelist file, and no
-  // agent-facing surface should be able to widen the guard mid-session.
-  // Read the marker off the raw config, not off `sections`: compute() consumes
-  // these two keys (they configure the read, they are not part of the guard's
-  // policy surface), so a section lookup would always see `undefined` and the
-  // entry would never fire.
-  let lastReloadMarker = undefined
-  const observeReloadEntry = () => {
-    const marker = configValue(config?.['robashDefaultsReload'])
-    if (lastReloadMarker !== undefined && marker !== lastReloadMarker) whitelistDefaults.reload()
-    lastReloadMarker = marker
-  }
-  observeReloadEntry()
   ctx.on('loader/volatile-update', () => {
-    observeReloadEntry()
+    whitelist.update()
     for (const callback of listeners) callback()
   })
 
@@ -88,7 +61,11 @@ return (ctx, config = {}) => {
   // Environment facts endpoint (settings-page `when: { env }` rows): same
   // settings-row wiring as the LSP endpoints above (S19).
   const offEnvAdmin = wireEnvAdmin(ctx)
-  return () => { offLspAdmin(); offEnvAdmin(); listeners.clear() }
+  return () => {
+    const stopped = whitelist.close()
+    offLspAdmin(); offEnvAdmin(); listeners.clear()
+    return stopped
+  }
 }
 }
 const apply = createSettingsPlugin()

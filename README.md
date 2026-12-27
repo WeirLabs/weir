@@ -63,17 +63,19 @@ DSH 0.2.1 和 0.2.0 的最后兼容版分别是 `weir-harness@2.1.3` 和 `weir-h
 | 重开有委派记录的会话 | 可以先聊天，Weir 在后台核对[委派记录](docs/features/category-delegation.md#根会话恢复与信号时序)。若记录不全，监督查询会标明哪些结果尚未确认；不能据此认定工作已结束。 |
 | 弄清任务为什么停在这里 | 在[会话面板 → Weir](docs/features/session-status.md)查看等待和重试原因，在时间线查看任务树和报告。工作树、黑板或编辑锁暂时读不到时，点「刷新状态」重新核对，不会让旧任务重新开工。 |
 | 让长任务接得上 | [整理上下文](docs/features/context-pressure-guard.md)成功后，助手可从摘要和交接记录找回当前任务；需要你回应时可发[系统通知](docs/features/notify.md)。 |
-| 让几项改动独立推进 | [Worktree 车道](docs/features/git-worktree.md)隔离分支和目录，能区分普通目录与 Git 检查失败。默认 `auto-clean` 会自动批准合并或放弃并尝试清理分支。要逐次确认，先在会话中输入 `/worktree approve manual`。 |
+| 让几项改动独立推进 | [Worktree 车道](docs/features/git-worktree.md)隔离分支和目录，能区分普通目录与 Git 检查失败。默认 `auto-clean` 自动批准合并或放弃，只尝试移除该车道的工作树和分支，其他工作树即使离线也保留登记。要逐次确认，先输入 `/worktree approve manual`。 |
 | 减少多个会话互相覆盖 | [编辑锁](docs/features/edit-lock.md)随预设启用，协调不同会话的受管写入，不覆盖 shell 和外部编辑器；[锚点编辑](docs/features/hashline-edit.md)发现定位已过期时会拒绝整批修改。 |
-| 编辑较长文件 | 覆盖写、锚点编辑和跨文件重命名会在写入前准备差异。若超出[比较预算](docs/features/hashline-edit.md#写前差异预算)，本次不会写入文件，可缩小修改范围再试。 |
+| 编辑较长文件 | 覆盖写、锚点编辑和跨文件重命名会在写入前准备差异。超出[比较预算](docs/features/hashline-edit.md#写前差异预算)时不会写入。预算按修改前后的全文合计，单个文件过大时，即使只改一行也可能超限。 |
 
 ## 按需调整
 
 - **指定交付方式**：在 [设置 → Weir → 主代理自定义指令](docs/features/settings-page.md)写下「先给结论，再列证据和未验证项」。Weir 和 [Weir 创造模式](docs/features/preset-packaging.md)的主代理共用这份指令，子代理不会自动继承。开发或调试 DSH 本身时选创造模式。
 - **让助手记住习惯**：在[偏好与品味](docs/features/preferences-and-taste.md)审阅、修改或撤回偏好。可以先聊天，偏好就绪后助手会在下一步收到补充。面板分区加载，「—」表示数量还未确定。若保存后显示「待核对」，刷新只会读取结果，不会重复提交。偏好学习和新会话自动代答默认开启，可分别关闭。低风险问题会先显示建议，你可以在倒计时结束前接手。审批、计划评审和破坏性操作不会自动代答。
 - **挑选模型**：在[设置 → Weir 模型路由](docs/features/category-delegation.md#配置)为不同任务指定首选和备选模型，不设置也可以使用。
+- **只读助手不能运行命令时**：先检查[只读命令设置](docs/features/settings-page.md)。载入规则时，对话仍可继续；这时新派出的只读助手不能运行 Shell 命令。确实需要执行命令，请等规则就绪后再委派。
 - **按提示词触发工作方式**：[意图门](docs/features/intent-gate.md)会忽略代码和引文中的关键词。自定义规则超时或检查不完整时，原提示词照常发送，不会在下一轮补发指令。
 - **选择本次可用的工具**：在右栏 [Capabilities](docs/features/session-capability-manager.md) 勾选技能和受管 [MCP 服务](docs/features/mcp-server-management.md)，点击 **Apply**。安装不等于本会话启用。经典模式下，各服务独立启动；已就绪且选中的服务可以先用，不必等齐。需要查定义、引用或跨文件重命名时，先在设置中开启 [LSP](docs/features/lsp-integration.md)，再在会话里启用。同一工作区的会话可共用语言服务，关闭本会话的开关不会中断其他会话的使用。
+- **重开或分叉会话**：可以先聊天。Weir 在确认选择前暂不开放受管能力。分叉会保留当时的选择和对话，历史里出现过的技能不代表现在还能加载。如果无法恢复，请在 [Capabilities](docs/features/session-capability-manager.md) 核对来源，再按提示点 **Apply**。
 - **核对已应用的选择**：如果提示能力已应用、但未能确认变更通知已保存，请在 [Capabilities](docs/features/session-capability-manager.md) 核对当前选择。通知是给模型的说明，不决定权限，无需为了补通知再点一次 **Apply**。
 - **遇到读取失败**：在相应面板重试即可。模型目录或语言服务状态暂时不可用时，正在编辑的选择和草稿会保留。安装、重启服务或发送测试通知后若没有收到结果，请先核对当前状态，避免重复操作。
 
