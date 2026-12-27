@@ -4,6 +4,7 @@ import { join, basename, dirname } from 'node:path'
 import { validRoot } from '../background/validation.js'
 import { atomic, directoryKey, readRegular, decode } from './ledger-io.js'
 import { EXCLUDE_MARKER, excludeRulesFor, normalizeRoot, parseRepoConfig } from './rules.js'
+import { scratch } from './io-scratch.js'
 
 function requireValid(condition) {
   if (!condition) throw new Error('Unsafe worktree metadata')
@@ -56,6 +57,7 @@ function exclude(common, root, write) {
 }
 export function metadata(op, dir, input) {
   switch (op) {
+    case 'scratch': return scratch(dir, input)
     case 'path': return pathInfo(dir)
     case 'exclude': return exclude(dir, input.root, input.write === true)
     case 'config': {

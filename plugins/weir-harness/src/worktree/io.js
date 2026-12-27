@@ -29,6 +29,7 @@ const errors = new Set(['LOCK_FAILED', 'LOCK_TIMEOUT', 'LEDGER_CORRUPT', 'CONFLI
 const version = key => typeof key === 'string' && /^-?\d+(?::-?\d+){5}$/.test(key)
 const identity = key => typeof key === 'string' && /^-?\d+(?::-?\d+){2}$/.test(key)
 function validReply({ op, input, committed, write }, value) {
+  if (op === 'scratch') return committed && typeof value === 'boolean'
   if (write) return committed ? value === true : op === 'exclude' && value === false
   switch (op) {
     case 'read': return exact(value, ['value', 'version']) && (value.version === null || version(value.version)) &&
@@ -129,7 +130,7 @@ export async function io(op, directory, input = {}, options = {}) {
       task.finish('TIMEOUT')
       task.unit?.stop()
     }, Math.ceil(until - performance.now()))
-    const write = op === 'publish' || op === 'log' || (op === 'exclude' && input.write === true) || (op === 'config' && !!input.value)
+    const write = op === 'scratch' || op === 'publish' || op === 'log' || (op === 'exclude' && input.write === true) || (op === 'config' && !!input.value)
     const task = { id, frame, op, input, write, committed: false, unit: null,
       authorized: () => performance.now() < until && (options.cleanup || (current(context) && (!options.authorize || options.authorize() === true))),
       finish(code, value) {

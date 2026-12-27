@@ -117,7 +117,7 @@ export function atomic(file, bytes, validate) {
     if (version && stat(temp) && identity(stat(temp)) === version) fs.unlinkSync(temp)
     throw error
   }
-  try { if (!readRegular(file).bytes.equals(bytes)) fail() } catch { fail('PUBLICATION_UNKNOWN') }
+  try { if (!readRegular(file, bytes.length).bytes.equals(bytes)) fail() } catch { fail('PUBLICATION_UNKNOWN') }
   return true
 }
 function backup(file, { bytes, version, timestamp }) {

@@ -1,5 +1,1 @@
-[
-  "src/worktree/lane-workflows.js syncScratch fs.cpSync cpSync ( source , target , { recursive : true , force : true } )",
-  "src/worktree/lane-workflows.js syncScratch fs.existsSync existsSync ( source )",
-  "src/worktree/lane-workflows.js syncScratch fs.mkdirSync mkdirSync ( target , { recursive : true } )"
-]
+[]

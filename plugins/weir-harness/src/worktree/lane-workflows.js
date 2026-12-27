@@ -6,7 +6,6 @@
 // ledger writes here are non-transition writes only (open's append, the
 // subscribe check-vs-insert, the reconcile command's rebuild). ctx-free:
 // all effects reach the injected deps through the core context.
-import { cpSync, existsSync, mkdirSync } from 'node:fs'
 import { isAbsolute, join, resolve as resolvePath } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { WORKTREE_CODES, WorktreeError } from './errors.js'
@@ -610,13 +609,15 @@ export function createLaneWorkflows(core) {
   // ─── cleanup / abandon ────────────────────────────────────────────────
 
   /** Copy the lane's .weir scratch into the main repository. @param {any} repo @param {any} lane */
-  function syncScratch(repo, lane) {
-    const source = join(lane.path, '.weir')
-    if (!existsSync(source)) return null
-    const target = join(repo.mainRoot, '.weir', 'lanes', lane.id)
-    mkdirSync(target, { recursive: true })
-    cpSync(source, target, { recursive: true, force: true })
-    return target
+  async function syncScratch(repo, lane) {
+    try {
+      const info = await io('path', lane.path)
+      if (!info.directory || info.real !== join(repo.rootPath, lane.id) || info.real !== lane.path || info.link) throw new Error()
+      const copied = await io('scratch', repo.mainRoot, { root: repo.root, id: lane.id, identity: info.identity })
+      return copied ? join(repo.mainRoot, '.weir', 'lanes', lane.id) : null
+    } catch (error) {
+      throw new WorktreeError(error.code ?? 'IO_FAILED', 'Scratch archive unconfirmed; inspect both directories before retrying', { lane: lane.id })
+    }
   }
 
   /**
@@ -659,7 +660,7 @@ export function createLaneWorkflows(core) {
       const kept = await apply(repo, laneId, { type: 'keep', by, patch: { cleanup: { mode: 'keep', at: now(), by } } })
       return result(kept, `kept ${kept.path}`)
     }
-    const scratch = await exists(lane.path) ? syncScratch(repo, lane) : null
+    const scratch = await syncScratch(repo, lane)
     // `force` reaches git only from an informed explicit user choice (a
     // disclosed card choice via askCleanup, or the typed `--force`); auto and
     // model paths never force.
@@ -793,7 +794,7 @@ export function createLaneWorkflows(core) {
       const cleanup = { mode: 'keep', at: now(), by }
       if (mode !== 'keep') {
         try {
-          cleanup.scratch = await exists(current.path) ? syncScratch(repo, current) : null
+          cleanup.scratch = await syncScratch(repo, current)
           if (await exists(current.path)) await git.worktreeRemove(repo.mainRoot, current.path, { force })
           cleanup.mode = 'worktree'
           if (mode === 'all' && (await git.branchExists(repo.mainRoot, current.branch))) {
