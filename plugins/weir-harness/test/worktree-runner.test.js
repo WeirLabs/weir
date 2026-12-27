@@ -145,6 +145,38 @@ test('concurrent git lookups share one attempt without extending its deadline', 
   assert.equal(calls, 1)
 })
 
+test('an early timer cannot expire a shared Git lookup before its monotonic deadline', async t => {
+  const schedule = globalThis.setTimeout
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => schedule(fn, Math.max(1, ms - 40), ...args))
+  const gate = Promise.withResolvers()
+  let dispatched = 0
+  const run = createGitRunner({ ...service(({ stdout, stderr, exit }) => {
+    dispatched++; stdout.end(); stderr.end(); exit()
+  }), resolveExecutable: () => gate.promise })
+  const start = performance.now()
+  const first = run(['git', 'status'], { cwd: '/mock', timeoutMs: 100 })
+  const second = run(['git', 'status'], { cwd: '/mock', timeoutMs: 1500 })
+  const result = await first
+  const elapsed = performance.now() - start
+  gate.resolve('/mock/git')
+  assert.deepEqual([result.code, (await second).code, dispatched], [124, 124, 0])
+  assert.ok(elapsed >= 100)
+})
+
+test('aborting one caller leaves the shared Git lookup available to its peer', async () => {
+  const controller = new AbortController(), gate = Promise.withResolvers()
+  let calls = 0
+  const run = createGitRunner({ ...service(({ stdout, stderr, exit }) => {
+    stdout.end(); stderr.end(); exit()
+  }), resolveExecutable() { calls++; return gate.promise } })
+  const first = run(['git', 'status'], { cwd: '/mock', signal: controller.signal })
+  const second = run(['git', 'status'], { cwd: '/mock' })
+  controller.abort()
+  gate.resolve('/mock/git')
+  assert.notEqual((await first).code, 0)
+  assert.equal((await second).code, 0)
+  assert.equal(calls, 1)
+})
 test('unconfirmed Git commands keep a finite slot through cancellation', async () => {
   const running = []
   const runner = createGitRunner({ async resolveExecutable() { return '/mock/git' }, spawn() {

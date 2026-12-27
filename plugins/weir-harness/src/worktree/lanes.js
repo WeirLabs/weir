@@ -24,6 +24,7 @@ export function createLaneService(deps) {
   } = createLaneWorkflows(core)
   const { view, diffOf, board, summaryOf, actionsFor, handoffEvidence } = createLaneViews(core)
   return {
+    repoCached: core.repoCached, warm: core.warm, close: core.close, reset: core.reset,
     repoFor, refresh, open, expandScope, setup, prepareBind, guardSpecOf, childSettled, writerBindingOf, claimChildBinding, recoverChildBinding, check, land, askCleanup, cleanup, abandon, watch,
     view, diffOf, board, summaryOf, initSuggestions, writeConfig, reconcile: reconcileCommand, resolveArgPath, actionsFor, handoffEvidence,
     approveGlobal: approveGlobalSafe,

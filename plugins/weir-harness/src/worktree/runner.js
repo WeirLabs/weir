@@ -13,6 +13,7 @@ import { pathProbe } from '../process/path-probe.js'
 import { homedir } from 'node:os'
 import { runBounded, resolveExecutable } from '../process/index.js'
 import { MANAGER_INSTALL, resolveDerivedSetup } from './pkgmgr.js'
+import { operation, checkCurrent, io } from './io.js'
 
 /** Vendor git install locations, probed when PATH resolution fails. */
 function wellKnownGit(platform = process.platform) {
@@ -47,8 +48,9 @@ export function createGitRunner(subprocess) {
     return limited(subscribers, until, signal, async subscriber => {
       if (!current) {
         const controller = new AbortController()
-        const promise = resolveGit(subprocess, process.env, { until, signal: controller.signal })
-        current = { controller, promise, count: 0 }
+        const deadline = Math.min(until, performance.now() + 5000)
+        const promise = resolveGit(subprocess, process.env, { until: deadline, signal: controller.signal })
+        current = { controller, promise, count: 0, deadline }
       }
       const attempt = current
       attempt.count++
@@ -59,7 +61,11 @@ export function createGitRunner(subprocess) {
         }
       }
       subscriber.addEventListener('abort', abort, { once: true })
-      try { return await attempt.promise }
+      try {
+        const path = await attempt.promise
+        check(attempt.deadline, attempt.controller.signal)
+        return path
+      }
       finally {
         subscriber.removeEventListener('abort', abort)
         if (current === attempt) current = undefined
@@ -67,24 +73,35 @@ export function createGitRunner(subprocess) {
     })
   }
   return async (argv, { cwd, timeoutMs = DEFAULT_GIT_TIMEOUT_MS, signal }) => {
-    const until = performance.now() + timeoutMs
+    const until = Math.min(performance.now() + timeoutMs, operation.getStore()?.until ?? Infinity)
     let executable
     try { executable = await lookup(until, signal) }
     catch (error) {
-      return { code: /** @type {any} */ (error)?.code === 'TIMEOUT' ? 124 : 127, stdout: '', stderr: 'Git lookup failed', exited: false }
+      return { code: /** @type {any} */ (error)?.code === 'TIMEOUT' ? 124 : 127, stdout: '', stderr: 'Git lookup failed', exited: false, dispatched: false }
     }
-    if (!executable) return { code: 127, stdout: '', stderr: 'git executable not found' }
+    if (!executable) return { code: 127, stdout: '', stderr: 'git executable not found', dispatched: false }
+    let dispatched = false
     const [, ...args] = argv
+    const { fence, beforeSpawn } = operation.getStore() ?? {}
+    const mutation = args[0] === 'merge' || args[0] === 'branch' || args[0] === 'worktree' && args[1] === 'remove'
     try {
-      const { stdout, stderr, exitCode, timedOut } = await runBounded(subprocess, {
+      const { stdout, stderr, exitCode, timedOut } = await runBounded({
+        spawn(spec) { checkCurrent(); dispatched = true; return subprocess.spawn(spec) },
+      }, {
         kind: 'git', until, signal, unref: true, cwd,
+        beforeSpawn: mutation && fence ? async deadline => {
+          if (beforeSpawn && args[1] !== '--abort') await beforeSpawn(deadline)
+          const snapshot = await io('read', fence.directory, { lock: fence.lock, verify: true }, { until: deadline })
+          if (snapshot.version !== fence.version) throw new Error('Lane ledger changed before dispatch')
+        } : beforeSpawn,
         argv: [executable, '-c', 'core.quotepath=off', ...args],
         // DSH scrubs KEY names. Ignore the incomplete overlay only for our Git children.
         env: { GIT_CONFIG_COUNT: '0', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' },
       })
-      return { code: timedOut ? 124 : exitCode, stdout, stderr, timedOut, exited: !timedOut }
-    } catch {
-      return { code: 125, stdout: '', stderr: 'Git command interrupted', exited: false }
+      return { code: timedOut ? 124 : exitCode, stdout, stderr, timedOut, exited: !timedOut, dispatched }
+    } catch (error) {
+      if (!dispatched && ['CONFLICT', 'STALE_LANDABLE', 'MAIN_STAGED', 'MAIN_DIRTY_OVERLAP'].includes(error?.code)) throw error
+      return { code: 125, stdout: '', stderr: 'Git command interrupted', exited: false, dispatched }
     }
   }
 }

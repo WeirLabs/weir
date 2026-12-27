@@ -3,13 +3,12 @@
 // core, so the read path keeps its existing reconciliation side effects
 // (expired-watch pruning and orphan-card declines still audit there). This
 // module itself adds no writes.
-import { existsSync } from 'node:fs'
 import { WorktreeError } from './errors.js'
 import { CHECKABLE, LANDABLE_FROM, TRANSIENT, isActive, nextFor } from './state.js'
 import { watchFacts } from './watches.js'
 import { hasExclude } from './exclude.js'
 import { renderBoard } from './prompts.js'
-import { pathKey } from './lane-core.js'
+import { exists, pathKey } from './lane-core.js'
 import { probeTree } from './lane-delivery.js'
 
 /** @param {ReturnType<typeof import('./lane-core.js').createLaneCore>} core */
@@ -56,18 +55,18 @@ export function createLaneViews(core) {
     }
     try {
       const { mainBranch, unmanaged } = await refresh(repo)
-      const ledger = repo.ledger.read()
+      const ledger = await repo.ledger.read()
       /** @type {any} */
       let verification
       try {
-        const repoConfig = readConfig(repo)
+        const repoConfig = await readConfig(repo)
         verification = { enabled: repoConfig.check.length > 0, commands: repoConfig.check.map((entry) => entry.name), setup: repoConfig.setup }
       } catch (error) {
         verification = { enabled: true, commands: [], error: String(/** @type {any} */ (error)?.message ?? error) }
       }
       const lanes = []
       for (const lane of [...ledger.lanes].reverse()) {
-        const exists = existsSync(lane.path)
+        const present = await exists(lane.path)
         let counts = null
         let stat = null
         if ((await git.branchExists(repo.mainRoot, lane.branch).catch(() => false))) {
@@ -77,7 +76,7 @@ export function createLaneViews(core) {
         lanes.push({
           ...lane,
           history: (lane.history ?? []).slice(-12),
-          exists,
+          exists: present,
           ahead: counts?.ahead ?? null,
           behind: counts?.behind ?? null,
           stat,
@@ -93,7 +92,7 @@ export function createLaneViews(core) {
         approveMode: viewApproveMode(),
         approveModeSource: viewApproveModeSource(),
         ownedBySession: lanes.filter((lane) => lane.ownerSession === session?.id).map((lane) => lane.id),
-        repo: { mainRoot: repo.mainRoot, root: repo.root, rootPath: repo.rootPath, branch: mainBranch, gitVersion: repo.version?.join('.') ?? null, exclude: hasExclude(repo.commonDir, repo.root), verification },
+        repo: { mainRoot: repo.mainRoot, root: repo.root, rootPath: repo.rootPath, branch: mainBranch, gitVersion: repo.version?.join('.') ?? null, exclude: await hasExclude(repo.commonDir, repo.root), verification },
         lanes,
         unmanaged,
       }
@@ -115,19 +114,24 @@ export function createLaneViews(core) {
   /** @param {any} session @param {string} laneId */
   async function diffOf(session, laneId) {
     const repo = await repoFor(cwdOf(session))
-    const lane = laneOf(repo, laneId)
+    const lane = await laneOf(repo, laneId)
     if (lane.land?.commit) return git.diff(repo.mainRoot, `${lane.land.commit}^1`, lane.land.commit)
     return git.diff(repo.mainRoot, lane.base.branch, lane.branch)
   }
 
-  /** Runtime-context board (sync; empty until the repo resolved once). @param {any} session */
-  function board(session) {
+  /** Runtime-context board (sync; unverified is not empty). @param {any} session */
+  function board(session, owner = undefined) {
+    // Standalone service consumers have no pre-step lifecycle. Enqueue a
+    // passive observation; the preset itself refreshes only on events.
+    if (owner === undefined) core.warm(session)
     const repo = repoCached(session)
+    const confirmed = owner === undefined || (owner && owner.repo === repo)
     const mode = safeMode(session)
     const approveMode = approveModeSafe(session)
-    if (!repo) return mode ? renderBoard({ lanes: [], mode, approveMode }) : ''
+    if (!confirmed || !repo) return renderBoard({ lanes: [], mode, pending: true })
     try {
-      const ledger = repo.ledger.read()
+      const ledger = repo.ledger.snapshot()
+      if (!ledger) return renderBoard({ lanes: [], mode, pending: true })
       return renderBoard({ lanes: ledger.lanes, watches: ledger.watches, mode, approveMode })
     } catch {
       return ''
@@ -139,7 +143,7 @@ export function createLaneViews(core) {
     const repo = repoCached(session)
     if (!repo) return null
     try {
-      const lanes = repo.ledger.read().lanes.filter((/** @type {any} */ lane) => lane.ownerSession === session?.id)
+      const lanes = repo.ledger.snapshot().lanes.filter((/** @type {any} */ lane) => lane.ownerSession === session?.id)
       return { active: lanes.filter(isActive).length, awaiting: lanes.filter((/** @type {any} */ lane) => lane.state === 'awaiting-approval').length }
     } catch {
       return null
@@ -158,12 +162,12 @@ export function createLaneViews(core) {
       const cwd = cwdOf(session)
       const repo = await repoFor(cwd)
       if (signal?.aborted) return []
-      const owned = () => repo.ledger.read().lanes.filter(lane => lane.ownerSession === session.id && isActive(lane))
-      const lanes = owned()
+      const owned = async () => (await repo.ledger.read({ verify: true })).lanes.filter(lane => lane.ownerSession === session.id && isActive(lane))
+      const lanes = await owned()
       if (!lanes.length) return []
       // repoFor caches discovery; a moved cwd must not select a stale ledger.
       const location = await git.repoOf(cwd)
-      if (signal?.aborted || !location || pathKey(location.commonDir) !== pathKey(repo.commonDir)) return []
+      if (signal?.aborted || !location || await pathKey(location.commonDir) !== await pathKey(repo.commonDir)) return []
       const snapshots = await Promise.all(lanes.map(async (lane) => {
         const { id, ownerSession, state, scope, branch, landableTree, check } = lane
         const row = { id, ownerSession, state, scope, branch, landableTree }
@@ -179,7 +183,7 @@ export function createLaneViews(core) {
       if (signal?.aborted || repoCached(session) !== repo) return []
       // Compare against the authoritative record after all subprocess awaits.
       // Do not reuse observations for a changed binding, check or incarnation.
-      const current = new Map(owned().map(lane => [lane.id, JSON.stringify(lane)]))
+      const current = new Map((await owned()).map(lane => [lane.id, JSON.stringify(lane)]))
       return snapshots.filter((row, i) => current.get(row.id) === JSON.stringify(lanes[i]))
     } catch { return [] }
   }

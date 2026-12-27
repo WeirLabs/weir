@@ -92,7 +92,7 @@ async function until(predicate, timeoutMs = 10_000) {
   }
 }
 
-const laneOf = async (h, id) => (await h.service.repoFor(h.repo)).ledger.read().lanes.find((lane) => lane.id === id)
+const laneOf = async (h, id) => (await (await h.service.repoFor(h.repo)).ledger.read()).lanes.find((lane) => lane.id === id)
 
 /** Open a lane, bind a fake writer, commit work in it, settle. */
 async function workedLane(h, title = 'Add feature', file = 'feature.txt', content = 'feature\n') {
@@ -154,6 +154,13 @@ it('refuses invalid scope arguments through the model tools without ledger, audi
     }
   } finally { h.cleanup() }
 })
+async function tWait(predicate) {
+  for (let i = 0; i < 300; i++) {
+    if (predicate()) return
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.fail('board did not become ready')
+}
 describe('first worktree board assembly after resume (real git)', () => {
   it('shows the checked lane and effective approval while mode is off', async () => {
     const h = harness()
@@ -202,7 +209,7 @@ describe('first worktree board assembly after resume (real git)', () => {
         }
         const dispose = await apply(ctx, {})
         try {
-          for (const listener of created) await listener({ agent, source: 'resume' })
+          for (const listener of created) assert.equal(listener({ agent, source: 'resume' }), undefined)
           const context = { agent, scope: agent }
           const board = contexts.get(LANES_CONTEXT_NAME)
           const beforeAssembly = gitCalls.length
@@ -210,7 +217,12 @@ describe('first worktree board assembly after resume (real git)', () => {
           assert.equal(typeof text, 'string')
           assert.equal(board(context), text)
           assert.equal(gitCalls.length, beforeAssembly, 'assembly must not start Git')
-          return { text, section: variables.get(LANES_VARIABLE_NAME)(context), gitCalls }
+          if (!delegationDepth) {
+            assert.match(text, /pending|unavailable/)
+            assert.doesNotMatch(text, /no active lanes/)
+            await tWait(() => !/pending|unavailable/.test(board(context)))
+          }
+          return { text: board(context), section: variables.get(LANES_VARIABLE_NAME)(context), gitCalls }
         } finally { await dispose() }
       }
 
@@ -570,7 +582,7 @@ describe('worktree observed decisions (real git)', () => {
         return nodeGitRun(argv, options)
       } }).service
       const session = { ...h.session, id: 'rival-session' }
-      await rival.repoFor(h.repo) // warm repo discovery; measure only the rebuild read
+      // Both callers rediscover the repository; neither discovery is rebuild evidence.
       order.length = 0
 
       abandoning = h.service.abandon(h.agent, id)
@@ -590,7 +602,9 @@ describe('worktree observed decisions (real git)', () => {
       const [abandoned, rebuilt, attempted] = await Promise.all([abandoning, rebuilding, binding])
       assert.deepEqual(rebuilt.rebuilt, [surviving.lane], 'a removed worktree must not reappear in the ledger')
       assert.equal(abandoned.state, 'abandoned')
-      assert.deepEqual(order, ['remove started', 'delete started', 'delete finished', 'topology read'])
+      assert.deepEqual(order.filter(event => event !== 'topology read'), ['remove started', 'delete started', 'delete finished'])
+      assert.equal(order.filter(event => event === 'topology read').length, 3)
+      assert.equal(order.at(-1), 'topology read')
       assert.equal(attempted.admitted, false, 'a writer cannot reserve a lane during abandon publication')
       assert.ok(['LANE_NOT_DISPATCHABLE', 'UNKNOWN_LANE'].includes(attempted.code))
       await assert.rejects(rival.prepareBind(session, id, writer), { code: 'UNKNOWN_LANE' })
@@ -718,7 +732,7 @@ describe('worktree scope expansion (real git)', () => {
       ])
       assert.equal(results.filter(({ status }) => status === 'fulfilled').length, 1)
       assert.equal(results.find(({ status }) => status === 'rejected').reason.code, 'SCOPE_OVERLAP')
-      const stored = (await h.service.repoFor(h.repo)).ledger.read().lanes
+      const stored = (await (await h.service.repoFor(h.repo)).ledger.read()).lanes
       assert.equal(stored.filter((lane) => lane.scope.includes('new/snapshot.test.js')).length, 1)
     } finally { h.cleanup() }
   })
@@ -905,7 +919,7 @@ describe('worktree lane service: open', () => {
       sh(h.repo, 'commit', '-qm', 'lock')
       await h.service.open(h.session, { title: 'configured' })
       const ready = await until(async () => {
-        const lanes = (await h.service.repoFor(h.repo)).ledger.read().lanes
+        const lanes = (await (await h.service.repoFor(h.repo)).ledger.read()).lanes
         return lanes[0]?.state === 'ready' ? lanes[0] : null
       })
       expect(resolved).toBe(0)
@@ -996,7 +1010,7 @@ describe('worktree lane service: open', () => {
       sh(h.repo, 'commit', '-qm', 'lock')
       await h.service.open(h.session, { title: 'legacy' })
       const ready = await until(async () => {
-        const lanes = (await h.service.repoFor(h.repo)).ledger.read().lanes
+        const lanes = (await (await h.service.repoFor(h.repo)).ledger.read()).lanes
         return lanes[0]?.state === 'ready' ? lanes[0] : null
       })
       expect(readFileSync(ready.setup.log, 'utf8')).toContain('pnpm install --frozen-lockfile')
@@ -1646,7 +1660,7 @@ describe('worktree lane service: reconciliation and views', () => {
 describe('worktree lane service: watches', () => {
   const hitNotices = (h) => h.notices.filter((entry) => entry.text.includes('[worktree] watch hit'))
   const expiredNotices = (list) => list.filter((entry) => entry.text.includes('[worktree] watch expired'))
-  const watchesOf = async (h, lane) => (await h.service.repoFor(h.repo)).ledger.read().watches.filter((entry) => entry.laneId === lane)
+  const watchesOf = async (h, lane) => (await (await h.service.repoFor(h.repo)).ledger.read()).watches.filter((entry) => entry.laneId === lane)
 
   it('subscribes, hits exactly once on the first target state, and never notifies again', async () => {
     const clock = fakeClock()

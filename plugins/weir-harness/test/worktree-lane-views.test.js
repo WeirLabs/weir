@@ -65,7 +65,7 @@ async function seedLane(/** @type {any} */ world, /** @type {string} */ id, /** 
     landableTree: null, setup: { status: 'none' }, check: null, land: null, cleanup: null,
     reason: null, createdAt: BASE_TIME, updatedAt: BASE_TIME, history: [], ...extra,
   }
-  const ledger = repo.ledger.read()
+  const ledger = (await repo.ledger.read())
   await repo.ledger.replace(() => ({ ...ledger, lanes: [...ledger.lanes, lane] }))
   world.git._worktrees.push({ path: lanePath, branch: lane.branch })
   return lane
@@ -90,7 +90,7 @@ test('handoff evidence reads only owned active lanes and does not reconcile or v
   await seedLane(world, 'no-verifier', 'ready')
   await seedLane(world, 'foreign', 'landable', { check, landableTree: 'tree-1', ownerSession: 's-foreign' })
   const repo = await world.core.repoFor(world.dir)
-  const before = repo.ledger.read()
+  const before = (await repo.ledger.read())
   const rows = await world.views.handoffEvidence(world.session)
   assert.deepEqual(rows.find(row => row.id === 'passed'), {
     id: 'passed', ownerSession: world.session.id, state: 'landable', scope: ['src/**'],
@@ -101,7 +101,7 @@ test('handoff evidence reads only owned active lanes and does not reconcile or v
   assert.equal(rows.find(row => row.id === 'no-verifier')?.check, undefined)
   assert.equal(rows.some(row => row.id === 'foreign'), false)
   assert.deepEqual(reads, [passed.path])
-  assert.deepEqual(repo.ledger.read(), before)
+  assert.deepEqual((await repo.ledger.read()), before)
   assert.deepEqual(world.calls.audit, [])
   assert.deepEqual(world.calls.notify, [])
 })
@@ -303,11 +303,11 @@ test('view tolerates a throwing projection reader (safeMode fails closed)', asyn
   }
 })
 
-test('board is empty until the repo resolves, then renders the ledger', async () => {
+test('board reports uncertainty until the repo resolves, then renders the ledger', async () => {
   const world = makeWorld()
   try {
-    // Sync board before any resolution: empty string (mode off).
-    assert.equal(world.views.board(world.session), '')
+    // Sync board before any resolution: explicit uncertainty (mode off).
+    assert.match(world.views.board(world.session), /pending/)
     await seedLane(world, 'l1', 'working')
     const board = world.views.board(world.session)
     assert.match(board, /^Worktree lanes:/)
@@ -317,7 +317,7 @@ test('board is empty until the repo resolves, then renders the ledger', async ()
     try {
       const empty = modal.views.board(modal.session)
       assert.match(empty, /Worktree mode ON/)
-      assert.match(empty, /\(no active lanes\)/)
+      assert.doesNotMatch(empty, /no active lanes/)
     } finally {
       modal.cleanup()
     }
@@ -433,4 +433,16 @@ test('writer identity, checked revision, actual conflict and merge survive check
   assert.equal(read().state, 'landed')
   assert.deepEqual(await probe(), read())
   assert.equal(read().merge, sh(f.repo, 'rev-parse', 'HEAD'))
+})
+
+
+test('same cwd remapped to another repository does not retain the previous board', async t => {
+  const world = makeWorld(), other = makeWorld()
+  t.after(world.cleanup); t.after(other.cleanup)
+  await seedLane(world, 'old', 'ready')
+  assert.match(world.views.board(world.session), /old · ready/)
+  world.git.repoOf = other.git.repoOf
+  const view = await world.views.view(world.session)
+  assert.equal(view.repo.mainRoot, other.dir)
+  assert.equal(world.views.board(world.session), '')
 })
