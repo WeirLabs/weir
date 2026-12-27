@@ -101,7 +101,8 @@ function historyPanel(count, { cold = false, onGit = () => {} } = {}) {
     observeSession: async sessionId => coldObservation({ sessionId, cwd: repo, mode: true, onDispose() { releases++ } }) })
   ctx.subprocess = { ...gitStub, spawn({ argv, cwd }) {
     commands++
-    onGit(argv, agent)
+    const intercepted = onGit(argv, agent)
+    if (intercepted) return intercepted
     const result = nodeGitRun(argv, { cwd })
     const pipe = key => Readable.from((async function* () { yield (await result)[key] })())
     return { stdout: pipe('stdout'), stderr: pipe('stderr'), done: result.then(({ code }) => ({ exitCode: code })) }
@@ -293,29 +294,95 @@ it('refreshes 301 retained branches and the oldest active lane without repeating
   } finally { panel.close() }
 })
 
-it('prioritizes active and kept lanes over distinct retained tips without inventing zero stats', async () => {
+function distinctTips({ repo, file, ledger }) {
+  const [active, kept] = ledger.lanes
+  active.state = 'ready'
+  kept.state = 'kept'
+  for (const lane of [active, kept]) {
+    sh(repo, 'worktree', 'add', '-q', '-b', lane.branch, lane.path)
+    writeFileSync(join(lane.path, 'a.txt'), 'changed\n')
+    sh(lane.path, 'commit', '-qam', lane.id)
+  }
+  const tree = sh(active.path, 'rev-parse', 'HEAD^{tree}')
+  for (const lane of ledger.lanes.slice(2)) {
+    lane.cleanup.mode = 'worktree'
+    const tip = sh(repo, 'commit-tree', tree, '-p', 'main', '-m', lane.id)
+    sh(repo, 'branch', lane.branch, tip)
+  }
+  writeFileSync(file, JSON.stringify(ledger))
+}
+
+it('reports every comparable tip in a 48-lane view and leaves only the missing base unknown', async () => {
   const panel = historyPanel(48)
   try {
-    const { repo, file, ledger } = panel
-    for (const lane of ledger.lanes) {
-      lane.cleanup.mode = 'worktree'
-      sh(repo, 'worktree', 'add', '-q', '-b', lane.branch, lane.path)
-      sh(lane.path, 'commit', '--allow-empty', '-qm', lane.id)
-      if (lane === ledger.lanes[0]) lane.state = 'ready'
-      else if (lane === ledger.lanes[1]) lane.state = 'kept'
-      else sh(repo, 'worktree', 'remove', lane.path)
-    }
-    ledger.lanes.at(-1).base.branch = 'unknown-base'
-    writeFileSync(file, JSON.stringify(ledger))
+    panel.ledger.lanes.at(-1).base.branch = 'unknown-base'
+    distinctTips(panel)
     const { status, reply } = await call(panel.routes, '/api/weir-worktree/view', { sessionId: 's1' })
     assert.equal(status, 200)
     const rows = reply.value.lanes
     assert.equal(rows.length, 48)
     assert.equal(rows[0].ahead, null)
-    for (const row of [rows.at(-1), rows.at(-2), rows[1]]) assert.equal(row.ahead, 1)
-    assert.ok(rows.slice(1).some(row => row.ahead === null && row.stat === null))
-    assert.ok(rows.every(row => row.ahead === 1 || row.ahead === null))
+    assert.equal(rows[0].behind, null)
+    assert.equal(rows[0].stat, null)
+    assert.equal(rows.filter(row => row.ahead === 1).length, 47)
+    for (const row of rows.slice(1)) {
+      assert.equal(row.behind, 0)
+      assert.deepEqual(row.stat, { files: 1, added: 1, removed: 1 })
+    }
   } finally { panel.close() }
+})
+
+it('keeps all 301 distinct retained tips visible even when only part of the history fits', async t => {
+  const panel = historyPanel(303)
+  try {
+    distinctTips(panel)
+    const start = performance.now()
+    const { status, reply } = await call(panel.routes, '/api/weir-worktree/view', { sessionId: 's1' })
+    assert.equal(status, 200)
+    const rows = reply.value.lanes
+    assert.equal(rows.length, 303)
+    const verified = rows.slice(0, -2).filter(row => row.stat !== null).length
+    t.diagnostic(`${verified}/301 retained stats in ${Math.round(performance.now() - start)} ms`)
+    assert.ok(verified > 0)
+    for (const row of rows) {
+      if (row.ahead === null) assert.equal(row.behind, null)
+      else assert.deepEqual([row.ahead, row.behind], [1, 0])
+      if (row.stat !== null || row.state !== 'cleaned') assert.deepEqual(row.stat, { files: 1, added: 1, removed: 1 })
+    }
+  } finally { panel.close() }
+})
+it('returns priority rows and cancels only unfinished statistics before the cold panel expires', async () => {
+  const retained = new Set()
+  let started = 0, stopped = 0, late = 0
+  const panel = historyPanel(20, { cold: true, onGit(argv) {
+    if (stopped) late++
+    if (!argv.includes('--numstat') || !retained.has(argv.at(-1).split('...')[1])) return
+    started++
+    const { promise, resolve } = Promise.withResolvers()
+    return { stdout: Readable.from([]), stderr: Readable.from([]), done: promise,
+      terminate() { stopped++; resolve({ exitCode: 1 }) } }
+  } })
+  const watchdog = setTimeout(() => {}, 6500)
+  try {
+    distinctTips(panel)
+    for (const lane of panel.ledger.lanes.slice(2)) retained.add(sh(panel.repo, 'rev-parse', lane.branch))
+    const { status, reply } = await call(panel.routes, '/api/weir-worktree/view', { sessionId: 's1' })
+    assert.equal(status, 200)
+    assert.equal(panel.stats().releases, 1)
+    assert.ok(started > 0 && started < 16)
+    assert.equal(stopped, started)
+    assert.equal(late, 0)
+    const rows = reply.value.lanes
+    assert.equal(rows.length, 20)
+    assert.deepEqual(rows.slice(-2).map(row => row.state), ['kept', 'ready'])
+    for (const row of rows.slice(-2)) {
+      assert.equal(row.ahead, 1)
+      assert.deepEqual(row.stat, { files: 1, added: 1, removed: 1 })
+    }
+    assert.equal(rows[0].ahead, 1)
+    assert.equal(rows[0].stat, null)
+    assert.ok(rows.slice(0, -2).some(row => row.ahead === null && row.behind === null && row.stat === null))
+  } finally { clearTimeout(watchdog); panel.close() }
 })
 it('stops at branch enumeration if the owning Session changes', async () => {
   let replaced = false, stale = 0

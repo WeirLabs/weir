@@ -407,6 +407,9 @@ const apply = (ctx, config = {}) => {
     }
 
     async function read(body, signal, diff) {
+      // adminRoutes allows up to 1 s for the body within 5 s total. Leave
+      // another 200 ms for the reply; cold observation spends this budget too.
+      const statsUntil = performance.now() + 3800
       const { sessionId, lane, locale } = body ?? {}
       if (typeof sessionId !== 'string' || !sessionId.trim() || (diff && (typeof lane !== 'string' || !lane.trim()))) {
         return invalid(diff ? 'body needs { sessionId, lane } of a live session' : 'body needs { sessionId }')
@@ -436,7 +439,7 @@ const apply = (ctx, config = {}) => {
           : { code: 'WORKTREE_DISABLED', message: 'worktree lanes are disabled' }
         return reply({ ok: true, value: { available: false, enabled, mode: false, approveMode: globalApprove(), approveModeSource: 'global', lanes: [], ownedBySession: [], unmanaged: [], repo: null, error } })
       }
-      const value = await run(session, signal, () => service.view(session, cold?.options), current).catch(error => { if (current()) throw error })
+      const value = await run(session, signal, () => service.view(session, { ...cold?.options, statsUntil }), current).catch(error => { if (current()) throw error })
       return current() ? reply({ ok: true, value: { enabled, ...value } }) : stale()
     }
     routes.post('/api/weir-worktree/view', (body, signal) => read(body, signal, false))

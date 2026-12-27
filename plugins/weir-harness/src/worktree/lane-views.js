@@ -4,7 +4,7 @@
 // (expired-watch pruning and orphan-card declines still audit there). This
 // module itself adds no writes.
 import { WorktreeError } from './errors.js'
-import { checkCurrent } from './io.js'
+import { checkCurrent, current, operation } from './io.js'
 import { CHECKABLE, LANDABLE_FROM, TRANSIENT, isActive, nextFor } from './state.js'
 import { watchFacts } from './watches.js'
 import { hasExclude } from './exclude.js'
@@ -37,7 +37,7 @@ export function createLaneViews(core) {
   /**
    * Full read-only view for the GUI panel.
    * @param {any} session
-   * @param {{ mode?: boolean, approve?: string | null, approveSource?: 'session' | 'global' }} [options] - cold-read override: a boolean
+   * @param {{ statsUntil?: number, mode?: boolean, approve?: string | null, approveSource?: 'session' | 'global' }} [options] - cold-read override: a boolean
    *   `mode` replaces the live projection read (a pseudo session folded from
    *   the persisted log by sessionQuery has no live projection cells); `approve`
    *   and `approveSource` carry the cold-folded auto-approve override the same
@@ -80,14 +80,19 @@ export function createLaneViews(core) {
           actions: actionsFor(lane),
         })
       }
-      await fillStats(repo.mainRoot, lanes, branches)
+      const exclude = await hasExclude(repo.commonDir, repo.root)
+      const parent = operation.getStore()
+      const until = Math.min(options?.statsUntil ?? Infinity, parent?.until ?? Infinity)
+      // Only optional comparisons inherit the shorter runner deadline.
+      await operation.run({ ...parent, until }, () => fillStats(repo.mainRoot, lanes, branches, until))
+      checkCurrent()
       return {
         available: true,
         mode: viewMode(),
         approveMode: viewApproveMode(),
         approveModeSource: viewApproveModeSource(),
         ownedBySession: lanes.filter((lane) => lane.ownerSession === session?.id).map((lane) => lane.id),
-        repo: { mainRoot: repo.mainRoot, root: repo.root, rootPath: repo.rootPath, branch: mainBranch, gitVersion: repo.version?.join('.') ?? null, exclude: await hasExclude(repo.commonDir, repo.root), verification },
+        repo: { mainRoot: repo.mainRoot, root: repo.root, rootPath: repo.rootPath, branch: mainBranch, gitVersion: repo.version?.join('.') ?? null, exclude, verification },
         lanes,
         unmanaged,
       }
@@ -99,30 +104,39 @@ export function createLaneViews(core) {
 
   // Preserve display order. Budget only expensive comparisons, not rows,
   // equal tips or reuse of evidence from this request.
-  /** @param {string} cwd @param {any[]} lanes @param {Map<string,string>|null} branches */
-  async function fillStats(cwd, lanes, branches) {
+  /** @param {string} cwd @param {any[]} lanes @param {Map<string,string>|null} branches @param {number} until */
+  async function fillStats(cwd, lanes, branches, until) {
     const priority = lane => isActive(lane) ? 0 : lane.state === 'kept' || lane.exists ? 1 : 2
     const cache = new Map()
     for (const row of [...lanes].sort((a, b) => priority(a) - priority(b))) {
       checkCurrent()
       const head = branches?.get(row.branch)
-      if (branches ? !head : !await git.branchExists(cwd, row.branch).catch(() => false)) continue
+      if (branches ? !head : performance.now() >= until || !await git.branchExists(cwd, row.branch).catch(() => false)) continue
       const base = branches?.get(row.base.branch)
       if (base && base === head) {
         Object.assign(row, { ahead: 0, behind: 0, stat: { files: 0, added: 0, removed: 0 } })
         continue
       }
       const key = base && head ? `${base}:${head}` : row
-      if (!cache.has(key)) {
-        if (cache.size >= 32) continue
-        const from = base ?? row.base.branch
-        const to = head ?? row.branch
-        const counts = await git.aheadBehind(cwd, from, to).catch(() => null)
-        const stat = await git.diffStat(cwd, from, to).catch(() => null)
-        cache.set(key, { ahead: counts?.ahead ?? null, behind: counts?.behind ?? null, stat })
-      }
-      Object.assign(row, cache.get(key))
+      if (!cache.has(key)) cache.set(key, { from: base ?? row.base.branch, to: head ?? row.branch, rows: [] })
+      cache.get(key).rows.push(row)
     }
+    // Share a priority-ordered iterator rather than queuing all Git commands.
+    const groups = cache.values()
+    const allowed = () => current() && performance.now() < until
+    async function compare() {
+      for (const { from, to, rows } of groups) {
+        if (!allowed()) return
+        const counts = await git.aheadBehind(cwd, from, to).catch(() => null)
+        if (counts) for (const row of rows) Object.assign(row, counts)
+        if (!allowed()) return
+        const stat = await git.diffStat(cwd, from, to).catch(() => null)
+        for (const row of rows) row.stat = stat
+      }
+    }
+    const workers = Math.min(cache.size, Number.isFinite(until) ? 3 : 1)
+    const results = await Promise.allSettled(Array.from({ length: workers }, compare))
+    for (const result of results) if (result.status === 'rejected') throw result.reason
   }
   /** @param {any} session */
   function safeMode(session) {
