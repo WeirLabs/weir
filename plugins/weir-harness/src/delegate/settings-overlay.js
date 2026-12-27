@@ -1,12 +1,10 @@
 // Delegate-local settings overlay: category chains, supervision tuning and the
 // read-only shell guard tables, all resolved at READ time so a committed
 // settings edit takes effect on the very next delegation (volatile config,
-// S16). Pure module: the platform and the fallback whitelist tables are
-// injected by the composition root, so nothing here touches `process` or
-// node: builtins.
+// S16). Missing authority never substitutes a wider built-in policy.
 import { DEFAULT_CATEGORIES } from './categories.js'
+import { validTable } from './whitelist-contract.js'
 import { CURATED_AGENTS } from './agents.js'
-import { DEFAULT_TABLES } from './robash-guard-core.js'
 
 /** The shell tool a read-only child gets: pwsh on Windows (where the preset
  * disables bash and mounts pwsh), bash everywhere else. Pure — parameterized
@@ -33,33 +31,22 @@ export function mergeWhitelist(defaults, additions) {
   return merged
 }
 
-/** The settings section's ADDITION lists, per field name, as `[]` when absent. */
-function additionsOf(section, fields) {
-  const out = {}
-  for (const field of fields) {
-    const value = section?.[field]
-    out[field] = Array.isArray(value) ? value : []
-  }
-  return out
-}
-
 /**
  * Build the delegate-local settings overlay.
  *
  * Sections are re-resolved at every consumption point instead of snapshotted
- * at creation: the settings service recomputes on each get() and broadcasts on
+ * at creation: the settings service replaces the shell snapshot and broadcasts on
  * commit, so reading late is what makes an online edit take effect in this same
  * process (no app restart). See docs/features/category-delegation.md —
  * "volatile config, 在线编辑即刻生效".
  *
  * @param {object} deps
- * @param {any} deps.settings - weirSettings service handle (absent = no-op overlay)
+ * @param {any} deps.settings - missing weirSettings denies guarded calls
  * @param {any} deps.config - plugin row config
  * @param {any} deps.logger - ctx.logger
  * @param {string} deps.platform - process.platform, captured once (per-process constant)
- * @param {any} deps.fallbackTables - FALLBACK_TABLES whitelist defaults
  */
-export function createSettingsOverlay({ settings, config, logger, platform, fallbackTables }) {
+export function createSettingsOverlay({ settings, config, logger, platform }) {
   const robashOverrideNow = () => settings?.get('robash')
   const delegateOverrideNow = () => settings?.get('delegate')
   const shellName = readOnlyShellName(platform)
@@ -153,44 +140,45 @@ export function createSettingsOverlay({ settings, config, logger, platform, fall
   // widens what is permitted, appending to deny tightens it, and neither can
   // shrink the product defaults. The union is de-duplicated preserving first
   // occurrence, so the effective order is defaults first, additions after.
+  const unavailable = Object.freeze({ enabled: false, lists: undefined })
+  let cachedSection, cached
   function robashNow() {
-    const robashOverride = robashOverrideNow()
-    const defaults = robashOverride?.defaults ?? fallbackTables
-    const robashConfig = {
-      enabled: true,
-      allow: DEFAULT_TABLES.robashAllow,
-      gitAllow: DEFAULT_TABLES.robashGitAllow,
-      deny: DEFAULT_TABLES.robashDeny,
-      ...(config.readOnlyBash ?? {}),
-      ...(robashOverride ?? {}),
+    try {
+      const section = robashOverrideNow()
+      if (section?.ready !== true || !section.defaults) return unavailable
+      if (section !== cachedSection) {
+        cached = resolve(section)
+        cachedSection = section
+      }
+      return cached
+    } catch { return unavailable }
+  }
+  function resolve(section) {
+    const defaults = section.defaults
+    const bash = config.readOnlyBash ?? {}
+    const pwsh = config.readOnlyPwsh ?? {}
+    const merge = (base, row = [], additions = []) => {
+      if (![base, row, additions].every(list => validTable(list))) throw new Error('invalid whitelist')
+      return Object.freeze(mergeWhitelist(base, [...row, ...additions]))
     }
-    const pwshConfig = {
-      allow: DEFAULT_TABLES.robashPwshAllow,
-      deny: DEFAULT_TABLES.robashPwshDeny,
-      ...(config.readOnlyPwsh ?? {}),
-    }
-    const bashAdditions = additionsOf(robashOverride, ['allow', 'gitAllow', 'deny'])
-    const pwshAdditions = additionsOf(robashOverride, ['pwshAllow', 'pwshDeny'])
-    const gitAdditions = [...(robashConfig.gitAllow ?? []), ...bashAdditions.gitAllow]
-    return {
-      // enablement is a plain switch and still takes the section's last word;
-      // only the LISTS changed to append semantics below
-      enabled: robashConfig.enabled !== false,
-      lists: {
-        bash: {
-          allow: mergeWhitelist(defaults.robashAllow, [...(robashConfig.allow ?? []), ...bashAdditions.allow]),
-          gitAllow: mergeWhitelist(defaults.robashGitAllow, gitAdditions),
-          deny: mergeWhitelist(defaults.robashDeny, [...(robashConfig.deny ?? []), ...bashAdditions.deny]),
-        },
-        pwsh: {
-          allow: mergeWhitelist(defaults.robashPwshAllow, [...(pwshConfig.allow ?? []), ...pwshAdditions.pwshAllow]),
-          // gitAllow is merged once on the bash side and shared with the pwsh
-          // git gate, so a pwsh-specific git list is not consulted here.
-          gitAllow: mergeWhitelist(defaults.robashGitAllow, gitAdditions),
-          deny: mergeWhitelist(defaults.robashPwshDeny, [...(pwshConfig.deny ?? []), ...pwshAdditions.pwshDeny]),
-        },
-      },
-    }
+    const gitAllow = merge(defaults.robashGitAllow, bash.gitAllow, section.gitAllow)
+    const enabled = (section.enabled ?? bash.enabled ?? true) === true
+    return Object.freeze({
+      enabled,
+      lists: Object.freeze({
+        // Keep the launch cap even if target resolution yields before attachment.
+        current: robashNow,
+        get revoked() { return section.ready !== true || robashOverrideNow() !== section },
+        bash: Object.freeze({
+          allow: merge(defaults.robashAllow, bash.allow, section.allow), gitAllow,
+          deny: merge(defaults.robashDeny, bash.deny, section.deny),
+        }),
+        pwsh: Object.freeze({
+          allow: merge(defaults.robashPwshAllow, pwsh.allow, section.pwshAllow), gitAllow,
+          deny: merge(defaults.robashPwshDeny, pwsh.deny, section.pwshDeny),
+        }),
+      }),
+    })
   }
   const readOnlyTools = (base, resolved = robashNow()) => {
     const tools = base.filter(name => name !== 'bash' && name !== 'pwsh')

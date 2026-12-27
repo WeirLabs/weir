@@ -1,8 +1,7 @@
 import { describe, expect, it } from './helpers.js'
 import { apply as applySettings, Config } from '../src/settings/index.js'
 import { computeSections } from '../src/settings/sections.js'
-import { createWhitelistDefaultsCache } from '../src/delegate/whitelist-defaults.js'
-import { DEFAULT_WHITELIST_PATH, WHITELIST_KEYS } from '../src/delegate/whitelist-defaults.js'
+import { FALLBACK_TABLES, WHITELIST_KEYS } from '../src/delegate/whitelist-defaults.js'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -152,11 +151,14 @@ describe('settings plugin apply', () => {
     return { provided, configured, handlers, service: provided[0]?.impl }
   }
 
-  // Direct computeSections assertions (no fake ctx): the production wiring of
-  // the defaults read, minus the plugin shell.
+  // Pure regrouping uses a prepared value. Exercise real I/O only via the service.
   function sections(config) {
-    const whitelistDefaults = createWhitelistDefaultsCache({ logger: undefined })
-    return computeSections(config, { readDefaults: (path) => whitelistDefaults.tables(path ?? DEFAULT_WHITELIST_PATH) })
+    const source = Object.fromEntries(WHITELIST_KEYS.map(key => [key, 'file']))
+    return computeSections(config, { readDefaults: () => ({ tables: FALLBACK_TABLES, source }) })
+  }
+  async function ready(t, service) {
+    await t.waitFor(() => expect(service.get('robash').ready).toBe(true), { timeout: 6000 })
+    return service.get('robash')
   }
 
 
@@ -333,11 +335,11 @@ describe('settings plugin apply', () => {
     expect(sections(config).robash.defaults.robashAllow).toContain('sleep')
   })
 
-  it('publishes the product defaults from the plugin data file, and a configured path takes over', () => {
+  it('publishes the product defaults from the plugin data file, and a configured path takes over', async t => {
     // The gap this pins: the defaults must NOT depend on any configuration layer,
     // because a patch row is replaced wholesale. A row that declares nothing at
     // all still gets the full shipped defaults.
-    const clean = sections({ robashEnabled: true }).robash
+    const clean = await ready(t, harness({ robashEnabled: true }).service)
     expect(clean.defaults.robashPwshAllow).toContain('Start-Sleep')
     expect(clean.defaults.robashAllow).toContain('sleep')
     expect(clean.defaults.robashDeny).toContain('rm')
@@ -347,7 +349,7 @@ describe('settings plugin apply', () => {
     // entries it omits are not in effect. A table it omits falls back per table.
     const takenOver = join(mkdtempSync(join(tmpdir(), 'weir-defaults-')), 'mine.json')
     writeFileSync(takenOver, JSON.stringify({ robashAllow: ['ls'], robashPwshAllow: ['Get-Content'] }))
-    const custom = sections({ robashDefaultsPath: takenOver }).robash
+    const custom = await ready(t, harness({ robashDefaultsPath: takenOver }).service)
     expect(custom.defaults.robashAllow).toEqual(['ls'])
     expect(custom.defaults.robashAllow).not.toContain('sleep')
     expect(custom.defaults.robashPwshAllow).toEqual(['Get-Content'])
@@ -360,7 +362,7 @@ describe('settings plugin apply', () => {
     expect(custom.defaultsReload).toBeUndefined()
   })
 
-  it('re-reads the defaults file when the reload entry is bumped', () => {
+  it('re-reads the defaults file when the reload entry is bumped', async t => {
     const dir = mkdtempSync(join(tmpdir(), 'weir-reload-'))
     const file = join(dir, 'defaults.json')
     const write = (allow) => writeFileSync(file, JSON.stringify({
@@ -371,6 +373,7 @@ describe('settings plugin apply', () => {
 
     const config = { robashDefaultsPath: file, robashDefaultsReload: 1 }
     const { handlers, service } = harness(config)
+    await ready(t, service)
     expect(service.get('robash').defaults.robashAllow).toEqual(['ls'])
     expect(service.get('robash').defaultsSource.robashAllow).toBe('file')
 
@@ -385,6 +388,7 @@ describe('settings plugin apply', () => {
     // bumping the entry clears the cache, so the next read is the edited file
     config.robashDefaultsReload = 2
     handlers['loader/volatile-update']([])
+    await ready(t, service)
     expect(service.get('robash').defaults.robashAllow).toEqual(['ls', 'probe'])
   })
 
@@ -416,9 +420,10 @@ describe('settings plugin apply', () => {
     expect(warnings).toEqual([])
   })
 
-  it('recomputes robash sections after a volatile commit notification', () => {
+  it('recomputes robash sections after a volatile commit notification', async t => {
     const config = { robashAllow: '["ls"]' }
     const { handlers, service } = harness(config)
+    await ready(t, service)
     const calls = []
     service.onChange(() => calls.push(1))
     expect(service.get('robash').allow).toEqual(['ls'])

@@ -10,6 +10,5 @@
   "src/delegate/child-replay-store.js save fs.closeSync closeSync ( fd )",
   "src/delegate/child-replay-store.js save fs.fsyncSync fsyncSync ( fd )",
   "src/delegate/child-replay-store.js save fs.openSync openSync ( pathFor ( childId , cwd , true ) , 'wx' , 0o600 )",
-  "src/delegate/child-replay-store.js save fs.writeFileSync writeFileSync ( fd , JSON . stringify ( receipt ) )",
-  "src/delegate/whitelist-defaults.js defaultReadFile fs.readFileSync readFileSync ( filePath , 'utf8' )"
+  "src/delegate/child-replay-store.js save fs.writeFileSync writeFileSync ( fd , JSON . stringify ( receipt ) )"
 ]

@@ -22,6 +22,7 @@ import { isAbsolute } from 'node:path'
 import { CURATED_AGENTS, READONLY_BLACKBOARD_TOOLS, READONLY_TOOLS, supportedReadOnlyTools } from './agents.js'
 import { DEFAULT_CATEGORIES } from './categories.js'
 import { readOnlyShellName } from './settings-overlay.js'
+import { validTable } from './whitelist-contract.js'
 import { attachReadOnlyBashGuard } from './robash-guard.js'
 import { attachLaneGuard } from '../worktree/guard.js'
 
@@ -63,7 +64,7 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
  * @property {{ allow?: string[], deny?: string[] }} [toolFilter] - requested child tool filter
  * @property {boolean} [readOnly]
  * @property {{ kind: 'agent' | 'category', name: string }} [target] - stable profile target, not a display label
- * @property {Parameters<typeof attachReadOnlyBashGuard>[1]} [shellGuard] - fresh-spawn snapshot, never serialized
+ * @property {Parameters<typeof attachReadOnlyBashGuard>[1]} [shellGuard] - launch ceiling; only the platform lists go to the private receipt
  * @property {{ laneId: string, readOnly: boolean, lanePath: string, scope: string[] | null }} [worktree]
  */
 
@@ -89,6 +90,9 @@ const PERSONA_PREFIX_ORDER = 'DEPLOYMENT_PERSONA_PREFIX'
 export function createChildComposition({ ctx, audit, logger, restrictableNames, onSpawn, readTasteSlice, robash, lanes, replayStore, presetOf, notifyRefusal, authorizeReplay, agents = CURATED_AGENTS, categories = DEFAULT_CATEGORIES, shellName = readOnlyShellName(process.platform) }) {
   /** @type {Map<string, SpawnComposition & { session: object | null, applied: boolean, error?: Error }>} */
   const pending = new Map()
+  let disposed = false
+  const retired = new WeakSet()
+  const attachShell = (agent, lists) => attachReadOnlyBashGuard(agent, lists, () => !disposed && !retired.has(agent))
 
   /**
    * Reserve one composition and write its cold-safe spawn fact. Called
@@ -97,6 +101,10 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
    * @param {SpawnComposition & { session?: { id?: string, header?: { cwd?: string } } | null }} composition
    */
   function beginSpawn(composition) {
+    const shell = composition.toolFilter?.allow?.find(name => name === 'bash' || name === 'pwsh')
+    if (composition.readOnly && shell && !composition.shellGuard?.[shell]) {
+      throw new Error('delegate: missing read-only shell guard')
+    }
     const entry = {
       session: composition.session ?? null,
       childId: composition.childId,
@@ -126,13 +134,16 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
     }
     try {
       replayStore?.save(entry.childId, entry.session?.header?.cwd, {
+        // Never put commands in the workspace audit. Only the original
+        // platform's tables can bound a restored shell; no live references.
+        ...(composition.readOnly && shell ? { shellCeiling: entry.shellGuard[shell] } : {}),
         ...(composition.timeline ? { timeline: composition.timeline } : {}),
         ...fact, version: 1, parentId: entry.session?.id, target: composition.target, worktree: composition.worktree ?? null,
       })
     } catch (error) {
       // The pending in-process composition still controls fresh startup. A
       // child without a usable receipt will fail closed on cold resume.
-      logger?.warn?.(`weir-delegate: could not persist child permissions for "${entry.childId}": ${String(error?.message ?? error)}`)
+      logger?.warn?.('weir-delegate: could not persist child permissions')
     }
     audit(entry.session, SPAWN_FACT_TYPE, fact)
     // Live consumers (the supervision catalog cross-check) see the same fact
@@ -235,11 +246,11 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
         authorizeReplay(agent, receipt)
       }
       authorize()
-      const liveRobash = receipt.readOnly ? robash?.() : undefined
-      if (liveRobash?.enabled && receipt.toolFilter.allow.includes(shellName)) attachReadOnlyBashGuard(agent, liveRobash.lists)
-      // Never add a shell that was absent at spawn, or expose the old shell
-      // allowlist when current settings have disabled the guard.
-      const toolFilter = receipt.readOnly && !liveRobash?.enabled
+      const shellGranted = receipt.readOnly && receipt.toolFilter.allow.includes(shellName) &&
+        receipt.shellCeiling && robash?.()?.enabled === true
+      if (shellGranted) attachShell(agent, { [shellName]: receipt.shellCeiling, current: robash })
+      // An older receipt without a launch ceiling proves no shell authority.
+      const toolFilter = receipt.readOnly && !shellGranted
         ? { allow: receipt.toolFilter.allow.filter((name) => name !== 'bash' && name !== 'pwsh') }
         : receipt.toolFilter
       // Keep the existing synchronous lane restriction window. Optional
@@ -314,7 +325,7 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
     if (entry) {
       pending.delete(childId)
       try {
-        if (entry.shellGuard) attachReadOnlyBashGuard(agent, entry.shellGuard)
+        if (entry.shellGuard) attachShell(agent, { ...entry.shellGuard, current: robash ?? entry.shellGuard.current })
         apply(agent, entry)
         entry.authorizeStart?.(agent)
         entry.applied = true
@@ -327,13 +338,16 @@ export function createChildComposition({ ctx, audit, logger, restrictableNames, 
     if (payload.source === 'resume' || payload.source === 'compact') return replay(agent, header)
   }
 
+  const offDisposed = ctx.on('agent/disposed', ({ agent }) => { if (agent) retired.add(agent) })
   const off = ctx.on('agent/created', onAgentCreated)
 
   return {
     beginSpawn,
     dispose: () => {
+      disposed = true
       pending.clear()
       off?.()
+      offDisposed?.()
     },
   }
 }
@@ -356,6 +370,9 @@ export function validReceipt(receipt, childId, parentId, { agents, categories, s
     const allowed = target.kind === 'agent' ? supportedReadOnlyTools(role.tools) : READONLY_TOOLS
     if (!filter.allow.every(name => name === shellName || allowed.includes(name))) return false
   }
+  const cap = receipt.shellCeiling
+  if (cap !== undefined && (!receipt.readOnly || !filter.allow.includes(shellName) ||
+    !['allow', 'deny', 'gitAllow'].every(key => validTable(cap?.[key], 3 * 4096)))) return false
   const lane = receipt.worktree
   return lane === null || (receipt.lane !== 'continuable' && typeof lane?.laneId === 'string' && lane.laneId.length > 0 &&
     typeof lane.lanePath === 'string' && isAbsolute(lane.lanePath) && lane.readOnly === receipt.readOnly &&

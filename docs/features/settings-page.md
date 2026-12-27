@@ -32,6 +32,12 @@
 - **默认值显示**：未设置的字段直接显示生效的产品默认值——数字/文本输入框显示格式化后的默认值（如 `intentGateTimeoutMs` 显示 1500、`worktreeRoot` 显示 `.weir/worktrees`、`tasteGraceMinMs` 显示 3000），枚举控件选中默认项（分段控件如 `intentGateClassifier` 选中 `regex`；选项较长的 `worktreeAutoApprove` 用紧凑下拉菜单渲染、同样选中默认项 `auto-clean`——描述符加 `display: "select"` 即切换呈现），与布尔开关显示默认开/关的既有行为一致。显示默认值不等于写入：字段保持「未覆盖」状态、不产生保存计划，只有用户真正编辑才会落值；暂存草稿与已保存值始终优先于默认显示，清空输入则回到默认显示。unset 有语义的键（路由覆盖、委托 chains、`tasteSidecarChain`、五张 whitelist 表、`lspServers`）没有默认值，保持空显示；品味库目录（`tasteStorePath`）以空串为默认（空即「使用 profile 私有存储」）；`robashDefaultsPath/Reload` 同样没有默认值，但已不在页面上（配置文件面键）。
 - **[编辑锁](edit-lock.md)**随预设挂载，没有开关或维护面板。旧 profile 的 `editLock*` 设置不再读取，无需清理。要查看占用情况，请展开「[会话面板 › Weir](session-status.md) › 编辑锁」。
 
+### 只读命令白名单
+
+设置页的五张表只追加条目，清空追加项不会清空默认表。启动时后台加载随包默认表；在配置文件中设置 `robashDefaultsPath` 可切换到自定义文件。每张有效表替换对应默认表，未列出的命令不会自动补回。文件缺失或不可读时使用内置表；单张表缺失或损坏时只回退该表并告警。修改文件后请更改 `robashDefaultsReload`（首次设置也生效），不会自动监视文件。
+
+准备期间，工作树模式的主会话拒绝 Shell 调用，新派发的只读子代不获得 Shell，其他设置仍可使用。旧快照和已卸载服务不能继续授权。已有只读子代须同时符合原授权上限与当前规则；冷恢复时若私有回执没有命令上限、当前策略尚未就绪或开关已关闭，则不提供 Shell。详见[委派与守卫](category-delegation.md#只读命令表何时生效)。
+
 ## 配置
 
 `orchestratorInstructions` 是可选的即时生效字符串，映射到 `core.instructions`，无默认正文。未配置时输入框为空。编辑时逐字暂存；提交时空串或全空白表示清除，其他文本保留首尾空格、缩进、换行与空行，`{{model}}` 等模板样式文本不展开。

@@ -4,7 +4,7 @@ import { DEFAULT_ROBASH_PWSH } from '../src/delegate/robash-guard-pwsh.js'
 
 const LISTS = DEFAULT_ROBASH
 // the guard takes both list sets; the pwsh git gate shares the bash gitAllow
-const BOTH_LISTS = { bash: LISTS, pwsh: { ...DEFAULT_ROBASH_PWSH, gitAllow: LISTS.gitAllow } }
+const BOTH_LISTS = { current: () => ({ enabled: true, lists: BOTH_LISTS }), bash: LISTS, pwsh: { ...DEFAULT_ROBASH_PWSH, gitAllow: LISTS.gitAllow } }
 
 function allow(command) {
   return checkBashCommand(command, LISTS) === undefined

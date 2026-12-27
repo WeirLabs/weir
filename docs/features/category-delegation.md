@@ -61,12 +61,12 @@
 | `readOnlyBash.allow` | 初版白名单 | 命令级只读白名单（basename 匹配），可迭代补全。设置页键：`robashAllow`（JSON 字符串数组） |
 | `readOnlyBash.gitAllow` | 11 个子命令 | Git 只读子命令白名单（`status log show diff blame grep ls-files ls-tree rev-parse describe shortlog`）；名单不扩大内置只读参数语法，未定义语法的子命令仍拒绝。设置页键：`robashGitAllow` |
 | `readOnlyBash.deny` | 显式 deny 列表 | 优先于 allow 的整词 deny（`rm`、`sudo`、解释器、包管理器等）。设置页键：`robashDeny` |
-| 白名单三表语义 | **产品默认 + 用户追加** | 每个列表键独立解析：产品默认项**无条件在场**；键在场且非空 → 其条目**追加**到默认项之后（去重、保序）；键缺席或为 `[]` → 不追加。**任何配置都无法移除默认项**，因此不再存在"空数组 = 显式清空"（该能力已退役）；坏 JSON 设置服务激活即败。设置页提供结构化行编辑（`RobashListEditorField`），无需手写 JSON，面板只呈现**你要追加的项** |
+| 五张表的合并顺序 | **有效默认值 + 显式追加** | 每张表独立合并：先取下文的有效默认值，再依次追加委派行 `readOnlyBash` / `readOnlyPwsh` 和设置页的条目，首次出现为准。键缺席、空串或 `[]` 均不追加，不能用空数组清除默认值。禁止优先于允许。设置页只呈现追加项；追加项 JSON 无效会导致设置激活失败 |
 | `readOnlyPwsh.allow` / `readOnlyPwsh.deny` | 初版 pwsh 白名单 | pwsh 侧只读 cmdlet 白名单与逃逸向量 deny（大小写不敏感、deny 优先、内建别名表展开后查表）。设置页键：`robashPwshAllow` / `robashPwshDeny`（JSON 字符串数组，语义同上表）；git 子命令门控共享 `robashGitAllow` |
 | 平台等待原语 | `sleep` / `Start-Sleep` | 两侧都放行：POSIX 侧 `sleep` 在 bash 白名单里，win32 侧 `Start-Sleep` 在 pwsh 白名单里，且 `sleep` 作为 pwsh 内建 ReadOnly 别名（→ `Start-Sleep`）登记在别名表。两侧必须同时在场，否则同一个“等待”操作会 macOS 放行、Windows 拒绝 |
 | 名单来源不变式 | 行 config **不得**携带白名单表 | 五张表**不再**出现在 `cordis.patch.yml` 的 `weir-settings` 行里——patch 层的 `config` 是**整体替换**而非深合并，任何住在行里的默认值都可能被某个 profile 行整块丢弃（这正是"改过列表的用户永远收不到后续默认项"的成因）。该不变式由 `test/robash-whitelist-parity.test.js` 守护：行内出现任一白名单键即失败（已做变异验证）。`robashEnabled` 这类纯开关仍留在行里 |
 | 默认值来源文件 | `whitelist-defaults.json`（bundle 根） | 五张表的**产品默认值**由插件在**运行时自己读取**该文件（`new URL('../../whitelist-defaults.json', import.meta.url)`），不经任何配置层，因此 profile 行替换不掉它。五张表的 canonical 常量 `DEFAULT_TABLES` 住在守卫核心模块 `src/delegate/robash-guard-core.js`（单一表示），`src/delegate/whitelist-defaults.js` 的 `FALLBACK_TABLES` 从核心**正向派生**并按表兜底：文件缺失/不可读、或某表畸形/非字符串数组 → 该表回退到常量并记一行英文告警，其余表仍取自文件，**绝不因坏文件放宽守卫、也不拒绝启动**。该文件默认不向用户开放、不在设置页出现 |
-| 默认值接管与重读 | `robashDefaultsPath` / `robashDefaultsReload` | 高级用户可把路径指向自己的副本以**整体接管**默认值（此时该文件是其默认值的完整来源，缺项即不生效）；改完文件后递增 `robashDefaultsReload` 即**显式重读**（每进程只读一次并缓存，这是唯一重读入口，磁盘 IO 不进入守卫的逐命令判定路径）。两个键均为配置文件面键（`FIELDS` 的 `page: false`，见 [settings-page.md](settings-page.md)），刻意**不**出现在设置页 |
+| 默认值接管与重读 | `robashDefaultsPath` / `robashDefaultsReload` | 路径指向自己的 JSON 副本时，每张有效表**替换**对应产品默认表，未列出的命令不会由内置列表补回。未声明或损坏的表仍逐表回退。切换路径或更改重读标记（包括首次设置）触发后台重读；只编辑文件不会自动刷新。两个键仅在配置文件可用，见[设置页](settings-page.md) |
 | 旧的基线漂移报告 | 已退役 | `src/shared/whitelist-drift.js` 及其启动期告警随本变更移除：它的唯一职责是报告"行 config 遮蔽基线"，而默认值改由模块自己读文件交付后该类漂移在结构上不可能发生。其"运行时读随包文件"的范式被 `src/delegate/whitelist-defaults.js` 继承 |
 | `supervision.maxRetries`（设置键 `supervisionMaxRetries`） | `5` | 受监督子代理续推连续上限（催促与供应商错误重试共用）；设置 › Weir 模型路由 · 监督与重试 卡片在线编辑 |
 | `supervision.initialBackoffMs`（设置键 `supervisionInitialBackoffMs`） | `30000` | 供应商错误续推初始延迟，逐次翻倍；同一卡片在线编辑 |
@@ -74,8 +74,14 @@
 
 以上 `readOnlyBash.*` / `readOnlyPwsh.*` / `supervision.*` 均为 volatile config，**在同一进程内即提交即生效，无需重启应用、无需重建会话**。生效时机分两条路径，二者都实现，不能只靠一条：
 
-- **读取时解析**——设置服务每次 `get` 都重新计算 section，因此 `delegate` 在**每次消费点**重新解析，而不是在 `apply` 期读一次：委派时解析只读工具面与守卫列表（一次委派内取同一份快照，不会出现「已授予 shell 但守卫已关」），建协调器时解析监督参数。
+- **读取时解析**——委派时同步取得已准备好的命令表和开关；协调器在创建时解析监督参数。配置提交先撤销旧命令授权，再通知订阅者。
 - **提交时推送**——协调器是按父会话缓存的长生命周期对象，不会再随新委派重建；因此 `apply` 同时订阅设置服务的变更广播，把新的监督参数推入**已存在**的协调器（与 `src/lsp/index.js` 同一范式）。
+
+### 只读命令表何时生效
+
+- 设置服务激活即返回。两个预设共享这次挂载的准备结果，只有初始化、换路径或显式重读才读文件。同一版本合并并发触发；旧读取不能覆盖新版本。**准备期间**，Worktree 模式的主会话继续禁止写入，并暂拒所有 Shell 调用；此时派发的只读子代不获得 Shell，准备完成后需重新委派。普通对话无需等待。
+- 固定只读辅助入口 `src/delegate/whitelist-entry.js` 使用共享后台探测容量，包含排队在内限时 5 秒，空闲 500 ms 回收。只接受普通文件（不跟随末级符号链接），严格 UTF-8，最多 256 KiB；读取前后核对文件身份和版本。每张源表最多 4096 项，每项最多 1024 个 UTF-16 单元。读取失败、特殊文件或超限按上述规则回退，告警只列受影响表名，不打印路径或内容。修复文件后请更改重读标记。
+- 工作树主会话和子代只做内存判定。只读子代须同时通过派发时和当前的命令检查；仅限对应平台的命令上限 `shellCeiling` 随私有回执保存，不进入工作区审计。关闭只读 Shell 开关不会取消 Worktree 模式下主会话的只读限制。设置服务失效或卸载后，旧守卫不能沿用旧授权。
 
 注：`intentGate`/`todoDriver`/`contextGuard`/`hashlineEdit` 四个插件仍在 `apply` 期做同类快照，**热更新语义未覆盖它们**，需重启才生效。设置页保存触达这些键并落地后，会在居中警告弹窗里点名提醒哪些改动需要重启，见 [settings-page.md](settings-page.md)。
 
@@ -85,7 +91,7 @@
 - `spawn-adapter.js` 的 `spawnGuardedChild` 统一调用 `ctx.subagents.startActivation`，在激活规格顶层传递 `prompt`、`parent`、`agentOptions` 与 `maxDepth: 1`。一次性结果走 `delivery: 'caller'`；续聊和监督走 `delivery: 'parent'`。创建时捕获子代句柄并挂守卫；派发、升级、回滚及封组由 `tool.js` 编排。
 - **普通前台调度与错误投影**：`tool.js` 在整批参数互斥、深度检查与 `load_skills` 预检之后，以 `items.map(...)` 启动逐项自包含的异步操作，再用 `Promise.all` 等待内部捕获过项目错误的 outcome；最终按原数组顺序分别投影 one-shot `results` 与 continuable `children`。单 prompt 在该映射之前走原直接路径，因此 start/settle 错误仍整次抛出。共享 caller `signal` 不变，普通业务错误不会转成兄弟取消；显式 group、background 与 `worktree + continuable` 均在此调度器之前提前返回。
 - **continuable 派遣道**（`continuableLane()`，非车道 `mode: 'continuable'` 专用——车道绑定的 continuable item 在 execute 分发层改走受监督道，见「车道绑定 continuable 子代理以受监督运行」）：与受监督道同形地走 `startActivation` + `delivery: 'parent'`（预留 `childId` 使返回携带 `messageId`，与旧 `startContinuable` 返回形状对齐）；`toolFilterFor` 恒等（`send_message` 已在公共 `CHILD_DENY_TOOLS` 里，由装配点统一并入，子→父通道对所有道保持关闭）；只读 shell 守卫在 `agent/created` 串行创建窗口内挂载，失败即拒绝启动；结果送达、追问、打断、cold-resume 全部落在 DSH 内建通道上，Weir 零新增通知基建。
-- **创建窗口垫片**（`child-composition.js`，DSH 0.2.1 移除请求级 `persona`/`toolFilter` 后的替代机制）：每次 spawn 先以 `crypto.randomUUID()` 预留 `childId` 并同步登记 pending 组合 `{persona, toolFilter, lane}`（同时写入冷安全审计通道的 `weir/delegate/spawn` 事实，S13 纪律不走会话日志）；`agent/created` 监听器在子代创建窗口内同步挂载已解析的只读 shell 守卫，再应用 persona（`deployment:persona-prefix` section）与 `tools.restrict`——时序上 factory 的 create 先完成 setup、串行 await announce（监听器在此运行）、返回后 subagent 运行时方才投递初始消息，故垫片严格先于子代首个回合，无竞态。应用失败即 fail-closed：创建被拒（运行时拆除未发布子代），spawn 侧再核对裁决兜底拆除。宿主重启后，监听器在 `agent/created` 内从宿主 profile 的私有回执恢复角色、工具限制和明确的有／无车道信息；`.weir/audit.jsonl` 只是诊断镜像，不能授权。只读子代使用当前守卫规则；若守卫已关闭则不提供 shell。绑定子代须匹配现行车道路径、写范围和权限后重挂守卫。写入者回执声明无车道时（包括受监督成员），也须经独立的仓库车道账本确认没有该子代的绑定；冲突或无法核验均拒绝。已知 Weir 子代的可信证据缺失、过旧、损坏，或角色、工具与车道互相矛盾时，在投递输入前拒绝并提示重新委派；不清理历史、绑定、worktree 或提交。非 Weir 预设不受影响。另：0.2.1 的 activation `signal` 只管发布前取消，一次性道的中断语义由 `cancelOnAbort`（abort → `dispose()`，同步取消子代、turn 以 `aborted{parent}` 收尾）显式承接 0.2.0 的驱动行为；continuable/受监督道刻意不接（子代寿命长于调用窗口）。
+- **创建窗口垫片**（`child-composition.js`，DSH 0.2.1 移除请求级 `persona`/`toolFilter` 后的替代机制）：每次 spawn 先以 `crypto.randomUUID()` 预留 `childId` 并同步登记 pending 组合 `{persona, toolFilter, lane}`（同时写入冷安全审计通道的 `weir/delegate/spawn` 事实，S13 纪律不走会话日志）；`agent/created` 监听器在子代创建窗口内同步挂载已解析的只读 shell 守卫，再应用 persona（`deployment:persona-prefix` section）与 `tools.restrict`——时序上 factory 的 create 先完成 setup、串行 await announce（监听器在此运行）、返回后 subagent 运行时方才投递初始消息，故垫片严格先于子代首个回合，无竞态。应用失败即 fail-closed：创建被拒（运行时拆除未发布子代），spawn 侧再核对裁决兜底拆除。宿主重启后，监听器在 `agent/created` 内从宿主 profile 的私有回执恢复角色、工具限制和明确的有／无车道信息；`.weir/audit.jsonl` 只是诊断镜像，不能授权。只读子代只使用私有回执中的派发上限与现行规则的交集；旧回执没有命令上限、当前设置未就绪或守卫已关闭时，不提供 shell。绑定子代须匹配现行车道路径、写范围和权限后重挂守卫。写入者回执声明无车道时（包括受监督成员），也须经独立的仓库车道账本确认没有该子代的绑定；冲突或无法核验均拒绝。已知 Weir 子代的可信证据缺失、过旧、损坏，或角色、工具与车道互相矛盾时，在投递输入前拒绝并提示重新委派；不清理历史、绑定、worktree 或提交。非 Weir 预设不受影响。另：0.2.1 的 activation `signal` 只管发布前取消，一次性道的中断语义由 `cancelOnAbort`（abort → `dispose()`，同步取消子代、turn 以 `aborted{parent}` 收尾）显式承接 0.2.0 的驱动行为；continuable/受监督道刻意不接（子代寿命长于调用窗口）。
 - 链解析规则：provider 已注册且（其 catalog 为空或包含该 model）即可解析；`reasoningEffort` 支持度经模型信息校验；适配器更新事件触发重解析。
 - 精选 agent 与类别**共用同一条解析路径**：`resolveTargetRoute`（原 `resolveCategory`）对任何 `{ chain, gateModels, disabled }` 目标定义生效。agent 分支的基线注册表经 `overlay.agentsNow()` 取得（`CURATED_AGENTS` ∪ 行 config，再叠设置面的整链替换），与 `categoriesNow()` 同形；agent 整链不可解析时抛显式错误并点名 agent 与尝试过的档位，**不回退继承**。
 - 兑现两处既有契约：`delegate(agent=…, model=…)` 的 `model` 覆盖生效为「否则会使用的那条路由」的 model id 覆盖（provider 取该路由的 provider；provider catalog 未列出不拒绝——DSH 契约里 catalog 是 advisory）；精选 agent 的 `reasoningEffort` 提示仅在所选路由确实声明该档位时应用，否则静默丢弃。
@@ -119,7 +125,7 @@
 - **普通批量部分失败**：错误项含最佳可用 `label`（目标已解析则用解析标签，否则回退 `name`/`task_summary`/请求目标）、`status: 'error'` 与可读 `text`，不会丢弃成功兄弟。one-shot 错误只在错误携带真实已发布 id 时保留 `id`；continuable 错误同样只在已有真实发布身份时保留 `childId`，解析失败、spawn 前失败与容量拒绝绝不伪造 id。带 `childId` 的 continuable 错误在渲染中明确标记该子代可能残留且需要清理，即使 best-effort interrupt 失败也不会丢失这个身份。
 - 只读代理的写/编辑调用 → 拒绝并注明只读原因；精选代理调 `delegate` → 深度限制错误。
 - **保证**：子代理永不可再委派（拓扑深度恒为 1）。
-- 设置提交的**原子边界**：一次委派内的工具面与守卫列表来自同一份解析结果；提交只影响**此后**的委派，以及**已建立**协调器的**后续**续推判定。已派发代理已拿到的工具面不被回溯收改（与只读守卫「挂载即生效、逐调用判定」的既有语义一致）。
+- 一次委派内的工具面与命令上限来自同一份解析结果。已派发代理的工具目录不会被追溯拓宽；已撤销的命令从下一次判定起拒绝，不中断已发出的外部操作。已建立协调器的后续续推按最新设置判定。
 - 精选 agent 整链不可解析 → 显式错误点名 agent 与尝试过的档位，**不回退**到继承路由；只有空链才继承。
 - 停用目标不会出现在动态目标指引或错误的可用目标名单里；工具的静态示例不代表当前可用性。注册表级 `disabled` 不可被设置面解除（设置面只能追加停用）。
 - `worktree` 参数：能力关闭 → `WORKTREE_DISABLED`；车道不存在 → `UNKNOWN_LANE`；车道不可派工 → `LANE_NOT_DISPATCHABLE`（附下一步）；已有写入者 → `LANE_BUSY`；spawn 失败时车道预留被回滚，不会卡在 `working`。
@@ -145,6 +151,7 @@
 ## 测试
 
 - `test/delegate-arguments.test.js` 用冻结输入检查占位、单批差异、字段继承、互斥、声明示例及绑定次数。`test/supervision-tools.test.js` 检查非法参数不会请求协调器，以及终止的两种默认报告。
+- [白名单守卫回归](../../plugins/weir-harness/test/whitelist-guards.test.js)通过真实设置服务和守卫验证接管、首次重载、并发更新、迟到回复、撤销、诊断及卸载。独立父进程限制无写者 FIFO 和读取挂起的测试时间；在真实辅助进程读取处暂停，核对其他设置仍可访问、超时回退与退出。子代冷恢复及同 ID 实例隔离见 `child-composition.test.js`。
 - 单元测试：`test/` 覆盖参数校验、链解析（含死链报错）、变体选择、ESCALATE 重派、批量默认值；五个布局模块各有直测套件——`settings-overlay.test.js`（三层 append/去重语义与平台注入）、`target-resolver.test.js`（解析脊柱与「每次解析恰好一次覆盖层」）、`supervision-tools.test.js`（schema 形状与 depth 门）、`supervision-mount.test.js`（notifyParent 策略与 feed 路由，真实短定时器）、`audit-readers.test.js`（临时目录 JSONL 夹具），spawn 道轴由 `spawn-adapter.test.js`（装配形状/两种拆除语义/调用次序/禁用边角/CHILD_DENY_TOOLS 合并与 allow 不动/persona 契约装饰）钉住；子代提示词构成由 `test/child-scope.test.js`（`isDelegatedChild` 真值表、`childToolFilter` 合并与 restrictable 求交、`WORKER_CONTRACT` 逐字钉死）与各处「静态裸变量引用 + provider 抑制」的渲染断言（`core.test.js`/`delegate.test.js`/`worktree-surfaces.test.js`）及 `targets.test.js` 的 `renderDelegateTargetsSection` 组合一致性钉住；守卫采用「一个深核心 + 两个薄壳适配器」结构——`src/delegate/robash-guard-core.js` 收编全部跨壳共享策略（canonical 白名单 `DEFAULT_TABLES`、git 门控、`GIT_CONFIG_*` 拒绝、递归预算、重定向 sink 策略、`gateExecutable` 判定尾段、按壳键控的 `DANGEROUS_FLAGS` 与共享理由模板 `reasons`），`robash-guard.js`/`robash-guard-pwsh.js` 分别处理壳词法（Bash 将实际操作符与引号内字面参数分开；可证明为字面量的 Git pathspec 保留传入的字符，无法确定的参数形式拒绝；PowerShell 独立解析及展开别名）并各导出同一签名 `check(command, lists)`；`test/robash-guard.test.js` 与 `test/robash-guard-pwsh.test.js` 的语料覆盖放行、拒绝、字面参数语法和自定义列表；`test/robash-whitelist-parity.test.js` 缩为「`whitelist-defaults.json` ↔ `DEFAULT_TABLES`」单组比对 + 行内不得出现白名单键的既有不变式；`test/group-coordinator.test.js` 覆盖协调器全分支（组登记/禁插入/终态解析/催促/退避/耗尽/打断分类/resume/terminate/group-settled 信号渲染/失败批次释放组名/各投递失败降级）与挂载层（组派发、两阶段解析、回滚与组名复用、只读成员守卫、延迟 followup 投递）；**volatile 热更新**由 `test/delegate.test.js` 的四条 `hot reload:` 用例（提交后新委派的守卫行为与服务面立即改变、提交后新委派 fail-closed、提交不回溯收改已派发代理、dispose 退订）与两条挂载层用例（提交抵达**已建立**协调器、提交改变下一次受监督派发的只读面）覆盖；`test/group-coordinator.test.js` 另有 `setSupervision` 三条用例（收紧上限、重调退避而不动登记状态、忽略三个调参键之外的键）。
 - 新增 `test/targets.test.js`：指引渲染（启用过滤 / 注册表顺序 / 空集合与全停用兜底 / 模板只引用已注册变量）；`target-resolver.test.js` 补 agent 链解析、`model` 覆盖、effort 支持度、报错 available 名单过滤；`settings-overlay.test.js` 补 `agentsNow()` 与 `disabledCategories` 合并；`settings.test.js` 补两个新键的解析与坏 JSON 报错。
 - `test/worktree-surfaces.test.js`：`worktree` 参数的绑定、标签、契约、结算附带、spawn 失败回滚、`WORKTREE_REQUIRED`/`WORKTREE_DISABLED`/`LANE_BUSY` 透传，以及 spawn 道车道守卫在一次性与受监督两条通道上的挂载与 fail-closed 拆除。

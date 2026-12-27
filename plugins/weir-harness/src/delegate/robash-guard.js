@@ -39,25 +39,25 @@ export function checkBashCommand(command, lists, options = {}) {
   return analyze(command, sets, 0).error
 }
 
-/** Attach the guard to one read-only child's scope. Dispatches on the tool
- * name: bash commands validate against the bash lists, pwsh commands against
- * the pwsh lists (gitAllow is shared). */
-export function attachReadOnlyBashGuard(agent, lists) {
-  return agent.ctx.tools.guard((execution) => {
-    if (execution.name === 'pwsh') {
-      const command = execution.arguments?.command
-      if (typeof command !== 'string') {
-        return 'read-only agent: pwsh call without a command string is not allowed'
-      }
-      return checkPwshCommand(command, lists.pwsh)
-    }
-    if (execution.name !== 'bash') return undefined
+// Evaluate both policies with the same parser. Intersecting raw names would
+// get PowerShell aliases, case folding and deny precedence wrong.
+export function attachReadOnlyBashGuard(agent, lists, isLive = () => true) {
+  let active = true
+  const unavailable = 'read-only agent: shell authorization is unavailable'
+  const release = agent.ctx.tools.guard(execution => {
+    const shell = execution.name
+    if (shell !== 'bash' && shell !== 'pwsh') return undefined
     const command = execution.arguments?.command
-    if (typeof command !== 'string') {
-      return 'read-only agent: bash call without a command string is not allowed'
-    }
-    return checkBashCommand(command, lists.bash)
+    if (typeof command !== 'string') return `read-only agent: ${shell} call without a command string is not allowed`
+    try {
+      if (!active || !isLive() || !lists?.[shell]) return unavailable
+      const now = lists.current()
+      if (now?.enabled !== true || !now.lists?.[shell]) return unavailable
+      const check = shell === 'pwsh' ? checkPwshCommand : checkBashCommand
+      return check(command, lists[shell]) ?? check(command, now.lists[shell])
+    } catch { return unavailable }
   })
+  return () => { active = false; release?.() }
 }
 
 // A single lexer owns syntax and quote removal. A word stores the actual
