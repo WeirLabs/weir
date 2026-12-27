@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { apply } from '../src/worktree/index.js'
@@ -27,6 +27,73 @@ async function fixture(t, run = nodeGitRun) {
 }
 
 const destructive = argv => argv[1] === 'branch' || argv[1] === 'worktree' && ['remove', 'prune'].includes(argv[2])
+
+for (const action of ['auto-clean', 'explicit cleanup', 'abandon']) {
+  test(`${action} preserves online and offline unmanaged worktrees`, async t => {
+    const blocked = []
+    let target
+    const h = await fixture(t, (argv, opts) => {
+      if (!destructive(argv)) return nodeGitRun(argv, opts)
+      const [, command, verb, arg] = argv
+      if (target && opts.cwd === target.repo && argv.length === 4 && realpathSync.native(opts.cwd) === target.repo) {
+        if (command === 'worktree' && verb === 'remove' && arg === target.path && realpathSync.native(arg) === arg) {
+          return nodeGitRun(argv, opts)
+        }
+        if (command === 'branch' && verb === '-d' && arg === `weir/${target.lane}`) return nodeGitRun(argv, opts)
+      }
+      blocked.push(argv)
+      return { code: 1, stdout: '', stderr: 'outside authorized cleanup' }
+    })
+    const { root, repo, path, lane, lanes, agent, session } = h
+    const trees = join(root, 'repo', '.weir', 'worktrees')
+    assert.equal(path, join(trees, lane))
+    assert.equal(realpathSync.native(path), path)
+    const online = join(trees, 'online'), offline = join(trees, 'offline'), parked = join(root, 'parked')
+    const original = sh(repo, 'rev-parse', 'HEAD')
+    for (const name of ['online', 'offline']) {
+      sh(repo, 'worktree', 'add', '-q', '-b', name, join(trees, name))
+      writeFileSync(join(trees, name, 'a.txt'), name)
+    }
+    assert.equal(realpathSync.native(offline), offline)
+    assert.equal(realpathSync.native(root), root)
+    assert.equal(lstatSync(parked, { throwIfNoEntry: false }), undefined)
+    renameSync(offline, parked)
+    const risk = await nodeGitRun(['git', 'worktree', 'prune', '--dry-run', '--verbose'], { cwd: repo })
+    assert.equal(risk.code, 0)
+    assert.match(risk.stdout + risk.stderr, /offline/)
+    const registrations = () => sh(repo, 'worktree', 'list', '--porcelain').split('\n\n')
+    const unrelated = registrations().filter(row => /branch refs\/heads\/(online|offline)\n?/.test(row))
+    assert.equal(unrelated.length, 2)
+
+    target = h
+    try {
+      if (action === 'abandon') await lanes.abandon(agent, lane)
+      else {
+        if (action === 'explicit cleanup') h.policy.approve = 'manual'
+        writeFileSync(join(path, 'a.txt'), 'reviewed')
+        sh(path, 'commit', '-qam', 'reviewed')
+        await lanes.check(session, lane)
+        const result = await lanes.land(agent, lane, { userApproved: action === 'explicit cleanup' })
+        assert.equal(result.merge.commit, sh(repo, 'rev-parse', 'HEAD'))
+        if (action === 'explicit cleanup') {
+          assert.ok(existsSync(path))
+          await lanes.cleanup(session, lane, 'all')
+        }
+      }
+    } finally {
+      assert.deepEqual(blocked, [])
+    }
+    assert.equal(existsSync(path), false)
+    assert.equal(sh(repo, 'branch', '--list', `weir/${lane}`), '')
+    assert.equal(readFileSync(join(h.archive, 'note'), 'utf8'), 'preserve me')
+    assert.deepEqual(registrations().slice(1), unrelated)
+    assert.equal(existsSync(offline), false)
+    for (const [name, dir] of [['online', online], ['offline', parked]]) {
+      assert.equal(sh(repo, 'rev-parse', `refs/heads/${name}`), original)
+      assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), name)
+    }
+  })
+}
 
 test('abandon cannot remove a lane when scratch cannot be completely and safely archived', async t => {
   for (const fault of ['ancestor', 'source link', 'destination link', 'fifo', 'depth', 'bytes']) {
