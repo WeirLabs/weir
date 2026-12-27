@@ -257,7 +257,32 @@ describe('child-composition cold resume', () => {
     const { agent, applied } = f.fresh()
     const worktree = { laneId: 'a-001', lanePath: join(f.cwd, 'lane'), scope: ['src/**'], readOnly: false }
     f.spawn({ worktree })
-    const spec = { ...worktree, resolve: path => path }
+    const hooks = { 'tools/pre-execute': [], 'tools/execute': [] }
+    agent.ctx.on = (event, handler) => {
+      hooks[event].push(handler)
+      return () => hooks[event].splice(hooks[event].indexOf(handler), 1)
+    }
+    const spec = {
+      ...worktree, resolve: path => path, current: () => true,
+      prove: async (owner, path) => {
+        assert.equal(owner, agent)
+        return { path }
+      },
+    }
+    const delivered = Symbol('delivered')
+    async function dispatch(name, args) {
+      const exec = { agent, name, arguments: args }
+      const run = (event, end) => hooks[event].reduceRight(
+        (next, handler) => () => handler(exec, next), end)()
+      const allowed = Symbol('allowed')
+      assert.equal(await run('tools/pre-execute', () => allowed), allowed)
+      for (const guard of applied.guards) {
+        const refusal = guard(exec)
+        assert.notEqual(typeof refusal?.then, 'function')
+        if (refusal !== undefined) return refusal
+      }
+      return run('tools/execute', () => delivered)
+    }
     let finish
     const lookup = new Promise(resolve => { finish = resolve })
     const live = f.boot({ lanes: () => ({ claimChildBinding: async () => true, guardSpecOf(session, laneId, options) {
@@ -272,9 +297,10 @@ describe('child-composition cold resume', () => {
     assert.equal(applied.restrictions.length, 1, 'the saved tool restriction precedes slow lane and optional slice lookups')
     finish(spec)
     await created
-    assert.match(applied.guards[0]({ name: 'bash', arguments: { command: 'ls', workdir: f.cwd } }), /outside the lane/)
-    assert.match(applied.guards[0]({ name: 'write', arguments: { file_path: join(worktree.lanePath, 'other', 'x.js') } }), /outside the lane scope/)
-    assert.equal(applied.guards[0]({ name: 'write', arguments: { file_path: join(worktree.lanePath, 'src', 'x.js') } }), undefined)
+    assert.equal(applied.guards.length, 1)
+    assert.match(await dispatch('bash', { command: 'ls', workdir: f.cwd }), /outside the lane/)
+    assert.match(await dispatch('write', { file_path: join(worktree.lanePath, 'other', 'x.js') }), /outside the lane scope/)
+    assert.equal(await dispatch('write', { file_path: join(worktree.lanePath, 'src', 'x.js') }), delivered)
     agent.ctx.tools.guard = () => { throw new Error('lane attachment failed') }
     await assert.rejects(resume(live, agent), /lane attachment failed.*Re-delegate/)
     await assert.rejects(resume(f.boot(), agent), /no matching live guard spec.*Re-delegate/)
