@@ -116,6 +116,8 @@ parameters: {
 
 [静态守卫](../../plugins/weir-harness/scripts/check-host-blocking.js)从正式包 `exports` 中所有 `./src/` 入口沿相对导入、转导出、字面量 `import()` 和 `require()` 保守扫描整个可达模块。测试夹具和独立进程不是根；宿主一旦导入，照常检查。改组合时对照 `cordis.patch.yml` 和 `package.json` 核实入口仍被覆盖。解析使用开发用 Node 24 内置 Acorn（内部接口，缺失直接失败），不执行被查代码，不引入包依赖。
 
+守卫沿导入和局部别名识别 `fs.realpathSync.native`（含字符串字面量下标），并检查 `??`、`||` 中可解析的同步函数。`call`、`apply` 按原操作报告；仅 `bind` 不算执行，调用绑定结果或把它作为回调参数传出才需复核。传参是保守检查，不证明接收方实际调用了回调。
+
 [有限基线](../../plugins/weir-harness/test/fixtures/host-blocking/)按 `src` 下第一层目录分文件，文件名必须与每条记录的目录一致。每项限定模块、所属函数、操作和去注释/空白后的调用或循环 token，同项重复按次数消费。以下是保留旧项的原因及复核点，不是目录豁免：
 
 - 偏好库读写和 Git 目录探测已转到[有界后台通道](background.md)。`taste.json` 为空只表示正式宿主入口不再命中已登记的同步操作，不证明异步调用一定返回。仍须以真实锁竞争、损坏库和迟到结果验证。

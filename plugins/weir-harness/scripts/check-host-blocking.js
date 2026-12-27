@@ -18,10 +18,10 @@ function visit(node, fn, owner = '<module>', parent) {
   }
 }
 
-const blocking = /^(?:(?:fs|zlib|child_process|sqlite)\.\w+Sync|sqlite\.(?:prepare|exec)|Atomics\.wait)$/
+const blocking = /^(?:(?:fs|zlib|child_process|sqlite)\.\w+Sync|fs\.realpathSync\.native|sqlite\.(?:prepare|exec)|Atomics\.wait)$/
 
 function operationOf(expression, names) {
-  const resolved = resolve(expression, names)
+  const resolved = resolve(expression, names)?.replace(/\.(?:call|apply)$/, '')
   if (blocking.test(resolved)) return resolved
   const key = expression.name ?? expression.property?.name ?? expression.property?.value
   const receiver = expression.object
@@ -36,8 +36,22 @@ function operationOf(expression, names) {
 function resolve(node, names) {
   if (!node) return
   if (node.type === 'Identifier') return names.get(node.name)
+  if (node.type === 'LogicalExpression' && ['??', '||'].includes(node.operator)) {
+    const left = resolve(node.left, names)
+    if (blocking.test(left)) return left
+    const right = resolve(node.right, names)
+    if (blocking.test(right)) return right
+  }
   if (node.type === 'AwaitExpression' || node.type === 'ChainExpression') return resolve(node.argument ?? node.expression, names)
   if (node.type === 'ImportExpression') return node.source.value?.replace(/^node:/, '')
+  // bind returns a callable; only its later use can trigger the operation.
+  if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression') {
+    const { computed, property, object } = node.callee
+    if ((computed ? property.value : property.name) === 'bind') {
+      const target = resolve(object, names)
+      if (blocking.test(target)) return target
+    }
+  }
   if (node.type === 'CallExpression' && (node.callee.name === 'require' || node.callee.property?.name === 'getBuiltinModule')) {
     return node.arguments[0]?.value?.replace(/^node:/, '')
   }
