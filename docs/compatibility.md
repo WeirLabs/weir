@@ -6,7 +6,8 @@
 
 | Weir 版本 | 支持的 DSH 版本 | 状态 | 备注 |
 |---|---|---|---|
-| **3.2.2** | `0.3.0-rc.4`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | 当前版本 | 修复[编辑锁](features/edit-lock.md)守护进程空闲时阻塞 Windows 版 DSH 自动更新的问题。macOS arm64 上已通过 RC4 CLI 全量无界面集成测试和桌面进程退出验证。未验证 Windows 整包更新与重启，或从 Weir 3.2.1 的原生桌面升级。 |
+| **3.2.4** | `0.3.0-rc.5`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | 当前版本 | [偏好](features/preferences-and-taste.md)和黑板在后台准备，[会话面板](features/session-status.md)分区加载，修复工作树历史较多时面板超时的问题。macOS arm64 上已通过 RC5 CLI 全量无界面集成测试。未验证从 3.2.2 的原生桌面升级或 Windows 桌面版。 |
+| **3.2.2** | `0.3.0-rc.4`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 修复[编辑锁](features/edit-lock.md)守护进程空闲时阻塞 Windows 版 DSH 自动更新的问题。macOS arm64 上已通过 RC4 CLI 全量无界面集成测试和桌面进程退出验证。未验证 Windows 整包更新与重启，或从 Weir 3.2.1 的原生桌面升级。 |
 | **3.2.1** | `0.3.0-rc.4`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 修复追加任务后[时间线委派](features/category-delegation.md)被误拒的问题，改进[查询参数提示](features/tool-argument-contracts.md#读取-timeline-时只选一种查询)。macOS arm64 上已通过 RC4 CLI 全量无界面集成测试及同版 Timeline 联合验收。未验证从 3.2.0 的原生桌面升级或 Windows 桌面版。 |
 | **3.2.0** | `0.3.0-rc.4`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 移除[自定义模式](features/custom-modes.md)，继续旧会话前请核对权限。新增主代理自定义指令，修复追问时重复追加协作规则的问题。macOS arm64 上已通过 RC4 CLI 全量无界面集成测试。未验证从 3.1.2 的原生桌面升级或 Windows 桌面版。 |
 | **3.1.2** | `0.3.0-rc.4`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 改进偏好浏览与逐条审阅，修复技能识别和创造模式默认选择。macOS arm64 上已通过 RC4 CLI 全量无界面集成测试。未验证从 3.1.1 的原生桌面升级或 Windows 桌面版。 |

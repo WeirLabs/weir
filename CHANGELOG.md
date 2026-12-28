@@ -32,15 +32,15 @@
 - Git、语言服务和受管 MCP 在后台查找命令路径。Git 输出不完整或合并超时时，Weir 会提示核对仓库状态，不再把缺少输出当作工作区干净或自动撤销合并。
 - 通知卸载前为已发出的系统命令保留最多 1 秒收尾时间，重挂前的旧回执不会触发新通知重复投递。Windows 图标改在后台准备，找不到时仍可发基础通知。通知、会话状态与语言服务管理请求限制大小和等待时间，安装命令迟到的管道错误不再拖垮宿主。
 - 经典 MCP 在服务卡片上分别显示启动进度，连续刷新会合并读取。模型目录、语言服务和通知权限可在各自的设置区重查，无需重开设置页；状态读取失败时保留正在编辑的内容。
-- 工作树、黑板和编辑锁分开读取。某一项暂时不可用时，[会话面板](docs/features/session-status.md)仍显示已确认的状态。查看历史会话不唤醒代理，刷新不重复执行操作。
-- [能力选择](docs/features/session-capability-manager.md)生效后，Weir 在后台保存给模型的变更通知。撤销权限立即生效，慢读写不再拖住其他会话。通知保存失败不会撤销已应用的选择，旧回执也不会清除后来重新加入的同名项。
-- [只读命令表](docs/features/category-delegation.md#只读命令表何时生效)改在后台加载。重读期间不放行旧命令；有效的自定义表未列出的命令不会被内置表补回。只读子代理只能使用派发时和当前规则都允许的命令。
-- 重开或分叉会话时，Weir 在确认[能力选择](docs/features/session-capability-manager.md)前暂不开放受管工具，不影响普通对话。分叉保留当时的选择和已有对话，但不会用同名技能替代原来的来源。
-- [工作树](docs/features/git-worktree.md)清理只针对获准的工作树，不再顺带清理其他登记。取消、审批权限降低或临时文件归档不完整时停止后续删除，已完成的合并不会因此撤销。共享的 Git 查找超时后，迟到的结果不会再启动命令。
-- [子代理](docs/features/category-delegation.md)启动前会异步核实继承权限和私有回执，无法确认就不启动。恢复或升级重试只保留原有权限与父会话当前权限的交集。普通消息不能代替受监督成员的显式恢复。
+- 工作树、黑板和编辑锁分开读取。某一项暂时不可用时，[会话面板](https://github.com/WeirLabs/weir/blob/v3.2.4/docs/features/session-status.md)仍显示已确认的状态。查看历史会话不唤醒代理，刷新不重复执行操作。
+- [能力选择](https://github.com/WeirLabs/weir/blob/v3.2.4/docs/features/session-capability-manager.md)生效后，Weir 在后台保存给模型的变更通知。撤销权限立即生效，慢读写不再拖住其他会话。通知保存失败不会撤销已应用的选择，旧回执也不会清除后来重新加入的同名项。
+- [只读命令表](https://github.com/WeirLabs/weir/blob/v3.2.4/docs/features/category-delegation.md#只读命令表何时生效)改在后台加载。重读期间不放行旧命令；有效的自定义表未列出的命令不会被内置表补回。只读子代理只能使用派发时和当前规则都允许的命令。
+- 重开或分叉会话时，Weir 在确认[能力选择](https://github.com/WeirLabs/weir/blob/v3.2.4/docs/features/session-capability-manager.md)前暂不开放受管工具，不影响普通对话。分叉保留当时的选择和已有对话，但不会用同名技能替代原来的来源。
+- [工作树](https://github.com/WeirLabs/weir/blob/v3.2.4/docs/features/git-worktree.md)清理只针对获准的工作树，不再顺带清理其他登记。取消、审批权限降低或临时文件归档不完整时停止后续删除，已完成的合并不会因此撤销。共享的 Git 查找超时后，迟到的结果不会再启动命令。
+- [子代理](https://github.com/WeirLabs/weir/blob/v3.2.4/docs/features/category-delegation.md)启动前会异步核实继承权限和私有回执，无法确认就不启动。恢复或升级重试只保留原有权限与父会话当前权限的交集。普通消息不能代替受监督成员的显式恢复。
 - 经典模式下，未获授权的会话和子代理不再收到受管 MCP 服务的指令。未受管服务不受影响。
-- 同一仓库中，一个会话取消工作树检查或在检查期间被替换，不再导致其他[车道](docs/features/git-worktree.md)的子代理失去原有写入权限。
-- 修复[工作树面板](docs/features/git-worktree.md)在历史车道较多时读取超时，以及较大的旧版车道记录被误报为冲突的问题。
+- 同一仓库中，一个会话取消工作树检查或在检查期间被替换，不再导致其他[车道](https://github.com/WeirLabs/weir/blob/v3.2.4/docs/features/git-worktree.md)的子代理失去原有写入权限。
+- 修复[工作树面板](https://github.com/WeirLabs/weir/blob/v3.2.4/docs/features/git-worktree.md)在历史车道较多时读取超时，以及较大的旧版车道记录被误报为冲突的问题。
 
 ## [3.2.2] - 2026-12-24
 
