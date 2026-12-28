@@ -183,6 +183,8 @@ async function mounted(t) {
       handlers.get(event).push(handler)
     },
   }
+  // Apply opens its own stores. Exercise the supported POSIX path on Linux CI.
+  if (process.platform === 'linux') t.mock.property(process, 'platform', 'darwin')
   createSkillSelectionPlugin({ inventory: () => discoverSkillInventory({ roots, machineId: 'machine' }) })(ctx, { machineId: 'machine' })
   let revision = 0
   const apply = async skills => {

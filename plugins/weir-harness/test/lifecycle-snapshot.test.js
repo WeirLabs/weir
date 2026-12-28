@@ -279,7 +279,7 @@ test('D1 incarnation: an unavailable parent snapshot blocks like an unreadable r
   mkdirSync(join(root, 'sessions', 'parent'), { recursive: true })
   writeFileSync(join(root, 'sessions', 'parent', 'selection.json'), '{')
   const warnings = []
-  const lifecycle = createLifecycleSnapshots({ root, warn: text => warnings.push(text) })
+  const lifecycle = createLifecycleSnapshots({ root, platform: 'darwin', warn: text => warnings.push(text) })
   // The ROOT failure rule (6.4), never the subagent rule: creation is NOT rejected.
   expect(lifecycle.agentCreated(incarnationPayload('incarnation-2', 'parent'))).toBeUndefined()
   await lifecycle.prepare('incarnation-2')

@@ -208,7 +208,9 @@ for (const autoSetup of [false, true]) {
         writeFileSync(file, bytes)
         return bytes
       }
-      const original = seed(550)
+      // Leave room for preparing (+431 bytes beyond the encoded repo path),
+      // but not ready (+507 or +511), even with a short temporary directory.
+      const original = seed(Buffer.byteLength(JSON.stringify(repo)) + 470)
       await assert.rejects(service.open(), { code: 'LEDGER_TOO_LARGE' })
       assert.equal(adds, 0)
       assert.deepEqual(readdirSync(join(file, '..')), ['lanes.json'])

@@ -163,28 +163,40 @@ for (const change of ['Agent', 'Profile', 'feed']) {
 
 test('queued waits expire from admission; a new attempt can recover before late leases arrive', async t => {
   t.after(feedCapabilityReadBridge({ readPresetId: 'weir' }))
+  // Expiry uses a timer, but recovery compares monotonic admission times.
+  // Reach the deadline on both clocks before retrying with two leases still held.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 })
+  t.mock.method(performance, 'now', () => Date.now())
   const gate = Promise.withResolvers()
-  let calls = 0
-  let releases = 0
-  const service = createCapabilityReadService({ async observeSession(id) {
-    if (++calls <= 2) await gate.promise
-    return lease(id, () => releases++)
+  const signals = []
+  const releases = []
+  const service = createCapabilityReadService({ async observeSession(id, { signal }) {
+    const seq = signals.push(signal)
+    if (seq <= 2) await gate.promise
+    return lease(id, () => releases.push(seq))
   } })
-  const guard = setTimeout(gate.resolve, 8000)
   try {
     const waits = []
     for (let i = 0; i < 3; i++) {
       waits.push(assert.rejects(service.conditions('a'), { code: 'channel-unavailable' }))
       await turn()
     }
+    t.mock.timers.tick(4999)
+    assert.equal(signals.length, 2)
+    assert.ok(signals.every(signal => !signal.aborted))
+    t.mock.timers.tick(1)
     await Promise.all(waits)
-    assert.equal(calls, 2)
-    await service.conditions('a')
-    assert.equal(releases, 2)
+    assert.equal(signals.length, 2)
+    assert.ok(signals.every(signal => signal.aborted))
+    assert.deepEqual(releases, [])
+    const recovery = service.conditions('a')
+    await turn()
+    t.mock.timers.tick(5000) // A wrongly queued recovery must fail, not hang.
+    await recovery
+    assert.deepEqual(releases, [3, 4])
   } finally {
-    clearTimeout(guard)
     gate.resolve()
     await turn()
   }
-  assert.equal(releases, 4)
+  assert.deepEqual(releases.toSorted(), [1, 2, 3, 4])
 })

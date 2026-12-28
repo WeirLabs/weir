@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createSkillSelectionPlugin } from '../src/capabilities/skill-selection-plugin.js'
 
-test('partial file inventory shows other sources but cannot skip a supplemental name or rewrite Apply', { skip: process.platform === 'win32' }, async () => {
+test('partial file inventory shows other sources but cannot skip a supplemental name or rewrite Apply', { skip: process.platform === 'win32' }, async t => {
   const home = await mkdtemp(join(tmpdir(), 'skill-apply-'))
   const good = join(home, 'healthy'), bad = join(home, 'broken'), extra = join(home, 'extra')
   await mkdir(good)
@@ -22,6 +22,8 @@ test('partial file inventory shows other sources but cannot skip a supplemental 
     },
     on() {}, emit() {}, effect(fn) { fn(); return () => {} },
   }
+  // Apply opens its own stores. Exercise the supported POSIX path on Linux CI.
+  if (process.platform === 'linux') t.mock.property(process, 'platform', 'darwin')
   createSkillSelectionPlugin()(ctx, { machineId: 'it', dshHome: home, agentsHome: home, customSkillDirs: [bad, good], supplementalSkillDirs: [extra] })
   const agent = { id: 'session-body', session: { id: 'session-body', header: { cwd: home } } }
   const call = async rawInput => JSON.parse((await command.handler({ agent, rawInput })).text)
