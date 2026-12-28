@@ -100,7 +100,7 @@
     'install.title': 'Get started with Weir',
     'install.lead': 'Install from the DeepSeek Harness desktop app. No repository clone or extra multi-agent plugin required.',
     'install.range': 'DSH install range',
-    'install.tested': 'Headless integration tests passed with the DSH 0.3.0-rc.4 CLI on macOS arm64.',
+    'install.tested': 'Headless integration tests passed with the DSH 0.3.0-rc.5 CLI on macOS arm64.',
     'install.legacy': 'The last release for DSH 0.2.2 (tested through RC 5) is',
     'install.legacyNext': '. Upgrade DSH first to use Weir 3.x.',
     'install.matrix': 'Check other versions',
