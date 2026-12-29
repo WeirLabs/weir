@@ -4,7 +4,9 @@ Weir 是 DeepSeek Harness（DSH）的编程智能体预设。你说清想改什�
 
 [看个例子](https://weirlabs.github.io/weir/?lang=zh#conductor) · [使用指南](https://github.com/WeirLabs/weir#readme) · [特性与配置](https://github.com/WeirLabs/weir/blob/main/docs/features/README.md)
 
-## 安装
+## 安装已发布版（DSH 0.3）
+
+**使用 DSH 0.4？** 当前源码是未发布的适配候选，要求 `>=0.4.0-rc.1 <0.5.0-0`，不是下面的 npm 包。先让 0.3 上的 Weir 修复生效，停机备份后再升级宿主并切换到匹配的插件。新版写过的会话不保证能在旧版打开。
 
 1. 在 DSH 桌面应用的**插件管理 → 添加插件**中输入 `weir-harness@3.2.5`，点击**安装**。
 2. 如提示重启，完全退出并重新打开 DSH。选择 **Weir** 预设，新建会话。

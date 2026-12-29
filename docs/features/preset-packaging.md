@@ -48,8 +48,8 @@ bundle 另在 profile 层插入 `weir-harness/settings` 行：以 schemastery �
 
 ## 设计细节
 
-- bundle 是公共 npm 包，清单经 `dsh.bundle.patch` 指向 Cordis patch 文件；宿主版本闸门由 `engines.dsh` 与 `peerDependencies["@deepseek-ai/dsh"]` 双声明为 `>=0.3.0-rc.1 <0.4.0-0`（`<0.4.0-0` 排除 `0.4.0` 预发布）；**不声明任何 `@deepseek-ai/*` 运行时依赖**——这些在运行时由安装环境解析（link 安装下静态 import 不可解析，插件代码一律走 `ctx`）。Host 层远程接收器（`weir-capability-remote`、`weir-blackboard-remote`、`weir-taste-remote`）统一通过 `ctx.reflect.provide` 发布服务。
-- 预设组合包含：标准工具面（`tool-fs` 显式设置 `applyPatch: false`、搜索、bash 或 pwsh、jobs、todo、web、`@deepseek-ai/dsh-tool-document` 文档工具、ask-user、present、skills）、计划模式组、压缩组、Weir 自有委派模块与 DSH 子代理控制行。两个 `delegation` 组均不再挂载 `tool-subagent`、`tool-subagent-fork`、`workflow-ptc`、`tool-workflow`，也不再 isolate `workflowEngine`；保留 `tool-subagent-control`，由该主入口统一注册 `list_agents`，不再挂载已删除的 `tool-subagent-list-agents` 子路径行；`tool-ralph` 继续禁用。宿主 `subagents` 服务及 spawn/fork providers 不变。预设刻意排除 DSH 的 goal 行（`command-goal`/`tool-goal`）：goal 驱动的续推与 Weir 事件驱动的多 Agent 编排相冲突。
+- bundle 的清单经 `dsh.bundle.patch` 指向 Cordis patch 文件。0.4 候选在 `engines.dsh` 与 `peerDependencies["@deepseek-ai/dsh"]` 均声明 `>=0.4.0-rc.1 <0.5.0-0`，排除 0.5 的预发布版。已发布的 3.2.5 仍只支持 0.3。**不声明任何 `@deepseek-ai/*` 运行时依赖**；这些包由宿主解析，插件一律走 `ctx`。Host 层远程接收器（`weir-capability-remote`、`weir-blackboard-remote`、`weir-taste-remote`）统一通过 `ctx.reflect.provide` 发布服务。
+- 预设组合包含标准工具面（`tool-fs` 显式设置 `applyPatch: false`、搜索、bash 或 pwsh、jobs、todo、web、`@deepseek-ai/dsh-tool-document` 文档工具、ask-user、present、skills）、计划模式组、压缩组、Weir 自有委派模块与 DSH 子代理控制行。两个 `delegation` 组均以 `delegate` 为唯一任务启动入口，不挂载 `tool-subagent`、`tool-subagent-fork`；保留 `tool-subagent-control`，由该入口注册 `list_agents`。不再保留已退役的 `workflow-ptc`、`tool-workflow` 或 `tool-ralph`，包括禁用行和覆盖项。预设不挂载 `command-goal`、`tool-goal`，避免与 Weir 的事件驱动续推冲突。
 - 技能经预设内**选择 provider**（`weir-skill-selection` 行，`src/capabilities/skill-selection-plugin.js`）挂载：bundle 自带目录由 provider 枚举并标注为 Weir 内置（原 `skill-filesystem` 行及其 `customSkillDirs` 已移除；宿主层 `skill-filesystem`/`tool-skill` 由 patch 行显式 `disabled: true`），预设保留 stock `tool-skill` 作为 catalog 与 loader。自带目录：`deep-work`、`research`、`mcp-server-setup`、`review-work`、`debugging`、`git-master`、`refactor`、`programming`（含分语言 references/）、`remove-ai-slops`、`work-with-pr`、`remove-deadcode`。结构纪律：frontmatter `name`==目录名、`description` 一行、正文英文（`test/skills.test.js` 机器强制）。详见 [会话能力管理器](session-capability-manager.md)「库存、身份与选择 provider」。
 - 服务隔离纪律：被 `isolate` 的服务（如压缩组），其消费者插件行必须与提供者同组，否则预设加载永久等待（历史事故，已修复并镜像进集成测试）。
 - **预设库与用户预设的组合关系**：cordis patch 声明的是 Weir 预设自身的静态组合（本节）；**用户预设**（团队能力集合）由会话能力管理器的预设库承载——`global`／`workspace` 两个 namespace 存在 Weir 自管存储里（稳定 ID 与显示名分离、同域重名显式决策、CAS 冲突显式化），可移植导出文档只含无凭据引用（详见 [会话能力管理器](session-capability-manager.md)「预设与默认值」）。用户预设的加载绝不改变宿主组合，只作用于会话选择。
@@ -66,7 +66,7 @@ bundle 另在 profile 层插入 `weir-harness/settings` 行：以 schemastery �
 
 ## 测试
 
-- 单元测试：`test/preset-creative.test.js`（双预设行序列与 isolate 表同步、创造增量，以及直派/脚本行缺席、`delegate`/控制行在场、ralph 仍禁用）；`test/core.test.js`（不推荐退役工具）；`test/skill-baseline-scopes.test.js` 与 `test/skill-composition.test.js` 保持能力组合防线。
+- 单元测试：`test/dsh-version-gate.test.js` 验证双声明；把 `WEIR_TEST_DSH_APP_BOOT` 指向目标运行时的 `dsh-app-boot/lib/index.js` 可复验原生判定及预发布边界。`test/preset-creative.test.js` 核实双预设结构、创造模式增量、压缩引用配置、直派及退役行缺席和委派控制在场；`test/core.test.js` 检查提示不推荐退役工具；`test/skill-baseline-scopes.test.js` 与 `test/skill-composition.test.js` 验证技能组合。
 - 真预设集成：`preset-delegation-surface` 使用独立临时 profile，直接加载生产 bundle 的两份完整声明（不复制委派行），禁用 dsh-base 的原生直派/脚本及控制工具行以对齐 Web 委派面，再检查真实模型请求目录的正负名单。每个预设都执行一次性 `delegate` 和 continuable `delegate` → `send_message`，验证子代保留原上下文、父会话收到两轮结果；创造模式补齐宿主 `cordis-host-runner`（DSH 0.3 已删除独立的 `@deepseek-ai/dsh-tool-cordis/host` 子路径行），生产预设不打补丁。
 - 装置单测重放两份真实请求 trace，并逐一删除必需工具、注入退役工具/宿主控制工具、删去第二轮子代结果，证明运行时断言能对这些回归报红。
 - 常规 headless 组合与既有原生 spawn/fork、MCP、继承场景保持不变，不用它们的宿主工具目录替代真预设验收。正式 GUI 重应用后还需新建两种会话核对活目录，并确认 standard 不变。
