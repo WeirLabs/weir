@@ -2,7 +2,7 @@
 
 # Weir · DeepSeek Harness 的编程智能体预设
 
-[![版本 3.2.4](https://img.shields.io/badge/Weir-3.2.4-ccff00?labelColor=1c1d20)](https://www.npmjs.com/package/weir-harness) [![许可 MIT](https://img.shields.io/badge/License-MIT-ecece6?labelColor=1c1d20)](LICENSE)
+[![版本 3.2.5](https://img.shields.io/badge/Weir-3.2.5-ccff00?labelColor=1c1d20)](https://www.npmjs.com/package/weir-harness/v/3.2.5) [![许可 MIT](https://img.shields.io/badge/License-MIT-ecece6?labelColor=1c1d20)](LICENSE)
 
 你说清想改什么，Weir 负责排查问题、按需分工、跟进改动并核对结果。**你不用盯着每一步，重要的决定由你来做。**
 
@@ -13,12 +13,12 @@
 ### 安装
 
 1. 打开 DeepSeek Harness（DSH）桌面应用，进入**插件管理 → 添加插件**。
-2. 输入 `weir-harness@3.2.4`，点击**安装**。如果提示需要重启，完全退出并重新打开 DSH。
+2. 输入 `weir-harness@3.2.5`，点击**安装**。如果提示需要重启，完全退出并重新打开 DSH。
 3. 在预设选择器中选 **Weir**，新建会话。默认配置即可使用，无需克隆仓库或另外配置委派模型。
 
-Weir 3.2.4 的安装范围为 `>=0.3.0-rc.1 <0.4.0-0`，已在 macOS arm64 的 DSH `0.3.0-rc.5` CLI 上通过无界面集成测试。
+**Weir 3.2.5 是最后一个支持 DSH 0.3 的版本。** 安装范围为 `>=0.3.0-rc.1 <0.4.0-0`，已在 macOS arm64 的 DSH `0.3.0-rc.5` CLI 上通过无界面集成测试。DSH 0.4 及其预发布版不能使用此包。
 
-**仍用 DSH 0.2.2？** 最后兼容版是 `weir-harness@2.7.6`（实测至 RC 5）。要用 Weir 3.x，请先升级 DSH。
+**仍用 DSH 0.2.2？** 最后兼容版是 `weir-harness@2.7.6`（实测至 RC 5）。要安装 Weir 3.2.5，请先升级到上述范围内的 DSH。
 
 <details>
 <summary>使用终端或更早的 DSH 版本</summary>
@@ -26,7 +26,7 @@ Weir 3.2.4 的安装范围为 `>=0.3.0-rc.1 <0.4.0-0`，已在 macOS arm64 的 D
 将 `<profile>` 替换为你在 DSH 中使用的配置名称：
 
 ```sh
-dsh plugin --profile <profile> add weir-harness@3.2.4
+dsh plugin --profile <profile> add weir-harness@3.2.5
 ```
 
 DSH 0.2.1 和 0.2.0 的最后兼容版分别是 `weir-harness@2.1.3` 和 `weir-harness@1.2.1`。安装前请查[兼容矩阵](docs/compatibility.md)，将命令中的包名和版本一起替换。
@@ -39,7 +39,7 @@ DSH 0.2.1 和 0.2.0 的最后兼容版分别是 `weir-harness@2.1.3` 和 `weir-h
 
 在**插件管理 → weir-harness** 的版本列表选择新版，点**更新**并确认。提示重启表示新版已安装，重开同一配置后生效；「更新失败，已恢复到 …」表示仍在使用旧版。无需先卸载。[更新记录](CHANGELOG.md)
 
-如果 DSH 已下载更新，但点击「安装并重启」后又提示重试，请先在当前 DSH 中更新 Weir，完全退出并重新打开应用，再安装 DSH 更新。不必关闭系统通知。
+如果 DSH 已下载更新，但点击「安装并重启」后又提示重试，请先在 DSH 0.3 中把 Weir 更新至 3.2.5，完全退出并重新打开应用，让修复生效。不必关闭系统通知。升级到 DSH 0.4 前，请先确认有[匹配的 Weir 版本](docs/compatibility.md)，否则新宿主会跳过旧版插件。
 
 ## 你说的是手感，不是技术方案
 

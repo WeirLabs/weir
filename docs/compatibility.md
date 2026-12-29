@@ -1,12 +1,13 @@
 # 版本兼容性（DSH 宿主支持矩阵）
 
-> Weir 是运行在 DeepSeek Harness（DSH）宿主上的 agent 预设 bundle。DSH 目前迭代很快且常有破坏性变更，因此 Weir 对每个版本**声明且仅声明**经过验证的 DSH 兼容范围。本文档是该声明的唯一权威记录。
+> Weir 是运行在 DeepSeek Harness（DSH）宿主上的智能体预设。表中单列的版本号是实测基线，括号中的区间是安装时检查的兼容范围，不代表其中每个版本都经过实测。
 
 ## 支持矩阵
 
 | Weir 版本 | 支持的 DSH 版本 | 状态 | 备注 |
 |---|---|---|---|
-| **3.2.4** | `0.3.0-rc.5`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | 当前版本 | [偏好](features/preferences-and-taste.md)和黑板在后台准备，[会话面板](features/session-status.md)分区加载，修复工作树历史较多时面板超时的问题。macOS arm64 上已通过 RC5 CLI 全量无界面集成测试。未验证从 3.2.2 的原生桌面升级或 Windows 桌面版。 |
+| **3.2.5** | `0.3.0-rc.5`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | **DSH 0.3 线的最后支持版本** | 修复[页面通知](features/notify.md)和[自动代答卡](features/preferences-and-taste.md)使桌面更新前的任务检查超时的问题。macOS arm64 上通过 RC5 CLI 全量无界面集成测试，并用 RC5 原版检查逻辑验证了多页同时等待的情形。未执行宿主整包安装，未验证 Windows 桌面版。 |
+| **3.2.4** | `0.3.0-rc.5`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | [偏好](features/preferences-and-taste.md)和黑板在后台准备，[会话面板](features/session-status.md)分区加载，修复工作树历史较多时面板超时的问题。macOS arm64 上已通过 RC5 CLI 全量无界面集成测试。未验证从 3.2.2 的原生桌面升级或 Windows 桌面版。 |
 | **3.2.2** | `0.3.0-rc.4`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 修复[编辑锁](features/edit-lock.md)守护进程空闲时阻塞 Windows 版 DSH 自动更新的问题。macOS arm64 上已通过 RC4 CLI 全量无界面集成测试和桌面进程退出验证。未验证 Windows 整包更新与重启，或从 Weir 3.2.1 的原生桌面升级。 |
 | **3.2.1** | `0.3.0-rc.4`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 修复追加任务后[时间线委派](features/category-delegation.md)被误拒的问题，改进[查询参数提示](features/tool-argument-contracts.md#读取-timeline-时只选一种查询)。macOS arm64 上已通过 RC4 CLI 全量无界面集成测试及同版 Timeline 联合验收。未验证从 3.2.0 的原生桌面升级或 Windows 桌面版。 |
 | **3.2.0** | `0.3.0-rc.4`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 移除[自定义模式](features/custom-modes.md)，继续旧会话前请核对权限。新增主代理自定义指令，修复追问时重复追加协作规则的问题。macOS arm64 上已通过 RC4 CLI 全量无界面集成测试。未验证从 3.1.2 的原生桌面升级或 Windows 桌面版。 |
@@ -17,7 +18,7 @@
 | **3.0.2** | `0.3.0-rc.1`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 修复完整访问下冗余权限请求阻断编辑和写入的问题，改进工具参数校验与纠错。macOS arm64 上从 3.0.1 原生升级验证通过：已有 Weir 会话时按提示重启，空闲时立即生效。RC1、RC2、RC3 均通过双预设编辑回归，RC3 CLI 通过全量集成测试；未验证 Windows RC3 桌面版。 |
 | **3.0.1** | `0.3.0-rc.1`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 修复编辑模型链时路由面板空白，区分首选、备选和继承，支持目录重试与单档手动编辑。与 3.0.0 支持范围相同，原有配置无需迁移。 |
 | **3.0.0** | `0.3.0-rc.1`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明；Node `^24.22.3 \|\| >=26.13.1`） | **首个支持 DSH 0.3.0 RC 1 的版本** | 适配逐会话工具、官方连接器、统一 Office 技能及会话恢复。RC 1 暂不支持 `think` 单步推理提档。DSH 0.2.2 用户请留在 Weir `2.7.6`。 |
-| **2.7.6** | `0.2.2-rc.5`（`>=0.2.2-rc.1 <0.3.0`，`engines.dsh` + `peerDependencies` 双声明） | **最后一个兼容 DSH 0.2.2 RC 5 的版本** | 旧工具输出遮蔽改为按预计净收益选择，长上下文优先保护缓存，修复失效指针回查。macOS arm64 官方桌面从 `2.7.5` 更新实测：已有 Weir 会话时按提示重启，旧会话记录和用户设置保留；空闲时立即生效。两种路径的新会话与面板均可用；DSH 0.3.0 RC 1 请使用 Weir `3.0.0`。 |
+| **2.7.6** | `0.2.2-rc.5`（`>=0.2.2-rc.1 <0.3.0`，`engines.dsh` + `peerDependencies` 双声明） | **DSH 0.2.2 线的最后支持版本** | 旧工具输出遮蔽改为按预计净收益选择，长上下文优先保护缓存，修复失效指针回查。macOS arm64 官方桌面从 `2.7.5` 更新实测：已有 Weir 会话时按提示重启，旧会话记录和用户设置保留；空闲时立即生效。两种路径的新会话与面板均可用；DSH 0.3.0 RC 1 请使用 Weir `3.0.0`。 |
 | **2.7.5** | `0.2.2-rc.5`（`>=0.2.2-rc.1 <0.3.0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | macOS arm64 官方桌面实测：从 `2.7.3` 和 `2.7.4` 保留旧会话点更新，均未回滚；按提示重启后仍是 `2.7.5`，原会话记录和用户设置保留。空闲 `2.7.3` 更新立即生效，新会话与面板可用。静态、单元与 1011 项集成检查通过；DSH 支持边界不变。 |
 | **2.7.4** | `0.2.2-rc.5`（`>=0.2.2-rc.1 <0.3.0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 新增旧工具输出遮蔽的用户侧可见性与连续遮蔽行自动分组折叠、专用 `reread_observation` 回读工具卡及会话状态浮层累计遮蔽指标；会话状态入口收敛为输入框下方常驻状态气泡与浮层；冻结 Tier 1 核心品味卡系统提示词前缀以保护供应商 Prompt Cache；DSH 支持边界不变。 |
 | **2.7.3** | `0.2.2-rc.5`（`>=0.2.2-rc.1 <0.3.0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 新增 Weir 编排感知完成通知、Windows DeepSeek Harness 品牌化通知、会话编排状态面板与输入框下方状态气泡（本地秒级计时 + 侧边栏运行态同步），并统一自动代答底部气泡样式；DSH 支持边界不变。 |
