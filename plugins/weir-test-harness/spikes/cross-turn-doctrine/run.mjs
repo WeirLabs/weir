@@ -30,7 +30,7 @@ function boot(mode, phase, source) {
   const bundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-headless', 'weir-harness']
   if (mode !== 'todo') bundles.push('@deepseek-ai/dsh-timeline')
   writeFileSync(join(profile, 'package.json'), JSON.stringify({ name: 'dsh-profile-weir-it', private: true, dsh: { profile: { bundles } } }))
-  const patch = ['tool-subagent', 'tool-subagent-fork', 'workflow-ptc', 'tool-workflow', 'tool-subagent-control',
+  const patch = ['tool-subagent', 'tool-subagent-fork', 'tool-subagent-control',
     'tool-subagent-list-agents', 'weir-notify'].map(id => ({ id, disabled: true }))
   if (mode === 'dual') patch.push({ id: 'timeline-experimental', config: { allowTodo: true } })
   patch.push({ id: 'agent-default-model', config: { provider: 'mock', model: 'mock-1' } },

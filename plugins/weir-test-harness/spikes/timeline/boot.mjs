@@ -30,7 +30,7 @@ export function boot(preset, name, { launcher = resolveDshLauncher(), node, root
   if (hasTimeline(name)) bundles.push('@deepseek-ai/dsh-timeline')
   writeFileSync(join(profile, 'package.json'), JSON.stringify({ name: 'dsh-profile-weir-it', private: true, dsh: { profile: { bundles } } }))
   const disabled = mirror ? ['weir-it-mock-llm', 'weir-it-notify'] : [
-    'tool-subagent', 'tool-subagent-fork', 'workflow-ptc', 'tool-workflow', 'tool-subagent-control', 'tool-subagent-list-agents', 'weir-notify',
+    'tool-subagent', 'tool-subagent-fork', 'tool-subagent-control', 'tool-subagent-list-agents', 'weir-notify',
   ]
   const notify = joint && !mirror && notifyCase(name)
   const patch = disabled.filter(id => !(notify && !windows && id === 'weir-notify')).map(id => ({ id, disabled: true }))

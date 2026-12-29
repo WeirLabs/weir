@@ -18,7 +18,7 @@ mkdirSync(cwd)
 execFileSync('tar', ['-xzf', old, '-C', root])
 const bundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-headless', 'weir-harness']
 writeFileSync(join(profile, 'package.json'), JSON.stringify({ name: 'dsh-profile-weir-it', private: true, dsh: { profile: { bundles } } }))
-const patch = ['tool-subagent', 'tool-subagent-fork', 'workflow-ptc', 'tool-workflow', 'tool-subagent-control', 'tool-subagent-list-agents', 'weir-notify'].map(id => ({ id, disabled: true }))
+const patch = ['tool-subagent', 'tool-subagent-fork', 'tool-subagent-control', 'tool-subagent-list-agents', 'weir-notify'].map(id => ({ id, disabled: true }))
 patch.push({ id: 'agent-default-model', config: { provider: 'mock', model: 'mock-1' } },
   { id: 'agent-preset-registry', disabled: false, config: { default: 'weir' } },
   { insert: [
