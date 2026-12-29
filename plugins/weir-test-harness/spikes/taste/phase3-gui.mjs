@@ -390,7 +390,8 @@ try {
     await click('button', '我知道了')
   }
   assert(!(await visible('[data-desktop-onboarding]')), 'Refusing onboarding that could select a non-fixture workspace')
-  assert.deepEqual(Object.values(JSON.parse(readFileSync(workspaceStore, 'utf8')).tables.workspaces).map(row => row.path), [workspace])
+  const { workspaces, environments } = JSON.parse(readFileSync(workspaceStore, 'utf8')).tables
+  assert.deepEqual(Object.values(workspaces).map(row => environments[row.defaultEnvironmentId].resources[0].path), [workspace])
   const processes = trackOwned()
   report('startup.json', { pid: app.pid, target: cdp.target, port, profile, home, userData, workspace, args, leaseSocket, processes })
   check('Desktop is bound to the isolated profile, pre-registered lane workspace and owned CDP listener',
