@@ -235,15 +235,18 @@ describe('startWebDelivery', () => {
     delivery.stop()
   })
 
-  it('backs off with a growing delay after failures and recovers', async () => {
+  it('backs off while updates reject pulls and resumes a single poll after recovery', async () => {
     const { startWebDelivery, BACKOFF_MS } = await chunk()
     const { Fake, created } = fakeNotification()
     const waits = []
-    const { env } = host([new Error('down'), { ok: false, error: { message: 'bad' } }, new Error('down'), { ok: true, value: { id: '3', note: note() } }])
+    const locked = { ok: false, error: { message: '503 Service Unavailable' } }
+    const { env, calls } = host([new Error('down'), locked, locked, { ok: true, value: null }, { ok: true, value: { id: '3', note: note() } }])
     // Only the backoff sleeps fire; the 2.5s "browser never confirmed" timer must stay quiet.
     const delivery = startWebDelivery({ ...env, Notification: Fake, setTimeout: (fn, ms) => { if (ms !== 2500) { waits.push(ms); globalThis.queueMicrotask(fn) } return 1 } })
     await flush()
-    expect(waits.slice(0, 3)).toEqual([BACKOFF_MS[0], BACKOFF_MS[1], BACKOFF_MS[2]])
+    expect(waits).toEqual(BACKOFF_MS.slice(0, 3))
+    expect(calls.filter(call => call.path.endsWith('/pull'))).toHaveLength(6)
+    expect(calls.filter(call => call.path.endsWith('/ack'))).toHaveLength(1)
     expect(created).toHaveLength(1)
     expect(delivery.stats.failures).toBe(3)
     delivery.stop()

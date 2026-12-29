@@ -25,7 +25,7 @@ import { randomUUID } from 'node:crypto'
 /** A puller that has not polled within this window is considered gone. */
 export const PULLER_FRESH_MS = 30_000
 /** How long a pull is held open before it answers "nothing yet". */
-export const PULL_HOLD_MS = 20_000
+export const PULL_HOLD_MS = 4_000
 /** How long the host waits for a page to ACK a note it has taken. */
 export const ACK_TIMEOUT_MS = 4_000
 

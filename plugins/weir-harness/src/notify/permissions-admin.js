@@ -6,6 +6,7 @@
 import { execFile as nodeExecFile } from 'node:child_process'
 import { adminRoutes, jsonResponse, wireAdmin } from '../shared/http-json.js'
 import { ACTIONS, readNotificationPermission, runPermissionAction, SENDER } from './permissions.js'
+import { PULL_HOLD_MS } from './web-channel.js'
 
 const STATUS_PATH = '/api/weir-notify/permissions/status'
 const ACTION_PATH = '/api/weir-notify/permissions/action'
@@ -63,7 +64,7 @@ export function registerNotifyPermissionEndpoints(scope, { platform = process.pl
       } catch (/** @type {any} */ error) {
         return failure('internal', error?.message ?? String(error), 500)
       }
-    }, 22000)
+    }, PULL_HOLD_MS + 2_000)
     routes.post(ACK_PATH, async body => {
       if (typeof body?.id !== 'string' || typeof body?.result !== 'string') return failure('invalid', 'body needs { id, result }', 400)
       return jsonResponse({ ok: true, value: { matched: channel.ack(body.id, body.result) } })

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { getEventListeners } from 'node:events'
 import { registerNotifyPermissionEndpoints } from '../src/notify/permissions-admin.js'
+import { createWebChannel } from '../src/notify/web-channel.js'
 import { registerLspAdminEndpoints } from '../src/lsp/admin.js'
 import { wireStatusEndpoints } from '../src/status/endpoint.js'
 
@@ -22,6 +23,48 @@ function endpoints(t, deps = {}) {
   return { calls, close, action: routes.get('/api/weir-notify/permissions/action'), routes }
 }
 
+test('idle pulls succeed empty, but abort and unmount cancel parked requests', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const channel = createWebChannel({ fallback: assert.fail })
+  const { routes, close } = endpoints(t, { channel })
+  const pull = routes.get('/api/weir-notify/web/pull')
+  const idle = pull(post('{"holdMs":60000}'))
+  await next()
+  t.mock.timers.tick(4_000)
+  const result = await Promise.race([idle, next()])
+  assert.equal(result?.status, 200)
+  assert.deepEqual(await result.json(), { ok: true, value: null })
+
+  const controller = new AbortController()
+  const aborted = pull(post('{}', controller.signal))
+  const unmounted = pull(post('{}'))
+  await next()
+  controller.abort()
+  assert.equal((await aborted).status, 409)
+  close()
+  assert.equal((await unmounted).status, 409)
+  channel.close()
+})
+test('a stalled notification pull times out six seconds from entry including intake', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  t.mock.method(performance, 'now', () => Date.now())
+  let signal
+  const { routes } = endpoints(t, { channel: {
+    pull(_, stop) { signal = stop; return new Promise(() => {}) },
+  } })
+  const request = post('{"holdMs":60000}')
+  const response = routes.get('/api/weir-notify/web/pull')(request)
+  t.mock.timers.tick(500) // body read still pending
+  await next()
+  t.mock.timers.tick(5_499)
+  assert.equal(signal.aborted, false)
+  t.mock.timers.tick(1)
+  assert.equal(signal.aborted, true)
+  const result = await Promise.race([response, next()])
+  assert.equal(result?.status, 408)
+  assert.equal((await result.json()).ok, false)
+  assert.equal(getEventListeners(request.signal, 'abort').length, 0)
+})
 test('buffered POST without a body works for status but cannot authorize an action', async t => {
   const { routes, action, calls } = endpoints(t)
   const empty = () => new Request('https://example.invalid/', { method: 'POST' })
