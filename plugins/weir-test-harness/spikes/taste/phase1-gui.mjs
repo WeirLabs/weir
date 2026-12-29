@@ -396,8 +396,8 @@ try {
     await click('button', '我知道了')
   }
   assert(!(await visible('[data-desktop-onboarding]')), 'Refusing onboarding that could select a non-fixture workspace')
-  const workspaces = Object.values(JSON.parse(readFileSync(workspaceStore, 'utf8')).tables.workspaces)
-  assert.deepEqual(workspaces.map(item => item.path), [workspace])
+  const { workspaces, environments } = JSON.parse(readFileSync(workspaceStore, 'utf8')).tables
+  assert.deepEqual(Object.values(workspaces).map(row => environments[row.defaultEnvironmentId].resources[0].path), [workspace])
   const processes = trackOwned()
   writeJson('startup.json', { pid: app.pid, port, home, profile, userData, workspace, legacyPath, legacyDigest, args, target: cdp.target, processes })
   check('Desktop uses fresh HOME/DSH_HOME, lane-linked profile and owned CDP port', processes.some(p => p.pid === app.pid && p.command.includes(`--user-data-dir=${userData}`)) &&
