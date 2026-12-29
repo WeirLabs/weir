@@ -60,12 +60,15 @@ export async function runIsolatedDesktop({ locale = 'zh-CN', seed, exercise, vis
 
   async function prepare() {
     for (const dir of [profile, userData, workspace, dirname(workspaceStore)]) mkdirSync(dir, { recursive: true })
-    const workspaceId = randomUUID()
+    const workspaceId = randomUUID(), defaultEnvironmentId = randomUUID()
     const title = visualTrials ? 'Release review · 跨团队验收与发布说明 · '.repeat(4).trim() : 'Phase 2 fixture'
     const timestamp = new Date().toISOString()
-    writeFileSync(workspaceStore, JSON.stringify({ unit: { name: 'workspace', version: 2 },
+    writeFileSync(workspaceStore, JSON.stringify({ unit: { name: 'workspace', version: 3 },
       global: { initialized: true, workspaceIds: [workspaceId], defaultWorkspaceId: workspaceId },
-      tables: { workspaces: { [workspaceId]: { path: workspace, title, sessionIds: [], createdAt: timestamp, updatedAt: timestamp } } },
+      tables: {
+        workspaces: { [workspaceId]: { defaultEnvironmentId, title, sessionIds: [], createdAt: timestamp, updatedAt: timestamp } },
+        environments: { [defaultEnvironmentId]: { resources: [{ kind: 'dir', path: workspace }], createdAt: timestamp, updatedAt: timestamp } },
+      },
     }))
     execFileSync('/usr/bin/git', ['init', '--quiet', workspace], { env, timeout: 5000 })
     const bundle = join(lane, 'plugins/weir-harness')
@@ -105,9 +108,10 @@ export async function apply(ctx) {
     writeFileSync(join(profile, 'pnpm-workspace.yaml'), 'packages:\n  - .\nnodeLinker: hoisted\nautoInstallPeers: false\n')
     execFileSync(process.execPath, [pnpm, 'install', '--dir', profile, '--offline', '--reporter', 'silent'], { cwd: lane, env, stdio: 'inherit', timeout: 30_000 })
     assert.equal(realpathSync(join(profile, 'node_modules/weir-harness')), bundle)
-    const registered = { id: workspaceId, path: workspace, title, sessionIds: [] }
+    const registered = { id: workspaceId, defaultEnvironmentId, title, sessionIds: [] }
     const broker = new TasteBroker({ profileContext: { name: 'desktop', home },
-      workspaceRegistry: { list: () => [registered], get: id => id === workspaceId ? registered : undefined } })
+      workspaceRegistry: { environments: { mainDirectory: id => id === defaultEnvironmentId ? workspace : undefined },
+        list: () => [registered], get: id => id === workspaceId ? registered : undefined } })
     try {
       if (seed) return await seed({ broker, workspaceId, visualTrials })
       const scope = { scope: 'workspace', workspaceId }
@@ -341,7 +345,8 @@ export async function apply(ctx) {
       await click('button', acknowledge)
     }
     assert(!(await visible('[data-desktop-onboarding]')), 'Refusing onboarding that could select a non-fixture workspace')
-    assert.deepEqual(Object.values(JSON.parse(readFileSync(workspaceStore, 'utf8')).tables.workspaces).map(row => row.path), [workspace])
+    const { workspaces, environments } = JSON.parse(readFileSync(workspaceStore, 'utf8')).tables
+    assert.deepEqual(Object.values(workspaces).map(row => environments[row.defaultEnvironmentId].resources[0].path), [workspace])
     const processes = trackOwned()
     report('startup.json', { pid: app.pid, target: cdp.target, port, profile, home, userData, workspace, args, leaseSocket, processes })
     check('Desktop is bound to the isolated profile, pre-registered lane workspace and owned CDP listener',

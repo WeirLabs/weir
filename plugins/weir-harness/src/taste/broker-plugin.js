@@ -23,7 +23,7 @@ export function apply(ctx) {
   ctx.inject?.(['workspaceRegistry'], () => { void reconcile() })
   let workspaceChange
   ctx.on?.('domain/changed', change => {
-    if (change.domain !== 'workspace' || change.table !== '' || change.value?.pendingMutation) return
+    if (change.domain !== 'workspace' || !['', 'environments'].includes(change.table) || change.value?.pendingMutation) return
     // The domain emits after its own commit, just before the registry adopts
     // the new order. Only use the registry's final published snapshot.
     workspaceChange ??= setImmediate(() => { workspaceChange = undefined; void reconcile() })

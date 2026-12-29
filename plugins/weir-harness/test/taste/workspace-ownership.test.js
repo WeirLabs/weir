@@ -1,3 +1,4 @@
+import { tasteRegistry } from '../helpers/taste-workspace-registry.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { chmodSync, copyFileSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -42,8 +43,7 @@ function fixture(t) {
     rmSync(home, { recursive: true, force: true })
   })
   const register = (id, path, title = 'Writing', sessionIds = []) => registry.set(id, { id, path: realpathSync(path), title, sessionIds })
-  const workspaceRegistry = { list: () => [...registry.values()], get: id => registry.get(id),
-    async resolveByPath(path) { const canonical = realpathSync(path); return this.list().find(row => row.path === canonical) } }
+  const workspaceRegistry = tasteRegistry(registry)
   const broker = (name = 'one', workspace = workspaceRegistry, options = {}) => {
     const result = new TasteBroker({ profileContext: { home, name }, workspaceRegistry: workspace,
       agents: { get: id => sessions.has(id) ? { session: sessions.get(id) } : undefined, roots: () => [...sessions.values()].map(session => ({ session })) },
@@ -590,4 +590,40 @@ test('ambiguous Git ownership defers a first save while unrelated ordinary direc
   const saved = await broker.createEntry({ entry: tuple, target: target('plain') })
   assert.equal(saved.scope, 'workspace')
   assert.equal((await broker.listWorkspaces()).owners.length, 2)
+})
+
+test('path-only headless ownership waits for a unique environment before handoff', async t => {
+  const f = fixture(t), cwd = f.dir('shared'), session = f.session('member', cwd)
+  const local = f.broker('shared', null)
+  const saved = await local.remember({ ...tuple, scope: 'workspace' }, session)
+  await local.close()
+  f.register('a', cwd, 'A', [session.id]); f.register('b', cwd)
+  const broker = f.broker('shared')
+  await broker.reconcileWorkspaces()
+  assert.deepEqual((await broker.listWorkspaces()).workspaces.map(w => w.ownerId), [null, null])
+  assert.deepEqual(await broker.recall({}, session), [])
+  await assert.rejects(broker.remember({ ...tuple, scope: 'workspace' }, session), { code: 'WORKSPACE_NOT_FOUND' })
+  await assert.rejects(broker.createEntry({ entry: tuple, target: target('b') }), { code: 'WORKSPACE_NOT_FOUND' })
+  f.registry.delete('b')
+  await broker.reconcileWorkspaces()
+  assert.deepEqual(ids(await broker.recall({}, session)), [saved.entryId])
+})
+
+test('changed environment cannot silently replace either unique binding key', async t => {
+  const f = fixture(t), a = f.dir('a'), b = f.dir('b'), c = f.dir('c')
+  f.register('a', a); f.register('b', b)
+  const broker = f.broker()
+  const x = await broker.createEntry({ entry: tuple, target: target('a') })
+  const y = await broker.createEntry({ entry: tuple, target: target('b') })
+  f.register('a', c)
+  f.register('replacement', a)
+  for (const id of ['a', 'replacement']) {
+    await assert.rejects(broker.createEntry({ entry: tuple, target: target(id) }), { code: 'WORKSPACE_NOT_FOUND' })
+    const args = { workspaceId: id, ownerId: y.ownerId }
+    assert.equal((await broker.previewWorkspaceBinding(args)).displacedOwner.ownerId, x.ownerId)
+    await assert.rejects(broker.bindWorkspace(args), { code: 'BINDING_CONFIRMATION_REQUIRED' })
+  }
+  f.registry.delete('replacement'); f.register('a', a)
+  assert.deepEqual((await broker.listWorkspaces()).workspaces.map(w => w.ownerId), [x.ownerId, y.ownerId])
+  assert.equal((await broker.listEntries()).length, 2)
 })

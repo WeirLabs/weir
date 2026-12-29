@@ -1,3 +1,4 @@
+import { tasteRegistry } from './helpers/taste-workspace-registry.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -22,7 +23,7 @@ function fixture(t) {
   const brokers = []
   const workspaces = new Map()
   const sessions = new Map()
-  const registry = { list: () => [...workspaces.values()], get: id => workspaces.get(id) }
+  const registry = tasteRegistry(workspaces)
   let published = true
   t.after(async () => {
     for (const broker of brokers) await broker.close()

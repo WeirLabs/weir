@@ -125,11 +125,15 @@ test('installed profile registry and Typert dispatch the workspace owner contrac
   const checkout = join(home, 'checkout')
   mkdirSync(join(checkout, '.git'), { recursive: true })
   writeFileSync(join(checkout, '.git', 'config'), `[remote "origin"]\nurl=https://${origin}.git\n`)
-  const added = await registry.create(checkout)
+  const added = await registry.create(join(home, 'a'))
+  await broker.reconcileWorkspaces()
+  const before = broker.readiness().matching.generation
+  await registry.environments.setResources(added.defaultEnvironmentId, [{ kind: 'dir', path: checkout }])
   // Domain changes are emitted before the provider publishes its final cache.
   // Wait for the registry-triggered round, not merely the storage queue.
   await new Promise(resolve => setImmediate(resolve))
   for (let n = 0; n < 250 && broker.readiness().matching.state === 'loading'; n++) await new Promise(resolve => setTimeout(resolve, 20))
+  assert.ok(broker.readiness().matching.generation > before)
   assert.equal((await ok('listWorkspaces', {})).owners.find(owner => owner.ownerId === gitOwner).workspaceId, added.id)
 })
 
@@ -223,4 +227,39 @@ test('fresh delegated Taste follows recorded parent membership, not the cwd alia
     return child
   })
   assert.equal(resumed.applied.sections[0]?.text, fresh, 'cold composition replays the exact frozen text')
+})
+
+test('shared main directory keeps only confirmed member bindings across environment changes', { skip: !install }, async t => {
+  const { ctx, home, sessions, mount, WorkspaceRegistry } = await installedHost(t)
+  await mount(WorkspaceRegistry)
+  const registry = ctx.get('workspaceRegistry'), broker = ctx.get('weirTasteBroker')
+  const a = join(home, 'a'), b = join(home, 'b')
+  mkdirSync(a); mkdirSync(b)
+  const one = await registry.create(a), two = await registry.create(b)
+  const member = async (item, cwd) => {
+    const session = { id: `session-${item.id}`, header: { cwd } }
+    sessions.set(session.id, session)
+    await item.attachSession(session.id)
+    return session
+  }
+  const sa = await member(one, b), sb = await member(two, a)
+  const entry = { when: 'Drafting', prefer: 'A-specific', over: 'Jargon', because: 'Readers scan', tier: 'hot' }
+  const x = await broker.createEntry({ sessionId: sa.id, entry })
+  const y = await broker.createEntry({ sessionId: sb.id, entry: { ...entry, prefer: 'B-specific' } })
+  const original = broker.workspaces.targetForSession(sb)
+  const change = path => registry.environments.setResources(two.defaultEnvironmentId, [{ kind: 'dir', path }])
+  await change(a)
+  assert.equal(broker.workspaces.current(original), false)
+  const loose = { id: 'loose', header: { cwd: a } }
+  assert.equal(broker.workspaces.targetForSession(loose), null)
+  const visible = async session => (await broker.recall({}, session)).map(row => row.ownerId)
+  assert.deepEqual(await visible(loose), [])
+  assert.deepEqual(await visible(sa), [x.ownerId])
+  assert.deepEqual(await visible(sb), [])
+  await assert.rejects(broker.createEntry({ sessionId: sb.id, entry }), { code: 'WORKSPACE_NOT_FOUND' })
+  await assert.rejects(broker.bindWorkspace({ workspaceId: two.id, ownerId: x.ownerId }), { code: 'WORKSPACE_NOT_FOUND' })
+  await change(b)
+  assert.deepEqual(await visible(sb), [y.ownerId])
+  assert.deepEqual(await visible(loose), [x.ownerId])
+  assert.equal((await broker.listEntries()).length, 2)
 })

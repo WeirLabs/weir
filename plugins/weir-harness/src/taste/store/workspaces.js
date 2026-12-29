@@ -10,24 +10,24 @@ const sameTarget = (a, b) => a?.workspaceId === b?.workspaceId && a?.path === b?
 const bindingColumns = 'owner_id AS ownerId, workspace_id AS workspaceId, path'
 
 export function readBindings(db) { return db.prepare(`SELECT ${bindingColumns}, source FROM workspace_bindings ORDER BY owner_id`).all() }
-function bindingFor(db, target) {
-  return target ? db.prepare(`SELECT ${bindingColumns} FROM workspace_bindings WHERE path=?
-    AND (workspace_id IS ? OR (workspace_id IS NULL AND source <> 'git'))`)
-    .get(target.path, target.workspaceId) : undefined
+// Path-only rows become registered bindings only in prepare(), where the
+// complete directory inventory is available. Runtime reads require both keys.
+export function ownerFor(db, target) {
+  if (!target) return null
+  return db.prepare('SELECT owner_id FROM workspace_bindings WHERE path=? AND workspace_id IS ?')
+    .get(target.path, target.workspaceId)?.owner_id ?? null
 }
-export function ownerFor(db, target) { return bindingFor(db, target)?.ownerId ?? null }
 
-function writeBinding(db, ownerId, target, source) {
-  db.prepare('DELETE FROM workspace_bindings WHERE owner_id=? OR path=? OR workspace_id=?').run(ownerId, target.path, target.workspaceId)
+function conflicts(db, target, ownerId) {
+  return db.prepare('SELECT owner_id AS ownerId FROM workspace_bindings WHERE (path=? OR workspace_id=?) AND owner_id IS NOT ?')
+    .all(target.path, target.workspaceId, ownerId)
+}
+
+function writeBinding(db, ownerId, target, source, displaced = null) {
+  if (displaced) db.prepare('DELETE FROM workspace_bindings WHERE owner_id=?').run(displaced)
+  if (conflicts(db, target, ownerId).length) throw missingWorkspace()
+  db.prepare('DELETE FROM workspace_bindings WHERE owner_id=?').run(ownerId)
   db.prepare('INSERT INTO workspace_bindings VALUES (?, ?, ?, ?)').run(ownerId, target.workspaceId, target.path, source)
-}
-
-// Registered IDs are local identities, but a copied ID does not prove anything
-// unless the registry still recognizes its exact path. Path-only rows are the
-// explicitly supported handoff from old SQLite or registry-free headless.
-function activeBinding(binding, targets, registryPresent) {
-  if (registryPresent) return targets.find(target => target.path === binding.path && (binding.workspaceId === null || binding.workspaceId === target.workspaceId))
-  return binding.workspaceId === null ? localTarget(binding.path) : null
 }
 
 export class WorkspaceStore {
@@ -51,14 +51,13 @@ export class WorkspaceStore {
     if (!ownerId) {
       ownerId = createOwner(db, { name: target.title, gitHint: null }).ownerId
       writeBinding(db, ownerId, target, 'session')
-    } else if (target.workspaceId !== null && bindingFor(db, target).workspaceId === null) {
-      writeBinding(db, ownerId, target, 'session')
     }
     return { scope: 'workspace', ownerId }
   }
 
   importTarget(db, cwd, pending, path = cwd) {
-    const target = this.targets?.find(t => t.path === path) ?? (!this.targets && path ? localTarget(path) : null)
+    const matches = this.targets?.filter(t => t.path === path)
+    const target = matches ? (matches.length === 1 ? matches[0] : null) : localTarget(path)
     if (target) return this.saveTarget(db, target)
     if (!pending.has(cwd)) pending.set(cwd, createOwner(db, { name: basename(cwd) }).ownerId)
     return { scope: 'workspace', ownerId: pending.get(cwd) }
@@ -79,9 +78,13 @@ export class WorkspaceStore {
     const owner = owners.find(item => item.ownerId === validateOwnerId(ownerId))
     if (!owner) throw new TasteContractError('OWNER_NOT_FOUND', 'The preference group does not exist.')
     const workspace = workspaces.find(item => sameTarget(item, requested))
-    if (!workspace) throw missingWorkspace()
+    if (!workspace || workspaces.some(w => w !== workspace && w.path === workspace.path)) throw missingWorkspace()
+    // An inactive binding can still occupy either unique key. The preview
+    // can confirm displacement of one group, never two different groups.
+    const [occupied, second] = conflicts(db, workspace, ownerId)
+    if (second) throw missingWorkspace()
     const previousWorkspace = workspaces.find(item => item.ownerId === ownerId && item.workspaceId !== workspaceId) ?? null
-    const displacedOwner = workspace.ownerId === null || workspace.ownerId === ownerId ? null : owners.find(item => item.ownerId === workspace.ownerId)
+    const displacedOwner = occupied ? owners.find(item => item.ownerId === occupied.ownerId) : null
     const requiresConfirmation = Boolean(previousWorkspace || displacedOwner)
     const confirmation = createHash('sha256').update(JSON.stringify([owner, workspace, previousWorkspace, displacedOwner])).digest('hex')
     return { owner, workspace, previousWorkspace, displacedOwner, requiresConfirmation, confirmation }
@@ -93,7 +96,7 @@ export class WorkspaceStore {
       if ((preview.requiresConfirmation || args.confirmation !== undefined) && args.confirmation !== preview.confirmation) {
         throw new TasteContractError('BINDING_CONFIRMATION_REQUIRED', 'The workspace association changed or requires confirmation. Preview it again.')
       }
-      writeBinding(db, preview.owner.ownerId, preview.workspace, 'manual')
+      writeBinding(db, preview.owner.ownerId, preview.workspace, 'manual', preview.displacedOwner?.ownerId)
       return this.preview(db, args)
     })
   }
@@ -110,10 +113,12 @@ export class WorkspaceStore {
     if (this.targets) db.exec("DELETE FROM workspace_bindings WHERE workspace_id IS NULL AND source='git'")
     const snapshot = this.snapshot(db)
     if (this.targets) {
+      const byPath = Map.groupBy(this.targets, target => target.path)
       for (const binding of snapshot.bindings) {
         if (binding.workspaceId !== null) continue
-        const target = activeBinding(binding, this.targets, true)
-        if (!target) continue
+        const matches = byPath.get(binding.path)
+        if (matches?.length !== 1 || conflicts(db, matches[0], binding.ownerId).length) continue
+        const [target] = matches
         writeBinding(db, binding.ownerId, target, 'session')
         binding.workspaceId = target.workspaceId
         binding.source = 'session'
@@ -140,7 +145,8 @@ export class WorkspaceStore {
     for (const owner of candidates(current, this.targets)) {
       const hint = owner.gitHint ?? owner.ownerId
       const hits = results.filter(row => row.status === 'match' && row.hint === hint)
-      if (hits.length !== 1 || ownerFor(db, hits[0].target)) continue
+      if (hits.length !== 1 || conflicts(db, hits[0].target, owner.ownerId).length) continue
+      if (targets.some(t => t.path === hits[0].target.path && t.workspaceId !== hits[0].target.workspaceId)) continue
       if (owner.gitHint === null) putOwner(db, { ...owner, gitHint: hint })
       writeBinding(db, owner.ownerId, hits[0].target, 'git')
       count++
