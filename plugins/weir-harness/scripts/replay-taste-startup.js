@@ -1,6 +1,7 @@
 // From the repository root: node plugins/weir-harness/scripts/replay-taste-startup.js
 // Diagnostic only: report stalls, never make a timeout the passing behavior.
 import assert from 'node:assert/strict'
+import { tasteRegistry } from '../test/helpers/taste-workspace-registry.js'
 import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
@@ -41,7 +42,7 @@ async function exercise(mode) {
     return { path, title: `Test ${i}`, id: `w${i}`, sessionIds: [] }
   })
   const services = { profileContext: { home: process.env.DSH_HOME, name: 'replay' },
-    workspaceRegistry: { list: () => rows, get: id => rows.find(r => r.id === id) } }
+    workspaceRegistry: tasteRegistry(rows) }
   const events = {}
   let dispose, warnings = 0
   const mount = () => apply({ get: key => services[key], reflect: { provide() {} },

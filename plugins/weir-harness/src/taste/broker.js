@@ -177,8 +177,7 @@ export class TasteBroker {
   workspaceFor(target) {
     if (!target || !this.workspaces.current(target)) return null
     const { path, workspaceId, title } = target
-    const binding = this.#storage.snapshot?.bindings.find(row => row.path === path &&
-      (row.workspaceId === workspaceId || (row.workspaceId === null && row.source !== 'git')))
+    const binding = this.#storage.snapshot?.bindings.find(row => row.path === path && row.workspaceId === workspaceId)
     return { workspaceId, title, ownerId: binding?.ownerId ?? null }
   }
 

@@ -1,3 +1,4 @@
+import { tasteRegistry } from '../helpers/taste-workspace-registry.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -81,7 +82,7 @@ test('an inconclusive legacy remote stays unbound and can match after repair', a
   mkdirSync(join(path, '.git'), { recursive: true })
   const row = { id: 'clone', path, title: 'Project', sessionIds: [] }
   const broker = new TasteBroker({ profileContext: { home, name: 'migration' },
-    workspaceRegistry: { list: () => [row], get: () => row } })
+    workspaceRegistry: tasteRegistry([row]) })
   t.after(() => broker.close())
   const file = broker.databasePath()
   mkdirSync(join(file, '..'), { recursive: true })

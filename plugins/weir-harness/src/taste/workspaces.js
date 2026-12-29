@@ -2,7 +2,9 @@ import { SessionQueries } from './session-query.js'
 import { basename } from 'node:path'
 import { TasteContractError, canonicalText } from './store/contracts.js'
 const sessionIdOf = session => session?.id ?? session?.header?.id
-const registeredTarget = item => ({ workspaceId: item.id, path: item.path, title: item.title })
+const registeredTarget = (registry, item) => ({
+  workspaceId: item.id, path: registry.environments.mainDirectory(item.defaultEnvironmentId), title: item.title,
+})
 const localTarget = path => path ? { workspaceId: null, path, title: basename(path) || 'Workspace' } : null
 const missingWorkspace = () => new TasteContractError('WORKSPACE_NOT_FOUND', 'The registered workspace is unavailable.')
 const sameTarget = (a, b) => a?.workspaceId === b?.workspaceId && a?.path === b?.path
@@ -14,16 +16,20 @@ export class TasteWorkspaces {
   }
 
   registry() { return this.getRegistry() }
-  #registered(registry) { return registry?.list().map(registeredTarget) ?? [] }
+  #registered(registry) { return registry?.list().map(item => registeredTarget(registry, item)) ?? [] }
 
   #member(registry, id) {
     if (id == null) return null
     const members = registry.list().filter(item => item.sessionIds.includes(id))
-    return members.length === 1 ? registeredTarget(members[0]) : null
+    return members.length === 1 ? registeredTarget(registry, members[0]) : null
   }
 
-  // Prompt variables are synchronous. Registry paths already use realpath;
-  // an exact canonical match is the synchronous sibling of resolveByPath.
+  // Unlike resolveByPath, directory-only routing cannot pick the first owner.
+  #unique(registry, path) {
+    const hits = this.#registered(registry).filter(target => target.path === path)
+    return hits.length === 1 ? hits[0] : null
+  }
+
   targetForSession(session) {
     const registry = this.registry()
     if (!session || (session.header?.delegationDepth ?? 0) > 0 || session.header?.origin === 'subagent') return null
@@ -32,7 +38,7 @@ export class TasteWorkspaces {
     const path = this.#paths.get(session.header?.cwd) ?? session.header?.cwd
     if (!path) return null
     if (!registry) return localTarget(path)
-    return this.#registered(registry).find(target => target.path === path) ?? null
+    return this.#unique(registry, path)
   }
 
   request(deadline = performance.now() + 5000) {
@@ -95,9 +101,10 @@ export class TasteWorkspaces {
       throw new TasteContractError('INVALID_INPUT', 'Select Global or a registered workspace.')
     }
     const id = canonicalText(target.workspaceId, 'workspaceId', 128)
-    const item = this.registry()?.get(id)
+    const registry = this.registry()
+    const item = registry?.get(id)
     if (!item) throw missingWorkspace()
-    return registeredTarget(item)
+    return registeredTarget(registry, item)
   }
 
   registered() { return this.registry() ? this.#registered(this.registry()) : null }
@@ -105,7 +112,9 @@ export class TasteWorkspaces {
   current(target) {
     if (!target) return true
     const registry = this.registry()
-    return target.workspaceId === null ? !registry : registry?.get(target.workspaceId)?.path === target.path
+    if (target.workspaceId === null) return !registry
+    const item = registry?.get(target.workspaceId)
+    return Boolean(item && sameTarget(registeredTarget(registry, item), target))
   }
 
   async resolve(session) {
@@ -118,7 +127,7 @@ export class TasteWorkspaces {
   async resolvePath(cwd, request) {
     if (!cwd) return null
     const registry = this.registry()
-    const known = registry && this.#registered(registry).find(target => target.path === cwd)
+    const known = registry && this.#unique(registry, cwd)
     if (known) return known
     const key = JSON.stringify(this.registered())
     const path = await this.realpath(cwd, request)
@@ -126,6 +135,6 @@ export class TasteWorkspaces {
     if (!path || key !== JSON.stringify(this.registered())) return null
     if (this.#paths.size >= 128) this.#paths.delete(this.#paths.keys().next().value)
     this.#paths.set(cwd, path)
-    return registry ? this.#registered(registry).find(target => target.path === path) ?? null : localTarget(path)
+    return registry ? this.#unique(registry, path) : localTarget(path)
   }
 }

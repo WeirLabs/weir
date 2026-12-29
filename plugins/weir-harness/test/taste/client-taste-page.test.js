@@ -1,3 +1,4 @@
+import { tasteRegistry } from '../helpers/taste-workspace-registry.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
@@ -47,7 +48,7 @@ async function mount(t, { bound = true, registry = true, language = 'en', visual
   for (const workspace of workspaces) mkdirSync(workspace.path)
   const session = { id: 'fixture-session', header: { cwd: workspaces[0].path } }
   const broker = new TasteBroker({ profileContext: { home, name: 'test' }, config,
-    workspaceRegistry: registry ? { list: () => workspaces, get: id => workspaces.find(item => item.id === id) } : undefined,
+    workspaceRegistry: registry ? tasteRegistry(workspaces) : undefined,
     agents: { get: id => bound && id === session.id ? { session } : null } })
   const pendingRpc = new Set()
   const service = createTasteRemoteService({ broker: () => broker })

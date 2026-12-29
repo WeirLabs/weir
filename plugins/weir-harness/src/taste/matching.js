@@ -1,8 +1,13 @@
 import { TasteContractError } from './store/contracts.js'
 
 export function candidates({ owners, bindings }, targets) {
-  const bound = new Set(bindings.filter(b => targets ? targets.some(t => t.path === b.path &&
-    (t.workspaceId === b.workspaceId || (b.workspaceId === null && b.source !== 'git'))) : b.workspaceId === null).map(b => b.ownerId))
+  // A registered ID at a changed directory is inactive, not free for a
+  // Git hint to move elsewhere. Headless matching cannot move registered IDs.
+  const bound = new Set(bindings.filter(b => {
+    if (!targets) return true
+    if (b.workspaceId !== null) return targets.some(t => t.workspaceId === b.workspaceId)
+    return b.source !== 'git' && targets.some(t => t.path === b.path)
+  }).map(b => b.ownerId))
   return [...Map.groupBy(owners, o => o.gitHint ?? o.ownerId)].flatMap(([key, group]) =>
     key.startsWith('repo_') && group.length === 1 && !bound.has(group[0].ownerId) ? group : [])
 }
@@ -73,17 +78,25 @@ export class Matching {
     return promise
   }
 
+  #shared(target) {
+    return this.workspaces.registered()?.some(t => t.path === target.path && t.workspaceId !== target.workspaceId)
+  }
+
   uncertain(target) {
     const snapshot = this.storage.snapshot
-    return !snapshot || (!snapshot.bindings.some(b => b.path === target?.path && b.workspaceId === target?.workspaceId) &&
-      candidates(snapshot, this.workspaces.registered()).length > 0 && (this.#state !== 'ready' || this.#disputed.has(target?.path)))
+    if (!snapshot || !target) return true
+    if (snapshot.bindings.some(b => b.path === target.path && b.workspaceId === target.workspaceId)) return false
+    return this.#shared(target) || (candidates(snapshot, this.workspaces.registered()).length > 0 &&
+      (this.#state !== 'ready' || this.#disputed.has(target.path)))
   }
 
   async confirm(target, session) {
     if (!target) return
-    if (this.storage.snapshot?.bindings.some(b => b.path === target.path && b.workspaceId === target.workspaceId)) return
     await this.storage.ready()
-    if (!candidates(this.storage.snapshot, this.workspaces.registered()).length) return
+    if (this.storage.snapshot.bindings.some(b => b.path === target.path && b.workspaceId === target.workspaceId)) return
+    if (this.#shared(target)) throw new TasteContractError('WORKSPACE_NOT_FOUND', 'The workspace directory is shared.')
+    const handoff = target.workspaceId !== null && this.storage.snapshot.bindings.some(b => b.path === target.path && b.workspaceId === null)
+    if (!handoff && !candidates(this.storage.snapshot, this.workspaces.registered()).length) return
     await this.run(session)
     if (this.uncertain(target)) throw new TasteContractError('WORKSPACE_NOT_FOUND', 'Workspace association is not confirmed.')
   }
