@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { gunzipSync, gzipSync } from 'node:zlib'
-import { payloadDigest, releasePayload, requireUpgradeEvidence } from './release-upgrade-evidence.mjs'
+import { desktopVersionFor, payloadDigest, releasePayload, requireUpgradeEvidence } from './release-upgrade-evidence.mjs'
 
 const version = '2.7.5'
 const manifest = (version) => JSON.stringify({ name: 'weir-harness', version, files: ['lib'] }, null, 2) + '\n'
@@ -188,18 +188,28 @@ test('later releases use the currently published predecessor plus idle control',
   assert.equal(check().integrity, targetIntegrity)
 })
 
-for (const [previous, target] of [['3.0.3', '3.1.0'], ['3.1.0', '3.1.1'], ['3.1.1', '3.1.2']]) {
-  test(`${target} requires exact DSH 0.3.0-rc.4 on both native upgrade legs`, t => {
-    const { check, change } = matrixFixture(t, target, previous, '0.3.0-rc.4')
+for (const [previous, target, expected, wrongIdle] of [
+  ['3.0.3', '3.1.0', '0.3.0-rc.4', '0.3.0-rc.5'],
+  ['3.1.0', '3.1.1', '0.3.0-rc.4', '0.3.0-rc.5'],
+  ['3.1.1', '3.1.2', '0.3.0-rc.4', '0.3.0-rc.5'],
+  ['3.2.4', '3.2.5', '0.3.0-rc.5', '0.3.0-rc.4'],
+]) {
+  test(`${target} requires exact DSH ${expected} on both native upgrade legs`, t => {
+    const { check, change } = matrixFixture(t, target, previous, expected)
     const setDesktop = (leg, version) => change(`${leg}/run.json`, run => { run.version = version })
     assert.equal(check().integrity, targetIntegrity)
-    for (const [leg, wrong] of [['mounted-74', '0.3.0-rc.1'], ['idle', '0.3.0-rc.5']]) {
+    for (const [leg, wrong] of [['mounted-74', '0.3.0-rc.1'], ['idle', wrongIdle]]) {
       setDesktop(leg, wrong)
-      assert.throws(check, error => error.message.startsWith(`Native Desktop leg ${leg}/run.json: Expected DSH 0.3.0-rc.4`))
-      setDesktop(leg, '0.3.0-rc.4')
+      assert.throws(check, error => error.message.startsWith(`Native Desktop leg ${leg}/run.json: Expected DSH ${expected}`))
+      setDesktop(leg, expected)
     }
   })
 }
+
+test('targets adjacent to 3.2.5 retain the default DSH 0.3.0-rc.1', () => {
+  assert.equal(desktopVersionFor('3.2.4'), '0.3.0-rc.1')
+  assert.equal(desktopVersionFor('3.2.6'), '0.3.0-rc.1')
+})
 
 function freshFixture(t) {
   const version = '3.0.0'
