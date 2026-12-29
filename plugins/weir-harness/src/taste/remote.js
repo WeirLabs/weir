@@ -11,6 +11,27 @@ export const TASTE_REMOTE_METHODS = Object.freeze([
   'listNotifications', 'ackNotification', 'listDocSuggestions', 'dismissDocSuggestion', 'listEvidence',
 ])
 
+// Bound the whole RPC, including storage and citation projection. Only the
+// observer gets this signal, never the question Hook or its grace timer.
+async function observeCase(service, args, signal) {
+  signal?.throwIfAborted()
+  const observer = new AbortController()
+  const stop = Promise.withResolvers()
+  const cancel = () => {
+    stop.reject(signal.reason)
+    observer.abort()
+  }
+  signal?.addEventListener('abort', cancel, { once: true })
+  const timer = setTimeout(() => stop.resolve({ idle: true }), 4000)
+  try {
+    return await Promise.race([service.waitForCase(args, observer.signal), stop.promise])
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', cancel)
+    observer.abort()
+  }
+}
+
 export function createTasteRemoteService({ broker, ensureRegistered = () => true }) {
   return Object.fromEntries(TASTE_REMOTE_METHODS.map(method => [method, async (args = {}, signal) => {
     try {
@@ -18,7 +39,7 @@ export function createTasteRemoteService({ broker, ensureRegistered = () => true
       const service = broker()
       if (!service) throw new TasteContractError('TASTE_UNAVAILABLE', 'The taste broker is unavailable.')
       if (!args || typeof args !== 'object' || Array.isArray(args)) throw new TasteContractError('INVALID_INPUT', 'Expected a JSON argument object.')
-      const value = method === 'waitForCase' ? await service.waitForCase(args, signal) : await service[method](args)
+      const value = method === 'waitForCase' ? await observeCase(service, args, signal) : await service[method](args)
       return { ok: true, value: value ?? null }
     } catch (error) {
       if (method === 'waitForCase' && signal?.aborted) return { ok: false, error: { code: 'WAIT_ABORTED', message: 'The card wait was aborted.' } }

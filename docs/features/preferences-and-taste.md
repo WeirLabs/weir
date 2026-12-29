@@ -120,7 +120,9 @@
 - **自动代答与宽限卡状态机**（`src/taste/auto-answer/`）：
   - `safety.js` 的确定性基线优先拦截 `approval`、`plan-review` 与显式高风险操作正则（`force push`、`git reset --hard`、`rm -rf`、`drop table`、`production deploy`、`npm publish`、凭据/提权等），同时刻意不误拦常规架构、设计或配置权衡。
   - `evaluator.js` 使用 `taste-answer-contract/1`，组合热卡条目 + 基于题干/选项关键词的 FTS5 召回（`retrieveRelevantTaste`）与最近 2 轮脱敏对话摘要（`buildRecentSummary`），要求输出严格 JSON 且覆盖全部题目与合法选项标签。
-  - `grace-card.js`（`GraceCardCoordinator`）是宽限卡的唯一权威状态机（`grace_countdown` → `held` / `applied` / `cancelled` / `interrupted`），定时器与 deadline 均由 Host 维护；`waitForCase` 支持 `afterUpdatedAt` 无竞态等待与 `AbortSignal` 取消。
+  - `grace-card.js`（`GraceCardCoordinator`）是宽限卡的唯一权威状态机（`grace_countdown` → `held` / `applied` / `cancelled` / `interrupted`），定时器与 deadline 均由 Host 维护。
+  - **卡片观察与作答分开计时**：每次远程 `waitForCase` 最多等 4 秒，包含先订阅再读取记录和补全引用的时间。到期只撤下本次观察，返回 `{ idle: true }`；页面保留手动草稿和倒计时，稍后按最后收到的 `updatedAt` 续订（尚未建卡时为 `-1`）。两次观察之间提交的变化会在下次读取时显示，旧回包不能覆盖新记录。已结束且没有代答记录的原生提问不再订阅。
+  - **中断与恢复**：桌面更新暂拒请求或连接中断、没有服务回执时，页面只重试观察读取，间隔从 250 毫秒逐次翻倍，最长 4 秒，不重放提交或其他写入。收到终态、服务关闭（`null`）、取消（`WAIT_ABORTED`）或明确的服务错误时停止；切换提问或卸载也会撤销旧观察和等待中的重试。
 - **跨设备同步合并与文件权限**（`src/taste/store/sync.js`、`src/taste/store/export.js`）：
   - JSONL 同步包（`weir-taste-op` v2）每行附带该操作引用的组描述 `owners: [{ownerId, name, gitHint}]`；即使增量只含抑制或补丁引用早期组也能独立导入。组描述不参与条目版本比较。JSON 完整备份（`weir-taste-backup` v2）另有顶层 `owners` 目录及原有 SHA-256；该 JSON 用于备份/检查，不是导入入口。Markdown 依组分节，同名组显示 ID 以区分。JSONL 导入采用确定性合并：比较 `(revision, updatedAt, originDeviceId)`；尊重 `user_locked`（远端自动更新不覆盖本地用户锁定内容）、对 `exceptions` 取并集、正确传播 `deletedAt` tombstone，单包上限 32 MiB。
   - 导出文件写入存储目录下的 `exports/`，使用临时文件 + 原子重命名，POSIX 上强制目录 `0700`、文件 `0600`。

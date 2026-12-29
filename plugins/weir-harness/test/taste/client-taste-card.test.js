@@ -41,7 +41,7 @@ const SAMPLE_PROPOSED = [
   { id: 'q3', selected: [], custom: 'Keep commits atomic' },
 ]
 
-async function mountCard(t, { language = 'zh', sessionId = 'root-1', callId = 'call-1', settledSeq } = {}) {
+async function mountCard(t, { language = 'zh', sessionId = 'root-1', callId = 'call-1', settledSeq, intercept } = {}) {
   const previousWindow = globalThis.window
   const runtimes = new Map()
   let runtime
@@ -79,6 +79,8 @@ async function mountCard(t, { language = 'zh', sessionId = 'root-1', callId = 'c
         const name = method.replace(/^weirTaste\//, '')
         const args = envelope.args.args
         calls.push({ name, args, signal })
+        const response = intercept?.(name, args)
+        if (response) return response
         const request = service[name](args, signal)
         if (name !== 'waitForCase') pendingRpc.add(request)
         try { return { ok: true, value: await request } } finally { pendingRpc.delete(request) }
@@ -259,6 +261,7 @@ test('Stop — let me decide holds card indefinitely, prefills editable form, an
     maxMs: 8000,
   })
 
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   await h.settle()
   await h.findAction('hold').onClick()
   let tree = await h.settle()
@@ -289,6 +292,23 @@ test('Stop — let me decide holds card indefinitely, prefills editable form, an
   const updateBox = h.findAll(n => n.type === 'input' && n['data-field'] === 'update-taste')[0]
   updateBox.onChange({ target: { checked: true } })
   h.render()
+
+  // A fresh observation may span many RPCs without resetting form state.
+  const watermark = h.calls.at(-1).args.afterUpdatedAt
+  assert.ok(watermark > 0)
+  for (let i = 0; i < 3; i++) {
+    const count = h.calls.length
+    t.mock.timers.tick(4000)
+    await h.settle()
+    t.mock.timers.tick(50)
+    tree = await h.settle()
+    assert.equal(tree?.['data-taste-card-state'], 'held')
+    assert.equal(h.calls.length, count + 1)
+    assert.equal(h.calls.at(-1).args.afterUpdatedAt, watermark)
+    assert.equal(h.broker.graceCoordinator.caseWaiters.size, 1)
+    assert.equal(h.findAll(n => n.type === 'textarea' && n['data-question-id'] === 'q3')[0].value, 'Ship shim for one release')
+  }
+  t.mock.timers.reset()
 
   // Submit edited decision
   const form = h.findAll(n => n['data-taste-held-form'] === 'true')[0]
@@ -396,4 +416,74 @@ test('cancelled receipt renders read-only without action buttons', async t => {
   assert.equal(h.findAction('apply-now'), undefined)
   assert.equal(h.findAction('hold'), undefined)
   assert.equal(h.findAction('acknowledge'), undefined)
+})
+
+test('pre-case observer backs off across locked API responses, renews and stops on close', async t => {
+  let locked = true
+  const h = await mountCard(t, { intercept: () => locked && { ok: false, error: { code: 503 } } })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await h.settle()
+  for (const delay of [250, 500, 1000, 2000, 4000, 4000]) {
+    const count = h.calls.length
+    t.mock.timers.tick(delay - 1)
+    await h.settle()
+    assert.equal(h.calls.length, count)
+    t.mock.timers.tick(1)
+    await h.settle()
+    assert.equal(h.calls.length, count + 1)
+  }
+  locked = false
+  t.mock.timers.tick(4000)
+  await h.settle()
+  const coordinator = h.broker.graceCoordinator
+  assert.equal(coordinator.caseWaiters.size, 1)
+  t.mock.timers.tick(4000)
+  await h.settle()
+  assert.equal(coordinator.caseWaiters.size, 0)
+  locked = true
+  t.mock.timers.tick(50)
+  await h.settle()
+  locked = false
+  t.mock.timers.tick(250)
+  await h.settle()
+  assert.equal(h.calls.at(-1).args.afterUpdatedAt, -1)
+  assert.equal(coordinator.caseWaiters.size, 1)
+  await coordinator.close()
+  const count = h.calls.length
+  await h.settle()
+  t.mock.timers.tick(10000)
+  await h.settle()
+  assert.equal(h.calls.length, count)
+  assert.equal(coordinator.caseWaiters.size, 0)
+})
+
+test('late action cannot overwrite a newer terminal observation or restart its wait', async t => {
+  const hold = Promise.withResolvers()
+  const wait = Promise.withResolvers()
+  const receipt = value => ({ ok: true, value: { ok: true, value } })
+  const card = { caseId: 'card', state: 'grace_countdown', updatedAt: 1 }
+  const h = await mountCard(t, { intercept: name => ({
+    caseForCall: receipt(card), holdCase: hold.promise, waitForCase: wait.promise,
+  })[name] })
+  await h.settle()
+  const action = h.findAction('hold').onClick()
+  wait.resolve(receipt({ ...card, state: 'cancelled', updatedAt: 3 }))
+  await h.settle()
+  hold.resolve(receipt({ ...card, state: 'held', updatedAt: 2 }))
+  await action
+  assert.equal((await h.settle())['data-taste-card-state'], 'cancelled')
+  assert.deepEqual(h.calls.map(c => c.name), ['caseForCall', 'waitForCase', 'holdCase'])
+})
+
+test('changing calls cancels backoff and unmount stops retries', async t => {
+  const h = await mountCard(t, { intercept: () => Promise.reject(new Error('locked')) })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await h.settle()
+  await h.settle({ callId: 'replacement' })
+  t.mock.timers.tick(250)
+  await h.settle()
+  h.cleanup()
+  t.mock.timers.tick(10000)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(h.calls.map(c => c.args.callId), ['call-1', 'replacement', 'replacement'])
 })
