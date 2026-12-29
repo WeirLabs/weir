@@ -720,6 +720,20 @@ describe('context-guard plugin', () => {
     })
   }
 
+  it('exposes the live selector when DSH checks the model after a summary failure', async () => {
+    const h = harness()
+    const selected = { provider: 'mock', model: 'next' }
+    h.agent.model = { current: () => selected }
+    let fallback
+    h.ctx.compaction.compactNow = agent => agent.runMaintenance(async () => {
+      fallback = agent.model.current()
+      throw new Error('summary provider unavailable')
+    })
+    await h.request(); await h.event('turn/end', { reason: { kind: 'completed' } }); await h.idle()
+    assert.equal(fallback, selected)
+    assert.ok(h.audits.some(a => a.kind === 'failed' && a.reason === 'summary provider unavailable'))
+    assert.equal(h.followups.length, 0)
+  })
   it('structured commit failure remains failed and uncertain, never busy', async () => {
     const h = harness(0.5, { error: { code: 'commit', message: 'active commit failed' } })
     await h.request(); await h.event('turn/end', { reason: { kind: 'completed' } }); await h.idle(); await h.idle()

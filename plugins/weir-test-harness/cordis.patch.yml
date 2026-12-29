@@ -262,6 +262,11 @@
           config:
             - id: weir-it-compaction-basic
               name: '@deepseek-ai/dsh-compaction-basic'
+              config:
+                quoteTokens: 0
+                # Keep the tiny pressure window on the conversation, not the summary.
+                summarizationProvider: !!js "['pressure', 'planned-compaction-hard'].includes(process.env.WEIR_IT_SCENARIO) ? 'mock' : ''"
+                summarizationModel: !!js "['pressure', 'planned-compaction-hard'].includes(process.env.WEIR_IT_SCENARIO) ? 'mock-summary' : ''"
             - id: weir-it-context-guard
               name: 'weir-harness/context-guard'
         - id: weir-it-worktree

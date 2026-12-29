@@ -31,7 +31,7 @@ function modelInfo(provider, model, toolUpdate = TOOL_UPDATE) {
     id: model,
     name: model,
     inputModalities: ['text'],
-    context: { contextWindow: WINDOW },
+    context: { contextWindow: model === 'mock-summary' ? 128000 : WINDOW },
     ...(toolUpdate === undefined ? {} : { toolUpdate }),
   }
 }

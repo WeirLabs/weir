@@ -224,6 +224,8 @@
                 config:
                   - id: compaction-basic
                     name: '@deepseek-ai/dsh-compaction-basic'
+                    config:
+                      quoteTokens: 0
                   - id: command-compact
                     name: '@deepseek-ai/dsh-command-compact'
                   - id: tool-result-pruner
@@ -239,12 +241,6 @@
                     name: 'weir-harness/context-guard'
               - id: tool-subagent-control
                 name: '@deepseek-ai/dsh-tool-subagent-control'
-              - id: tool-ralph
-                name: '@deepseek-ai/dsh-tool-ralph'
-                disabled: true
-                config:
-                  subagentProvider: spawn
-                  maxRounds: 64
               # F1 意图门：关键词意图 → 上下文注入 / 推理提档
               - id: intent-gate
                 name: 'weir-harness/intent-gate'
@@ -423,6 +419,8 @@
                 config:
                   - id: compaction-basic
                     name: '@deepseek-ai/dsh-compaction-basic'
+                    config:
+                      quoteTokens: 0
                   - id: command-compact
                     name: '@deepseek-ai/dsh-command-compact'
                   - id: tool-result-pruner
@@ -435,12 +433,6 @@
                     name: 'weir-harness/context-guard'
               - id: tool-subagent-control
                 name: '@deepseek-ai/dsh-tool-subagent-control'
-              - id: tool-ralph
-                name: '@deepseek-ai/dsh-tool-ralph'
-                disabled: true
-                config:
-                  subagentProvider: spawn
-                  maxRounds: 64
               - id: intent-gate
                 name: 'weir-harness/intent-gate'
               - id: worktree

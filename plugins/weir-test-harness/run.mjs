@@ -235,7 +235,7 @@ async function runProductionPreset(scenario, preset, probe, extraRows = []) {
   manifest.dsh.profile.bundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-headless', 'weir-harness']
   writeFileSync(join(profile, 'package.json'), JSON.stringify(manifest, null, 2) + '\n')
   writeFileSync(join(profile, 'pnpm-workspace.yaml'), 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n')
-  const disabled = ['tool-subagent', 'tool-subagent-fork', 'workflow-ptc', 'tool-workflow', 'tool-subagent-control', 'tool-subagent-list-agents', 'weir-notify']
+  const disabled = ['tool-subagent', 'tool-subagent-fork', 'tool-subagent-control', 'tool-subagent-list-agents', 'weir-notify']
   const patch = disabled.map(id => ({ id, disabled: true }))
   patch.push({ id: 'agent-default-model', config: { provider: 'mock', model: 'mock-1' } })
   patch.push({ id: 'agent-preset-registry', disabled: false, config: { default: preset } })

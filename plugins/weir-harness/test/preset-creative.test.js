@@ -44,10 +44,17 @@ describe('weir-creative preset declaration', () => {
     expect(weir).not.toContain('id: weir-creative')
   })
 
+  it('disables automatic transcript quotes in both presets and the integration mirror', () => {
+    const mirror = readFileSync(new URL('../../weir-test-harness/cordis.patch.yml', import.meta.url), 'utf8')
+    for (const block of [weir, creative, mirror]) {
+      expect(block).toMatch(/name: '@deepseek-ai\/dsh-compaction-basic'\s+config:\s+quoteTokens: 0$/m)
+    }
+  })
+
   for (const [id, block] of [['weir', weir], ['weir-creative', creative]]) {
     it(`${id} has one task-spawn entry and preserves child controls`, () => {
       const ids = pluginRowIds(block)
-      for (const removed of ['tool-subagent', 'tool-subagent-fork', 'tool-subagent-list-agents', 'workflow-ptc', 'tool-workflow']) {
+      for (const removed of ['tool-subagent', 'tool-subagent-fork', 'tool-subagent-list-agents', 'workflow-ptc', 'tool-workflow', 'tool-ralph']) {
         expect(ids, `${id} must not mount ${removed}`).not.toContain(removed)
       }
       expect(block).not.toContain('workflowEngine:')
@@ -55,7 +62,7 @@ describe('weir-creative preset declaration', () => {
       for (const retained of ['delegate', 'tool-subagent-control']) {
         expect(ids, `${id} must retain ${retained}`).toContain(retained)
       }
-      expect(block).toMatch(/- id: tool-ralph\s+name: '@deepseek-ai\/dsh-tool-ralph'\s+disabled: true/)
+      expect(block).not.toContain('@deepseek-ai/dsh-tool-ralph')
     })
 
     it(`${id} keeps the DSH 0.2.2 observation and pull-only policies explicit`, () => {
