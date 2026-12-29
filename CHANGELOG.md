@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- 修复 DSH 桌面版下载更新后，点击「安装并重启」可能等待约 10 秒又提示重试的问题。[页面通知](docs/features/notify.md)和[自动代答卡](docs/features/preferences-and-taste.md)不再长时间占用更新前的检查窗口。暂停代答后仍可一直等到你手动提交。
+
 ## [3.2.4] - 2026-12-29
 
 ### Added
