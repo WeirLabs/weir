@@ -190,7 +190,19 @@ test('remote card endpoints wake on commits, forward cancellation and do not exp
   assert.deepEqual((await waitingForHold).value, held)
   assert.equal((await service.applyCaseNow({ caseId })).error.code, 'CASE_CONFLICT')
   const answers = [{ id: 'q', selected: ['A'] }]
-  assert.equal((await service.submitHeldCase({ caseId, answers })).value.state, 'applied')
+  // Expiry must detach the observer, not the held question. Submit in the
+  // gap, before the next subscriber exists, then recover by watermark.
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const resume = { ...ids, afterUpdatedAt: held.updatedAt }
+  const idle = service.waitForCase(resume)
+  t.mock.timers.tick(4000)
+  assert.deepEqual(await idle, { ok: true, value: { idle: true } })
+  assert.equal(broker.graceCoordinator.caseWaiters.size, 0)
+  t.mock.timers.reset()
+  const applied = await service.submitHeldCase({ caseId, answers })
+  assert.equal(applied.value.state, 'applied')
+  assert.deepEqual(await service.waitForCase(resume), applied)
+  assert.equal(broker.graceCoordinator.caseWaiters.size, 0)
   assert.deepEqual(await pending, { answers })
   assert.equal((await service.acknowledgeCase({ caseId })).value.feedbackState, 'acknowledged')
   const corrected = (await service.correctCase({ caseId, note: 'Prefer the alternate here.' })).value
@@ -362,4 +374,21 @@ test('readiness does not open a store; retry starts one generation and never rec
   await broker.createEntry(tuple)
   assert.equal((await status()).storage.state, 'ready')
   assert.equal((await remote.retry({ part: 'import', generation })).error.code, 'INVALID_INPUT')
+})
+
+test('remote wait bounds the entire read and projection, even if the broker ignores cancellation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const signals = []
+  const service = createTasteRemoteService({ broker: () => ({
+    waitForCase: (_, signal) => { signals.push(signal); return new Promise(() => {}) },
+  }) })
+  const controller = new AbortController()
+  const expired = service.waitForCase({})
+  const cancelled = service.waitForCase({}, controller.signal)
+  controller.abort()
+  const observed = promise => Promise.race([promise, new Promise(resolve => setImmediate(resolve, 'still waiting'))])
+  assert.equal((await observed(cancelled))?.error?.code, 'WAIT_ABORTED')
+  t.mock.timers.tick(4000)
+  assert.deepEqual(await observed(expired), { ok: true, value: { idle: true } })
+  assert.ok(signals.every(signal => signal.aborted))
 })

@@ -50,10 +50,12 @@ export class GraceCardCoordinator {
       const waiter = { rootSessionId, callId, afterUpdatedAt, resolve: row => { cleanup(); resolve(row) } }
       const onAbort = () => { cleanup(); reject(abortGrace(signal)) }
       this.caseWaiters.add(waiter)
-      void this.store.caseForCall({ rootSessionId, callId }).then(current => {
-        if (current && current.updatedAt > afterUpdatedAt) waiter.resolve(current)
-      }, error => { cleanup(); reject(error) })
       signal?.addEventListener('abort', onAbort, { once: true })
+      const read = async () => {
+        const current = await this.store.caseForCall({ rootSessionId, callId })
+        if (current && current.updatedAt > afterUpdatedAt) waiter.resolve(current)
+      }
+      void read().catch(error => { cleanup(); reject(error) })
     })
   }
 

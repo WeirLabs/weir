@@ -231,6 +231,15 @@ window.__ModuleLoader__.load({
 
       const pendingRef = react.useRef(false);
       const generationRef = react.useRef(0);
+      const latest = react.useRef(null);
+      const observer = react.useRef(null);
+      // Action receipts and observations may arrive in either order.
+      const publish = react.useCallback((row) => {
+        if (!row || (latest.current && row.updatedAt <= latest.current.updatedAt)) return;
+        latest.current = row;
+        setCaseRow(row);
+        if (!PENDING_STATES.has(row.state)) observer.current?.abort();
+      }, []);
       const rpc = react.useCallback(
         (method, args, signal) => model.tasteRpc(connection, method, args, signal),
         [connection, model],
@@ -240,6 +249,9 @@ window.__ModuleLoader__.load({
       // the tool call is unsettled or the case is in grace_countdown / held.
       react.useEffect(() => {
         const generation = ++generationRef.current;
+        latest.current = null;
+        pendingRef.current = false;
+        setPending(null);
         setCaseRow(null);
         setError(null);
         setCorrectOpen(false);
@@ -248,48 +260,54 @@ window.__ModuleLoader__.load({
         if (!sessionId || !callId || typeof model?.tasteRpc !== "function") return undefined;
 
         const controller = new AbortController();
-        const isCurrent = () => generation === generationRef.current && !controller.signal.aborted;
+        observer.current = controller;
+        const { signal } = controller;
+        const isCurrent = () => generation === generationRef.current && !signal.aborted;
+        const pause = (ms) => new Promise((resolve) => {
+          const done = () => {
+            clearTimeout(timer);
+            signal.removeEventListener("abort", done);
+            resolve();
+          };
+          const timer = setTimeout(done, ms);
+          signal.addEventListener("abort", done, { once: true });
+        });
 
         const watch = async () => {
-          let current = null;
-          try {
-            current = await rpc("caseForCall", { sessionId, callId }, controller.signal);
-            if (!isCurrent()) return;
-            setCaseRow(current);
-            setError(null);
-          } catch (reason) {
-            if (isCurrent()) setError({ kind: "read", code: reason?.code });
-            return;
-          }
-
-          // Un-intercepted native ask_user_question that has already settled:
-          // render nothing and do not attach any background waiter.
-          if (!current && settled) return;
-
-          let afterUpdatedAt = current ? current.updatedAt : -1;
+          let initial = true;
+          let retryMs = 250;
           while (isCurrent()) {
-            if (current && !PENDING_STATES.has(current.state)) return;
             try {
-              const next = await rpc("waitForCase", { sessionId, callId, afterUpdatedAt }, controller.signal);
+              const afterUpdatedAt = latest.current?.updatedAt ?? -1;
+              const next = initial
+                ? await rpc("caseForCall", { sessionId, callId }, signal)
+                : await rpc("waitForCase", { sessionId, callId, afterUpdatedAt }, signal);
               if (!isCurrent()) return;
-              if (!next) return;
-              current = next;
-              afterUpdatedAt = next.updatedAt;
-              setCaseRow(next);
-              setError(null);
-            } catch (reason) {
-              if (!isCurrent()) return;
-              if (reason?.code === "WAIT_ABORTED") return;
-              // Re-read once on transient failure; if still missing and settled, stop.
-              try {
-                const reread = await rpc("caseForCall", { sessionId, callId }, controller.signal);
-                if (!isCurrent()) return;
-                setCaseRow(reread);
-                return;
-              } catch {
-                if (isCurrent()) setError({ kind: "read", code: reason?.code });
+              retryMs = 250;
+              if (initial) {
+                initial = false;
+                if (!next && settled) return;
+              } else if (next === null) {
+                return; // Coordinator closed, not an idle deadline.
+              } else if (next.idle === true) {
+                await pause(50);
+                continue;
+              }
+              if (next && (!Number.isSafeInteger(next.updatedAt) || next.updatedAt <= afterUpdatedAt)) {
+                setError({ kind: "read", code: "TASTE_REMOTE_FAILED" });
                 return;
               }
+              publish(next);
+            } catch (reason) {
+              if (!isCurrent() || reason?.code === "WAIT_ABORTED") return;
+              // A failed transport has no service receipt (e.g. desktop lock).
+              // Only retry reads; waitForCase itself re-reads after subscribing.
+              if (reason?.code !== "UNKNOWN") {
+                setError({ kind: "read", code: reason?.code });
+                return;
+              }
+              await pause(retryMs);
+              retryMs = Math.min(4000, retryMs * 2);
             }
           }
         };
@@ -299,7 +317,7 @@ window.__ModuleLoader__.load({
           if (generationRef.current === generation) generationRef.current += 1;
           controller.abort();
         };
-      }, [sessionId, callId, settled, props.refreshKey, rpc, model]);
+      }, [sessionId, callId, settled, props.refreshKey, rpc, model, publish]);
 
       // Smooth visual countdown while in grace_countdown (Host is sole authority;
       // this timer only updates the displayed progress bar and seconds label).
@@ -348,12 +366,12 @@ window.__ModuleLoader__.load({
           const result = await rpc(method, args);
           if (generation !== generationRef.current) return;
           if (method === "correctCase") {
-            if (result?.case) setCaseRow(result.case);
+            if (result?.case) publish(result.case);
             setCorrectOpen(false);
             setCorrectNote("");
             setCorrectStatus(result?.delivered ? "tasteCardCorrectDelivered" : "tasteCardCorrectRecorded");
           } else if (result && typeof result === "object") {
-            setCaseRow(result);
+            publish(result);
           }
           props.refreshPending?.();
         } catch (reason) {
@@ -361,15 +379,17 @@ window.__ModuleLoader__.load({
           if (reason?.code === "CASE_CONFLICT") {
             try {
               const latest = await rpc("getAutoAnswerCase", { caseId: caseRow.caseId });
-              if (generation === generationRef.current && latest) setCaseRow(latest);
+              if (generation === generationRef.current && latest) publish(latest);
             } catch { /* keep error banner */ }
-            setError({ kind: "conflict", code: "CASE_CONFLICT" });
+            if (generation === generationRef.current) setError({ kind: "conflict", code: "CASE_CONFLICT" });
           } else {
             setError({ kind: "action", code: reason?.code });
           }
         } finally {
-          pendingRef.current = false;
-          setPending(null);
+          if (generation === generationRef.current) {
+            pendingRef.current = false;
+            setPending(null);
+          }
         }
       };
 
