@@ -2,7 +2,7 @@
 
 # Weir · DeepSeek Harness 的编程智能体预设
 
-[![版本 3.2.5](https://img.shields.io/badge/Weir-3.2.5-ccff00?labelColor=1c1d20)](https://www.npmjs.com/package/weir-harness/v/3.2.5) [![许可 MIT](https://img.shields.io/badge/License-MIT-ecece6?labelColor=1c1d20)](LICENSE)
+[![版本 4.0.0](https://img.shields.io/badge/Weir-4.0.0-ccff00?labelColor=1c1d20)](https://www.npmjs.com/package/weir-harness/v/4.0.0) [![许可 MIT](https://img.shields.io/badge/License-MIT-ecece6?labelColor=1c1d20)](LICENSE)
 
 你说清想改什么，Weir 负责排查问题、按需分工、跟进改动并核对结果。**你不用盯着每一步，重要的决定由你来做。**
 
@@ -10,17 +10,18 @@
 
 ## 安装与更新
 
-**使用 DSH 0.4？** 这个分支是尚未发布的适配候选，最低要求 `0.4.0-rc.1`。下面的安装命令只适用于 0.3。切换前请先阅读[升级与回退说明](docs/compatibility.md#从-dsh-03-升级到-04)。
+**Weir 4.0.0 需要 DSH 0.4。** 安装范围为 `>=0.4.0-rc.1 <0.5.0-0`，已在 macOS arm64 的 DSH `0.4.0-rc.1` CLI 上通过无界面集成测试。从 0.3 升级前，请先看[备份与回退说明](docs/compatibility.md#从-dsh-03-升级到-04)。
 
-### 安装已发布版（DSH 0.3）
+### 在 DSH 0.4 上安装
 
 1. 打开 DeepSeek Harness（DSH）桌面应用，进入**插件管理 → 添加插件**。
-2. 输入 `weir-harness@3.2.5`，点击**安装**。如果提示需要重启，完全退出并重新打开 DSH。
+2. 输入 `weir-harness@4.0.0`，点击**安装**。如果提示需要重启，完全退出并重新打开 DSH。
 3. 在预设选择器中选 **Weir**，新建会话。默认配置即可使用，无需克隆仓库或另外配置委派模型。
 
-**Weir 3.2.5 是最后一个支持 DSH 0.3 的版本。** 安装范围为 `>=0.3.0-rc.1 <0.4.0-0`，已在 macOS arm64 的 DSH `0.3.0-rc.5` CLI 上通过无界面集成测试。DSH 0.4 及其预发布版不能使用此包。
+**仍在用旧版 DSH？** 请指定对应的最后兼容版，不要直接安装最新版：
 
-**仍用 DSH 0.2.2？** 最后兼容版是 `weir-harness@2.7.6`（实测至 RC 5）。要安装 Weir 3.2.5，请先升级到上述范围内的 DSH。
+- DSH 0.3：`weir-harness@3.2.5`（实测至 `0.3.0-rc.5`）。
+- DSH 0.2.2：`weir-harness@2.7.6`（实测至 `0.2.2-rc.5`）。
 
 <details>
 <summary>使用终端或更早的 DSH 版本</summary>
@@ -28,7 +29,7 @@
 将 `<profile>` 替换为你在 DSH 中使用的配置名称：
 
 ```sh
-dsh plugin --profile <profile> add weir-harness@3.2.5
+dsh plugin --profile <profile> add weir-harness@4.0.0
 ```
 
 DSH 0.2.1 和 0.2.0 的最后兼容版分别是 `weir-harness@2.1.3` 和 `weir-harness@1.2.1`。安装前请查[兼容矩阵](docs/compatibility.md)，将命令中的包名和版本一起替换。
@@ -39,9 +40,9 @@ DSH 0.2.1 和 0.2.0 的最后兼容版分别是 `weir-harness@2.1.3` 和 `weir-h
 
 > **从 3.2.0 之前的版本升级？** 请完全退出并重启 DSH，继续旧会话前先检查权限。[自定义模式](docs/features/custom-modes.md)已移除，Ask、Review、Architect 不再保证只读。需要只读时，在会话权限选择器中选择 **Read Only**。
 
-在**插件管理 → weir-harness** 的版本列表选择新版，点**更新**并确认。提示重启表示新版已安装，重开同一配置后生效；「更新失败，已恢复到 …」表示仍在使用旧版。无需先卸载。[更新记录](CHANGELOG.md)
+**从 DSH 0.3 升级到 0.4：** 先在 0.3 上更新至 Weir 3.2.5，完全退出并重新打开应用，让「安装并重启」的修复生效。确认其他必需插件也支持 0.4，再[停机备份](docs/compatibility.md#从-dsh-03-升级到-04)。先升级 DSH，再切换到 Weir 4.0.0。不要用旧版直接打开新版改写的数据。
 
-如果 DSH 已下载更新，但点击「安装并重启」后又提示重试，请先在 DSH 0.3 中把 Weir 更新至 3.2.5，完全退出并重新打开应用，让修复生效。不必关闭系统通知。升级到 DSH 0.4 前，请先确认有[匹配的 Weir 版本](docs/compatibility.md)，否则新宿主会跳过旧版插件。
+在**插件管理 → weir-harness** 的版本列表选择与当前 DSH 匹配的版本，点**更新**并确认。提示重启表示新版已安装，重开同一配置后生效；「更新失败，已恢复到 …」表示仍在使用旧版。无需先卸载。[更新记录](CHANGELOG.md)
 
 ## 你说的是手感，不是技术方案
 

@@ -6,7 +6,7 @@
 
 | Weir 版本 | 支持的 DSH 版本 | 状态 | 备注 |
 |---|---|---|---|
-| **未发布候选** | `0.4.0-rc.1`（`>=0.4.0-rc.1 <0.5.0-0`） | 仅供 0.4 适配验证 | 本分支的源码，不是 npm 上的 3.2.5。按下方步骤备份和核对旧会话。未验证 0.4.0 正式版、桌面安装或 Windows。 |
+| **4.0.0** | `0.4.0-rc.1`（`>=0.4.0-rc.1 <0.5.0-0`，`engines.dsh` + `peerDependencies` 双声明） | **4.0.0 起需要 DSH ≥ 0.4.0-rc.1** | macOS arm64 上通过 RC1 CLI 全量无界面集成测试。升级前请先[停机备份](#从-dsh-03-升级到-04)。未验证 DSH 0.4.0 正式版、原生桌面升级或 Windows。 |
 | **3.2.5** | `0.3.0-rc.5`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | **DSH 0.3 线的最后支持版本** | 修复[页面通知](features/notify.md)和[自动代答卡](features/preferences-and-taste.md)使桌面更新前的任务检查超时的问题。macOS arm64 上通过 RC5 CLI 全量无界面集成测试，并用 RC5 原版检查逻辑验证了多页同时等待的情形。未执行宿主整包安装，未验证 Windows 桌面版。 |
 | **3.2.4** | `0.3.0-rc.5`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | [偏好](features/preferences-and-taste.md)和黑板在后台准备，[会话面板](features/session-status.md)分区加载，修复工作树历史较多时面板超时的问题。macOS arm64 上已通过 RC5 CLI 全量无界面集成测试。未验证从 3.2.2 的原生桌面升级或 Windows 桌面版。 |
 | **3.2.2** | `0.3.0-rc.4`（`>=0.3.0-rc.1 <0.4.0-0`，`engines.dsh` + `peerDependencies` 双声明） | 历史版本 | 修复[编辑锁](features/edit-lock.md)守护进程空闲时阻塞 Windows 版 DSH 自动更新的问题。macOS arm64 上已通过 RC4 CLI 全量无界面集成测试和桌面进程退出验证。未验证 Windows 整包更新与重启，或从 Weir 3.2.1 的原生桌面升级。 |
@@ -50,9 +50,9 @@
 
 ## 从 DSH 0.3 升级到 0.4
 
-1. 先在旧宿主使用 Weir 3.2.5，安排一次正常重启让更新检查修复生效。等会话、后台任务和队列空闲，再完全退出。确认有与目标宿主匹配的插件后再切换；不要给旧包添加版本豁免。
-2. **新版首次启动之前**，按[官方工作区指南](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.1/docs/upgrade-guide/v0.4.0-alpha.1/workspace-environment/guide.zh.md)备份工作区和[定时任务](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.1/docs/upgrade-guide/v0.4.0-alpha.1/workspace-identity-by-id/guide.zh.md)的存储。默认是 `<DSH_HOME>/storages/workspace.json` 和存在时的 `schedule.json`；SQLite 后端备份对应数据库。还应保留停机时的完整数据快照，包括会话、配置、偏好和开发链接的源代码。
-3. 更新宿主后，旧 Weir 会被跳过。在插件管理或终端切换到匹配的版本，无需依赖旧会话。新建会话核实两套预设，再核对旧会话的权限、技能与偏好。开发链接改指其他目录时，原有技能身份可能不再匹配。若出现 `selection-unavailable`，核对来源，重新选择并应用；不要按同名自动授予权限。
+1. 在 DSH 0.3 上更新到 Weir 3.2.5，正常重启让更新检查修复生效。核实模型提供商等必需插件均支持目标版本。若退出会自动安装并启动新版，请先安排好备份时机，不能确保备份先完成时不要退出升级。
+2. **停机备份，必须早于新版首次访问数据。** 等会话、后台与排队任务空闲，确认定时任务不会唤醒程序，完全退出相关实例。按[官方工作区指南](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.1/docs/upgrade-guide/v0.4.0-alpha.1/workspace-environment/guide.zh.md)备份工作区和[定时任务](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.1/docs/upgrade-guide/v0.4.0-alpha.1/workspace-identity-by-id/guide.zh.md)的存储。默认是 `<DSH_HOME>/storages/workspace.json` 和存在时的 `schedule.json`；SQLite 后端要备份完整数据库及关联文件。保留旧程序、完整数据快照（包括外置存储、会话、配置、技能和偏好）与开发链接指向的源代码，并检查副本可读。
+3. 先更新 DSH 到 0.4，再切换到 `weir-harness@4.0.0`。新宿主会跳过旧包，不要添加版本豁免。新建会话核实两套预设，再核对旧会话的权限、技能与偏好。需要只读时选择 **Read Only**。使用开发链接时尽量保留原目录；若出现 `selection-unavailable`，核对来源，重新选择并应用，不要按同名自动授权。
 4. 新版会升级存储格式，工作区会话运行一轮后也可能无法由旧版打开。需要回退时先停止新版，另存升级后的数据，再使用匹配的旧程序、插件和升级前的完整快照恢复。不要让旧版直接打开新版改写的数据。
 
 ## 政策

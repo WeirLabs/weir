@@ -7,7 +7,9 @@
 
 ## [Unreleased]
 
-**未发布：新线要求 DSH `>=0.4.0-rc.1 <0.5.0-0`。** DSH 0.3 请保留 Weir 3.2.5（实测至 `0.3.0-rc.5`），DSH 0.2.2 请保留 Weir 2.7.6（实测至 `0.2.2-rc.5`）。请先[停机备份](docs/compatibility.md#从-dsh-03-升级到-04)再升级宿主。
+**破坏性变更：Weir 4.0.0 要求 DSH `>=0.4.0-rc.1 <0.5.0-0`。** 实测为 macOS arm64 的 DSH `0.4.0-rc.1` CLI，不代表已验证 0.4.0 正式版或原生桌面升级。DSH 0.3 的最后兼容版是 Weir 3.2.5（实测至 `0.3.0-rc.5`），DSH 0.2.2 的最后兼容版是 Weir 2.7.6（实测至 `0.2.2-rc.5`）。
+
+从 DSH 0.3 升级时，先更新到 Weir 3.2.5 并重启让修复生效，核实其他必需插件，完成[停机备份](https://github.com/WeirLabs/weir/blob/v4.0.0/docs/compatibility.md#从-dsh-03-升级到-04)后再升级 DSH，最后切换到 `weir-harness@4.0.0`。继续旧会话前检查权限和技能，需要只读时请选择 **Read Only**。不要用旧版直接打开新版改写的数据。
 
 ### Changed
 
