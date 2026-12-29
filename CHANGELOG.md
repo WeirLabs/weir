@@ -7,6 +7,8 @@
 
 ## [Unreleased]
 
+## [3.2.5] - 2026-12-29
+
 **Weir 3.2.5 是 DSH 0.3 线的最后支持版本**，实测至 `0.3.0-rc.5`。请先在 DSH 0.3 中更新 Weir，完全退出并重新打开应用，让修复生效。
 
 本版不支持 DSH 0.4 及其预发布版。升级宿主前，请先核对[兼容矩阵](https://github.com/WeirLabs/weir/blob/main/docs/compatibility.md)。DSH 0.2.2 线的最后支持版本仍是 Weir 2.7.6（实测至 `0.2.2-rc.5`）。
