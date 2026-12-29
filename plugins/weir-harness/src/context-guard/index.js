@@ -300,6 +300,7 @@ async function apply(ctx, config = {}) {
       result = ctx.compaction.compactNow({
         session: agent.session,
         options: { provider: route.provider, model: route.model },
+        model: agent.model, // DSH checks the live selection after a summary route failure.
         runMaintenance: (job) => agent.runMaintenance(async (signal) => {
           current.detachMaintenance = bindAbort(agent, state, signal)
           const result = await job(signal)
