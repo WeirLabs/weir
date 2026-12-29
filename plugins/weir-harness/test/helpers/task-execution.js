@@ -35,7 +35,7 @@ export function harness(t, { config, timeline = true, list = false, header, sett
   const services = { agents, sessionProjections: projections, sessions: { get: () => session }, sessionPersistence: {},
     weirSettings: { get: () => settings }, jobs: { list: () => [], events: { subscribe(filter, listener) { jobListener = listener; return () => { jobListener = null } } } },
     weirSupervisionEvidence: { tasksFor: evidence, tasksUpdating: agent => (...args) => updates.push([agent, ...args]) },
-    timer: { timeout(fire, delay) { const item = { fire, delay }; timers.push(item); return () => { item.cancelled = true } } },
+    'std:timer': { timeout(fire, delay) { const item = { fire, delay }; timers.push(item); return () => { item.cancelled = true } } },
     agentPresets: { serviceFor: () => services.weirTaskExecution },
   }
   const ctx = { agents, get: key => services[key], sessionProjections: projections,

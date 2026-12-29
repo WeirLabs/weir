@@ -13,7 +13,7 @@ import { createScope, emptyScope } from './scope.js'
 import { authorizeTaskSteps } from './step-authorization.js'
 
 export const name = 'weir-todo-driver'
-export const inject = ['tools', 'agents', 'sessionProjections']
+export const inject = ['tools', 'agents', 'sessionProjections', 'std:timer']
 
 export function apply(ctx, config = {}) {
   const audit = createAudit(ctx)
@@ -269,7 +269,7 @@ export function apply(ctx, config = {}) {
     }
     row.ticket = ticket
     try {
-      ticket.cancel = ctx.get('timer').timeout(fire, Math.max(0, delay))
+      ticket.cancel = ctx.get('std:timer').timeout(fire, Math.max(0, delay))
       emitTaskExecutionChanged(agent)
     } catch { cancel(row) }
   }

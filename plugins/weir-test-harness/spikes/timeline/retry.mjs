@@ -11,6 +11,10 @@ export function retryProbe(ctx, agent, name, requests, cut, restore) {
   const start = Date.now()
   const snapshots = [], ends = [], events = [], faults = []
   let cancel, due = null, fired = null
+  let timer
+  if (name.startsWith('timer')) {
+    ctx.inject(['std:timer'], scope => { timer = scope.get('std:timer') })
+  }
   ctx.logger.exporter({ export({ args }) {
     for (const arg of args) {
       if (typeof arg === 'string' && arg.includes(agent.id) && arg.includes('session/event listener')) {
@@ -37,7 +41,7 @@ export function retryProbe(ctx, agent, name, requests, cut, restore) {
       if (name === 'fault') throw Error('Timeline listener sentinel')
       if (name.startsWith('timer') && ends.length === 1) {
         due = elapsed() + delay
-        cancel = ctx.get('timer').timeout(() => {
+        cancel = timer.timeout(() => {
           fired = elapsed()
           agent.followup(userTextMessage('Timer control', 'fixture-timer'))
         }, delay)

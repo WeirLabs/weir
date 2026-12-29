@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { onTaskExecutionChanged } from '../src/status/task-events.js'
+import { inject } from '../src/todo-driver/index.js'
 import { describe, expect, it } from './helpers.js'
 import {
   backoffDelay,
@@ -222,6 +223,19 @@ for (const status of ['running', 'stopping']) it(`${status} Jobs yield before bo
   assert.equal(h.timers[1].delay, 30000)
   h.timers[1].fire()
   assert.equal(h.followups.length, 1)
+})
+
+it('schedules a 429 through the injected std:timer and charges only one delivery', t => {
+  const h = list(t)
+  h.end(rateLimit)
+  assert.equal(h.timers.length, 1)
+  assert.ok(inject.includes('std:timer'))
+  assert.ok(!inject.includes('timer'))
+  assert.equal(h.status().consecutive, 0)
+  h.timers[0].fire()
+  h.timers[0].fire()
+  assert.equal(h.followups.length, 1)
+  assert.equal(h.status().consecutive, 1)
 })
 
 it('Todo alone tolerates missing and failing Jobs discovery', async t => {
