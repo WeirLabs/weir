@@ -192,7 +192,7 @@ describe('web channel', () => {
     const second = h.channel.pull()
     h.channel.send(note())
     const pulled = await first
-    expect(pulled).toBeTruthy()
+    expect(h.channel.ack(pulled.id, 'shown')).toBe(true)
     // the second puller is still parked and gets nothing
     h.fire(PULL_HOLD_MS)
     expect(await second).toBeNull()
@@ -209,11 +209,12 @@ describe('web channel', () => {
     expect((await h.channel.pull()).note.title).toBe('two')
   })
 
-  it('a pull with nothing to say answers null after the hold time and still counts as a live page', async () => {
+  it('returns empty at four seconds by default and even for a longer requested hold', async () => {
     const h = harness()
-    const parked = h.channel.pull()
-    h.fire(PULL_HOLD_MS)
-    expect(await parked).toBeNull()
+    const pulls = [h.channel.pull(), h.channel.pull(60_000)]
+    h.fire(4_000)
+    expect(h.timers.size).toBe(0)
+    expect(await Promise.all(pulls)).toEqual([null, null])
     expect(h.channel.hasPuller()).toBe(true)
     h.advance(PULLER_FRESH_MS + 1)
     expect(h.channel.hasPuller()).toBe(false)
