@@ -9,7 +9,7 @@
 //
 // It also pins the host's actual fork shape, so a host change that drops
 // provenance again fails loudly here instead of silently emptying fork boards:
-// the seeded child has no parentSession, on RC1 or in legacy recordings.
+// the seeded child has no parentSession and createFromData receives no mode.
 import { lastOfRole, textChunks, toolCallChunks } from '../mock-kit.js'
 
 const id = 'blackboard-fork'
@@ -35,11 +35,8 @@ function assert(run) {
   run.check('the seeded board serves product reads', row?.forkReadContent === 'durable body', JSON.stringify(row))
   run.check('the host forked a parentless seeded Session', row?.childHeader?.parentSession === null && row?.childHeader?.isSeeded === true, JSON.stringify(row?.childHeader))
   const meta = row?.forkMeta
-  const keys = meta?.metaKeys
-  const valid = meta?.method === 'createFromData'
-    ? meta.mode === 'create' && meta.parentSession === null && meta.isSeeded === true
-    : (meta?.method === 'create' || meta?.method === undefined) && Array.isArray(keys) && keys.includes('cwd') && keys.includes('isSeeded') && keys.every(key => ['agentPreset', 'cwd', 'isSeeded'].includes(key))
-  run.check('the host fork passes a parentless seed to the agent registry', valid && meta.sessionId === row.forkId, JSON.stringify(meta))
+  const valid = meta?.method === 'createFromData' && meta.mode === null && meta.parentSession === null && meta.isSeeded === true
+  run.check('the host passes a parentless seed to createFromData without mode', valid && meta.sessionId === row.forkId, JSON.stringify(meta))
 }
 
 // The observation key reuses the established `probeOk` convention (the

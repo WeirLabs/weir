@@ -8,7 +8,7 @@ const driver = 'weir-todo-driver'
 const taskTools = ['timeline_pull', 'timeline_read', 'timeline_reply', 'timeline_tasks', 'timeline_tree']
 const native = new Set(`agent/inbox/spliced turn/start turn/end step/start step/end request/header request/context
   system/message user/message developer/message assistant/message assistant/attempt tool/call tool/result
-  session/title session/title-llm-request session/end-seed todo/write llm/retry llm/retry-started
+  session/title session/title-llm-request session/end-seed environment/change todo/write llm/retry llm/retry-started
   compaction/start compaction/end compaction/summary compaction/prune subagent/catalog job/registered job/settled
   plugin:timeline/tree plugin:timeline/annotation plugin:timeline/reply plugin:timeline/delivery
   plugin:timeline/remove plugin:timeline/import plugin:timeline/import-ready`.split(/\s+/))

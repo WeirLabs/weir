@@ -1,6 +1,5 @@
 {
   "scenario": "blackboard-fork",
-  "home": "/Users/young/Documents/Orrery/.weir/worktrees/blackboard-retrieval-promotion-l-421/.weir/it-root/home",
   "code": 0,
   "stdout": "blackboard fork seeding verified\n",
   "stderr": "",

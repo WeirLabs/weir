@@ -36,20 +36,16 @@ export function installBlackboardForkProbe(ctx, tap) {
       const gateway = ctx.get?.('typertGateway')
       if (typeof gateway?.dispatchRpc !== 'function') throw new Error('blackboard fork: typertGateway is unavailable')
       const agents = ctx.get?.('agents')
-      const originalCreate = agents.create
-      const originalCreateFromData = agents.createFromData
+      const originalCreateFromData = agents?.createFromData
+      if (typeof originalCreateFromData !== 'function') throw new Error('blackboard fork: agents.createFromData is unavailable')
+      const ownCreate = Object.getOwnPropertyDescriptor(agents, 'createFromData')
       const creates = []
-      if (typeof originalCreateFromData === 'function') {
-        agents.createFromData = function (data, options, ...rest) {
-          creates.push({ method: 'createFromData', sessionId: data?.header?.id, mode: options?.mode ?? null,
-            parentSession: data?.header?.parentSession ?? null, isSeeded: data?.header?.isSeeded ?? null })
-          return originalCreateFromData.call(this, data, options, ...rest)
-        }
-      }
-      agents.create = async function (options, ...rest) {
-        const out = await originalCreate.call(this, options, ...rest)
-        creates.push({ method: 'create', sessionId: options?.sessionId, metaKeys: Object.keys(options?.meta ?? {}).sort(), inheritedEventCount: options?.inheritedEventCount ?? null })
-        return out
+      agents.createFromData = function (data, options, ...rest) {
+        // Reserve null for absence, even if the host explicitly passes null or undefined.
+        const mode = options && 'mode' in options ? String(options.mode) : null
+        creates.push({ method: 'createFromData', sessionId: data?.header?.id, mode,
+          parentSession: data?.header?.parentSession ?? null, isSeeded: data?.header?.isSeeded ?? null })
+        return originalCreateFromData.call(this, data, options, ...rest)
       }
       let forked
       try {
@@ -58,8 +54,9 @@ export function installBlackboardForkProbe(ctx, tap) {
         if (result?.ok !== true) throw new Error(`blackboard fork: session/fork failed (${result?.error?.code ?? 'unknown'}: ${result?.error?.message ?? ''})`)
         forked = result.value?.sessionId
       } finally {
-        if (agents.create !== originalCreate) agents.create = originalCreate
-        if (agents.createFromData !== originalCreateFromData) agents.createFromData = originalCreateFromData
+        // Cordis returns a fresh method proxy on each read. Restore the original slot.
+        if (ownCreate) Object.defineProperty(agents, 'createFromData', ownCreate)
+        else delete agents.createFromData
       }
       const forkId = forked
       if (typeof forkId !== 'string' || forkId.length === 0) throw new Error('blackboard fork: session/fork returned no child session id')
